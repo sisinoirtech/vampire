@@ -1,0 +1,89 @@
+260
+2
+7
+4
+1024
+-4
+-6
+36
+hola 36
+  con margen
+"comillas"
+3 2
+(5, "uno", 2.5)
+uno
+2 1
+hola sisi! hola sisi!
+hola rex? hola rex?
+hola noir!
+0: 1.0 Cuadro(lado: 1.0, secreto: 3)
+1: 12.0 Circulo(radio: 2.0, nombre: "circulo")
+100.0
+1.0
+3.0
+true
+103
+Rumbo.sur
+Rumbo.a(270)
+joven
+impar
+10
+7
+4
+1
+1
+2
+3
+00
+01
+10
+11
+Nodo(valor: 1, sigue: Nodo(valor: 2, sigue: Nodo(valor: 3, sigue: none)))
+10
+2
+-1
+12
+10
+faltan 3 de maná
+3
+Bala(x: 1.5, y: 2.0, vive: true)
+1 3.0
+60
+linux
+n 0
+n 3
+n 6
+n 10
+0
+1
+10
+vuelta 0
+vuelta 1
+antes 5
+chau 5
+5
+antes 0
+chau 0
+0
+9.0
+-3.0
+9.0
+[1, 2, 30, 4]
+4
+37
+1.5
+0.3
+true
+256
+true
+[7, 7, 7]
+3.0
+1a
+2b
+4
+[[1, 2], [3]]
+true
+4.0
+"casilla"
+depurando
+[30, 1, 20]

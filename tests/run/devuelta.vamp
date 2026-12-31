@@ -1,0 +1,36 @@
+---
+use c
+import parallel
+---
+
+extern "devuelta.c" {
+    fn sumar_cada(datos: list[byte], f: fn(int) -> int) -> int
+    fn mayor(datos: list[float32]) -> float32
+}
+
+interface Forma { fn lados(self) -> int }
+struct Cubo {
+    n: int
+    fn lados(self) -> int { return self.n * 6 }
+}
+struct Falla { codigo: int }
+
+fn cuenta(f: Forma) -> int or Error {
+    if f.lados() > 20 { return Error(Falla(codigo: f.lados())) }
+    return f.lados()
+}
+
+molly {
+    let extra = 10
+    unsafe {
+        print(sumar_cada([1, 2, 255], (n) => n * 2 + extra))
+        print(mayor([1.5, 9.25, 3]))
+    }
+    // Una `interface` y un error propio viajan a otra tarea y vuelven.
+    let formas: list[Forma] = [Cubo(n: 2), Cubo(n: 5)]
+    let tareas = formas.map((f) => parallel.start(() => cuenta(f)))
+    for t in tareas {
+        let r = t.wait()
+        if let e = r.error() { print(Falla.from(e)) } else { print(r) }
+    }
+}

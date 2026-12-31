@@ -34,13 +34,16 @@ molly {
 
 | Tipo | Ejemplo |
 |---|---|
-| `int` | `42`, `1_000_000` |
+| `int` | `42`, `1_000_000`, `0xFF`, `0b1010` |
 | `float` | `3.14`, `1e-3` |
 | `text` | `"hola {nombre}"` |
 | `bool` | `true`, `false` |
 | `list[int]` | `[1, 2, 3]` |
 | `dict[text, int]` | `["Ana": 30, "Luna": 25]` |
+| `(int, text)` | `(1, "uno")`; se leen con `.0` y `.1` |
 | `int?` | un `int`, o `none` si falta |
+| `float32`, `byte` | ocupan 4 bytes y 1 byte, para listas enormes |
+| `array[float, 16]` | siempre 16 valores, guardados en el lugar: `[0.0; 16]` |
 
 Fuera de las funciones, `let` crea un valor fijo que se puede usar en todo el archivo. Ahí no existe `var`: lo que cambia se crea en `molly` y se pasa a las funciones.
 
@@ -50,6 +53,39 @@ let ENEMIGOS = ["murciélago", "lobo"]
 ```
 
 Los tipos se deducen, salvo en los parámetros y resultados de las funciones y en los campos. No se mezclan solos: para sumar un `int` y un `float` se usa `float(n)`. Un número entero escrito directamente sí sirve como `float`.
+
+`type` le pone otro nombre a un tipo: `type Mapa = list[list[int]]`.
+
+Una tupla junta valores sin darles nombre, y se puede separar de una vez:
+
+```vampire
+fn dividir(a: int, b: int) -> (int, int) {
+    return (a / b, a % b)
+}
+
+struct Punto {
+    x: int
+    y: int
+}
+
+molly {
+    let (veces, resto) = dividir(17, 5)
+    print("{veces} y sobran {resto}")
+    let {x, y} = Punto(x: 3, y: 4)       // con los nombres de los campos
+    var (a, b) = (x, y)
+    (a, b) = (b, a)                      // los intercambia
+    print("{a} {b}")
+}
+```
+
+Un texto entre `"""` ocupa varias líneas. El margen de la última no cuenta:
+
+```vampire
+let CARTA = """
+    Querida Luna:
+      nos vemos en el castillo.
+    """
+```
 
 Copiar una lista, un diccionario o un `struct` siempre da un valor independiente. Cambiar la copia no cambia el original.
 
@@ -61,7 +97,8 @@ Copiar una lista, un diccionario o un `struct` siempre da un valor independiente
 | Comparación | `==` `!=` `<` `<=` `>` `>=` |
 | Lógica | `and` `or` `not` |
 | Alternativa si falta el valor | `??` |
-| Cambiar una variable | `=` `+=` `-=` `*=` `/=` |
+| Bits de un `int` | `&` `\|` `^` `~` `<<` `>>` |
+| Cambiar una variable | `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=`, y `??=` solo si no tenía valor |
 
 Entre dos `int`, `/` descarta los decimales: `7 / 2` es `3`. `+` también une textos y listas.
 
@@ -90,6 +127,47 @@ molly {
 }
 ```
 
+Más formas de recorrer, y de salir:
+
+```vampire
+molly {
+    for i in 1..=3 { print(i) }                // con el 3 incluido
+    for i in 10..0 step -2 { print(i) }        // de a dos, hacia atrás
+    for i, color in ["rojo", "azul"] { print("{i}: {color}") }
+    for (nombre, vida) in [("Ana", 3), ("Leo", 5)] { print("{nombre} {vida}") }
+
+    filas: for y in 0..5 {
+        for x in 0..5 {
+            if x == 3 { continue filas }       // sigue con la próxima fila
+            if y == 2 { break filas }          // termina los dos ciclos
+        }
+    }
+}
+```
+
+`if` y `match` también entregan un valor:
+
+```vampire
+molly {
+    let vida = 30
+    let estado = if vida > 50 { "bien" } elif vida > 0 { "herido" } else { "fuera" }
+    print(estado)
+}
+```
+
+`defer` deja algo para cuando se salga del bloque, sin importar por dónde:
+
+```vampire
+fn jugar(rapido: bool) {
+    print("abre")
+    defer print("cierra")
+    if rapido { return }
+    print("juega")
+}
+
+molly { jugar(true) }
+```
+
 ## Funciones
 
 ```vampire
@@ -105,6 +183,39 @@ molly {
     avisar("{sumar(2, 3)}")
 }
 ```
+
+Un parámetro puede tener un valor para cuando se omite, y al llamar se puede decir a cuál corresponde cada valor:
+
+```vampire
+fn crear(nombre: text, vida: int = 100, jefe: bool = false) -> text {
+    return "{nombre} {vida} {jefe}"
+}
+
+molly {
+    print(crear("lobo"))
+    print(crear("vampiro", jefe: true))
+}
+```
+
+## Funciones que se pausan
+
+Con `yield`, una función entrega sus valores de a uno y se queda esperando hasta que le pidan el siguiente. Sirve para escenas, esperas y listas que se calculan a medida que se usan.
+
+```vampire
+fn escena(nombre: text) -> fn() -> text? {
+    yield "{nombre} abre la puerta"
+    for i in 0..2 { yield "..." }
+    yield "sale un murciélago"
+}
+
+molly {
+    let sigue = escena("Luna")
+    print(sigue() ?? "fin")            // de a uno
+    for paso in sigue { print(paso) }  // o todos los que quedan
+}
+```
+
+Lo que entrega es una función sin parámetros que da `none` al terminar. La biblioteca `coroutine` maneja muchas a la vez y sabe esperar segundos.
 
 ## Funciones como valores
 
@@ -133,7 +244,7 @@ molly {
 }
 ```
 
-Guarda una copia de las variables de afuera que usa, así que no puede cambiarlas.
+Guarda una copia de las variables de afuera que usa, así que no puede cambiarlas. Una función de un objeto también se puede guardar sin llamarla: `let area = cuadro.area`.
 
 ## Funciones para varios tipos
 
@@ -192,9 +303,27 @@ molly {
 }
 ```
 
-`self` lee el objeto y `var self` puede cambiarlo.
+`self` lee el objeto y `var self` puede cambiarlo. Una función sin `self` es del tipo, y lo mismo un `let`; `private` esconde algo de los demás archivos:
 
-Si un `struct` define `add`, `sub`, `mul` o `div`, funciona con `+`, `-`, `*` o `/`:
+```vampire
+struct Punto {
+    x: float
+    y: float
+    private visto: bool = false
+
+    let ORIGEN = Punto(x: 0, y: 0)
+    fn en(n: float) -> Punto { return Punto(x: n, y: n) }
+}
+
+molly {
+    print(Punto.en(3))
+    print(Punto.ORIGEN)
+}
+```
+
+Un `struct` puede llevar otro del mismo tipo si es opcional, como `sigue: Nodo?`. Los casos de un `enum` pueden llevar el mismo `enum`.
+
+Si un `struct` define `add`, `sub`, `mul`, `div`, `rem` o `neg`, funciona con `+`, `-`, `*`, `/`, `%` o el `-` de adelante. Con `get(self, ...)` y `set(var self, ..., valor)` funciona con `[ ]`: `mapa[x, y] += 1`.
 
 ```vampire
 struct Dinero {
@@ -211,6 +340,37 @@ molly {
     print(total)
 }
 ```
+
+## Tipos distintos en una misma lista: `interface`
+
+Una `interface` dice qué sabe hacer un valor. Sirve cualquier `struct` o `enum` que tenga esas funciones, sin avisarlo.
+
+```vampire
+interface Enemigo {
+    fn grito(self) -> text
+    fn golpear(var self, daño: int)
+}
+
+struct Lobo {
+    vida: int = 10
+    fn grito(self) -> text { return "auuu {self.vida}" }
+    fn golpear(var self, daño: int) { self.vida -= daño }
+}
+
+struct Piedra {
+    fn grito(self) -> text { return "..." }
+    fn golpear(var self, daño: int) { }
+}
+
+molly {
+    var todos: list[Enemigo] = [Lobo(), Piedra()]
+    todos[0].golpear(3)
+    for e in todos { print(e.grito()) }
+    if let lobo = Lobo.from(todos[0]) { print(lobo.vida) }
+}
+```
+
+`Tipo.from(valor)` recupera lo que hay adentro, o `none` si es de otro tipo.
 
 ## Opciones: `enum` y `match`
 
@@ -239,7 +399,35 @@ molly {
 }
 ```
 
-`match` obliga a cubrir todos los casos. `_` descarta un dato que no se necesita. También sirve con `int`, `text` y `bool`.
+`match` obliga a cubrir todos los casos. `_` descarta un dato que no se necesita. También sirve con `int`, `text` y `bool`. Un caso puede juntar varios, ser un rango o llevar una condición, y un `enum` puede tener funciones:
+
+```vampire
+enum Rumbo {
+    Norte
+    Sur
+    fn opuesto(self) -> Rumbo {
+        return match self {
+            Norte: Rumbo.Sur
+            Sur: Rumbo.Norte
+        }
+    }
+}
+
+fn premio(puntos: int, extra: bool) -> text {
+    return match puntos {
+        0, 1: "nada"
+        2..=9: "bronce"
+        10..100 if extra: "oro"
+        10..100: "plata"
+        else: "todo"
+    }
+}
+
+molly {
+    print(Rumbo.Norte.opuesto())
+    print(premio(20, true))
+}
+```
 
 ## Valores que pueden faltar
 
@@ -259,6 +447,8 @@ molly {
     print(buscar(nombres, "Z") ?? "nadie")
 }
 ```
+
+`?.` sigue solo si hay valor: `jugador?.arma?.nombre` es un `text?`.
 
 ## Diccionarios
 
@@ -311,6 +501,27 @@ molly {
 
 Una función que no entrega nada pero puede fallar termina en `-> none or Error`. Vampire no deja ignorar un resultado que puede ser un error.
 
+Un error puede llevar un valor propio, para saber qué pasó sin leer el mensaje:
+
+```vampire
+struct SinMana {
+    falta: int
+    fn message(self) -> text { return "faltan {self.falta} de maná" }
+}
+
+fn lanzar(mana: int) -> int or Error {
+    if mana < 5 { return Error(SinMana(falta: 5 - mana)) }
+    return mana - 5
+}
+
+molly {
+    if let e = lanzar(2).error() {
+        print(e.message)
+        if let s = SinMana.from(e) { print(s.falta) }
+    }
+}
+```
+
 `panic("mensaje")` detiene el programa de inmediato.
 
 ## Permisos
@@ -344,6 +555,48 @@ pub fn precio(cantidad: int) -> int {
 
 fn precio_base() -> int { return 100 }   // privada de este archivo
 ```
+
+`import tienda as t` le pone otro nombre. Dentro de un archivo, `module` agrupa código como si fuera otro archivo: solo se ve lo que lleva `pub`.
+
+```vampire
+module fisica {
+    pub let GRAVEDAD = 10
+    pub fn caer(segundos: int) -> int { return GRAVEDAD * segundos }
+}
+
+molly { print(fisica.caer(3)) }
+```
+
+`when` elige código al compilar, dentro o fuera de las funciones. Sirven `windows`, `linux`, `macos`, `web`, `android`, `ios`, `debug`, `release` y `test`:
+
+```vampire
+molly {
+    when debug { print("solo al probar") }
+    when windows or macos { print("en casa") } else { print("en otro lado") }
+}
+```
+
+## Miles de objetos: `columns`
+
+`struct Balas columns Bala` guarda cada campo de `Bala` en su propia lista. Recorrer un solo campo de miles de objetos es mucho más rápido, porque la memoria que se lee está junta.
+
+```vampire
+struct Bala {
+    x: float
+    y: float
+}
+
+struct Balas columns Bala
+
+molly {
+    var balas = Balas()
+    balas.push(Bala(x: 1, y: 2))
+    for i in 0..balas.count() { balas.x[i] += 0.5 }
+    print(balas[0])
+}
+```
+
+También tiene `.remove(i)`, `.swap_remove(i)`, que es más rápido pero cambia el orden, y `.clear()`.
 
 ## Bibliotecas incluidas
 
@@ -708,7 +961,8 @@ molly { print(raiz_cubica(27)) }
 | `bool` | `bool` | `bool` |
 | `text`, `text?` | `const char *` | `text`; C recibe una copia que dura solo esa llamada |
 | `pointer`, `pointer?` | `void *` | `pointer`, que se puede guardar y pasar de vuelta |
-| `list[int]`, `list[float]` | `const int64_t *, int64_t` | Solo como parámetro: los datos y el largo |
+| `list[int]`, `list[float]`, `list[float32]`, `list[byte]` | `const int64_t *, int64_t`... | Solo como parámetro: los datos y el largo |
+| `fn(int) -> bool` | `bool (*)(void *, int64_t), void *` | Solo como parámetro, y solo mientras dura esa llamada. C le pasa el segundo como primer valor. Lleva `int`, `float`, `bool` y `pointer` |
 
 Si C entrega un puntero nulo, llega como `none` cuando el tipo lleva `?`, y si no lo lleva el programa se detiene.
 
@@ -744,8 +998,9 @@ Algunos cambios no se pueden hacer así, y el programa se abre de nuevo: los de 
 | `input()`, `input("Nombre: ")` | Lee una línea: `text?`, `none` si no hay más |
 | `len(x)` | Letras de un texto, o elementos de una lista o diccionario |
 | `max(a, b)`, `min(a, b)`, `abs(n)` | Con `int` o `float` |
-| `int(x)` | De `text` o `float` a `int?` |
-| `float(x)` | De `int` a `float`, o de `text` a `float?` |
+| `int(x)` | De `text` o `float` a `int?`, o de `byte` a `int` |
+| `float(x)` | De `int` o `float32` a `float`, o de `text` a `float?` |
+| `float32(x)`, `byte(n)` | A esos tipos; `byte` detiene el programa si no cabe |
 
 **Textos:** `.contains(t)` `.starts_with(t)` `.ends_with(t)` `.trim()` `.replace(a, b)` `.split(sep)` `.chars()` `.slice(desde, hasta)` `.index_of(t)` `.upper()` `.lower()` `.repeat(n)` `.lines()` `.words()` `.before(t)` `.after(t)` `.pad_left(n, letra)` `.pad_right(n, letra)` `.capitalized()` `.without_accents()`
 
@@ -788,6 +1043,8 @@ En un texto, `{ }` inserta un valor. Las combinaciones especiales son `\n` `\t` 
 
 ## Palabras reservadas
 
-`molly` `let` `var` `fn` `return` `true` `false` `none` `import` `pub` `use` `test` `assert` `if` `elif` `else` `match` `for` `in` `while` `break` `continue` `struct` `enum` `self` `and` `or` `not` `try` `extern` `unsafe`
+`molly` `let` `var` `fn` `return` `true` `false` `none` `import` `pub` `use` `test` `assert` `if` `elif` `else` `match` `for` `in` `while` `break` `continue` `struct` `enum` `self` `and` `or` `not` `try` `extern` `unsafe` `interface` `module` `defer` `yield`
 
-`sisi`, `noir`, `rex`, `vampire` y `module` están guardadas para el futuro: todavía no hacen nada y no se pueden usar como nombre.
+`type`, `when`, `step`, `as`, `private` y `columns` solo significan algo en su lugar: también sirven como nombre.
+
+`sisi`, `noir`, `rex` y `vampire` están guardadas para el futuro: todavía no hacen nada y no se pueden usar como nombre.

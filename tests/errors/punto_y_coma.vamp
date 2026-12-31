@@ -1,0 +1,3 @@
+molly {
+    print(1); //! cada instrucción termina con el fin de la línea
+}

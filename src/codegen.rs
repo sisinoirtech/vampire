@@ -60,11 +60,37 @@ struct Gen<'a> {
     scopes: Vec<Block>,
     /// Valores ya calculados que esperan a que se calcule otro.
     pending: Vec<(String, Ty)>,
+    /// Saltos usados para salir de varios ciclos a la vez.
+    jumps: BTreeSet<String>,
+    /// La función que se está escribiendo usa `yield`: sus variables viven en
+    /// `g`, para que sigan ahí la próxima vez que se la llame.
+    steps: Option<Steps>,
+}
+
+/// Una función que entrega sus valores de a uno. Cada `yield` es un estado, y
+/// al volver se salta justo después de él.
+#[derive(Default)]
+struct Steps {
+    fields: String,
+    known: BTreeSet<String>,
+    /// Qué liberar si se abandona en cada estado.
+    frees: String,
+    state: usize,
 }
 
 struct Block {
-    owned: Vec<(String, Ty)>,
-    is_loop: bool,
+    owned: Vec<Cleanup>,
+    /// El número del ciclo, si lo es.
+    loop_id: Option<usize>,
+    /// Cuántos valores esperaban al abrirlo.
+    pending: usize,
+}
+
+/// Lo que se hace al salir de un bloque, de lo último a lo primero.
+#[derive(Clone)]
+enum Cleanup {
+    Drop(String, Ty),
+    Defer(Vec<Stmt>),
 }
 
 /// El código C de un programa.
@@ -82,6 +108,7 @@ pub struct Output {
     pub const_modules: Vec<usize>,
     pub structs: Vec<String>,
     pub enums: Vec<String>,
+    pub interfaces: Vec<String>,
     pub tasks: bool,
 }
 
@@ -113,6 +140,7 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         ret: Ty::Unit,
         body: vec![],
         external: None,
+        yields: None,
     };
     let mut g = Gen {
         p,
@@ -140,6 +168,8 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         cur: Arc::new(empty),
         scopes: vec![],
         pending: vec![],
+        jumps: BTreeSet::new(),
+        steps: None,
     };
     let text_list = Ty::List(Box::new(Ty::Text));
     g.need(&text_list);
@@ -178,13 +208,16 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         for s in &p.structs {
             s.methods.values().for_each(|i| owners[*i] = s.name);
         }
+        for e in &p.enums {
+            e.methods.values().for_each(|i| owners[*i] = e.name);
+        }
         for ((i, types), n) in &g.copies {
             let name = c_name(&match owners[*i] {
                 "" => p.funcs[*i].name.to_string(),
                 owner => format!("{owner}.{}", p.funcs[*i].name),
             });
             funcs[*n] = format!("{name}${}${}", numbers[*i], tags(types));
-            modules[*n] = p.funcs[*i].module;
+            modules[*n] = p.files[p.funcs[*i].module];
         }
     }
     Ok(Output {
@@ -194,9 +227,10 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         funcs,
         modules,
         consts: own(&mut p.consts.iter().map(|i| p.funcs[*i].name)),
-        const_modules: p.consts.iter().map(|i| p.funcs[*i].module).collect(),
+        const_modules: p.consts.iter().map(|i| p.files[p.funcs[*i].module]).collect(),
         structs: own(&mut p.structs.iter().map(|s| s.name)),
         enums: own(&mut p.enums.iter().map(|e| e.name)),
+        interfaces: own(&mut p.interfaces.iter().map(|i| i.name)),
         tasks: g.tasks,
     })
 }
@@ -207,6 +241,11 @@ fn tag(t: &Ty) -> String {
         Ty::Int => "i".into(),
         Ty::Float => "f".into(),
         Ty::Bool => "b".into(),
+        Ty::Float32 => "h".into(),
+        Ty::Byte => "y".into(),
+        Ty::Array(t, n) => format!("A{n}{}", tag(t)),
+        Ty::Boxed(t) => format!("B{}", tag(t)),
+        Ty::Interface(i) => format!("I{i}$"),
         Ty::Text => "t".into(),
         Ty::Error => "e".into(),
         Ty::Pointer => "p".into(),
@@ -231,6 +270,10 @@ fn c_type(t: &Ty) -> String {
         Ty::Int => "int64_t".into(),
         Ty::Float => "double".into(),
         Ty::Bool => "bool".into(),
+        Ty::Float32 => "float".into(),
+        Ty::Byte => "uint8_t".into(),
+        Ty::Interface(_) => "VpObj *".into(),
+        Ty::Boxed(_) => format!("struct {} *", tag(t)),
         Ty::Text | Ty::Error => "VpText *".into(),
         Ty::Unit | Ty::Bad => "char".into(),
         Ty::Pointer => "void *".into(),
@@ -275,8 +318,8 @@ impl Gen<'_> {
     /// liberarlos.
     fn is_plain(&mut self, t: &Ty) -> bool {
         let inside = match t {
-            Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Pointer => return true,
-            Ty::Opt(t) => return self.is_plain(t),
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Pointer | Ty::Float32 | Ty::Byte => return true,
+            Ty::Opt(t) | Ty::Array(t, _) => return self.is_plain(t),
             Ty::Struct(..) | Ty::Enum(..) => self.parts(t),
             _ => return false,
         };
@@ -307,7 +350,7 @@ impl Gen<'_> {
             return;
         }
         match t {
-            Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => self.need(t),
+            Ty::List(t) | Ty::Opt(t) | Ty::Result(t) | Ty::Array(t, _) | Ty::Boxed(t) => self.need(t),
             Ty::Dict(k, v) => {
                 self.need_hash(k);
                 // Sus funciones entregan listas de claves y de valores.
@@ -324,14 +367,23 @@ impl Gen<'_> {
     /// Campos de un `struct`, con sus tipos ya elegidos.
     fn fields(&self, t: &Ty) -> Vec<(&'static str, Ty)> {
         let Ty::Struct(i, args) = t else { return vec![] };
-        self.p.structs[*i].fields.iter().map(|f| (f.name, f.ty.with(args))).collect()
+        let ty = |f: &Field| match f.boxed {
+            true => Ty::Boxed(Box::new(f.ty.with(args))),
+            false => f.ty.with(args),
+        };
+        self.p.structs[*i].fields.iter().map(|f| (f.name, ty(f))).collect()
     }
 
     /// Casos de un `enum` y los tipos de sus datos.
     fn cases(&self, t: &Ty) -> Vec<(&'static str, Vec<Ty>)> {
         let Ty::Enum(i, args) = t else { return vec![] };
-        let data = |c: &Case| c.1.iter().map(|d| d.1.with(args)).collect();
-        self.p.enums[*i].cases.iter().map(|c| (c.0, data(c))).collect()
+        let e = &self.p.enums[*i];
+        let ty = |c: usize, (j, d): (usize, &(&str, Ty))| match e.boxed.contains(&(c, j)) {
+            true => Ty::Boxed(Box::new(d.1.with(args))),
+            false => d.1.with(args),
+        };
+        let data = |(n, c): (usize, &Case)| (c.0, c.1.iter().enumerate().map(|d| ty(n, d)).collect());
+        e.cases.iter().enumerate().map(data).collect()
     }
 
     fn parts(&self, t: &Ty) -> Vec<Ty> {
@@ -345,7 +397,7 @@ impl Gen<'_> {
             return;
         }
         match t {
-            Ty::List(t) | Ty::Opt(t) => self.need_hash(t),
+            Ty::List(t) | Ty::Opt(t) | Ty::Array(t, _) | Ty::Boxed(t) => self.need_hash(t),
             Ty::Struct(..) | Ty::Enum(..) => self.parts(t).iter().for_each(|t| self.need_hash(t)),
             _ => {}
         }
@@ -407,9 +459,19 @@ impl Gen<'_> {
                 self.shape(v, done, out);
                 *out += &format!("struct {g} {{ bool ok; {} v; VpText *err; }};\n", c_type(v));
             }
+            Ty::Array(v, n) => {
+                self.shape(v, done, out);
+                *out += &format!("struct {g} {{ {} v[{n}]; }};\n", c_type(v));
+            }
+            Ty::Boxed(v) => {
+                self.shape(v, done, out);
+                *out += &format!("struct {g} {{ int64_t rc; {} v; }};\n", c_type(v));
+            }
             Ty::Struct(..) => {
                 let fields = self.fields(t);
-                fields.iter().for_each(|(_, t)| self.shape(t, done, out));
+                // Lo que se guarda aparte puede contener este mismo tipo.
+                let inline = |t: &&Ty| !matches!(t, Ty::Boxed(_));
+                fields.iter().map(|f| &f.1).filter(inline).for_each(|t| self.shape(t, done, out));
                 let member = |(j, (_, t)): (usize, &(&str, Ty))| format!("{} m{j}; ", c_type(t));
                 let body: String = fields.iter().enumerate().map(member).collect();
                 let body = if body.is_empty() { "char empty; ".into() } else { body };
@@ -417,7 +479,8 @@ impl Gen<'_> {
             }
             Ty::Enum(..) => {
                 let cases = self.cases(t);
-                cases.iter().flat_map(|c| &c.1).for_each(|t| self.shape(t, done, out));
+                let inline = |t: &&Ty| !matches!(t, Ty::Boxed(_));
+                cases.iter().flat_map(|c| &c.1).filter(inline).for_each(|t| self.shape(t, done, out));
                 *out += &format!("struct {g} {{ int32_t tag; union {{ char empty; ");
                 for (c, (_, data)) in cases.iter().enumerate().filter(|c| !c.1 .1.is_empty()) {
                     *out += "struct { ";
@@ -474,6 +537,43 @@ impl Gen<'_> {
                     .replace('@', &g);
                 return;
             }
+            Ty::Array(v, n) => {
+                let (c, v) = (c_type(v), tag(v));
+                let each = format!("for (int i = 0; i < {n}; i++)");
+                r += &format!("{each} retain_{v}(v.v[i]);");
+                d += &format!("{each} drop_{v}(v.v[i]);");
+                e += &format!("{each} if (!eq_{v}(a.v[i], b.v[i])) return false; return true;");
+                s += &format!("{each} {{ vp_puts(out, i ? \", \" : \"[\"); show_{v}(out, v.v[i]); }} vp_puts(out, \"]\");");
+                *out += &format!(
+                    "static inline {c} *at_{g}(struct {g} *a, int64_t i, const char *at) {{ \
+                     if (__builtin_expect((uint64_t)i >= {n}, 0)) vp_fail(at, \"la posición %lld no existe en un array de largo {n}\", (long long)i); \
+                     return &a->v[i]; }}\n"
+                );
+            }
+            Ty::Interface(_) => {
+                r += "v->rc++;";
+                d += "if (--v->rc == 0) v->table->release(v);";
+                e += "return a == b || (a->table->id == b->table->id && a->table->eq(a, b));";
+                s += "v->table->show(out, v);";
+            }
+            Ty::Boxed(inner) => {
+                let (c, v) = (c_type(inner), tag(inner));
+                // Un opcional vacío no ocupa nada.
+                let is_opt = matches!(**inner, Ty::Opt(_));
+                let none = if is_opt { "if (!v.has) return NULL; " } else { "" };
+                r += "if (v) v->rc++;";
+                d += &format!("if (v && --v->rc == 0) {{ drop_{v}(v->v); vp_give(v, sizeof *v); }}");
+                e += &format!("return a == b || (a && b && eq_{v}(a->v, b->v));");
+                s += &format!("if (v) show_{v}(out, v->v); else vp_puts(out, \"none\");");
+                *out += &format!(
+                    "static struct {g} *box_{g}({c} v) {{ {none}struct {g} *b = vp_get(sizeof *b); b->rc = 1, b->v = v; return b; }}\n\
+                     static inline {c} *peek_{g}(struct {g} *b) {{ static {c} empty; return b ? &b->v : &empty; }}\n\
+                     static {c} *own_{g}(struct {g} **p) {{ struct {g} *b = *p; \
+                     if (!b || b->rc > 1) {{ struct {g} *n = vp_get(sizeof *n); n->rc = 1; \
+                     if (b) n->v = retain_{v}(b->v), b->rc--; else memset(&n->v, 0, sizeof n->v); *p = b = n; }} \
+                     return &b->v; }}\n"
+                );
+            }
             Ty::Opt(v) => {
                 let v = tag(v);
                 r += &format!("if (v.has) retain_{v}(v.v);");
@@ -497,13 +597,15 @@ impl Gen<'_> {
             Ty::Struct(i, _) => {
                 let def = &self.p.structs[*i];
                 e += "return true";
-                s += &format!("vp_puts(out, {}); ", c_string(&format!("{}(", def.name)));
+                let name = if def.tuple { "" } else { def.name };
+                s += &format!("vp_puts(out, {}); ", c_string(&format!("{name}(")));
                 for (j, (name, t)) in self.fields(t).iter().enumerate() {
                     let v = tag(t);
                     r += &format!("retain_{v}(v.m{j}); ");
                     d += &format!("drop_{v}(v.m{j}); ");
                     e += &format!(" && eq_{v}(a.m{j}, b.m{j})");
-                    let label = format!("{}{}: ", if j > 0 { ", " } else { "" }, name);
+                    let name = if def.tuple { String::new() } else { format!("{name}: ") };
+                    let label = format!("{}{name}", if j > 0 { ", " } else { "" });
                     s += &format!("vp_puts(out, {}); show_{v}(out, v.m{j}); ", c_string(&label));
                 }
                 e += ";";
@@ -556,8 +658,11 @@ impl Gen<'_> {
     fn copy_function(&self, t: &Ty, out: &mut String) {
         let body = match t {
             Ty::Opt(i) => format!("if (v.has) v.v = copy_{}(v.v);", tag(i)),
-            Ty::Result(i) => format!("if (v.ok) v.v = copy_{}(v.v); else v.err = copy_t(v.err);", tag(i)),
+            Ty::Result(i) => format!("if (v.ok) v.v = copy_{}(v.v); else v.err = copy_e(v.err);", tag(i)),
             Ty::Fn(..) => "v = copy_fn(v);".into(),
+            Ty::Interface(_) => "v = v->table->copy(v);".into(),
+            Ty::Array(i, n) => format!("for (int i = 0; i < {n}; i++) v.v[i] = copy_{}(v.v[i]);", tag(i)),
+            Ty::Boxed(i) => format!("if (v) v = box_{}(copy_{}(v->v));", tag(t), tag(i)),
             Ty::Struct(..) => {
                 let fields = self.fields(t).into_iter().enumerate();
                 fields.map(|(j, (_, t))| format!("v.m{j} = copy_{}(v.m{j}); ", tag(&t))).collect()
@@ -677,6 +782,8 @@ return &r->base;
                 "for (int64_t i = 0; i < v->len; i++) h = hash_{}(h, v->data[i]); h = vp_mix(h, v->len);",
                 tag(v)
             ),
+            Ty::Array(v, n) => format!("for (int i = 0; i < {n}; i++) h = hash_{}(h, v.v[i]);", tag(v)),
+            Ty::Boxed(v) => format!("h = v ? hash_{}(vp_mix(h, 1), v->v) : vp_mix(h, 0);", tag(v)),
             Ty::Opt(v) => format!("h = v.has ? hash_{}(vp_mix(h, 1), v.v) : vp_mix(h, 0);", tag(v)),
             Ty::Struct(..) => {
                 let fields = self.fields(t).into_iter().enumerate();
@@ -721,7 +828,9 @@ return &r->base;
     fn local(&self, id: usize) -> String {
         let f = &self.cur;
         let name = format!("v{id}_{}", c_name(f.locals[id].0));
-        if id == 0 && f.changes_self {
+        if self.steps.is_some() {
+            format!("g->{name}")
+        } else if id == 0 && f.changes_self {
             format!("(*{name})")
         } else {
             name
@@ -733,6 +842,28 @@ return &r->base;
         let name = format!("t{}", self.temps);
         let c = self.ty(t);
         put!(self, "{c} {name} = {value};");
+        name
+    }
+
+    /// Reserva un lugar para una variable que se usa en varias instrucciones.
+    /// Entrega cómo se escribe, y lo que va delante al darle su primer valor.
+    fn place_for(&mut self, name: &str, c: &str) -> (String, String) {
+        let Some(s) = &mut self.steps else { return (name.into(), format!("{c} {name}")) };
+        if s.known.insert(name.into()) {
+            write!(s.fields, " {c} {name};").unwrap();
+        }
+        (format!("g->{name}"), format!("g->{name}"))
+    }
+
+    /// Como `temp`, pero el valor sigue ahí después de un `yield`.
+    fn keep(&mut self, t: &Ty, value: &str) -> String {
+        if self.steps.is_none() {
+            return self.temp(t, value);
+        }
+        self.temps += 1;
+        let c = self.ty(t);
+        let (name, set) = self.place_for(&format!("t{}", self.temps), &c);
+        put!(self, "{set} = {value};");
         name
     }
 
@@ -782,8 +913,60 @@ return &r->base;
             put!(self, "}}\n");
             return;
         }
+        if f.yields.is_some() {
+            self.stepped(f, n);
+            put!(self, "}}\n");
+            return;
+        }
         self.body(f, "");
         put!(self, "}}\n");
+    }
+
+    /// Una función con `yield`. Llamarla solo guarda sus parámetros; el trabajo
+    /// lo hace la función que entrega, un paso cada vez.
+    fn stepped(&mut self, f: Arc<Func>, n: usize) {
+        self.cur = f.clone();
+        f.locals.iter().map(|l| &l.1).chain([&f.ret]).for_each(|t| self.need(t));
+        let make = std::mem::take(&mut self.out);
+        self.steps = Some(Steps::default());
+        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0 }];
+        let mut sets = String::new();
+        for (id, (name, t)) in f.locals[..f.params].iter().enumerate() {
+            let name = format!("v{id}_{}", c_name(name));
+            let (place, _) = self.place_for(&name, &c_type(t));
+            let value = self.retain(t, &name);
+            writeln!(sets, "{place} = {value};").unwrap();
+            self.own(place, t);
+        }
+        self.free_state(0);
+        self.block(&f.body, None);
+        self.leave(0);
+        let Ty::Fn(_, item) = &f.ret else { unreachable!() };
+        let item = c_type(item);
+        let body = std::mem::replace(&mut self.out, make);
+        let s = self.steps.take().unwrap();
+        writeln!(
+            self.lifted,
+            "struct env{n}_g {{ VpFn base; int64_t state;{} }};
+static void free_env{n}_g(VpFn *f) {{ struct env{n}_g *g = (struct env{n}_g *)f;\nswitch (g->state) {{\n{}}}\nvp_give(g, sizeof *g); }}
+static {item} lam{n}_g(VpFn *env) {{ struct env{n}_g *g = (struct env{n}_g *)env;\nswitch (g->state) {{\ncase 0:;\n{body}}}
+g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
+            s.fields, s.frees
+        )
+        .unwrap();
+        put!(
+            self,
+            "struct env{n}_g *g = vp_get(sizeof *g);\ng->base = (VpFn){{ 1, free_env{n}_g, (void (*)(void))lam{n}_g }};\n\
+             g->state = 0;\n{sets}return &g->base;"
+        );
+    }
+
+    /// Anota qué hay que liberar si la función se abandona en este punto.
+    fn free_state(&mut self, state: usize) {
+        let out = std::mem::take(&mut self.out);
+        self.leave(0);
+        let frees = std::mem::replace(&mut self.out, out);
+        writeln!(self.steps.as_mut().unwrap().frees, "case {state}: {{ {frees}break; }}").unwrap();
     }
 
     /// Escribe el contenido de una función. `before` va al comienzo. Los
@@ -795,9 +978,9 @@ return &r->base;
         for (_, t) in &f.locals {
             self.need(t);
         }
-        self.scopes = vec![Block { owned: vec![], is_loop: false }];
+        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0 }];
         self.out += before;
-        self.block(&f.body, false);
+        self.block(&f.body, None);
         match &f.ret {
             Ty::Unit => self.leave(0),
             Ty::Result(t) if **t == Ty::Unit => {
@@ -834,6 +1017,9 @@ return &r->base;
             CType::Pointer | CType::OptPointer => "void *".into(),
             CType::Ints => "const int64_t *, int64_t".into(),
             CType::Floats => "const double *, int64_t".into(),
+            CType::Floats32 => "const float *, int64_t".into(),
+            CType::Bytes => "const uint8_t *, int64_t".into(),
+            CType::Func => "void *, void *".into(),
         };
         let ret = e.ret.map_or("void".into(), c_type);
         let types: Vec<String> = e.params.iter().map(|t| c_type(*t)).collect();
@@ -859,6 +1045,7 @@ return &r->base;
             let v = format!("v{id}_{}", c_name(f.locals[id].0));
             args.push(match t {
                 CType::Int { signed: true, bits: 64 } | CType::F64 | CType::Bool | CType::Pointer => v,
+                CType::Func => format!("(void *){v}->code, {v}"),
                 CType::Int { signed, bits } => {
                     let c = int(*signed, *bits);
                     let name = format!("{}{bits}", if *signed { "i" } else { "u" });
@@ -878,7 +1065,9 @@ return &r->base;
                     writeln!(after, "if (s{id}) vp_give(s{id}, {v}.v->len + 1);").unwrap();
                     format!("s{id}")
                 }
-                CType::Ints | CType::Floats => format!("{v}->data, {v}->len"),
+                CType::Ints | CType::Floats | CType::Floats32 | CType::Bytes => {
+                    format!("{v}->data, {v}->len")
+                }
             });
         }
         // Lo que C escriba en la consola va después de lo que ya escribió Vampire.
@@ -932,6 +1121,7 @@ return &r->base;
         let out = std::mem::take(&mut self.out);
         let scopes = std::mem::take(&mut self.scopes);
         let pending = std::mem::take(&mut self.pending);
+        let steps = self.steps.take();
         let cur = self.cur.clone();
         let (mut fields, mut drops, mut loads) = (String::new(), String::new(), String::new());
         let mut clones = String::new();
@@ -947,6 +1137,7 @@ return &r->base;
         let body = std::mem::replace(&mut self.out, out);
         self.scopes = scopes;
         self.pending = pending;
+        self.steps = steps;
         self.cur = cur;
 
         let params: String = self.params(f).iter().map(|p| format!(", {p}")).collect();
@@ -1005,10 +1196,8 @@ return &r->base;
         // Al probar un programa ninguna se escribe directo: así cambiar una no
         // cambia a las funciones que la usan.
         if let ([Stmt::Return(Some(e))], false) = (f.body.as_slice(), self.parts) {
-            match &e.kind {
-                Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Text(_) => return self.expr(e),
-                Kind::Neg(v) if matches!(v.kind, Kind::Float(_)) => return format!("(-{})", self.expr(v)),
-                _ => {}
+            if let Some(kind) = self.fold(e, 0) {
+                return self.expr(&Expr { kind, ..e.clone() });
             }
         }
         if self.consts.insert(i) {
@@ -1028,6 +1217,58 @@ return &r->base;
             .unwrap();
         }
         self.temp(t, &format!("const{i}()"))
+    }
+
+    /// Calcula al compilar lo que ya se puede saber, como `60 * 60 * 24`.
+    fn fold(&self, e: &Expr, depth: usize) -> Option<Kind> {
+        if depth > 64 {
+            return None;
+        }
+        let get = |e: &Expr| self.fold(e, depth + 1);
+        Some(match &e.kind {
+            k @ (Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Text(_)) => k.clone(),
+            Kind::Const(i) => match self.p.funcs[self.p.consts[*i]].body.as_slice() {
+                [Stmt::Return(Some(e))] => get(e)?,
+                _ => return None,
+            },
+            Kind::Neg(v) => match get(v)? {
+                Kind::Int(n) => Kind::Int(n.checked_neg()?),
+                Kind::Float(n) => Kind::Float(-n),
+                _ => return None,
+            },
+            Kind::Not(v) => match get(v)? {
+                Kind::Bool(b) => Kind::Bool(!b),
+                _ => return None,
+            },
+            Kind::Binary(op, l, r) => match (get(l)?, get(r)?) {
+                (Kind::Int(a), Kind::Int(b)) => Kind::Int(match op {
+                    BinOp::Add => a.checked_add(b)?,
+                    BinOp::Sub => a.checked_sub(b)?,
+                    BinOp::Mul => a.checked_mul(b)?,
+                    BinOp::Div => a.checked_div(b)?,
+                    BinOp::Rem => a.checked_rem(b)?,
+                    BinOp::BitAnd => a & b,
+                    BinOp::BitOr => a | b,
+                    BinOp::BitXor => a ^ b,
+                    BinOp::Shl if (0..64).contains(&b) => a << b,
+                    BinOp::Shr if (0..64).contains(&b) => a >> b,
+                    _ => return None,
+                }),
+                (Kind::Float(a), Kind::Float(b)) if e.ty == Ty::Float => {
+                    let n = match op {
+                        BinOp::Add => a + b,
+                        BinOp::Sub => a - b,
+                        BinOp::Mul => a * b,
+                        BinOp::Div => a / b,
+                        _ => return None,
+                    };
+                    Kind::Float(Some(n).filter(|n| n.is_finite())?)
+                }
+                (Kind::Text(a), Kind::Text(b)) if *op == BinOp::Add => Kind::Text(a + &b),
+                _ => return None,
+            },
+            _ => return None,
+        })
     }
 
     fn main(&mut self, tests: bool) {
@@ -1051,29 +1292,54 @@ return &r->base;
 
     fn own(&mut self, name: String, t: &Ty) {
         if !self.is_plain(t) {
-            self.scopes.last_mut().unwrap().owned.push((name, t.clone()));
+            self.scopes.last_mut().unwrap().owned.push(Cleanup::Drop(name, t.clone()));
         }
     }
 
-    /// Libera las variables de los bloques desde `from` hacia adentro.
+    /// Sale de los bloques desde `from` hacia adentro: libera lo que esperaba y
+    /// sus variables, y ejecuta sus `defer`.
     fn leave(&mut self, from: usize) {
-        for b in self.scopes[from..].iter().rev() {
-            for (name, t) in b.owned.iter().rev() {
-                writeln!(self.out, "drop_{}({name});", tag(t)).unwrap();
+        for (name, t) in self.pending[self.scopes[from].pending..].iter().rev() {
+            writeln!(self.out, "drop_{}({name});", tag(t)).unwrap();
+        }
+        for i in (from..self.scopes.len()).rev() {
+            for j in (0..self.scopes[i].owned.len()).rev() {
+                match &self.scopes[i].owned[j] {
+                    Cleanup::Drop(name, t) => writeln!(self.out, "drop_{}({name});", tag(t)).unwrap(),
+                    Cleanup::Defer(b) => {
+                        let b = b.clone();
+                        put!(self, "{{");
+                        self.block(&b, None);
+                        put!(self, "}}");
+                    }
+                }
             }
         }
     }
 
-    fn block(&mut self, b: &[Stmt], is_loop: bool) {
-        self.open(is_loop);
+    fn block(&mut self, b: &[Stmt], loop_id: Option<usize>) {
+        self.open(loop_id);
         for s in b {
             self.stmt(s);
         }
         self.close();
     }
 
-    fn open(&mut self, is_loop: bool) {
-        self.scopes.push(Block { owned: vec![], is_loop });
+    fn open(&mut self, loop_id: Option<usize>) {
+        self.scopes.push(Block { owned: vec![], loop_id, pending: self.pending.len() });
+    }
+
+    fn new_loop(&mut self) -> usize {
+        self.temps += 1;
+        self.temps
+    }
+
+    /// El lugar al que salta un `break` o `continue` que cruza varios ciclos.
+    fn landing(&mut self, what: &str, id: usize) {
+        let label = format!("{what}{id}");
+        if self.jumps.remove(&label) {
+            put!(self, "{label}:;");
+        }
     }
 
     fn close(&mut self) {
@@ -1084,9 +1350,14 @@ return &r->base;
     fn declare(&mut self, id: usize, value: &str) {
         let t = self.cur.locals[id].1.clone();
         let c = self.ty(&t);
-        let name = self.local(id);
-        put!(self, "{c} {name} = {value};");
+        let (name, set) = self.variable(id, &c);
+        put!(self, "{set} = {value};");
         self.own(name, &t);
+    }
+
+    fn variable(&mut self, id: usize, c: &str) -> (String, String) {
+        let name = format!("v{id}_{}", c_name(self.cur.locals[id].0));
+        self.place_for(&name, c)
     }
 
     // ---- Instrucciones ----
@@ -1096,6 +1367,24 @@ return &r->base;
             Stmt::Let(id, value) => {
                 let v = self.expr(value);
                 self.declare(*id, &v);
+            }
+            Stmt::Set(id, value) => {
+                let v = self.expr(value);
+                put!(self, "{} = {v};", self.local(*id));
+            }
+            Stmt::Defer(b) => self.scopes.last_mut().unwrap().owned.push(Cleanup::Defer(b.clone())),
+            Stmt::Yield(value) => {
+                let v = self.expr(value);
+                let s = self.steps.as_mut().unwrap();
+                s.state += 1;
+                let state = s.state;
+                self.free_state(state);
+                let Ty::Fn(_, item) = &self.cur.clone().ret else { unreachable!() };
+                let item = c_type(item);
+                put!(
+                    self,
+                    "g->state = {state};\nreturn ({item}){{ .has = true, .v = {v} }};\ncase {state}:;"
+                );
             }
             Stmt::Assign { place, op, value, span } => {
                 let steps = self.indices(place);
@@ -1121,9 +1410,9 @@ return &r->base;
             }
             Stmt::If { cond, then, other } => {
                 put!(self, "{{");
-                self.cond(cond, then, false, |g| {
+                self.cond(cond, then, None, |g| {
                     if !other.is_empty() {
-                        g.block(other, false);
+                        g.block(other, None);
                     }
                 });
                 put!(self, "}}");
@@ -1133,106 +1422,121 @@ return &r->base;
                 if self.parts {
                     put!(self, "if (vp_live_ready) vp_live_apply();");
                 }
-                self.cond(cond, body, true, |g| put!(g, "break;"));
+                let id = self.new_loop();
+                self.cond(cond, body, Some(id), |g| put!(g, "break;"));
+                self.landing("cont", id);
                 put!(self, "}}");
+                self.landing("brk", id);
             }
-            Stmt::Range { var, from, to, body } => {
+            Stmt::Range { var, from, to, step, inclusive, body, span } => {
                 put!(self, "{{");
                 let a = self.expr(from);
                 let a = self.temp(&Ty::Int, &a);
                 let b = self.expr(to);
-                let b = self.temp(&Ty::Int, &b);
-                self.temps += 1;
-                let k = format!("k{}", self.temps);
-                put!(self, "for (int64_t {k} = {a}; {k} < {b}; {k}++) {{");
-                self.open(true);
+                let b = self.keep(&Ty::Int, &b);
+                let id = self.new_loop();
+                let (k, start) = self.place_for(&format!("k{id}"), "int64_t");
+                let eq = if *inclusive { "=" } else { "" };
+                let (test, next) = match step {
+                    None => (format!("{k} <{eq} {b}"), format!("{k}++")),
+                    Some(s) if matches!(s.kind, Kind::Int(_)) => {
+                        let Kind::Int(n) = &s.kind else { unreachable!() };
+                        let sign = if *n > 0 { "<" } else { ">" };
+                        (format!("{k} {sign}{eq} {b}"), format!("{k} += {}", int(*n)))
+                    }
+                    Some(s) => {
+                        let s = self.expr(s);
+                        let s = self.keep(&Ty::Int, &s);
+                        let at = self.at(*span);
+                        put!(
+                            self,
+                            "if (!{s}) vp_fail({at}, \"con `step 0` este ciclo no avanzaría nunca\");"
+                        );
+                        (format!("{s} > 0 ? {k} <{eq} {b} : {k} >{eq} {b}"), format!("{k} += {s}"))
+                    }
+                };
+                put!(self, "for ({start} = {a}; {test}; {next}) {{");
+                self.open(Some(id));
                 self.declare(*var, &k);
-                self.block(body, false);
+                self.block(body, None);
                 self.close();
+                self.landing("cont", id);
                 put!(self, "}}\n}}");
+                self.landing("brk", id);
             }
-            Stmt::Each { var, list, body } => {
+            Stmt::Each { index, var, list, body } => {
                 put!(self, "{{");
-                self.open(false);
+                self.open(None);
                 let l = self.expr(list);
+                let l = if self.steps.is_some() { self.keep(&list.ty, &l) } else { l };
                 self.own(l.clone(), &list.ty);
-                let Ty::List(t) = &list.ty else { unreachable!() };
-                self.temps += 1;
-                let k = format!("k{}", self.temps);
-                put!(self, "for (int64_t {k} = 0; {k} < {l}->len; {k}++) {{");
-                self.open(true);
-                let v = self.retain(t, &format!("{l}->data[{k}]"));
-                self.declare(*var, &v);
-                self.block(body, false);
+                let id = self.new_loop();
+                let (k, start) = self.place_for(&format!("k{id}"), "int64_t");
+                let value = match &list.ty {
+                    Ty::List(t) => {
+                        put!(self, "for ({start} = 0; {k} < {l}->len; {k}++) {{");
+                        self.retain(t, &format!("{l}->data[{k}]"))
+                    }
+                    Ty::Array(t, n) => {
+                        put!(self, "for ({start} = 0; {k} < {n}; {k}++) {{");
+                        self.retain(t, &format!("{l}.v[{k}]"))
+                    }
+                    Ty::Fn(_, item) => {
+                        put!(self, "for ({start} = 0;; {k}++) {{");
+                        let c = c_type(item);
+                        let r = self.temp(item, &format!("(({c} (*)(VpFn *)){l}->code)({l})"));
+                        put!(self, "if (!{r}.has) break;");
+                        format!("{r}.v")
+                    }
+                    _ => unreachable!(),
+                };
+                self.open(Some(id));
+                if let Some(i) = index {
+                    self.declare(*i, &k);
+                }
+                self.declare(*var, &value);
+                self.block(body, None);
                 self.close();
+                self.landing("cont", id);
                 put!(self, "}}");
+                self.landing("brk", id);
                 self.close();
                 put!(self, "}}");
             }
             Stmt::Pairs { key, value, dict, body } => {
                 put!(self, "{{");
-                self.open(false);
+                self.open(None);
                 let d = self.expr(dict);
+                let d = if self.steps.is_some() { self.keep(&dict.ty, &d) } else { d };
                 self.own(d.clone(), &dict.ty);
                 let Ty::Dict(k, v) = &dict.ty else { unreachable!() };
-                self.temps += 1;
-                let i = format!("k{}", self.temps);
+                let id = self.new_loop();
+                let (i, start) = self.place_for(&format!("k{id}"), "int64_t");
                 put!(
                     self,
-                    "for (int64_t {i} = 0; {i} < {d}->used; {i}++) {{\nif (!{d}->items[{i}].live) continue;"
+                    "for ({start} = 0; {i} < {d}->used; {i}++) {{\nif (!{d}->items[{i}].live) continue;"
                 );
-                self.open(true);
+                self.open(Some(id));
                 let (k, v) = (
                     self.retain(k, &format!("{d}->items[{i}].k")),
                     self.retain(v, &format!("{d}->items[{i}].v")),
                 );
                 self.declare(*key, &k);
                 self.declare(*value, &v);
-                self.block(body, false);
+                self.block(body, None);
                 self.close();
+                self.landing("cont", id);
                 put!(self, "}}");
+                self.landing("brk", id);
                 self.close();
                 put!(self, "}}");
             }
             Stmt::Block(b) => {
                 put!(self, "{{");
-                self.block(b, false);
+                self.block(b, None);
                 put!(self, "}}");
             }
-            Stmt::Match { value, arms, other } => {
-                put!(self, "{{");
-                self.open(false);
-                let v = self.expr(value);
-                self.own(v.clone(), &value.ty);
-                for (pattern, body) in arms {
-                    let test = match pattern {
-                        Pattern::Case(c, _) => format!("{v}.tag == {c}"),
-                        Pattern::Int(n) => format!("{v} == {}", int(*n)),
-                        Pattern::Bool(b) => format!("{v} == {b}"),
-                        Pattern::Text(s) => {
-                            let t = self.text(s);
-                            format!("eq_t({v}, {t})")
-                        }
-                    };
-                    put!(self, "if ({test}) {{");
-                    self.open(false);
-                    if let Pattern::Case(c, locals) = pattern {
-                        for (j, id) in locals.iter().enumerate() {
-                            let t = self.cur.locals[*id].1.clone();
-                            let part = self.retain(&t, &format!("{v}.u.c{c}.m{j}"));
-                            self.declare(*id, &part);
-                        }
-                    }
-                    self.block(body, false);
-                    self.close();
-                    put!(self, "}} else");
-                }
-                put!(self, "{{");
-                self.block(other, false);
-                put!(self, "}}");
-                self.close();
-                put!(self, "}}");
-            }
+            Stmt::Match { value, arms, other } => self.matching(value, arms, other),
             Stmt::Return(value) => {
                 let ret = self.cur.ret.clone();
                 match value {
@@ -1246,16 +1550,29 @@ return &r->base;
                     None => {
                         self.leave(0);
                         match ret {
+                            Ty::Fn(_, item) if self.steps.is_some() => {
+                                let item = c_type(&item);
+                                put!(self, "g->state = -1;\nreturn ({item}){{ .has = false }};")
+                            }
                             Ty::Unit => put!(self, "return;"),
                             _ => put!(self, "return ({}){{ .ok = true }};", c_type(&ret)),
                         }
                     }
                 }
             }
-            Stmt::Break | Stmt::Continue => {
-                let from = self.scopes.iter().rposition(|b| b.is_loop).unwrap();
+            Stmt::Break(level) | Stmt::Continue(level) => {
+                let loops = self.scopes.iter().enumerate().rev().filter(|b| b.1.loop_id.is_some());
+                let from = loops.map(|b| b.0).nth(*level).unwrap();
+                let id = self.scopes[from].loop_id.unwrap();
                 self.leave(from);
-                put!(self, "{};", if matches!(s, Stmt::Break) { "break" } else { "continue" });
+                let stops = matches!(s, Stmt::Break(_));
+                if *level == 0 {
+                    put!(self, "{};", if stops { "break" } else { "continue" });
+                } else {
+                    let label = format!("{}{id}", if stops { "brk" } else { "cont" });
+                    put!(self, "goto {label};");
+                    self.jumps.insert(label);
+                }
             }
             Stmt::Assert(e, span) => self.assert(e, *span),
             Stmt::Expr(e) => {
@@ -1267,22 +1584,86 @@ return &r->base;
         }
     }
 
+    fn matching(&mut self, value: &Expr, arms: &[Arm], other: &[Stmt]) {
+        put!(self, "{{");
+        self.open(None);
+        let v = self.expr(value);
+        let v = if self.steps.is_some() { self.keep(&value.ty, &v) } else { v };
+        self.own(v.clone(), &value.ty);
+        // Con condiciones, un caso que no se cumple tiene que probar los que siguen.
+        let guarded = arms.iter().any(|a| a.guard.is_some());
+        let end = self.new_loop();
+        for arm in arms {
+            let mut tests = vec![];
+            for pattern in &arm.patterns {
+                tests.push(match pattern {
+                    Pattern::Case(c, _) => format!("{v}.tag == {c}"),
+                    Pattern::Int(n) => format!("{v} == {}", int(*n)),
+                    Pattern::Range(a, b) => format!("({v} >= {} && {v} <= {})", int(*a), int(*b)),
+                    Pattern::Bool(b) => format!("{v} == {b}"),
+                    Pattern::Text(s) => {
+                        let t = self.text(s);
+                        format!("eq_t({v}, {t})")
+                    }
+                });
+            }
+            put!(self, "if ({}) {{", tests.join(" || "));
+            self.open(None);
+            if let [Pattern::Case(c, locals)] = arm.patterns.as_slice() {
+                let types = self.cases(&value.ty).swap_remove(*c).1;
+                for (j, (id, stored)) in locals.iter().zip(types).enumerate() {
+                    let t = self.cur.locals[*id].1.clone();
+                    let mut part = format!("{v}.u.c{c}.m{j}");
+                    if let Ty::Boxed(_) = stored {
+                        part = format!("(*peek_{}({part}))", tag(&stored));
+                    }
+                    let part = self.retain(&t, &part);
+                    self.declare(*id, &part);
+                }
+            }
+            if let Some(g) = &arm.guard {
+                let g = self.expr(g);
+                put!(self, "if ({g}) {{");
+                self.block(&arm.body, None);
+                self.leave(self.scopes.len() - 1);
+                put!(self, "goto end{end};\n}}");
+                self.close();
+                put!(self, "}}");
+                continue;
+            }
+            self.block(&arm.body, None);
+            self.close();
+            match guarded {
+                true => put!(self, "goto end{end};\n}}"),
+                false => put!(self, "}} else"),
+            }
+        }
+        put!(self, "{{");
+        self.block(other, None);
+        put!(self, "}}");
+        if guarded {
+            put!(self, "end{end}:;");
+        }
+        self.close();
+        put!(self, "}}");
+    }
+
     /// Escribe `if (cond) { then } else { other }`.
-    fn cond(&mut self, c: &Cond, then: &[Stmt], is_loop: bool, other: impl FnOnce(&mut Self)) {
+    fn cond(&mut self, c: &Cond, then: &[Stmt], loop_id: Option<usize>, other: impl FnOnce(&mut Self)) {
         match c {
             Cond::Bool(e) => {
                 let v = self.expr(e);
                 put!(self, "if ({v}) {{");
-                self.block(then, is_loop);
+                self.block(then, loop_id);
                 put!(self, "}} else {{");
             }
             Cond::Let(id, e) => {
                 let v = self.expr(e);
                 let fails = matches!(e.ty, Ty::Result(_));
                 put!(self, "if ({v}.{}) {{", if fails { "ok" } else { "has" });
-                self.open(is_loop);
+                self.open(loop_id);
                 self.declare(*id, &format!("{v}.v"));
-                self.block(then, false);
+                self.block(then, None);
                 self.close();
                 put!(self, "}} else {{");
                 if fails {
@@ -1354,9 +1735,18 @@ return &r->base;
             if let Step::Field(f) = s {
                 path = format!("{path}.m{f}");
                 t = self.fields(&t).swap_remove(*f).1;
+                if let Ty::Boxed(inner) = &t {
+                    path = format!("(*own_{}(&{path}))", tag(&t));
+                    t = (**inner).clone();
+                }
                 continue;
             }
             let g = tag(&t);
+            if let (Ty::Array(e, _), Step::Index(_, span)) = (&t, s) {
+                path = format!("(*at_{g}(&{path}, {}, {}))", indices.next().unwrap(), self.at(*span));
+                t = (**e).clone();
+                continue;
+            }
             let (Step::Index(_, span) | Step::Key(_, span)) = s else { unreachable!() };
             path = format!("(*at_{g}(own_{g}(&{path}), {}, {}))", indices.next().unwrap(), self.at(*span));
             t = match t {
@@ -1452,7 +1842,14 @@ return &r->base;
         let at = |g: &Self| g.at(e.span);
         match &e.kind {
             Kind::Int(n) => int(*n),
-            Kind::Float(n) => format!("{n:e}"),
+            Kind::Float(n) => {
+                let end = if e.ty == Ty::Float32 { "f" } else { "" };
+                if n.is_sign_negative() {
+                    format!("({n:e}{end})")
+                } else {
+                    format!("{n:e}{end}")
+                }
+            }
             Kind::Bool(b) => b.to_string(),
             Kind::None => format!("(({}){{ .has = false }})", c_type(&e.ty)),
             Kind::Text(s) => self.text(s),
@@ -1478,6 +1875,101 @@ return &r->base;
                 } else {
                     self.temp(&e.ty, &format!("retain_{}({v})", tag(&e.ty)))
                 }
+            }
+            Kind::List(items) if matches!(e.ty, Ty::Array(..)) => {
+                let v = self.operands(&items.iter().collect::<Vec<_>>());
+                self.temp(&e.ty, &format!("{{ .v = {{ {} }} }}", v.join(", ")))
+            }
+            Kind::Repeat(value, count) => {
+                let v = self.operands(&[value, count]);
+                let first = self.temp(&value.ty, &v[0]);
+                let again = self.retain(&value.ty, &first);
+                let out = match e.ty {
+                    Ty::Array(_, n) => {
+                        self.temps += 1;
+                        let out = format!("t{}", self.temps);
+                        put!(
+                            self,
+                            "{} {out};\nfor (int64_t i = 0; i < {n}; i++) {out}.v[i] = {again};",
+                            c_type(&e.ty)
+                        );
+                        out
+                    }
+                    _ => {
+                        let n = self.temp(&Ty::Int, &v[1]);
+                        let at = at(self);
+                        put!(self, "if ({n} < 0) vp_fail({at}, \"una lista no puede tener %lld elementos\", (long long){n});");
+                        let out = self.temp(&e.ty, &format!("new_{}({n})", tag(&e.ty)));
+                        put!(
+                            self,
+                            "for (int64_t i = 0; i < {n}; i++) {out}->data[i] = {again};\n{out}->len = {n};"
+                        );
+                        out
+                    }
+                };
+                self.release(vec![(first, value.ty.clone())]);
+                out
+            }
+            Kind::Block(stmts, slot) => {
+                let name = slot.map(|id| {
+                    let t = self.cur.locals[id].1.clone();
+                    let c = self.ty(&t);
+                    let (name, _) = self.variable(id, &c);
+                    if self.steps.is_none() {
+                        put!(self, "{c} {name};");
+                    }
+                    name
+                });
+                put!(self, "{{");
+                self.block(stmts, None);
+                put!(self, "}}");
+                name.unwrap_or("0".into())
+            }
+            Kind::Object(v) => {
+                let Ty::Interface(i) = e.ty else { unreachable!() };
+                let x = self.expr(v);
+                self.object(&v.ty, Some(i), &x)
+            }
+            Kind::ErrorWith(v, text) => {
+                let x = self.operands(&[v, text]);
+                let object = self.object(&v.ty, None, &x[0]);
+                self.temp(&Ty::Error, &format!("vp_error_with({}, {object})", x[1]))
+            }
+            Kind::Unwrap(v) => {
+                let Ty::Opt(want) = &e.ty else { unreachable!() };
+                let x = self.expr(v);
+                let x = self.temp(&v.ty, &x);
+                self.temps += 1;
+                let o = format!("o{}", self.temps);
+                let from = if v.ty == Ty::Error { format!("vp_error_object({x})") } else { x.clone() };
+                self.object_type(want);
+                let (g, id) = (tag(want), self.type_id(want));
+                put!(self, "VpObj *{o} = {from};");
+                let r = self.temp(&e.ty, "{ .has = false }");
+                let inside = self.retain(want, &format!("((struct obj_{g} *){o})->v"));
+                put!(self, "if ({o} && {o}->table->id == {id}) {r}.has = true, {r}.v = {inside};");
+                self.release(vec![(x, v.ty.clone())]);
+                r
+            }
+            Kind::CallObject(n, args) => {
+                let (v, owned) = self.lend(&args.iter().collect::<Vec<_>>());
+                let types: String = args[1..].iter().map(|a| format!(", {}", c_type(&a.ty))).collect();
+                let code = format!("(({} (*)(VpObj *{types})){}->table->calls[{n}])", ret_type(&e.ty), v[0]);
+                let r = self.call(&e.ty, &format!("{code}({})", v.join(", ")));
+                self.release(owned);
+                r
+            }
+            Kind::CallObjectChange(n, place, args) => {
+                let steps = self.indices(place);
+                let v = self.operands(&args.iter().collect::<Vec<_>>());
+                let p = self.pointer(place, steps);
+                let types: String = args.iter().map(|a| format!(", {}", c_type(&a.ty))).collect();
+                let all: String = v.iter().map(|a| format!(", {a}")).collect();
+                let code =
+                    format!("(({} (*)(VpObj *{types}))vp_obj_own({p})->table->calls[{n}])", ret_type(&e.ty));
+                let r = self.call(&e.ty, &format!("{code}(*{p}{all})"));
+                self.release(v.into_iter().zip(args).map(|(v, a)| (v, a.ty.clone())).collect());
+                r
             }
             Kind::List(items) => {
                 let g = tag(&e.ty);
@@ -1537,12 +2029,19 @@ return &r->base;
             }
             Kind::New(fields) => {
                 let v = self.operands(&fields.iter().map(|f| &f.1).collect::<Vec<_>>());
-                let set: Vec<_> = fields.iter().zip(&v).map(|((f, _), v)| format!(".m{f} = {v}")).collect();
+                let types = self.fields(&e.ty);
+                let set: Vec<_> = fields
+                    .iter()
+                    .zip(&v)
+                    .map(|((f, _), v)| format!(".m{f} = {}", stored(&types[*f].1, v)))
+                    .collect();
                 let set = if set.is_empty() { "0".into() } else { set.join(", ") };
                 self.temp(&e.ty, &format!("{{ {set} }}"))
             }
             Kind::Case(c, data) => {
                 let v = self.operands(&data.iter().collect::<Vec<_>>());
+                let types = self.cases(&e.ty).swap_remove(*c).1;
+                let v: Vec<_> = v.iter().zip(&types).map(|(v, t)| stored(t, v)).collect();
                 let data =
                     if v.is_empty() { String::new() } else { format!(", .u.c{c} = {{ {} }}", v.join(", ")) };
                 self.temp(&e.ty, &format!("{{ .tag = {c}{data} }}"))
@@ -1578,6 +2077,10 @@ return &r->base;
                     if v.ty == Ty::Int { format!("vp_sub(0, {x}, {})", at(self)) } else { format!("-({x})") };
                 self.temp(&e.ty, &value)
             }
+            Kind::Flip(v) => {
+                let v = self.expr(v);
+                self.temp(&Ty::Int, &format!("~{v}"))
+            }
             Kind::Not(v) => {
                 let v = self.expr(v);
                 self.temp(&Ty::Bool, &format!("!{v}"))
@@ -1599,9 +2102,6 @@ return &r->base;
                 put!(self, "if (!{r}.ok) {{");
                 let ret = self.cur.ret.clone();
                 if let Ty::Result(_) = ret {
-                    for (name, t) in self.pending.clone().iter().rev() {
-                        put!(self, "drop_{}({name});", tag(t));
-                    }
                     self.leave(0);
                     put!(self, "return ({}){{ .ok = false, .err = {r}.err }};", c_type(&ret));
                 } else {
@@ -1662,12 +2162,15 @@ return &r->base;
             BinOp::Sub => "sub",
             BinOp::Mul => "mul",
             BinOp::Div => "div",
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => return format!("{a} {} {b}", op.symbol()),
+            BinOp::Shl => return format!("vp_shl({a}, {b})"),
+            BinOp::Shr => return format!("vp_shr({a}, {b})"),
             _ => "rem",
         };
         match t {
             Ty::Int => format!("vp_{name}({a}, {b}, {})", self.at(span)),
-            Ty::Float if op == BinOp::Rem => format!("fmod({a}, {b})"),
-            Ty::Float => format!("{a} {} {b}", op.symbol()),
+            Ty::Float | Ty::Float32 if op == BinOp::Rem => format!("fmod({a}, {b})"),
+            Ty::Float | Ty::Float32 => format!("{a} {} {b}", op.symbol()),
             Ty::Text => format!("vp_text_add({a}, {b})"),
             _ => format!("sum_{}({a}, {b})", tag(t)),
         }
@@ -1708,7 +2211,16 @@ return &r->base;
         let mut indices = indices.into_iter();
         for c in &chain {
             path = match &c.kind {
-                Kind::Field(_, f) => format!("{path}.m{f}"),
+                Kind::Field(r, f) => {
+                    let boxed = matches!(&r.ty, Ty::Struct(i, _) if self.p.structs[*i].fields[*f].boxed);
+                    match boxed {
+                        true => format!("(*peek_B{}({path}.m{f}))", tag(&c.ty)),
+                        false => format!("{path}.m{f}"),
+                    }
+                }
+                Kind::Index(r, _) if matches!(r.ty, Ty::Array(..)) => {
+                    format!("(*at_{}(&{path}, {}, {}))", tag(&r.ty), indices.next().unwrap(), self.at(c.span))
+                }
                 Kind::Index(r, _) => {
                     format!("(*at_{}({path}, {}, {}))", tag(&r.ty), indices.next().unwrap(), self.at(c.span))
                 }
@@ -1725,6 +2237,100 @@ return &r->base;
         t
     }
 
+    /// Lo que se necesita para usar un tipo como `interface`: cómo se guarda y
+    /// las operaciones comunes a todos.
+    fn object_type(&mut self, t: &Ty) {
+        self.need(t);
+        let (g, c) = (tag(t), c_type(t));
+        if !self.jobs.insert(format!("obj_{g}")) {
+            return;
+        }
+        let copy = match self.tasks {
+            true => format!(
+                "static VpObj *objcopy_{g}(VpObj *o) {{ struct obj_{g} *r = vp_get(sizeof *r); *r = *(struct obj_{g} *)o; r->base.rc = 1, r->v = copy_{g}(r->v); return &r->base; }}\n"
+            ),
+            false => String::new(),
+        };
+        write!(
+            self.lifted,
+            "struct obj_{g} {{ VpObj base; {c} v; }};
+static void objdrop_{g}(VpObj *o) {{ drop_{g}(((struct obj_{g} *)o)->v); vp_give(o, sizeof(struct obj_{g})); }}
+static VpObj *objclone_{g}(VpObj *o) {{ struct obj_{g} *r = vp_get(sizeof *r); *r = *(struct obj_{g} *)o; r->base.rc = 1, retain_{g}(r->v); return &r->base; }}
+static bool objeq_{g}(VpObj *a, VpObj *b) {{ return eq_{g}(((struct obj_{g} *)a)->v, ((struct obj_{g} *)b)->v); }}
+static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g} *)o)->v); }}
+{copy}"
+        )
+        .unwrap();
+    }
+
+    /// Un número que reconoce a un tipo. No depende de qué más hay en el
+    /// programa, para que siga siendo el mismo al cambiarlo mientras corre.
+    fn type_id(&self, t: &Ty) -> String {
+        let name = match t {
+            Ty::Struct(i, _) => {
+                let same = self.p.structs[..*i].iter().filter(|s| s.name == self.p.structs[*i].name);
+                format!("S{}#{}", self.p.structs[*i].name, same.count())
+            }
+            Ty::Enum(i, _) => {
+                let same = self.p.enums[..*i].iter().filter(|s| s.name == self.p.enums[*i].name);
+                format!("E{}#{}", self.p.enums[*i].name, same.count())
+            }
+            t => tag(t),
+        };
+        let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        let args = if let Ty::Struct(_, ts) | Ty::Enum(_, ts) = t { ts.to_vec() } else { vec![] };
+        let inner: String = args.iter().map(|t| self.type_id(t)).collect();
+        format!("UINT64_C({})", name.bytes().chain(inner.bytes()).fold(0xcbf2_9ce4_8422_2325, mix))
+    }
+
+    /// Guarda `value` como `interface` número `i`, o dentro de un error.
+    fn object(&mut self, t: &Ty, i: Option<usize>, value: &str) -> String {
+        self.object_type(t);
+        let g = tag(t);
+        let table = i.map_or(format!("table_{g}"), |i| format!("table{i}_{g}"));
+        if self.jobs.insert(table.clone()) {
+            let (Ty::Struct(_, args) | Ty::Enum(_, args)) = t else { unreachable!() };
+            let own = match t {
+                Ty::Struct(s, _) => &self.p.structs[*s].methods,
+                Ty::Enum(e, _) => &self.p.enums[*e].methods,
+                _ => unreachable!(),
+            };
+            let mut calls = vec![];
+            for (n, m) in i.iter().flat_map(|i| self.p.interfaces[*i].methods.iter().enumerate()) {
+                let func = own[m.name];
+                let by_ref = if self.p.funcs[func].changes_self { "&" } else { "" };
+                m.params.iter().map(|p| &p.1).chain([&m.ret]).for_each(|t| self.need(t));
+                let name = self.func_name(func, args);
+                let params: String =
+                    m.params.iter().enumerate().map(|(j, p)| format!(", {} a{j}", c_type(&p.1))).collect();
+                let given: String = (0..m.params.len()).map(|j| format!(", a{j}")).collect();
+                let back = if m.ret == Ty::Unit { "" } else { "return " };
+                let call = format!("call{n}_{table}");
+                writeln!(
+                    self.lifted,
+                    "static {} {call}(VpObj *o{params}) {{ {back}{name}({by_ref}((struct obj_{g} *)o)->v{given}); }}",
+                    ret_type(&m.ret)
+                )
+                .unwrap();
+                calls.push(format!("(void (*)(void)){call}"));
+            }
+            calls.push("NULL".into());
+            let copy = if self.tasks { format!("objcopy_{g}") } else { "NULL".into() };
+            writeln!(
+                self.lifted,
+                "static const VpTable {table} = {{ {}, objdrop_{g}, objclone_{g}, objeq_{g}, objshow_{g}, {copy}, {{ {} }} }};",
+                self.type_id(t),
+                calls.join(", ")
+            )
+            .unwrap();
+        }
+        self.temps += 1;
+        let o = format!("o{}", self.temps);
+        put!(self, "struct obj_{g} *{o} = vp_get(sizeof *{o});");
+        put!(self, "{o}->base = (VpObj){{ 1, &{table} }}, {o}->v = {value};");
+        format!("((VpObj *){o})")
+    }
+
     /// Agrega un valor al texto `out`. No lo consume.
     fn show(&mut self, out: &str, v: &str, t: &Ty) {
         match t {
@@ -1737,7 +2343,8 @@ return &r->base;
         if let ("len", [x]) = (name, args) {
             if x.ty != Ty::Text {
                 let (v, owned) = self.lend(&[x]);
-                let n = self.temp(&Ty::Int, &format!("{}->len", v[0]));
+                let size = if let Ty::Array(_, n) = x.ty { n.to_string() } else { format!("{}->len", v[0]) };
+                let n = self.temp(&Ty::Int, &size);
                 self.release(owned);
                 return n;
             }
@@ -1777,7 +2384,18 @@ return &r->base;
             "abs" => format!("fabs({})", v[0]),
             "max" => format!("{0} > {1} ? {0} : {1}", v[0], v[1]),
             "min" => format!("{0} < {1} ? {0} : {1}", v[0], v[1]),
-            "float" if t == Ty::Int => format!("(double){}", v[0]),
+            "float32" => format!("(float){}", v[0]),
+            "byte" => format!("vp_byte({}, {at})", v[0]),
+            "int" if t == Ty::Byte => format!("(int64_t){}", v[0]),
+            "array.to_list" => {
+                let Ty::Array(item, n) = &t else { unreachable!() };
+                let l = self.temp(&e.ty, &format!("new_{}({n})", tag(&e.ty)));
+                // Los valores pasan a la lista, así que no hay que liberarlos.
+                put!(self, "memcpy({l}->data, {0}.v, sizeof {0}.v);\n{l}->len = {n};", v[0]);
+                let _ = item;
+                return l;
+            }
+            "float" if matches!(t, Ty::Int | Ty::Byte | Ty::Float32) => format!("(double){}", v[0]),
             "int" | "float" => {
                 let from = if t == Ty::Text { "text" } else { "float" };
                 let r = self.temp(&e.ty, "{ .has = false }");
@@ -1880,10 +2498,18 @@ fn int(n: i64) -> String {
 fn compare(op: BinOp, t: &Ty, a: &str, b: &str) -> String {
     let s = op.symbol();
     match (op, t) {
-        (_, Ty::Int | Ty::Float | Ty::Bool) => format!("{a} {s} {b}"),
+        (_, Ty::Int | Ty::Float | Ty::Bool | Ty::Float32 | Ty::Byte) => format!("{a} {s} {b}"),
         (BinOp::Eq, _) => format!("eq_{}({a}, {b})", tag(t)),
         (BinOp::Ne, _) => format!("!eq_{}({a}, {b})", tag(t)),
         _ => format!("cmp_t({a}, {b}) {s} 0"),
+    }
+}
+
+/// Cómo se guarda `v` en un campo de tipo `t`, que puede ir aparte.
+fn stored(t: &Ty, v: &str) -> String {
+    match t {
+        Ty::Boxed(_) => format!("box_{}({v})", tag(t)),
+        _ => v.into(),
     }
 }
 
@@ -1913,7 +2539,8 @@ fn is_place(e: &Expr) -> bool {
 fn changes(e: &Expr) -> bool {
     let any = |es: &[Expr]| es.iter().any(changes);
     match &e.kind {
-        Kind::Change(..) | Kind::CallChange(..) => true,
+        Kind::Change(..) | Kind::CallChange(..) | Kind::CallObjectChange(..) | Kind::Block(..) => true,
+        Kind::CallObject(_, es) => any(es),
         Kind::Interp(es)
         | Kind::List(es)
         | Kind::Case(_, es)
@@ -1922,9 +2549,11 @@ fn changes(e: &Expr) -> bool {
         Kind::CallValue(f, es) => changes(f) || any(es),
         Kind::Dict(pairs) => pairs.iter().any(|(k, v)| changes(k) || changes(v)),
         Kind::New(fields) => fields.iter().any(|f| changes(&f.1)),
-        Kind::Index(a, b) | Kind::Binary(_, a, b) => changes(a) || changes(b),
+        Kind::Index(a, b) | Kind::Binary(_, a, b) | Kind::Repeat(a, b) | Kind::ErrorWith(a, b) => {
+            changes(a) || changes(b)
+        }
         Kind::Field(e, _) | Kind::Neg(e) | Kind::Not(e) | Kind::Some(e) | Kind::Ok(e) => changes(e),
-        Kind::Fail(e) | Kind::Try(e) => changes(e),
+        Kind::Fail(e) | Kind::Try(e) | Kind::Flip(e) | Kind::Object(e) | Kind::Unwrap(e) => changes(e),
         // El contenido de una función guardada no se ejecuta aquí.
         Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::None | Kind::Text(_) => false,
         Kind::Local(_) | Kind::Const(_) | Kind::Func(..) | Kind::Closure(_) => false,

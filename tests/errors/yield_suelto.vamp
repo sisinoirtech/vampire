@@ -1,0 +1,3 @@
+molly {
+    yield 1 //! solo se usa dentro de una función con nombre
+}

@@ -206,8 +206,13 @@ static inline VpText *retain_t(VpText *t) {
     return t;
 }
 
+static void vp_error_drop(VpText *t);
+
 static inline void drop_t(VpText *t) {
-    if (t->rc > 0 && --t->rc == 0) vp_give(t, sizeof(VpText) + t->cap);
+    if (t->rc > 0 && --t->rc == 0) {
+        if (__builtin_expect(t->cap < 0, 0)) vp_error_drop(t);
+        else vp_give(t, sizeof(VpText) + t->cap);
+    }
 }
 
 /* Agrega al final de `*t`, que cambia en su lugar si nadie más lo usa. */
@@ -217,7 +222,7 @@ static void vp_put(VpText **t, const char *data, int64_t len) {
     if (a->rc != 1 || total > a->cap) {
         int64_t cap = total < 16 ? 16 : total + total / 2;
         VpText *b;
-        if (a->rc == 1) {
+        if (a->rc == 1 && a->cap >= 0) {
             b = vp_resize(a, sizeof(VpText) + a->cap, vp_bytes(cap, 1, sizeof(VpText)));
         } else {
             b = vp_get(vp_bytes(cap, 1, sizeof(VpText)));
@@ -481,6 +486,59 @@ static VpFn *copy_fn(VpFn *f) {
     return f->copy(f);
 }
 
+/* ---- Valores usados como `interface` ---- */
+
+/* Después de esto viene el valor. */
+typedef struct VpObj {
+    int64_t rc;
+    const struct VpTable *table;
+} VpObj;
+
+/* Lo que sabe hacer el tipo que hay adentro. */
+typedef struct VpTable {
+    uint64_t id;
+    void (*release)(VpObj *);
+    VpObj *(*clone)(VpObj *);
+    bool (*eq)(VpObj *, VpObj *);
+    void (*show)(VpText **, VpObj *);
+    VpObj *(*copy)(VpObj *);
+    void (*calls[])(void);
+} VpTable;
+
+/* Deja en `*p` un objeto que nadie más usa. */
+static inline VpObj *vp_obj_own(VpObj **p) {
+    VpObj *o = *p;
+    if (o->rc > 1) o->rc--, *p = o = o->table->clone(o);
+    return o;
+}
+
+/* Un error puede llevar un valor propio. Va después de su mensaje, y se
+ * reconoce porque su espacio es negativo. */
+static inline int64_t vp_error_place(VpText *t) { return (t->len + 8) & ~(int64_t)7; }
+
+static VpText *vp_error_with(VpText *text, VpObj *o) {
+    int64_t at = (text->len + 8) & ~(int64_t)7;
+    VpText *t = vp_get(sizeof(VpText) + at + sizeof o);
+    t->rc = 1, t->len = text->len, t->cap = -1;
+    memcpy(t->data, text->data, text->len);
+    memcpy(t->data + at, &o, sizeof o);
+    drop_t(text);
+    return t;
+}
+
+static VpObj *vp_error_object(VpText *t) {
+    VpObj *o = NULL;
+    if (t->cap < 0 && t->rc > 0) memcpy(&o, t->data + vp_error_place(t), sizeof o);
+    return o;
+}
+
+static void vp_error_drop(VpText *t) {
+    VpObj *o;
+    memcpy(&o, t->data + vp_error_place(t), sizeof o);
+    if (--o->rc == 0) o->table->release(o);
+    vp_give(t, sizeof(VpText) + vp_error_place(t) + sizeof o);
+}
+
 /* Un trabajo para otro hilo, y un canal; ver `tasks.c`. */
 typedef struct VpJob {
     void (*run)(struct VpJob *);
@@ -525,6 +583,22 @@ static void show_f(VpText **out, double v) {
     vp_puts(out, b);
 }
 
+static void show_h(VpText **out, float v) {
+    char b[40];
+    if (isnan(v) || isinf(v)) {
+        show_f(out, v);
+        return;
+    }
+    for (int digits = 6; digits <= 9; digits++) {
+        snprintf(b, sizeof b, "%.*g", digits, v);
+        if (strtof(b, NULL) == v) break;
+    }
+    if (!strpbrk(b, ".e")) strcat(b, ".0");
+    vp_puts(out, b);
+}
+
+static void show_y(VpText **out, uint8_t v) { show_i(out, v); }
+
 static void show_b(VpText **out, bool v) { vp_puts(out, v ? "true" : "false"); }
 
 /* Un texto dentro de una lista o ficha se muestra entre comillas. */
@@ -553,6 +627,14 @@ static void show_u(VpText **out, char v) { (void)v, vp_puts(out, "none"); }
 
 /* ---- Tipos simples, con las mismas operaciones que los demás ---- */
 
+static inline float retain_h(float v) { return v; }
+static inline uint8_t retain_y(uint8_t v) { return v; }
+static inline void drop_h(float v) { (void)v; }
+static inline void drop_y(uint8_t v) { (void)v; }
+static inline bool eq_h(float a, float b) { return a == b; }
+static inline bool eq_y(uint8_t a, uint8_t b) { return a == b; }
+static inline float copy_h(float v) { return v; }
+static inline uint8_t copy_y(uint8_t v) { return v; }
 static inline int64_t retain_i(int64_t v) { return v; }
 static inline double retain_f(double v) { return v; }
 static inline bool retain_b(bool v) { return v; }
@@ -579,7 +661,10 @@ static inline bool copy_b(bool v) { return v; }
 static inline char copy_u(char v) { return v; }
 static inline void *copy_p(void *v) { return v; }
 static VpText *copy_t(VpText *t) { return t->rc < 0 ? t : vp_text_new(t->data, t->len); }
-static VpText *copy_e(VpText *t) { return copy_t(t); }
+static VpText *copy_e(VpText *t) {
+    VpObj *o = vp_error_object(t);
+    return o && o->table->copy ? vp_error_with(copy_t(t), o->table->copy(o)) : copy_t(t);
+}
 
 static int vp_sort_i(const void *a, const void *b) {
     int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
@@ -590,6 +675,13 @@ static int vp_sort_f(const void *a, const void *b) {
     /* `nan` va al final, para que el orden siempre esté definido. */
     if (isnan(x) || isnan(y)) return (isnan(x) != 0) - (isnan(y) != 0);
     return (x > y) - (x < y);
+}
+static int vp_sort_h(const void *a, const void *b) {
+    double x = *(const float *)a, y = *(const float *)b;
+    return vp_sort_f(&x, &y);
+}
+static int vp_sort_y(const void *a, const void *b) {
+    return (int)*(const uint8_t *)a - (int)*(const uint8_t *)b;
 }
 static int vp_sort_t(const void *a, const void *b) {
     return cmp_t(*(VpText *const *)a, *(VpText *const *)b);
@@ -607,6 +699,7 @@ static inline uint64_t vp_mix(uint64_t h, uint64_t v) {
 }
 
 static inline uint64_t hash_i(uint64_t h, int64_t v) { return vp_mix(h, (uint64_t)v); }
+static inline uint64_t hash_y(uint64_t h, uint8_t v) { return vp_mix(h, v); }
 static inline uint64_t hash_b(uint64_t h, bool v) { return vp_mix(h, v); }
 
 static uint64_t hash_t(uint64_t h, VpText *t) {
@@ -640,6 +733,18 @@ static inline int64_t vp_mul(int64_t a, int64_t b, const char *at) {
     if (__builtin_expect(__builtin_mul_overflow(a, b, &r), 0)) vp_fail(at, VP_BIG);
     return r;
 }
+/* Correr los bits más de 63 lugares los saca a todos. */
+static inline int64_t vp_shl(int64_t a, int64_t b) {
+    return (uint64_t)b > 63 ? 0 : (int64_t)((uint64_t)a << b);
+}
+
+static inline int64_t vp_shr(int64_t a, int64_t b) { return (uint64_t)b > 63 ? (a < 0 ? -1 : 0) : a >> b; }
+
+static inline uint8_t vp_byte(int64_t v, const char *at) {
+    if (__builtin_expect((uint64_t)v > 255, 0)) vp_fail(at, "%lld no cabe en un `byte`, que va de 0 a 255", (long long)v);
+    return (uint8_t)v;
+}
+
 static inline int64_t vp_div(int64_t a, int64_t b, const char *at) {
     if (__builtin_expect(b == 0, 0)) vp_fail(at, "no se puede dividir por cero");
     if (__builtin_expect(b == -1, 0)) return vp_sub(0, a, at);

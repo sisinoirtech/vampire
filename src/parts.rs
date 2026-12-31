@@ -412,6 +412,7 @@ struct Names {
     consts: Vec<String>,
     structs: Vec<String>,
     enums: Vec<String>,
+    interfaces: Vec<String>,
 }
 
 impl Names {
@@ -431,6 +432,7 @@ impl Names {
             consts: number("const", out.consts.iter()),
             structs: number("S", out.structs.iter()),
             enums: number("E", out.enums.iter()),
+            interfaces: number("I", out.interfaces.iter()),
         };
         let func = |f: &String| {
             // Los tipos van después del nombre y su número.
@@ -449,7 +451,11 @@ impl Names {
             let start = rest[..i].trim_end_matches(|c: char| c.is_ascii_digit()).len();
             let n: usize = rest[start..i].parse().unwrap();
             out += &rest[..start - 1];
-            out += if rest[..start].ends_with('S') { &self.structs[n] } else { &self.enums[n] };
+            out += match rest.as_bytes()[start - 1] {
+                b'S' => &self.structs[n],
+                b'I' => &self.interfaces[n],
+                _ => &self.enums[n],
+            };
             rest = &rest[i + 1..];
         }
         out + rest
@@ -683,6 +689,8 @@ fn item(source: &str, names: &Names, public: &HashSet<&str>) -> Item {
         || starts("env$")
         || starts("free_env$")
         || starts("copy_env$")
+        // Las funciones de una `interface` llaman a las del programa.
+        || (t.name.contains('$') && (starts("table") || starts("call") && t.name.contains("_table")))
     {
         Kind::Inner
     } else if is_body && (starts("fn$") || starts("const$")) {

@@ -38,7 +38,12 @@ struct Frame {
     scopes: Vec<Vec<Var>>,
     ret: Ty,
     top: bool,
-    loops: usize,
+    /// Los ciclos que rodean esta instrucción, con su nombre si lo tienen.
+    loops: Vec<Option<&'static str>>,
+    /// Lo que entrega cada `yield`.
+    yields: Option<Ty>,
+    /// Está dentro de un `defer`, de donde no se puede salir.
+    in_defer: bool,
     /// Está dentro de un bloque `unsafe`.
     in_unsafe: bool,
     captures: Vec<(usize, usize)>,
@@ -46,9 +51,29 @@ struct Frame {
 
 impl Frame {
     fn new(ret: Ty, top: bool) -> Frame {
-        Frame { locals: vec![], scopes: vec![vec![]], ret, top, loops: 0, in_unsafe: false, captures: vec![] }
+        Frame {
+            locals: vec![],
+            scopes: vec![vec![]],
+            ret,
+            top,
+            loops: vec![],
+            yields: None,
+            in_defer: false,
+            in_unsafe: false,
+            captures: vec![],
+        }
     }
 }
+
+/// La variable donde dejan su valor las ramas de un `if` o `match`.
+struct Slot {
+    id: usize,
+    /// Se decide con la primera rama que entrega algo.
+    ty: Option<Ty>,
+}
+
+/// Nombres de variables internas que guardan las posiciones de `g[x, y] += 1`.
+const INDEX_NAMES: [&str; 6] = ["?0", "?1", "?2", "?3", "?4", "?5"];
 
 pub struct Body<'d> {
     d: &'d Decls<'d>,
@@ -95,6 +120,10 @@ impl<'d> Body<'d> {
                     let mutable = i < skip && sig.this == SelfKind::Change;
                     b.add_var(&Name { text: name, span }, ty.clone(), mutable, false);
                 }
+                if f.yields {
+                    b.f.yields = yielded(&sig.ret).or(Some(Ty::Bad));
+                    b.f.ret = Ty::Unit;
+                }
                 let (body, ends) = b.block(&f.body);
                 b.must_end(ends, &format!("`{}`", f.name.text), f.name.span);
                 body
@@ -121,9 +150,10 @@ impl<'d> Body<'d> {
             changes_self: sig.this == SelfKind::Change,
             locals: b.f.locals,
             captures: vec![],
-            ret: b.f.ret,
+            ret: if b.f.yields.is_some() { sig.ret.clone() } else { b.f.ret },
             body,
             external: sig.external.clone(),
+            yields: b.f.yields,
         };
         Out { func, diags: b.diags, used: b.used }
     }
@@ -168,6 +198,16 @@ impl<'d> Body<'d> {
         let var = Var { name: name.text, id, mutable, by_let, captured: false };
         self.f.scopes.last_mut().unwrap().push(var);
         id
+    }
+
+    /// Una variable interna, que el código no puede nombrar.
+    fn hidden(&mut self, ty: Ty) -> usize {
+        self.f.locals.push(("tmp", ty));
+        self.f.locals.len() - 1
+    }
+
+    fn local(&self, id: usize, span: Span) -> Expr {
+        Expr { kind: Kind::Local(id), ty: self.f.locals[id].1.clone(), span }
     }
 
     /// Busca una variable. Si es de una función de afuera, guarda una copia en
@@ -218,19 +258,155 @@ impl<'d> Body<'d> {
         let mut ends = false;
         let mut out = vec![];
         for s in b {
-            let (s, e) = self.stmt(s);
-            out.extend(s);
-            ends |= e;
+            ends |= self.stmt(s, &mut out);
         }
         self.f.scopes.pop();
         (out, ends)
     }
 
-    fn looped(&mut self, body: &ast::Block) -> Vec<Stmt> {
-        self.f.loops += 1;
+    fn looped(&mut self, body: &ast::Block, label: &Option<Name>) -> Vec<Stmt> {
+        self.f.loops.push(label.as_ref().map(|l| l.text));
         let (body, _) = self.block(body);
-        self.f.loops -= 1;
+        self.f.loops.pop();
         body
+    }
+
+    // ---- `if` y `match` como valor ----
+
+    /// Un bloque que termina en un valor, si hay dónde dejarlo.
+    fn value_block(&mut self, b: &ast::Block, slot: &mut Option<Slot>, span: Span) -> (Vec<Stmt>, bool) {
+        let Some(to) = slot else { return self.block(b) };
+        self.f.scopes.push(vec![]);
+        let mut ends = false;
+        let mut out = vec![];
+        let span = b.last().map_or(span, |s| s.span);
+        for (i, s) in b.iter().enumerate() {
+            if i + 1 < b.len() {
+                ends |= self.stmt(s, &mut out);
+                continue;
+            }
+            match &s.kind {
+                StmtKind::Expr(e) => {
+                    let v = match to.ty.clone() {
+                        Some(t) => {
+                            let v = self.expr(e, Some(&t));
+                            let panics = matches!(v.kind, Kind::Builtin("panic", _));
+                            if panics {
+                                v
+                            } else {
+                                self.fit(v, &t)
+                            }
+                        }
+                        None => self.expr(e, None),
+                    };
+                    if matches!(v.kind, Kind::Builtin("panic", _)) {
+                        ends = true;
+                        out.push(Stmt::Expr(v));
+                    } else {
+                        if to.ty.is_none() && v.ty != Ty::Unit {
+                            to.ty = Some(v.ty.clone());
+                        }
+                        out.push(if v.ty == Ty::Unit { Stmt::Expr(v) } else { Stmt::Set(to.id, v) });
+                    }
+                }
+                StmtKind::If { cond, then, other: Some(other) } => {
+                    ends |= self.if_value(cond, then, other, slot, s.span, &mut out);
+                }
+                StmtKind::Match { value, arms, other } => {
+                    let (s, e) = self.match_stmt(value, arms, other.as_ref(), s.span, slot);
+                    out.push(s);
+                    ends |= e;
+                }
+                StmtKind::Block(b) => {
+                    let (b, e) = self.value_block(b, slot, s.span);
+                    out.push(Stmt::Block(b));
+                    ends |= e;
+                }
+                _ => {
+                    let e = self.stmt(s, &mut out);
+                    if !e && !ends && slot.as_ref().is_some_and(|s| s.ty.is_some()) {
+                        self.error("esta rama no entrega ningún valor", s.span);
+                    }
+                    ends |= e;
+                }
+            }
+            break;
+        }
+        if b.is_empty() && slot.as_ref().is_some_and(|s| s.ty.is_some()) {
+            self.error("esta rama no entrega ningún valor", span);
+        }
+        self.f.scopes.pop();
+        (out, ends)
+    }
+
+    fn if_value(
+        &mut self,
+        cond: &ast::Cond,
+        then: &ast::Block,
+        other: &ast::Block,
+        slot: &mut Option<Slot>,
+        span: Span,
+        out: &mut Vec<Stmt>,
+    ) -> bool {
+        self.f.scopes.push(vec![]);
+        let cond = self.cond(cond);
+        let (then, a) = self.value_block(then, slot, span);
+        self.f.scopes.pop();
+        let (other, b) = self.value_block(other, slot, span);
+        out.push(Stmt::If { cond, then, other });
+        a && b
+    }
+
+    /// Junta unas instrucciones que dejan su valor en `slot`.
+    fn block_value(&mut self, stmts: Vec<Stmt>, slot: Option<Slot>, span: Span) -> Expr {
+        let slot = slot.unwrap();
+        let ty = slot.ty.unwrap_or(Ty::Unit);
+        self.f.locals[slot.id].1 = ty.clone();
+        let id = (ty != Ty::Unit).then_some(slot.id);
+        Expr { kind: Kind::Block(stmts, id), ty, span }
+    }
+
+    fn slot(&mut self, expected: Option<&Ty>) -> Option<Slot> {
+        let ty = expected.filter(|t| !has_hole(t) && **t != Ty::Unit).cloned();
+        Some(Slot { id: self.hidden(ty.clone().unwrap_or(Ty::Unit)), ty })
+    }
+
+    /// `valor?.campo`: si no hay valor, el resultado es `none`.
+    fn chain(&mut self, recv: &ast::Expr, rest: &ast::Expr, span: Span) -> Expr {
+        let r = self.value(recv, None);
+        let inner = match &r.ty {
+            Ty::Opt(t) => (**t).clone(),
+            t => {
+                if !has_bad(t) {
+                    let msg = format!("esto es {}, que siempre tiene un valor", self.show(t));
+                    self.error_help(msg, recv.span, "usa `.` en vez de `?.`");
+                }
+                return Self::bad(span);
+            }
+        };
+        self.f.scopes.push(vec![]);
+        let var = self.add_var(&Name { text: "?", span: recv.span }, inner, false, false);
+        let v = self.expr(rest, None);
+        self.f.scopes.pop();
+        let mut slot = self.slot(None);
+        let id = slot.as_ref().unwrap().id;
+        if v.ty == Ty::Unit {
+            let s = Stmt::If { cond: Cond::Let(var, r), then: vec![Stmt::Expr(v)], other: vec![] };
+            return self.block_value(vec![s], slot, span);
+        }
+        if has_bad(&v.ty) {
+            return Self::bad(span);
+        }
+        let ty = if let Ty::Opt(_) = v.ty { v.ty.clone() } else { opt(v.ty.clone()) };
+        slot.as_mut().unwrap().ty = Some(ty.clone());
+        let v = self.fit(v, &ty);
+        let none = Expr { kind: Kind::None, ty, span };
+        let s = Stmt::If {
+            cond: Cond::Let(var, r),
+            then: vec![Stmt::Set(id, v)],
+            other: vec![Stmt::Set(id, none)],
+        };
+        self.block_value(vec![s], slot, span)
     }
 
     fn cond(&mut self, c: &ast::Cond) -> Cond {
@@ -264,7 +440,8 @@ impl<'d> Body<'d> {
         }
     }
 
-    fn stmt(&mut self, s: &ast::Stmt) -> (Option<Stmt>, bool) {
+    /// Agrega la instrucción a `to`. Entrega si la ejecución nunca pasa de ella.
+    fn stmt(&mut self, s: &ast::Stmt, to: &mut Vec<Stmt>) -> bool {
         let mut ends = false;
         let out = match &s.kind {
             StmtKind::Let { name, mutable, ty, value } => {
@@ -277,13 +454,61 @@ impl<'d> Body<'d> {
                 let ty = ty.unwrap_or_else(|| v.ty.clone());
                 Stmt::Let(self.add_var(name, ty, *mutable, !*mutable), v)
             }
+            StmtKind::Unpack { names, by_field, mutable, value } => {
+                let v = self.value(value, None);
+                let id = self.hidden(v.ty.clone());
+                to.push(Stmt::Let(id, v));
+                self.unpack(names, *by_field, *mutable, id, value.span, to);
+                return false;
+            }
+            StmtKind::Assign { target, op: None, value } if matches!(target.kind, ExprKind::Tuple(_)) => {
+                let ExprKind::Tuple(targets) = &target.kind else { unreachable!() };
+                let v = self.value(value, None);
+                let types = match &v.ty {
+                    Ty::Struct(i, ts) if self.d.structs[*i].tuple && ts.len() == targets.len() => ts.to_vec(),
+                    t => {
+                        if !has_bad(t) {
+                            let msg = format!("hay {} para {}", count(targets.len(), "lugar"), self.show(t));
+                            self.error(msg.replace("lugars", "lugares"), s.span);
+                        }
+                        return false;
+                    }
+                };
+                let id = self.hidden(v.ty.clone());
+                let mut out = vec![Stmt::Let(id, v)];
+                for (i, (t, ty)) in targets.iter().zip(types).enumerate() {
+                    if matches!(t.kind, ExprKind::Var("_")) {
+                        continue;
+                    }
+                    let Some(place) = self.place(t) else { continue };
+                    let part = Kind::Field(Box::new(self.local(id, value.span)), i);
+                    let value = self.fit(Expr { kind: part, ty, span: t.span }, &place.ty);
+                    out.push(Stmt::Assign { place, op: None, value, span: s.span });
+                }
+                Stmt::Block(out)
+            }
+            StmtKind::Assign { target, op: Some(BinOp::Default), value } => {
+                // Solo cambia si no había valor.
+                let none = ast::Expr { kind: ExprKind::None, span: target.span };
+                let kind = ExprKind::Binary(BinOp::Eq, Box::new(target.clone()), Box::new(none));
+                let cond = ast::Cond::Expr(ast::Expr { kind, span: target.span });
+                let kind = StmtKind::Assign { target: target.clone(), op: None, value: value.clone() };
+                let kind = StmtKind::If { cond, then: vec![ast::Stmt { kind, span: s.span }], other: None };
+                return self.stmt(&ast::Stmt { kind, span: s.span }, to);
+            }
             StmtKind::Assign { target, op, value } => {
+                if let ExprKind::Index(recv, index) = &target.kind {
+                    if let Some(Ty::Struct(..) | Ty::Enum(..)) = self.place_type(recv) {
+                        return self.set_index(recv, index, *op, value, s.span, to);
+                    }
+                }
                 let Some(place) = self.place(target) else {
                     self.expr(value, None);
-                    return (None, false);
+                    return false;
                 };
-                if let (Some(op), Ty::Struct(..)) = (op, &place.ty) {
-                    return (self.assign_call(place, *op, value, s.span), false);
+                if let (Some(op), Ty::Struct(..) | Ty::Enum(..)) = (op, &place.ty) {
+                    to.extend(self.assign_call(place, *op, value, s.span));
+                    return false;
                 }
                 let value = self.want(value, &place.ty);
                 if let Some(op) = op {
@@ -303,56 +528,60 @@ impl<'d> Body<'d> {
                 ends = a && b;
                 Stmt::If { cond, then, other }
             }
-            StmtKind::While { cond, body } => {
+            StmtKind::While { cond, body, label } => {
                 self.f.scopes.push(vec![]);
                 let cond = self.cond(cond);
-                let body = self.looped(body);
+                let body = self.looped(body, label);
                 self.f.scopes.pop();
                 let forever = matches!(&cond, Cond::Bool(Expr { kind: Kind::Bool(true), .. }));
-                ends = forever && !has_break(&body);
+                ends = forever && !has_break(&body, 0);
                 Stmt::While { cond, body }
             }
-            StmtKind::For { name, second: Some(value), iter, body } => {
-                self.for_pairs(name, value, iter, body)
-            }
-            StmtKind::For { name, second: None, iter, body } => {
-                let iter = match iter {
-                    Iter::Range(from, to) => {
-                        let from = self.want(from, &Ty::Int);
-                        (Ty::Int, from, Some(self.want(to, &Ty::Int)))
-                    }
+            StmtKind::For(f) => {
+                let ast::For { name, second, unpack, label, iter, body } = &**f;
+                let (from, to, step, inclusive) = match iter {
+                    Iter::Range { from, to, step, inclusive } => (from, to, step, inclusive),
                     Iter::Each(e) => {
-                        let l = self.value(e, None);
-                        let ty = match &l.ty {
-                            Ty::List(t) => (**t).clone(),
-                            Ty::Bad => Ty::Bad,
-                            t => {
-                                let msg = format!("`for` no puede recorrer {}", self.show(t));
-                                match t {
-                                    Ty::Text => self.error_help(
-                                        msg,
-                                        e.span,
-                                        "usa `.chars()` para recorrer sus letras",
-                                    ),
-                                    Ty::Int => {
-                                        self.error_help(msg, e.span, "para contar usa un rango: `0..10`")
-                                    }
-                                    _ => self.wrong_type(msg, t, e.span),
-                                }
-                                Ty::Bad
-                            }
-                        };
-                        (ty, l, None)
+                        let s = self.for_each(name, second.as_ref(), unpack.as_deref(), label, e, body);
+                        to.push(s);
+                        return false;
                     }
                 };
-                self.f.scopes.push(vec![]);
-                let var = self.add_var(name, iter.0, false, false);
-                let body = self.looped(body);
-                self.f.scopes.pop();
-                match iter.2 {
-                    Some(to) => Stmt::Range { var, from: iter.1, to, body },
-                    None => Stmt::Each { var, list: iter.1, body },
+                let from = self.want(from, &Ty::Int);
+                let to = self.want(to, &Ty::Int);
+                let step = step.as_ref().map(|s| Box::new(self.want(s, &Ty::Int)));
+                let span = from.span.to(to.span);
+                if let Some(s) = step.as_ref().filter(|s| matches!(s.kind, Kind::Int(0))) {
+                    self.error("con `step 0` este ciclo no avanzaría nunca", s.span);
                 }
+                if second.is_some() || unpack.is_some() {
+                    self.error("un rango entrega un solo valor: usa un solo nombre", span);
+                }
+                self.f.scopes.push(vec![]);
+                let var = self.add_var(name, Ty::Int, false, false);
+                let body = self.looped(body, label);
+                self.f.scopes.pop();
+                Stmt::Range { var, from, to, step, inclusive: *inclusive, body, span }
+            }
+            StmtKind::Block(b) => {
+                let (b, e) = self.block(b);
+                ends = e;
+                Stmt::Block(b)
+            }
+            StmtKind::Defer(b) => {
+                let loops = std::mem::take(&mut self.f.loops);
+                let outside = std::mem::replace(&mut self.f.in_defer, true);
+                let (b, _) = self.block(b);
+                self.f.in_defer = outside;
+                self.f.loops = loops;
+                Stmt::Defer(b)
+            }
+            StmtKind::Yield(e) => {
+                if self.f.in_defer {
+                    self.error("`yield` no puede ir dentro de un `defer`", s.span);
+                }
+                let ty = self.f.yields.clone().unwrap_or(Ty::Bad);
+                Stmt::Yield(self.want(e, &ty))
             }
             StmtKind::Unsafe(body) => {
                 let calls = self.c_calls;
@@ -369,7 +598,7 @@ impl<'d> Body<'d> {
                 Stmt::Block(body)
             }
             StmtKind::Match { value, arms, other } => {
-                let (s, e) = self.match_stmt(value, arms, other.as_ref(), s.span);
+                let (s, e) = self.match_stmt(value, arms, other.as_ref(), s.span, &mut None);
                 ends = e;
                 s
             }
@@ -377,15 +606,28 @@ impl<'d> Body<'d> {
                 ends = true;
                 Stmt::Return(self.ret_value(value.as_ref(), s.span))
             }
-            StmtKind::Break | StmtKind::Continue => {
-                let (word, out) = match s.kind {
-                    StmtKind::Break => ("break", Stmt::Break),
-                    _ => ("continue", Stmt::Continue),
-                };
-                if self.f.loops == 0 {
+            StmtKind::Break(label) | StmtKind::Continue(label) => {
+                let stops = matches!(s.kind, StmtKind::Break(_));
+                let word = if stops { "break" } else { "continue" };
+                let mut level = 0;
+                if self.f.loops.is_empty() {
                     self.error(format!("`{word}` solo funciona dentro de un ciclo"), s.span);
+                } else if let Some(l) = label {
+                    match self.f.loops.iter().rev().position(|x| *x == Some(l.text)) {
+                        Some(n) => level = n,
+                        None => self.error_help(
+                            format!("ningún ciclo de los que rodean esto se llama `{}`", l.text),
+                            l.span,
+                            format!("ponle el nombre antes: `{}: for ...`", l.text),
+                        ),
+                    }
                 }
-                out
+                ends = true;
+                if stops {
+                    Stmt::Break(level)
+                } else {
+                    Stmt::Continue(level)
+                }
             }
             StmtKind::Assert(e) => Stmt::Assert(self.want(e, &Ty::Bool), s.span),
             StmtKind::Expr(e) => {
@@ -394,7 +636,155 @@ impl<'d> Body<'d> {
                 Stmt::Expr(v)
             }
         };
-        (Some(out), ends)
+        to.push(out);
+        ends
+    }
+
+    /// Crea una variable por cada parte de la variable interna `id`.
+    fn unpack(
+        &mut self,
+        names: &[Name],
+        by_field: bool,
+        mutable: bool,
+        id: usize,
+        span: Span,
+        to: &mut Vec<Stmt>,
+    ) {
+        let ty = self.f.locals[id].1.clone();
+        let mut parts = vec![];
+        match &ty {
+            Ty::Struct(..) if by_field => {
+                for n in names {
+                    parts.push(self.field(&ty, n));
+                }
+            }
+            Ty::Struct(i, ts) if self.d.structs[*i].tuple && ts.len() == names.len() => {
+                parts.extend(ts.iter().cloned().enumerate().map(Some));
+            }
+            Ty::Struct(i, ts) if self.d.structs[*i].tuple => {
+                let msg = format!(
+                    "esto tiene {}, pero hay {}",
+                    count(ts.len(), "valor"),
+                    count(names.len(), "nombre")
+                );
+                self.error_help(msg, span, "usa `_` para los que no necesites");
+            }
+            t if has_bad(t) => {}
+            t => {
+                let msg = format!("{} no se puede separar en partes", self.show(t));
+                let help = match t {
+                    Ty::Struct(..) => {
+                        "con un `struct` se usan los nombres de sus campos: `let {x, y} = punto`"
+                    }
+                    _ => "sirve una tupla, `let (a, b) = ...`, o un `struct`, `let {x, y} = ...`",
+                };
+                self.error_help(msg, span, help);
+            }
+        }
+        parts.resize(names.len(), None);
+        for (n, part) in names.iter().zip(parts) {
+            let (value, ty) = match part {
+                Some((i, ty)) => (Kind::Field(Box::new(self.local(id, n.span)), i), ty),
+                None => (Kind::None, Ty::Bad),
+            };
+            if n.text == "_" {
+                continue;
+            }
+            let var = self.add_var(n, ty.clone(), mutable, !mutable);
+            to.push(Stmt::Let(var, Expr { kind: value, ty, span: n.span }));
+        }
+    }
+
+    /// `mapa[x, y] = valor` cuando `mapa` es un `struct` que define `set`.
+    fn set_index(
+        &mut self,
+        recv: &ast::Expr,
+        index: &[ast::Expr],
+        op: Option<BinOp>,
+        value: &ast::Expr,
+        span: Span,
+        to: &mut Vec<Stmt>,
+    ) -> bool {
+        let has = |d: &Decls, t: &Ty, name: &str| methods_of(d, t).is_some_and(|m| m.contains_key(name));
+        let ty = self.place_type(recv).unwrap();
+        if !has(self.d, &ty, "set") {
+            let msg = format!("{} no permite cambiar algo con `[ ]`", self.show(&ty));
+            self.error_help(msg, recv.span, "define `fn set(var self, posición, valor)` en él");
+            return false;
+        }
+        let make = |kind| ast::Expr { kind, span };
+        let arg = |value: ast::Expr| ast::Arg { name: None, value };
+        let call = |name, args: Vec<ast::Arg>| {
+            make(ExprKind::Method(Box::new(recv.clone()), Name { text: name, span: recv.span }, args))
+        };
+        let Some(op) = op else {
+            let args = index.iter().chain([value]).cloned().map(arg).collect();
+            return self.stmt(&ast::Stmt { kind: StmtKind::Expr(call("set", args)), span }, to);
+        };
+        // Las posiciones se calculan una sola vez.
+        let mut block: ast::Block = vec![];
+        let mut vars = vec![];
+        for (i, e) in index.iter().take(INDEX_NAMES.len()).enumerate() {
+            let name = Name { text: INDEX_NAMES[i], span: e.span };
+            let kind = StmtKind::Let { name, mutable: false, ty: None, value: e.clone() };
+            block.push(ast::Stmt { kind, span: e.span });
+            vars.push(ast::Expr { kind: ExprKind::Var(INDEX_NAMES[i]), span: e.span });
+        }
+        let old = call("get", vars.iter().cloned().map(arg).collect());
+        let new = make(ExprKind::Binary(op, Box::new(old), Box::new(value.clone())));
+        let args = vars.into_iter().chain([new]).map(arg).collect();
+        block.push(ast::Stmt { kind: StmtKind::Expr(call("set", args)), span });
+        self.stmt(&ast::Stmt { kind: StmtKind::Block(block), span }, to)
+    }
+
+    /// `for x in valores`, y con dos nombres la clave o la posición primero.
+    fn for_each(
+        &mut self,
+        name: &Name,
+        second: Option<&Name>,
+        unpack: Option<&[Name]>,
+        label: &Option<Name>,
+        e: &ast::Expr,
+        body: &ast::Block,
+    ) -> Stmt {
+        let list = self.value(e, None);
+        let mut pair = None;
+        let item = match &list.ty {
+            Ty::List(t) | Ty::Array(t, _) => (**t).clone(),
+            Ty::Dict(k, v) if second.is_some() => {
+                pair = Some((**k).clone());
+                (**v).clone()
+            }
+            Ty::Bad => Ty::Bad,
+            t if yielded(t).is_some() => yielded(t).unwrap(),
+            t => {
+                let msg = format!("`for` no puede recorrer {}", self.show(t));
+                match t {
+                    Ty::Text => self.error_help(msg, e.span, "usa `.chars()` para recorrer sus letras"),
+                    Ty::Int => self.error_help(msg, e.span, "para contar usa un rango: `0..10`"),
+                    Ty::Dict(..) => {
+                        self.error_help(msg, e.span, "usa dos nombres: `for clave, valor in diccionario`")
+                    }
+                    _ => self.wrong_type(msg, &t.clone(), e.span),
+                }
+                Ty::Bad
+            }
+        };
+        self.f.scopes.push(vec![]);
+        let is_dict = pair.is_some();
+        let first = second.map(|_| self.add_var(name, pair.unwrap_or(Ty::Int), false, false));
+        let var = self.add_var(second.unwrap_or(name), item, false, false);
+        let mut before = vec![];
+        if let Some(names) = unpack {
+            self.unpack(names, false, false, var, e.span, &mut before);
+        }
+        let mut body = self.looped(body, label);
+        self.f.scopes.pop();
+        body.splice(0..0, before);
+        match first {
+            Some(key) if is_dict => Stmt::Pairs { key, value: var, dict: list, body },
+            index => Stmt::Each { index, var, list, body },
+        }
     }
 
     /// `a += b` cuando `a` es un `struct` que define la suma.
@@ -420,37 +810,6 @@ impl<'d> Body<'d> {
         Some(Stmt::AssignCall { place, func, types, value: v.pop()? })
     }
 
-    /// `for clave, valor in diccionario`.
-    fn for_pairs(&mut self, key: &Name, value: &Name, iter: &Iter, body: &ast::Block) -> Stmt {
-        let (dict, span) = match iter {
-            Iter::Each(e) => (self.value(e, None), e.span),
-            Iter::Range(from, to) => {
-                self.want(from, &Ty::Int);
-                self.want(to, &Ty::Int);
-                let span = from.span.to(to.span);
-                self.error("un rango entrega un solo valor: usa un solo nombre", span);
-                (Self::bad(span), span)
-            }
-        };
-        let (k, v) = match &dict.ty {
-            Ty::Dict(k, v) => ((**k).clone(), (**v).clone()),
-            t => {
-                if !has_bad(t) {
-                    let msg =
-                        format!("con dos nombres, `for` recorre un `dict`, pero esto es {}", self.show(t));
-                    self.wrong_type(msg, &t.clone(), span);
-                }
-                (Ty::Bad, Ty::Bad)
-            }
-        };
-        self.f.scopes.push(vec![]);
-        let key = self.add_var(key, k, false, false);
-        let value = self.add_var(value, v, false, false);
-        let body = self.looped(body);
-        self.f.scopes.pop();
-        Stmt::Pairs { key, value, dict, body }
-    }
-
     /// Una expresión cuyo valor no se usa. Un error, en cambio, no se ignora.
     fn discarded(&mut self, e: &ast::Expr) -> Expr {
         let v = self.expr(e, None);
@@ -465,6 +824,17 @@ impl<'d> Body<'d> {
     }
 
     fn ret_value(&mut self, value: Option<&ast::Expr>, span: Span) -> Option<Expr> {
+        if self.f.in_defer {
+            self.error("de un `defer` no se puede salir con `return`", span);
+        }
+        if let (Some(e), Some(_)) = (value, &self.f.yields) {
+            self.error_help(
+                "una función con `yield` termina con un `return` solo",
+                e.span,
+                "para entregar otro valor usa `yield`",
+            );
+            return None;
+        }
         if has_hole(&self.f.ret) {
             // El primer `return` decide qué entrega una función como `(x) => { ... }`.
             let v = value.map(|e| self.value(e, None));
@@ -503,10 +873,11 @@ impl<'d> Body<'d> {
         arms: &[ast::Arm],
         other: Option<&(Span, ast::Block)>,
         span: Span,
+        slot: &mut Option<Slot>,
     ) -> (Stmt, bool) {
         let v = self.value(value, None);
         let ty = v.ty.clone();
-        if !matches!(ty, Ty::Enum(..) | Ty::Int | Ty::Text | Ty::Bool | Ty::Bad) {
+        if !matches!(ty, Ty::Enum(..) | Ty::Int | Ty::Byte | Ty::Text | Ty::Bool | Ty::Bad) {
             let msg = format!("`match` no funciona con {}", self.show(&ty));
             self.wrong_type(msg, &ty, value.span);
         }
@@ -515,15 +886,30 @@ impl<'d> Body<'d> {
         let mut all_end = true;
         for arm in arms {
             self.f.scopes.push(vec![]);
-            let (key, pattern) = self.pattern(arm, &ty);
-            if !seen.insert(key.clone()) {
-                self.error(format!("el caso `{key}` está repetido"), arm.span);
+            let mut patterns = vec![];
+            for p in &arm.patterns {
+                let (key, pattern) = self.pattern(p, arm, &ty);
+                // Un caso con `if` puede volver a aparecer.
+                if seen.contains(&key) || (arm.guard.is_none() && !seen.insert(key.clone())) {
+                    self.error(format!("el caso `{key}` está repetido"), arm.span);
+                }
+                patterns.extend(pattern);
             }
-            let (body, ends) = self.block(&arm.body);
+            if arm.patterns.len() > 1
+                && patterns.iter().any(|p| matches!(p, Pattern::Case(_, v) if !v.is_empty()))
+            {
+                self.error_help(
+                    "con varios casos juntos no se pueden guardar sus datos",
+                    arm.span,
+                    "sepáralos, o usa los que no llevan datos",
+                );
+            }
+            let guard = arm.guard.as_ref().map(|g| self.want(g, &Ty::Bool));
+            let (body, ends) = self.value_block(&arm.body, slot, arm.span);
             self.f.scopes.pop();
             all_end &= ends;
-            if let Some(p) = pattern {
-                out.push((p, body));
+            if !patterns.is_empty() {
+                out.push(Arm { patterns, guard, body });
             }
         }
         let missing: Vec<String> = match &ty {
@@ -542,7 +928,7 @@ impl<'d> Body<'d> {
                 if missing.is_empty() && ty != Ty::Bad {
                     self.error("este `else` sobra: ya están todos los casos", *span);
                 }
-                let (b, ends) = self.block(block);
+                let (b, ends) = self.value_block(block, slot, *span);
                 all_end &= ends;
                 b
             }
@@ -558,8 +944,8 @@ impl<'d> Body<'d> {
         (Stmt::Match { value: v, arms: out, other }, all_end)
     }
 
-    fn pattern(&mut self, arm: &ast::Arm, ty: &Ty) -> (String, Option<Pattern>) {
-        let found = match &arm.pattern {
+    fn pattern(&mut self, p: &ast::Pattern, arm: &ast::Arm, ty: &Ty) -> (String, Option<Pattern>) {
+        let found = match p {
             ast::Pattern::Case(name, data) => {
                 let Ty::Enum(i, args) = ty else {
                     for n in data {
@@ -577,7 +963,7 @@ impl<'d> Body<'d> {
                     case.map_or(vec![], |c| e.cases[c].1.iter().map(|p| p.1.with(args)).collect());
                 if case.is_none() {
                     self.error(format!("`{}` no tiene el caso `{}`", e.name, name.text), name.span);
-                } else if types.len() != data.len() {
+                } else if types.len() != data.len() && !(data.is_empty() && arm.patterns.len() > 1) {
                     let msg = format!(
                         "`{}` tiene {}, pero aquí hay {}",
                         name.text,
@@ -594,10 +980,12 @@ impl<'d> Body<'d> {
                 return (name.text.into(), case.map(|c| Pattern::Case(c, locals)));
             }
             ast::Pattern::Int(n) => (Ty::Int, n.to_string(), Pattern::Int(*n)),
+            ast::Pattern::Range(a, b) => (Ty::Int, format!("{a}..={b}"), Pattern::Range(*a, *b)),
             ast::Pattern::Text(s) => (Ty::Text, format!("{s:?}"), Pattern::Text(s.clone())),
             ast::Pattern::Bool(b) => (Ty::Bool, b.to_string(), Pattern::Bool(*b)),
         };
-        if *ty != Ty::Bad && *ty != found.0 {
+        let same = *ty == found.0 || (*ty == Ty::Byte && found.0 == Ty::Int);
+        if *ty != Ty::Bad && !same {
             let msg = format!("se esperaba un caso de {}, pero hay {}", self.show(ty), self.show(&found.0));
             self.error(msg, arm.span);
         }
@@ -622,6 +1010,10 @@ impl<'d> Body<'d> {
                 };
                 let local = v.id;
                 if !v.mutable {
+                    if *name == "?" {
+                        self.error_help("`?.` solo sirve para leer", e.span, "para cambiarlo usa `if let`");
+                        return None;
+                    }
                     let help = if *name == "self" {
                         "declara la función con `var self`".to_string()
                     } else if v.captured {
@@ -645,6 +1037,18 @@ impl<'d> Body<'d> {
             }
             ExprKind::Index(recv, index) => {
                 let mut p = self.place(recv)?;
+                if methods_of(self.d, &p.ty).is_some_and(|m| m.contains_key("get")) {
+                    self.error_help(
+                        "esto entrega una copia, así que cambiarla no tendría efecto",
+                        e.span,
+                        "guárdala en una variable, cámbiala y vuelve a ponerla con `[ ] =`",
+                    );
+                    return None;
+                }
+                let [index] = index.as_slice() else {
+                    self.one_index(&p.ty.clone(), e.span);
+                    return None;
+                };
                 if let Ty::Dict(k, v) = p.ty {
                     let key = self.want(index, &k);
                     p.steps.push(Step::Key(key, e.span));
@@ -663,14 +1067,36 @@ impl<'d> Body<'d> {
         }
     }
 
+    fn one_index(&mut self, ty: &Ty, span: Span) {
+        if !has_bad(ty) {
+            let msg = format!("{} se lee con una sola posición", self.show(ty));
+            self.error_help(msg, span, "para una lista dentro de otra escribe `xs[i][j]`");
+        }
+    }
+
+    /// Avisa si algo privado se usa desde otro archivo.
+    fn hidden_from(&mut self, private: bool, module: usize, name: &Name) {
+        if private && module != self.module {
+            self.error_help(
+                format!("`{}` es privado de su archivo", name.text),
+                name.span,
+                "está marcado con `private`: solo lo usa el archivo que lo define",
+            );
+        }
+    }
+
     fn field(&mut self, ty: &Ty, name: &Name) -> Option<(usize, Ty)> {
-        let mut is_method = method(ty, name.text).is_some();
+        let mut is_method = method(ty, name.text).is_some()
+            || methods_of(self.d, ty).is_some_and(|m| m.contains_key(name.text));
         if let Ty::Struct(s, args) = ty {
             let s = &self.d.structs[*s];
             if let Some(i) = s.fields.iter().position(|f| f.name == name.text) {
+                self.hidden_from(s.fields[i].private, s.module, name);
                 return Some((i, s.fields[i].ty.with(args)));
             }
-            is_method = s.methods.contains_key(name.text);
+        }
+        if let Ty::Interface(i) = ty {
+            is_method = self.d.interfaces[*i].methods.iter().any(|m| m.name == name.text);
         }
         if !has_bad(ty) {
             let msg = format!("{} no tiene el campo `{}`", self.show(ty), name.text);
@@ -685,7 +1111,7 @@ impl<'d> Body<'d> {
 
     fn element(&mut self, ty: &Ty, span: Span) -> Option<Ty> {
         match ty {
-            Ty::List(t) => return Some((**t).clone()),
+            Ty::List(t) | Ty::Array(t, _) => return Some((**t).clone()),
             Ty::Bad => {}
             Ty::Text => self.error_help(
                 "un `text` no se lee con `[ ]`",
@@ -713,7 +1139,36 @@ impl<'d> Body<'d> {
         self.fit(v, ty)
     }
 
-    fn fits(v: Expr, ty: &Ty) -> Result<Expr, Expr> {
+    /// Por qué un tipo no sirve como esa `interface`, o `None` si sirve.
+    fn lacks(&self, ty: &Ty, i: usize) -> Option<String> {
+        let Some(methods) = methods_of(self.d, ty) else { return Some(String::new()) };
+        let (Ty::Struct(_, args) | Ty::Enum(_, args)) = ty else { return Some(String::new()) };
+        for m in &self.d.interfaces[i].methods {
+            let Some(sig) = methods.get(m.name).map(|i| &self.d.sigs[*i]) else {
+                return Some(format!("le falta la función `{}`", m.name));
+            };
+            let this = match m.changes {
+                true => sig.this != SelfKind::None,
+                false => sig.this == SelfKind::Read,
+            };
+            let same = this
+                && sig.generics.len() == args.len()
+                && sig.params.len() == m.params.len() + 1
+                && sig.params[1..].iter().zip(&m.params).all(|(a, b)| a.1.with(args) == b.1)
+                && sig.ret.with(args) == m.ret;
+            if !same {
+                let params: String =
+                    m.params.iter().map(|(n, t)| format!(", {n}: {}", self.d.show(t))).collect();
+                let ret =
+                    if m.ret == Ty::Unit { String::new() } else { format!(" -> {}", self.d.show(&m.ret)) };
+                let this = if m.changes { "var self" } else { "self" };
+                return Some(format!("su función debe ser `fn {}({this}{params}){ret}`", m.name));
+            }
+        }
+        None
+    }
+
+    fn fits(&self, v: Expr, ty: &Ty) -> Result<Expr, Expr> {
         let span = v.span;
         let wrap = |f: fn(Box<Expr>) -> Kind, v| Expr { kind: f(Box::new(v)), ty: ty.clone(), span };
         if has_bad(&v.ty) || has_bad(ty) || v.ty == *ty {
@@ -727,15 +1182,27 @@ impl<'d> Body<'d> {
                 }
                 _ => Err(v),
             },
-            Ty::Opt(t) => Self::fits(v, t).map(|v| wrap(Kind::Some, v)),
+            Ty::Float32 => match v.kind {
+                Kind::Int(n) if n.unsigned_abs() <= 1 << 24 => {
+                    Ok(Expr { kind: Kind::Float(n as f64), ty: Ty::Float32, span })
+                }
+                Kind::Float(n) => Ok(Expr { kind: Kind::Float(n), ty: Ty::Float32, span }),
+                _ => Err(v),
+            },
+            Ty::Byte => match v.kind {
+                Kind::Int(0..=255) => Ok(Expr { ty: Ty::Byte, ..v }),
+                _ => Err(v),
+            },
+            Ty::Interface(i) if self.lacks(&v.ty, *i).is_none() => Ok(wrap(Kind::Object, v)),
+            Ty::Opt(t) => self.fits(v, t).map(|v| wrap(Kind::Some, v)),
             Ty::Result(_) if v.ty == Ty::Error => Ok(wrap(Kind::Fail, v)),
-            Ty::Result(t) => Self::fits(v, t).map(|v| wrap(Kind::Ok, v)),
+            Ty::Result(t) => self.fits(v, t).map(|v| wrap(Kind::Ok, v)),
             _ => Err(v),
         }
     }
 
     fn fit(&mut self, v: Expr, ty: &Ty) -> Expr {
-        let v = match Self::fits(v, ty) {
+        let v = match self.fits(v, ty) {
             Ok(v) => return v,
             Err(v) => v,
         };
@@ -749,7 +1216,19 @@ impl<'d> Body<'d> {
         } else {
             format!("se esperaba {}, pero esto es {}", self.show(ty), self.show(&v.ty))
         };
+        let of = if let Ty::Opt(t) | Ty::Result(t) = ty { t } else { ty };
+        if let (Ty::Interface(i), Ty::Struct(..) | Ty::Enum(..)) = (of, &v.ty) {
+            let why = self.lacks(&v.ty, *i).unwrap_or_default();
+            self.error_help(msg, v.span, why);
+            return Self::bad(v.span);
+        }
         match (&v.ty, ty) {
+            (Ty::Int, Ty::Byte) => self.error_help(msg, v.span, "conviértelo con `byte(...)`"),
+            (Ty::Byte, Ty::Int) => self.error_help(msg, v.span, "conviértelo con `int(...)`"),
+            (Ty::Int | Ty::Float, Ty::Float32) => {
+                self.error_help(msg, v.span, "conviértelo con `float32(...)`")
+            }
+            (Ty::Float32, Ty::Float) => self.error_help(msg, v.span, "conviértelo con `float(...)`"),
             (Ty::Int, Ty::Float) => self.error_help(msg, v.span, "conviértelo con `float(...)`"),
             (Ty::Float, Ty::Int) => {
                 self.error_help(msg, v.span, "conviértelo con `int(...)`, que entrega `int?`")
@@ -830,11 +1309,77 @@ impl<'d> Body<'d> {
             }
             ExprKind::Closure(params, body) => self.closure(params, body, expected, span),
             ExprKind::Method(recv, name, args) => self.method_call(recv, name, args, expected, span),
+            ExprKind::Tuple(items) => {
+                let types: Vec<Option<Ty>> = match expected {
+                    Some(Ty::Opt(t)) => self.tuple_types(t, items.len()),
+                    Some(t) => self.tuple_types(t, items.len()),
+                    None => vec![None; items.len()],
+                };
+                let mut out = vec![];
+                for (i, (e, t)) in items.iter().zip(types).enumerate() {
+                    let v = match t {
+                        Some(t) if !has_hole(&t) => self.want(e, &t),
+                        t => self.value(e, t.as_ref()),
+                    };
+                    out.push((i, v));
+                }
+                if out.iter().any(|v| has_bad(&v.1.ty)) {
+                    return Self::bad(span);
+                }
+                let ty = self.d.tuple(out.iter().map(|v| v.1.ty.clone()).collect());
+                make(Kind::New(out), ty)
+            }
+            ExprKind::If(cond, then, other) => {
+                let mut slot = self.slot(expected);
+                let mut out = vec![];
+                self.if_value(cond, then, other, &mut slot, span, &mut out);
+                self.block_value(out, slot, span)
+            }
+            ExprKind::Match(s) => {
+                let StmtKind::Match { value, arms, other } = &s.kind else { unreachable!() };
+                let mut slot = self.slot(expected);
+                let (s, _) = self.match_stmt(value, arms, other.as_ref(), span, &mut slot);
+                self.block_value(vec![s], slot, span)
+            }
+            ExprKind::Chain(recv, rest) => self.chain(recv, rest, span),
+            ExprKind::Repeat(value, n) => {
+                let expected = match expected {
+                    Some(Ty::Opt(t)) => Some(&**t),
+                    t => t,
+                };
+                let elem = match expected {
+                    Some(Ty::List(t) | Ty::Array(t, _)) if !has_hole(t) => Some((**t).clone()),
+                    _ => None,
+                };
+                let v = match &elem {
+                    Some(t) => self.want(value, t),
+                    None => self.value(value, None),
+                };
+                let n = self.want(n, &Ty::Int);
+                let item = elem.unwrap_or_else(|| v.ty.clone());
+                let ty = match expected {
+                    Some(Ty::Array(_, size)) => {
+                        if !matches!(n.kind, Kind::Int(n) if n == *size as i64) && !has_bad(&n.ty) {
+                            self.error(format!("aquí la cantidad es {size}, la del `array`"), n.span);
+                        }
+                        Ty::Array(Box::new(item), *size)
+                    }
+                    _ => list(item),
+                };
+                make(Kind::Repeat(Box::new(v), Box::new(n)), ty)
+            }
+            ExprKind::Flip(e) => {
+                let v = self.want(e, &Ty::Int);
+                make(Kind::Flip(Box::new(v)), Ty::Int)
+            }
             ExprKind::Field(recv, name) => {
                 if let Some(e) = self.qualified(recv, name, None, expected, span) {
                     return e;
                 }
                 let r = self.value(recv, None);
+                if let Some(e) = self.method_value(&r, name, span) {
+                    return e;
+                }
                 if r.ty == Ty::Error && name.text == "message" {
                     return make(Kind::Builtin("Error.message", vec![r]), Ty::Text);
                 }
@@ -845,6 +1390,19 @@ impl<'d> Body<'d> {
             }
             ExprKind::Index(recv, index) => {
                 let r = self.value(recv, None);
+                if let Some(i) = methods_of(self.d, &r.ty).and_then(|m| m.get("get")).copied() {
+                    if self.d.sigs[i].this == SelfKind::Read {
+                        let (Ty::Struct(_, types) | Ty::Enum(_, types)) = &r.ty else { unreachable!() };
+                        let types = types.to_vec();
+                        let args: Vec<_> =
+                            index.iter().map(|e| ast::Arg { name: None, value: e.clone() }).collect();
+                        return self.call_func(i, Some(r), types, &args, expected, span);
+                    }
+                }
+                let [index] = index.as_slice() else {
+                    self.one_index(&r.ty.clone(), span);
+                    return Self::bad(span);
+                };
                 if let Ty::Dict(k, v) = &r.ty {
                     let (k, v) = ((**k).clone(), (**v).clone());
                     let key = self.want(index, &k);
@@ -858,8 +1416,20 @@ impl<'d> Body<'d> {
             }
             ExprKind::Neg(e) => {
                 let v = self.value(e, None);
+                if let Kind::Float(n) = v.kind {
+                    return make(Kind::Float(-n), Ty::Float);
+                }
+                if let Some(&i) = methods_of(self.d, &v.ty).and_then(|m| m.get("neg")) {
+                    let sig = &self.d.sigs[i];
+                    if let (SelfKind::Read, 1, Ty::Struct(_, args) | Ty::Enum(_, args)) =
+                        (sig.this, sig.params.len(), &v.ty)
+                    {
+                        let (types, ty) = (args.to_vec(), sig.ret.with(args));
+                        return make(Kind::Call(i, types, vec![v]), ty);
+                    }
+                }
                 match v.ty {
-                    Ty::Int | Ty::Float => {
+                    Ty::Int | Ty::Float | Ty::Float32 => {
                         let ty = v.ty.clone();
                         make(Kind::Neg(Box::new(v)), ty)
                     }
@@ -875,6 +1445,57 @@ impl<'d> Body<'d> {
             ExprKind::Try(e) => self.try_expr(e, span),
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, expected, span),
         }
+    }
+
+    /// Los tipos que se esperan en cada lugar de una tupla.
+    fn tuple_types(&self, t: &Ty, n: usize) -> Vec<Option<Ty>> {
+        match t {
+            Ty::Struct(i, ts) if self.d.structs[*i].tuple && ts.len() == n => {
+                ts.iter().cloned().map(Some).collect()
+            }
+            _ => vec![None; n],
+        }
+    }
+
+    /// `jugador.saltar` sin paréntesis: una función que ya sabe de qué objeto es.
+    fn method_value(&mut self, r: &Expr, name: &Name, span: Span) -> Option<Expr> {
+        if let Ty::Struct(s, _) = &r.ty {
+            if self.d.structs[*s].fields.iter().any(|f| f.name == name.text) {
+                return None;
+            }
+        }
+        let i = *methods_of(self.d, &r.ty)?.get(name.text)?;
+        let sig = &self.d.sigs[i];
+        let (Ty::Struct(_, args) | Ty::Enum(_, args)) = &r.ty else { return None };
+        if sig.this != SelfKind::Read || sig.generics.len() != args.len() {
+            return None;
+        }
+        self.hidden_from(sig.private, sig.module, name);
+        let params: Vec<Ty> = sig.params[1..].iter().map(|p| p.1.with(args)).collect();
+        let ret = sig.ret.with(args);
+        let mut locals: Vec<_> = sig.params[1..].iter().zip(&params).map(|(p, t)| (p.0, t.clone())).collect();
+        locals.push(("self", r.ty.clone()));
+        let own = params.len();
+        let arg = |(id, ty): (usize, &Ty)| Expr { kind: Kind::Local(id), ty: ty.clone(), span };
+        let mut values = vec![arg((own, &r.ty))];
+        values.extend(params.iter().enumerate().map(arg));
+        let call = Expr { kind: Kind::Call(i, args.to_vec(), values), ty: ret.clone(), span };
+        let object = self.hidden(r.ty.clone());
+        let func = Func {
+            name: "fn",
+            module: self.module,
+            params: own,
+            locals,
+            captures: vec![(object, own)],
+            ret: ret.clone(),
+            body: vec![if ret == Ty::Unit { Stmt::Expr(call) } else { Stmt::Return(Some(call)) }],
+            ..Func::default()
+        };
+        let ty = Ty::Fn(params.into(), Box::new(ret));
+        let slot = self.hidden(ty.clone());
+        let func = Expr { kind: Kind::Closure(Arc::new(func)), ty: ty.clone(), span };
+        let stmts = vec![Stmt::Let(object, r.clone()), Stmt::Set(slot, func)];
+        Some(Expr { kind: Kind::Block(stmts, Some(slot)), ty, span })
     }
 
     fn variable(&mut self, name: &'static str, expected: Option<&Ty>, span: Span) -> Expr {
@@ -894,6 +1515,9 @@ impl<'d> Body<'d> {
             }
             Some(Item::Enum(_)) => {
                 self.error_help(msg, span, format!("es un `enum`; elige un caso con `{name}.caso`"))
+            }
+            Some(Item::Interface(_) | Item::Alias(_)) => {
+                self.error_help(msg, span, "es un tipo, no un valor")
             }
             Some(Item::Module(_)) => {
                 self.error_help(msg, span, format!("es un archivo; usa algo suyo con `{name}.nombre`"))
@@ -939,6 +1563,7 @@ impl<'d> Body<'d> {
             }
             Item::Func(i) => {
                 let sig = &self.d.sigs[i];
+                self.hidden_from(sig.private, sig.module, &Name { text: sig.name, span });
                 let ty = Ty::Fn(sig.params.iter().map(|p| p.1.clone()).collect(), Box::new(sig.ret.clone()));
                 let mut types = vec![HOLE; sig.generics.len()];
                 if let Some(t) = expected {
@@ -1043,6 +1668,7 @@ impl<'d> Body<'d> {
             ret: f.ret,
             body,
             external: None,
+            yields: None,
         };
         Expr { kind: Kind::Closure(Arc::new(func)), ty, span }
     }
@@ -1054,6 +1680,15 @@ impl<'d> Body<'d> {
         };
         if let (true, Some(t @ Ty::Dict(..))) = (items.is_empty(), expected) {
             return Expr { kind: Kind::Dict(vec![]), ty: t.clone(), span };
+        }
+        if let Some(Ty::Array(t, n)) = expected {
+            let out: Vec<Expr> = items.iter().map(|i| self.want(i, t)).collect();
+            if out.len() != *n {
+                let msg = format!("este `array` lleva {}, pero aquí hay {}", count(*n, "valor"), out.len());
+                self.error_help(msg, span, format!("para repetir uno escribe `[0; {n}]`"));
+                return Self::bad(span);
+            }
+            return Expr { kind: Kind::List(out), ty: Ty::Array(t.clone(), *n), span };
         }
         let mut elem = match expected {
             Some(Ty::List(t)) => Some((**t).clone()),
@@ -1137,6 +1772,9 @@ impl<'d> Body<'d> {
                 return v;
             }
         };
+        if self.f.in_defer {
+            self.error("de un `defer` no se puede salir con `try`", span);
+        }
         if !self.f.top && !matches!(self.f.ret, Ty::Result(_) | Ty::Bad) {
             let help = match &self.f.ret {
                 Ty::Unit => "agrega `-> none or Error` a la función".to_string(),
@@ -1216,6 +1854,10 @@ impl<'d> Body<'d> {
                     if !supports(op, &v.ty) {
                         let msg = format!("`{}` no funciona con {}", op.symbol(), self.show(&v.ty));
                         match v.ty {
+                            Ty::Bool if matches!(op, BinOp::BitAnd | BinOp::BitOr) => {
+                                let word = if op == BinOp::BitAnd { "and" } else { "or" };
+                                self.error_help(msg, e.span, format!("para unir condiciones usa `{word}`"))
+                            }
                             Ty::Struct(..) if self.operator(op, &v.ty).is_some() => {
                                 self.error_help(msg, e.span, "aquí el `struct` va a la izquierda: `v * 2.0`")
                             }
@@ -1244,7 +1886,7 @@ impl<'d> Body<'d> {
     /// Lleva dos valores al mismo tipo.
     fn same(&mut self, l: Expr, r: Expr) -> (Expr, Expr) {
         let ty = r.ty.clone();
-        match Self::fits(l, &ty) {
+        match self.fits(l, &ty) {
             Ok(l) => (l, r),
             Err(l) => {
                 let ty = l.ty.clone();
@@ -1257,8 +1899,8 @@ impl<'d> Body<'d> {
     /// La función de un `struct` que define `+`, `-`, `*` o `/`, y los tipos que
     /// ya se conocen por el objeto.
     fn operator(&self, op: BinOp, ty: &Ty) -> Option<(usize, Vec<Ty>)> {
-        let Ty::Struct(s, args) = ty else { return None };
-        let i = *self.d.structs[*s].methods.get(operator_name(op)?)?;
+        let (Ty::Struct(_, args) | Ty::Enum(_, args)) = ty else { return None };
+        let i = *methods_of(self.d, ty)?.get(operator_name(op)?)?;
         let sig = &self.d.sigs[i];
         if sig.this != SelfKind::Read || sig.params.len() != 2 || sig.ret == Ty::Unit {
             return None;
@@ -1364,11 +2006,72 @@ impl<'d> Body<'d> {
     fn no_names(&mut self, args: &[ast::Arg]) {
         for n in args.iter().filter_map(|a| a.name.as_ref()) {
             self.error_help(
-                "los nombres solo se usan al crear un `struct`",
+                "aquí los valores no llevan nombre",
                 n.span,
                 "escribe solo el valor; importa su posición",
             );
         }
+    }
+
+    /// Qué argumento va en cada parámetro. Primero van los que no llevan nombre,
+    /// en orden; los demás dicen a cuál corresponden. `None` si hay un error.
+    fn arrange(
+        &mut self,
+        name: &str,
+        args: &[ast::Arg],
+        params: &[&'static str],
+        optional: &[bool],
+        span: Span,
+    ) -> Option<Vec<Option<usize>>> {
+        let mut out = vec![None; params.len()];
+        let named = args.iter().any(|a| a.name.is_some());
+        let few = args.len() < optional.iter().filter(|o| !**o).count();
+        if args.len() > params.len() || (few && !named) {
+            let least = optional.iter().filter(|o| !**o).count();
+            let wants = match least == params.len() {
+                true => count(params.len(), "valor"),
+                false => format!("entre {least} y {}", count(params.len(), "valor")),
+            };
+            self.error(format!("`{name}` recibe {wants}, pero aquí hay {}", args.len()), span);
+            return None;
+        }
+        let mut ok = true;
+        let mut after = false;
+        for (i, a) in args.iter().enumerate() {
+            let at = match &a.name {
+                None if after => {
+                    self.error("los valores sin nombre van antes que los demás", a.value.span);
+                    ok = false;
+                    continue;
+                }
+                None => i,
+                Some(n) => {
+                    after = true;
+                    let Some(at) = params.iter().position(|p| *p == n.text) else {
+                        let all: Vec<_> = params.iter().map(|p| format!("`{p}`")).collect();
+                        let help = format!("sus nombres son {}", all.join(", "));
+                        self.error_help(format!("`{name}` no tiene el parámetro `{}`", n.text), n.span, help);
+                        ok = false;
+                        continue;
+                    };
+                    if out[at].is_some() {
+                        self.error(format!("el parámetro `{}` está repetido", n.text), n.span);
+                        ok = false;
+                    }
+                    at
+                }
+            };
+            out[at] = Some(i);
+        }
+        let missing: Vec<_> = (0..params.len())
+            .filter(|i| out[*i].is_none() && !optional[*i])
+            .map(|i| format!("`{}`", params[i]))
+            .collect();
+        if ok && !missing.is_empty() {
+            self.error(format!("a `{name}` le falta {}", missing.join(", ")), span);
+            ok = false;
+        }
+        ok.then_some(out)
     }
 
     /// Llama a una función definida en Vampire. `this` es el objeto, si lo hay,
@@ -1415,21 +2118,36 @@ impl<'d> Body<'d> {
         let sig = &self.d.sigs[i];
         types.resize(sig.generics.len(), HOLE);
         let params = &sig.params[method as usize..];
-        if args.len() != params.len() {
-            let msg = format!(
-                "`{}` recibe {}, pero aquí hay {}",
-                sig.name,
-                count(params.len(), "valor"),
-                args.len()
-            );
-            self.error(msg, span);
+        let defaults = &sig.defaults[method as usize..];
+        let simple = args.len() == params.len() && args.iter().all(|a| a.name.is_none());
+        if simple {
+            let items: Vec<_> = params.iter().zip(args).map(|(p, a)| (p.1.clone(), &a.value)).collect();
+            let out = self.infer(&items, types, &sig.ret, expected);
+            let types = self.chosen(std::mem::take(types), &sig.generics, span)?;
+            return Some((types, out));
+        }
+        let names: Vec<_> = params.iter().map(|p| p.0).collect();
+        let optional: Vec<_> = defaults.iter().map(Option::is_some).collect();
+        let Some(places) = self.arrange(sig.name, args, &names, &optional, span) else {
             self.check_args(args);
             return None;
-        }
-        self.no_names(args);
-        let items: Vec<_> = params.iter().zip(args).map(|(p, a)| (p.1.clone(), &a.value)).collect();
-        let out = self.infer(&items, types, &sig.ret, expected);
+        };
+        let given =
+            places.iter().zip(params).filter_map(|(at, p)| at.map(|at| (p.1.clone(), &args[at].value)));
+        let items: Vec<_> = given.collect();
+        let mut values = self.infer(&items, types, &sig.ret, expected).into_iter();
+        // Un tipo que solo aparece en lo que se omitió no se puede averiguar.
         let types = self.chosen(std::mem::take(types), &sig.generics, span)?;
+        let mut out = vec![];
+        for ((at, p), default) in places.iter().zip(params).zip(defaults) {
+            out.push(match at {
+                Some(_) => values.next().unwrap(),
+                None => {
+                    let kind = Kind::Call(default.unwrap(), types.clone(), vec![]);
+                    Expr { kind, ty: p.1.with(&types), span }
+                }
+            });
+        }
         Some((types, out))
     }
 
@@ -1460,12 +2178,17 @@ impl<'d> Body<'d> {
         }
         let d = self.d;
         match d.scopes[self.module].names.get(text) {
-            Some((item @ (Item::Func(_) | Item::Struct(_) | Item::Const(_)), _)) => {
+            Some((item @ (Item::Func(_) | Item::Struct(_) | Item::Const(_) | Item::Alias(_)), _)) => {
                 return self.call_item(*item, name, args, expected, span);
             }
             Some((Item::Enum(_), _)) => {
                 let help = format!("elige un caso con `{text}.caso`");
                 self.error_help(format!("`{text}` es un `enum`"), name.span, help);
+                return Self::bad(span);
+            }
+            Some((Item::Interface(_), _)) => {
+                let msg = format!("`{text}` es una `interface`; no se puede crear");
+                self.error_help(msg, name.span, "crea un `struct` que tenga sus funciones");
                 return Self::bad(span);
             }
             _ => {}
@@ -1492,7 +2215,15 @@ impl<'d> Body<'d> {
                 make(Kind::Builtin("panic", args), Ty::Unit)
             }
             "Error" => {
-                let args = self.args(text, args, &[Some(Ty::Text)], span);
+                let mut args = self.args(text, args, &any, span);
+                match args.first().map(|a| &a.ty) {
+                    Some(Ty::Struct(..) | Ty::Enum(..)) => return self.error_with(args.remove(0), span),
+                    Some(_) => {
+                        let v = args.remove(0);
+                        args.insert(0, self.fit(v, &Ty::Text));
+                    }
+                    None => return Self::bad(span),
+                }
                 make(Kind::Builtin("Error", args), Ty::Error)
             }
             "input" => {
@@ -1501,7 +2232,9 @@ impl<'d> Body<'d> {
             }
             "len" => {
                 let args = self.args(text, args, &any, span);
-                self.only(text, &args, |t| matches!(t, Ty::Text | Ty::List(_) | Ty::Dict(..)));
+                self.only(text, &args, |t| {
+                    matches!(t, Ty::Text | Ty::List(_) | Ty::Array(..) | Ty::Dict(..))
+                });
                 make(Kind::Builtin("len", args), Ty::Int)
             }
             "abs" => {
@@ -1524,15 +2257,25 @@ impl<'d> Body<'d> {
             }
             "int" => {
                 let args = self.args(text, args, &any, span);
-                self.only(text, &args, |t| matches!(t, Ty::Text | Ty::Float));
-                make(Kind::Builtin("int", args), opt(Ty::Int))
+                self.only(text, &args, |t| matches!(t, Ty::Text | Ty::Float | Ty::Float32 | Ty::Byte));
+                let from_byte = args.first().is_some_and(|a| a.ty == Ty::Byte);
+                make(Kind::Builtin("int", args), if from_byte { Ty::Int } else { opt(Ty::Int) })
             }
             "float" => {
                 let args = self.args(text, args, &any, span);
-                self.only(text, &args, |t| matches!(t, Ty::Text | Ty::Int));
+                self.only(text, &args, |t| matches!(t, Ty::Text | Ty::Int | Ty::Float32 | Ty::Byte));
                 let from_text = args.first().is_some_and(|a| a.ty == Ty::Text);
                 let ty = if from_text { opt(Ty::Float) } else { Ty::Float };
                 make(Kind::Builtin("float", args), ty)
+            }
+            "float32" => {
+                let args = self.args(text, args, &any, span);
+                self.only(text, &args, |t| matches!(t, Ty::Float | Ty::Int));
+                make(Kind::Builtin("float32", args), Ty::Float32)
+            }
+            "byte" => {
+                let args = self.args(text, args, &[Some(Ty::Int)], span);
+                make(Kind::Builtin("byte", args), Ty::Byte)
             }
             _ => {
                 let msg = format!("no existe la función `{text}`");
@@ -1548,6 +2291,25 @@ impl<'d> Body<'d> {
                 Self::bad(span)
             }
         }
+    }
+
+    /// Un error que lleva dentro un valor propio, para recuperarlo después.
+    fn error_with(&mut self, v: Expr, span: Span) -> Expr {
+        let make = |kind, ty| Expr { kind, ty, span };
+        let id = self.hidden(v.ty.clone());
+        let slot = self.hidden(Ty::Error);
+        let object = self.local(id, span);
+        let mut text = make(Kind::Interp(vec![object.clone()]), Ty::Text);
+        if let Some(&i) = methods_of(self.d, &v.ty).and_then(|m| m.get("message")) {
+            let sig = &self.d.sigs[i];
+            if let (Ty::Struct(_, args) | Ty::Enum(_, args), Ty::Text, 1) =
+                (&v.ty, &sig.ret, sig.params.len())
+            {
+                text = make(Kind::Call(i, args.to_vec(), vec![object.clone()]), Ty::Text);
+            }
+        }
+        let error = make(Kind::ErrorWith(Box::new(object), Box::new(text)), Ty::Error);
+        make(Kind::Block(vec![Stmt::Let(id, v), Stmt::Set(slot, error)], Some(slot)), Ty::Error)
     }
 
     fn only(&mut self, name: &str, args: &[Expr], ok: fn(&Ty) -> bool) {
@@ -1570,6 +2332,24 @@ impl<'d> Body<'d> {
         match item {
             Item::Func(i) => self.call_func(i, None, vec![], args, expected, span),
             Item::Struct(i) => self.build(i, name, args, expected, span),
+            Item::Alias(i) => {
+                let a = &self.d.aliases[i];
+                let ty = match a.endless {
+                    true => Ty::Bad,
+                    false => self.d.ty(a.module, &a.alias.ty, &a.generics, &mut vec![]),
+                };
+                match ty {
+                    Ty::Struct(i, _) if !self.d.structs[i].tuple => self.build(i, name, args, expected, span),
+                    t => {
+                        if !has_bad(&t) {
+                            let msg = format!("`{}` es {}, que no se crea así", name.text, self.show(&t));
+                            self.error(msg, name.span);
+                        }
+                        self.check_args(args);
+                        Self::bad(span)
+                    }
+                }
+            }
             Item::Const(_) => {
                 let f = self.named_value(item, name.text, None, name.span);
                 self.call_value(f, name.text, args, span)
@@ -1602,6 +2382,7 @@ impl<'d> Body<'d> {
             if given.contains(&f) {
                 self.error(format!("el campo `{}` está repetido", n.text), n.span);
             }
+            self.hidden_from(fields[f].private, def.module, n);
             given.push(f);
             items.push((fields[f].ty.clone(), &a.value));
         }
@@ -1630,6 +2411,80 @@ impl<'d> Body<'d> {
         Expr { kind: Kind::New(out), ty: ret.with(&types), span }
     }
 
+    /// Algo que es del tipo y no de un objeto: `Punto.cero()`, `Punto.MAXIMO`.
+    fn of_type(
+        &mut self,
+        item: Item,
+        name: &Name,
+        args: Option<&[ast::Arg]>,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Option<Expr> {
+        let d = self.d;
+        let (own, methods, consts, generics) = match item {
+            Item::Struct(i) => {
+                let s = &d.structs[i];
+                (Ty::Struct(i, s.generics.clone().into()), &s.methods, &s.consts, &s.generics)
+            }
+            Item::Enum(i) => {
+                let e = &d.enums[i];
+                (Ty::Enum(i, e.generics.clone().into()), &e.methods, &e.consts, &e.generics)
+            }
+            _ => return None,
+        };
+        if let Some(&i) = consts.get(name.text) {
+            self.hidden_from(!d.consts[i].public, d.consts[i].module, name);
+            let v = self.named_value(Item::Const(i), name.text, expected, span);
+            return Some(match args {
+                Some(args) => self.call_value(v, name.text, args, span),
+                None => v,
+            });
+        }
+        if let Some(&i) = methods.get(name.text) {
+            let sig = &d.sigs[i];
+            self.hidden_from(sig.private, sig.module, name);
+            if args.is_none() && sig.this == SelfKind::Change {
+                let help = format!("escribe `(objeto) => {{ ... }}` y llama ahí a `.{}(...)`", name.text);
+                self.error_help(
+                    format!("`{}` cambia su objeto, así que no se puede usar como valor", name.text),
+                    span,
+                    help,
+                );
+                return Some(Self::bad(span));
+            }
+            let Some(args) = args else {
+                return Some(self.named_value(Item::Func(i), name.text, expected, span));
+            };
+            if sig.this != SelfKind::None {
+                let msg = format!("`{}` se llama desde un objeto", name.text);
+                self.error_help(msg, span, format!("por ejemplo `objeto.{}(...)`", name.text));
+                return Some(Self::bad(span));
+            }
+            return Some(self.call_func(i, None, vec![], args, expected, span));
+        }
+        // `Tipo.from(objeto)` recupera lo que hay dentro de una `interface` o un `Error`.
+        if let ("from", Some([arg]), true) = (name.text, args, generics.is_empty()) {
+            let v = self.value(&arg.value, None);
+            if let Ty::Interface(_) | Ty::Error = v.ty {
+                return Some(Expr { kind: Kind::Unwrap(Box::new(v)), ty: opt(own), span });
+            }
+            if !has_bad(&v.ty) {
+                let msg = format!(
+                    "`from` busca dentro de una `interface` o un `Error`, y esto es {}",
+                    self.show(&v.ty)
+                );
+                self.error(msg, arg.value.span);
+            }
+            return Some(Self::bad(span));
+        }
+        if let Item::Struct(_) = item {
+            let msg = format!("{} no tiene `{}`", self.show(&own), name.text);
+            self.error_help(msg, name.span, "para crear uno escribe su nombre y sus campos entre paréntesis");
+            return Some(Self::bad(span));
+        }
+        None
+    }
+
     /// `a.b` o `a.b(...)` cuando `a` no es un valor, sino un archivo importado,
     /// un permiso o un `enum`.
     fn qualified(
@@ -1648,28 +2503,55 @@ impl<'d> Body<'d> {
                 return None;
             }
             let Some((Item::Module(m), _)) = d.scopes[self.module].names.get(module) else { return None };
-            let Some((Item::Enum(i), public)) = d.scopes[*m].names.get(e.text) else { return None };
+            let Some((item @ (Item::Enum(_) | Item::Struct(_)), public)) = d.scopes[*m].names.get(e.text)
+            else {
+                return None;
+            };
             if !public {
                 self.diags.push(private(e));
             }
-            return Some(self.case(*i, name, args, expected, span));
+            return self.of_type(*item, name, args, expected, span).or_else(|| match item {
+                Item::Enum(i) => Some(self.case(*i, name, args, expected, span)),
+                _ => None,
+            });
         }
         let ExprKind::Var(first) = &recv.kind else { return None };
         if self.find(first).is_some() {
             return None;
         }
         match d.scopes[self.module].names.get(first) {
-            Some((Item::Enum(i), _)) => return Some(self.case(*i, name, args, expected, span)),
+            Some((item @ (Item::Struct(_) | Item::Enum(_)), _)) => {
+                return self.of_type(*item, name, args, expected, span).or_else(|| match item {
+                    Item::Enum(i) => Some(self.case(*i, name, args, expected, span)),
+                    _ => None,
+                })
+            }
+            Some((Item::Alias(i), _)) => {
+                let a = &d.aliases[*i];
+                if a.endless {
+                    return Some(Self::bad(span));
+                }
+                return match d.ty(a.module, &a.alias.ty, &a.generics, &mut vec![]) {
+                    Ty::Struct(i, _) => self.of_type(Item::Struct(i), name, args, expected, span),
+                    Ty::Enum(i, _) => self
+                        .of_type(Item::Enum(i), name, args, expected, span)
+                        .or_else(|| Some(self.case(i, name, args, expected, span))),
+                    _ => None,
+                };
+            }
             Some((Item::Module(m), _)) => {
                 match d.scopes[*m].names.get(name.text) {
-                    Some((item @ (Item::Func(_) | Item::Struct(_) | Item::Const(_)), public)) => {
+                    Some((
+                        item @ (Item::Func(_) | Item::Struct(_) | Item::Const(_) | Item::Alias(_)),
+                        public,
+                    )) => {
                         if !public {
                             self.diags.push(private(name));
                         }
                         if let Some(args) = args {
                             return Some(self.call_item(*item, name, args, expected, span));
                         }
-                        if !matches!(item, Item::Struct(_)) {
+                        if !matches!(item, Item::Struct(_) | Item::Alias(_)) {
                             return Some(self.named_value(*item, name.text, expected, span));
                         }
                         let help = format!("escribe `{first}.{}(...)`", name.text);
@@ -1725,18 +2607,14 @@ impl<'d> Body<'d> {
             self.error(format!("el caso `{}` no lleva datos: quita los paréntesis", name.text), span);
         }
         let args = args.unwrap_or(&[]);
-        if args.len() != params.len() && !params.is_empty() {
-            let msg = format!(
-                "`{}` recibe {}, pero aquí hay {}",
-                name.text,
-                count(params.len(), "valor"),
-                args.len()
-            );
-            self.error(msg, span);
-            return Self::bad(span);
-        }
-        self.no_names(args);
-        let items: Vec<_> = params.iter().zip(args).map(|(p, a)| (p.1.clone(), &a.value)).collect();
+        let names: Vec<_> = params.iter().map(|p| p.0).collect();
+        let places = match params.is_empty() {
+            true => Some(vec![]),
+            false => self.arrange(name.text, args, &names, &vec![false; names.len()], span),
+        };
+        let Some(places) = places else { return Self::bad(span) };
+        let items: Vec<_> =
+            places.iter().zip(params).map(|(at, p)| (p.1.clone(), &args[at.unwrap()].value)).collect();
         let mut types = vec![HOLE; e.generics.len()];
         let ret = Ty::Enum(i, e.generics.clone().into());
         let values = self.infer(&items, &mut types, &ret, expected);
@@ -1760,18 +2638,44 @@ impl<'d> Body<'d> {
             return e;
         }
         let r = self.value(recv, None);
-        if let Ty::Struct(s, types) = &r.ty {
-            let def = &self.d.structs[*s];
-            if let Some(&i) = def.methods.get(name.text) {
-                if self.d.sigs[i].this == SelfKind::Change {
+        if let Some(&i) = methods_of(self.d, &r.ty).and_then(|m| m.get(name.text)) {
+            let (Ty::Struct(_, types) | Ty::Enum(_, types)) = &r.ty else { unreachable!() };
+            let sig = &self.d.sigs[i];
+            self.hidden_from(sig.private, sig.module, name);
+            match sig.this {
+                SelfKind::Change => {
                     self.place(recv);
                     return Self::bad(span);
                 }
-                let types = types.to_vec();
-                return self.call_func(i, Some(r), types, args, expected, span);
+                SelfKind::None => {
+                    let msg = format!("`{}` es del tipo, no de cada objeto", name.text);
+                    let own = self.d.show(&r.ty);
+                    self.error_help(msg, name.span, format!("escribe `{own}.{}(...)`", name.text));
+                    return Self::bad(span);
+                }
+                SelfKind::Read => {}
             }
+            let types = types.to_vec();
+            return self.call_func(i, Some(r), types, args, expected, span);
+        }
+        if let Ty::Interface(i) = r.ty {
+            let methods = &self.d.interfaces[i].methods;
+            if let Some(n) = methods.iter().position(|m| m.name == name.text) {
+                let m = &methods[n];
+                if m.changes {
+                    self.place(recv);
+                    return Self::bad(span);
+                }
+                let mut all = vec![r];
+                all.extend(self.object_args(m, args, span));
+                return make(Kind::CallObject(n, all), m.ret.clone());
+            }
+        }
+        if let Ty::Struct(s, types) = &r.ty {
+            let def = &self.d.structs[*s];
             // Un campo que guarda una función.
             if let Some(f) = def.fields.iter().position(|f| f.name == name.text) {
+                self.hidden_from(def.fields[f].private, def.module, name);
                 let ty = def.fields[f].ty.with(types);
                 let f = Expr { kind: Kind::Field(Box::new(r), f), ty, span: recv.span.to(name.span) };
                 return self.call_value(f, name.text, args, span);
@@ -1825,6 +2729,11 @@ impl<'d> Body<'d> {
         }
     }
 
+    fn object_args(&mut self, m: &crate::typed::Method, args: &[ast::Arg], span: Span) -> Vec<Expr> {
+        let params: Vec<_> = m.params.iter().map(|p| Some(p.1.clone())).collect();
+        self.args(m.name, args, &params, span)
+    }
+
     /// Una llamada que cambia el lugar donde se hace, como `xs.push(1)`. Se
     /// resuelve antes de leer el objeto, porque leer `d[clave]` entrega un
     /// opcional, mientras que para cambiarlo la clave tiene que existir.
@@ -1837,12 +2746,26 @@ impl<'d> Body<'d> {
         span: Span,
     ) -> Option<Expr> {
         let ty = self.place_type(recv)?;
-        if let Ty::Struct(s, types) = ty {
+        if let Ty::Interface(i) = ty {
+            let methods = &self.d.interfaces[i].methods;
+            let n = methods.iter().position(|m| m.name == name.text && m.changes)?;
+            let place = self.place(recv);
+            let args = self.object_args(&methods[n], args, span);
+            let call = |p| Expr {
+                kind: Kind::CallObjectChange(n, Box::new(p), args),
+                ty: methods[n].ret.clone(),
+                span,
+            };
+            return Some(place.map_or_else(|| Self::bad(span), call));
+        }
+        if let Some(methods) = methods_of(self.d, &ty) {
+            let (Ty::Struct(_, types) | Ty::Enum(_, types)) = &ty else { unreachable!() };
             let mut types = types.to_vec();
-            let i = *self.d.structs[s].methods.get(name.text)?;
+            let i = *methods.get(name.text)?;
             if self.d.sigs[i].this != SelfKind::Change {
                 return None;
             }
+            self.hidden_from(self.d.sigs[i].private, self.d.sigs[i].module, name);
             let place = self.place(recv);
             let args = self.func_args(i, true, &mut types, args, expected, span);
             let (Some(place), Some((types, args))) = (place, args) else { return Some(Self::bad(span)) };
@@ -1872,7 +2795,7 @@ impl<'d> Body<'d> {
                 _ => None,
             },
             ExprKind::Index(recv, _) => match self.place_type(recv)? {
-                Ty::List(t) => Some(*t),
+                Ty::List(t) | Ty::Array(t, _) => Some(*t),
                 Ty::Dict(_, v) => Some(*v),
                 _ => None,
             },
@@ -1886,6 +2809,7 @@ fn needs_hint(e: &ast::Expr) -> bool {
     match &e.kind {
         ExprKind::None => true,
         ExprKind::List(v) => v.is_empty(),
+        ExprKind::Repeat(v, _) => needs_hint(v),
         ExprKind::Closure(params, _) => params.iter().any(|p| p.1.is_none()),
         _ => false,
     }
@@ -1902,6 +2826,7 @@ fn unify(pattern: &Ty, t: &Ty, types: &mut [Ty]) {
                 }
             }
         }
+        (Ty::Array(a, n), Ty::Array(b, m)) if n == m => unify(a, b, types),
         (Ty::List(a), Ty::List(b)) | (Ty::Opt(a), Ty::Opt(b)) | (Ty::Result(a), Ty::Result(b)) => {
             unify(a, b, types)
         }
@@ -1930,6 +2855,7 @@ fn operator_name(op: BinOp) -> Option<&'static str> {
         BinOp::Sub => "sub",
         BinOp::Mul => "mul",
         BinOp::Div => "div",
+        BinOp::Rem => "rem",
         _ => return None,
     })
 }
@@ -1943,8 +2869,18 @@ fn operator_help(op: BinOp) -> String {
     }
 }
 
+/// Las funciones que define un `struct` o `enum`.
+fn methods_of<'d>(d: &'d Decls, t: &Ty) -> Option<&'d HashMap<&'static str, usize>> {
+    match t {
+        Ty::Struct(i, _) => Some(&d.structs[*i].methods),
+        Ty::Enum(i, _) => Some(&d.enums[*i].methods),
+        _ => None,
+    }
+}
+
 fn supports(op: BinOp, t: &Ty) -> bool {
     match op {
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => *t == Ty::Int,
         BinOp::Add => is_number(t) || matches!(t, Ty::Text | Ty::List(_)),
         BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => is_number(t),
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => is_ordered(t),
@@ -1952,12 +2888,25 @@ fn supports(op: BinOp, t: &Ty) -> bool {
     }
 }
 
-/// Si algún `break` de estas instrucciones sale del ciclo que las rodea.
-fn has_break(b: &[Stmt]) -> bool {
+/// Si algún `break` de estas instrucciones sale del ciclo que está `level`
+/// ciclos más afuera.
+fn has_break(b: &[Stmt], level: usize) -> bool {
     b.iter().any(|s| match s {
-        Stmt::Break => true,
-        Stmt::If { then, other, .. } => has_break(then) || has_break(other),
-        Stmt::Match { arms, other, .. } => arms.iter().any(|a| has_break(&a.1)) || has_break(other),
+        Stmt::Break(n) => *n == level,
+        Stmt::If { then, other, .. } => has_break(then, level) || has_break(other, level),
+        Stmt::Match { arms, other, .. } => {
+            arms.iter().any(|a| has_break(&a.body, level)) || has_break(other, level)
+        }
+        Stmt::Block(b) => has_break(b, level),
+        Stmt::While { body, .. }
+        | Stmt::Range { body, .. }
+        | Stmt::Each { body, .. }
+        | Stmt::Pairs { body, .. } => has_break(body, level + 1),
+        // Como valor también puede salir: `let x = if a { 1 } else { break }`.
+        Stmt::Let(_, e) | Stmt::Set(_, e) | Stmt::Expr(e) => match &e.kind {
+            Kind::Block(b, _) => has_break(b, level),
+            _ => false,
+        },
         _ => false,
     })
 }

@@ -10,6 +10,7 @@ mod builtins;
 use crate::arena::{HashMap, HashSet};
 use crate::ast::{self, Name, SelfKind};
 use crate::diag::{Diag, Span};
+use crate::parser::TUPLE_FIELDS;
 use crate::typed::*;
 use body::{Body, Out};
 use builtins::*;
@@ -36,6 +37,8 @@ enum Item {
     Enum(usize),
     Const(usize),
     Module(usize),
+    Interface(usize),
+    Alias(usize),
 }
 
 struct Scope {
@@ -50,14 +53,20 @@ struct Sig {
     /// Los tipos por elegir: primero los del `struct` y luego los propios.
     generics: Vec<Ty>,
     params: Vec<(&'static str, Ty)>,
+    /// Función que calcula cada parámetro que se puede omitir.
+    defaults: Vec<Option<usize>>,
     ret: Ty,
     /// Está escrita en C.
     external: Option<Arc<External>>,
+    /// Solo se usa desde el módulo que la define.
+    private: bool,
+    module: usize,
 }
 
 /// Un valor con nombre. Su tipo puede salir de su contenido, así que las
 /// constantes se revisan antes que las funciones.
 struct Const<'a> {
+    public: bool,
     module: usize,
     func: usize,
     value: &'a ast::Expr,
@@ -65,10 +74,23 @@ struct Const<'a> {
     out: Mutex<Option<Out>>,
 }
 
+/// Otro nombre para un tipo.
+struct Alias<'a> {
+    module: usize,
+    alias: &'a ast::Alias,
+    generics: Vec<Ty>,
+    /// Depende de sí mismo, así que no es ningún tipo.
+    endless: bool,
+}
+
 struct Decls<'a> {
     scopes: Vec<Scope>,
+    /// Al final van las tuplas, de 2 a 8 valores.
     structs: Vec<Struct>,
+    tuples: usize,
     enums: Vec<Enum>,
+    interfaces: Vec<Interface>,
+    aliases: Vec<Alias<'a>>,
     consts: Vec<Const<'a>>,
     sigs: Vec<Sig>,
     /// Archivo con las funciones de listas escritas en Vampire.
@@ -96,7 +118,15 @@ pub struct Checked {
 /// `auto` son las posiciones de los archivos con funciones de listas y de textos,
 /// si se cargaron. Con `trust` no se revisa por dentro lo que viene con Vampire,
 /// que ya está probado: alcanza para buscar errores, no para compilar.
-pub fn check(modules: &[ast::Module], auto: [Option<usize>; 2], with_outline: bool, trust: bool) -> Checked {
+///
+/// `files` dice en qué archivo está cada módulo.
+pub fn check(
+    modules: &[ast::Module],
+    files: Vec<usize>,
+    auto: [Option<usize>; 2],
+    with_outline: bool,
+    trust: bool,
+) -> Checked {
     let mut diags = vec![];
     let (decls, code) = declare(modules, auto, &mut diags);
     for i in 0..decls.consts.len() {
@@ -169,6 +199,8 @@ pub fn check(modules: &[ast::Module], auto: [Option<usize>; 2], with_outline: bo
         consts: decls.consts.iter().map(|c| c.func).collect(),
         structs: decls.structs,
         enums: decls.enums,
+        interfaces: decls.interfaces,
+        files,
         funcs,
         molly,
         tests,
@@ -223,7 +255,7 @@ fn imported_permissions(
         }
         for (p, span) in &decls.scopes[m].uses {
             // Las bibliotecas incluidas pueden usarlo desde C.
-            if !used.contains(&(m, *p)) && !module.bundled {
+            if !used.contains(&(m, *p)) && !module.bundled && !module.shared {
                 let msg = format!("se pide el permiso `{p}`, pero no se usa");
                 diags.push(Diag::warning(msg, *span).help("quítalo para pedir solo lo necesario"));
             }
@@ -236,8 +268,19 @@ fn declare<'a>(
     auto: [Option<usize>; 2],
     diags: &mut Vec<Diag>,
 ) -> (Decls<'a>, Vec<(usize, Code<'a>)>) {
-    let mut d = Decls { scopes: vec![], structs: vec![], enums: vec![], consts: vec![], sigs: vec![], auto };
+    let mut d = Decls {
+        scopes: vec![],
+        structs: vec![],
+        tuples: 0,
+        enums: vec![],
+        interfaces: vec![],
+        aliases: vec![],
+        consts: vec![],
+        sigs: vec![],
+        auto,
+    };
     let mut structs = vec![];
+    let mut interfaces = vec![];
     let mut enums = vec![];
 
     // Nombres. Las funciones y constantes reciben su número más abajo.
@@ -249,7 +292,8 @@ fn declare<'a>(
             // Una biblioteca puede llamarse como una función: `input.x` e `input()`
             // no se confunden.
             let is_module = matches!(item, Item::Module(_));
-            let own = TYPE_NAMES.contains(&n.text)
+            // Los tipos menos comunes no le quitan su nombre a nadie.
+            let own = (TYPE_NAMES.contains(&n.text) && !NEW_TYPES.contains(&n.text))
                 || (FUNCTIONS.contains(&n.text) && !is_module)
                 || PERMISSIONS.iter().any(|p| p.0 == n.text);
             if own {
@@ -266,13 +310,38 @@ fn declare<'a>(
             structs.push((m, s));
             let generics = generics(&s.generics, 0, diags);
             let name = s.name.text;
-            d.structs.push(Struct { name, generics, fields: vec![], methods: HashMap::default() });
+            d.structs.push(Struct {
+                name,
+                generics,
+                fields: vec![],
+                methods: HashMap::default(),
+                consts: HashMap::default(),
+                module: m,
+                tuple: false,
+            });
+        }
+        for i in &module.interfaces {
+            add(&i.name, Item::Interface(interfaces.len()), i.public, diags);
+            interfaces.push((m, i));
+            d.interfaces.push(Interface { name: i.name.text, methods: vec![] });
+        }
+        for a in &module.aliases {
+            add(&a.name, Item::Alias(d.aliases.len()), a.public, diags);
+            let generics = generics(&a.generics, 0, diags);
+            d.aliases.push(Alias { module: m, alias: a, generics, endless: false });
         }
         for e in &module.enums {
             add(&e.name, Item::Enum(enums.len()), e.public, diags);
             enums.push((m, e));
             let generics = generics(&e.generics, 0, diags);
-            d.enums.push(Enum { name: e.name.text, generics, cases: vec![] });
+            d.enums.push(Enum {
+                name: e.name.text,
+                generics,
+                cases: vec![],
+                boxed: vec![],
+                methods: HashMap::default(),
+                consts: HashMap::default(),
+            });
         }
         for c in &module.consts {
             add(&c.name, Item::Const(next_const), c.public, diags);
@@ -288,18 +357,67 @@ fn declare<'a>(
         d.scopes.push(scope);
     }
 
+    d.tuples = d.structs.len();
+    let most = if modules.iter().any(|m| m.tuples) { TUPLE_FIELDS.len() } else { 0 };
+    for n in 2..=most {
+        let generics: Vec<Ty> =
+            TUPLE_FIELDS[..n].iter().enumerate().map(|(i, name)| Ty::Param(i, Bound::None, name)).collect();
+        let field = |(i, ty): (usize, &Ty)| Field {
+            name: TUPLE_FIELDS[i],
+            ty: ty.clone(),
+            default: None,
+            private: false,
+            boxed: false,
+        };
+        d.structs.push(Struct {
+            name: "tuple",
+            fields: generics.iter().enumerate().map(field).collect(),
+            generics,
+            methods: HashMap::default(),
+            consts: HashMap::default(),
+            module: usize::MAX,
+            tuple: true,
+        });
+    }
+    for i in 0..d.aliases.len() {
+        if d.alias_loops(d.aliases[i].module, &d.aliases[i].alias.ty, &mut vec![i]) {
+            let name = d.aliases[i].alias.name;
+            diags.push(Diag::error(
+                format!("el tipo `{}` se define a partir de sí mismo", name.text),
+                name.span,
+            ));
+            d.aliases[i].endless = true;
+        }
+    }
+
     // Tipos de cada función, campo, caso y constante.
     let mut code = vec![];
     for (m, module) in modules.iter().enumerate() {
         let links = Arc::new(module.links.iter().map(|(n, s)| (n.clone(), s.file)).collect::<Vec<_>>());
         for f in &module.funcs {
             let sig = match f.external {
-                true => external(f, &links, diags),
+                true => external(f, m, &links, diags),
                 false => signature(&d, m, f, None, diags),
             };
             d.sigs.push(sig);
             code.push((m, Code::Func(f)));
         }
+    }
+    let mut next = 0;
+    for (m, module) in modules.iter().enumerate() {
+        for f in &module.funcs {
+            defaults(&mut d, &mut code, m, f, next, diags);
+            next += 1;
+        }
+    }
+    for (i, (m, t)) in interfaces.iter().enumerate() {
+        let method = |f: &ast::Func| crate::typed::Method {
+            name: f.name.text,
+            changes: f.this == SelfKind::Change,
+            params: f.params.iter().map(|p| (p.name.text, d.ty(*m, &p.ty, &[], diags))).collect(),
+            ret: d.ret(*m, &f.ret, &[], diags),
+        };
+        d.interfaces[i].methods = t.methods.iter().map(method).collect();
     }
     for (i, (m, s)) in structs.iter().enumerate() {
         let gs = d.structs[i].generics.clone();
@@ -310,25 +428,18 @@ fn declare<'a>(
             }
             let ty = d.ty(*m, &f.ty, &gs, diags);
             let default = f.default.as_ref().map(|e| {
-                d.sigs.push(value_sig(f.name.text, gs.clone(), ty.clone()));
+                d.sigs.push(value_sig(f.name.text, *m, gs.clone(), ty.clone()));
                 code.push((*m, Code::Default(e)));
                 code.len() - 1
             });
-            fields.push(Field { name: f.name.text, ty, default });
+            fields.push(Field { name: f.name.text, ty, default, private: f.private, boxed: false });
         }
-        let mut methods = HashMap::default();
-        for f in &s.methods {
-            if fields.iter().any(|g| g.name == f.name.text)
-                || methods.insert(f.name.text, code.len()).is_some()
-            {
-                diags.push(Diag::error(format!("`{}` ya está definido", f.name.text), f.name.span));
-            }
-            let sig = signature(&d, *m, f, Some(Ty::Struct(i, gs.clone().into())), diags);
-            d.sigs.push(sig);
-            code.push((*m, Code::Func(f)));
+        for f in s.methods.iter().filter(|f| fields.iter().any(|g| g.name == f.name.text)) {
+            diags.push(Diag::error(format!("`{}` ya está definido", f.name.text), f.name.span));
         }
         d.structs[i].fields = fields;
-        d.structs[i].methods = methods;
+        let owner = Ty::Struct(i, gs.into());
+        d.structs[i].methods = methods(&mut d, &mut code, *m, &s.methods, owner, diags);
     }
     for (i, (m, e)) in enums.iter().enumerate() {
         let gs = d.enums[i].generics.clone();
@@ -340,36 +451,69 @@ fn declare<'a>(
             let data = data.iter().map(|p| (p.name.text, d.ty(*m, &p.ty, &gs, diags))).collect();
             cases.push((name.text, data));
         }
+        for f in e.methods.iter().filter(|f| cases.iter().any(|c| c.0 == f.name.text)) {
+            diags.push(Diag::error(format!("`{}` ya está definido", f.name.text), f.name.span));
+        }
         d.enums[i].cases = cases;
+        d.enums[i].methods = methods(&mut d, &mut code, *m, &e.methods, Ty::Enum(i, gs.into()), diags);
     }
     for (m, module) in modules.iter().enumerate() {
         for c in &module.consts {
-            let ty = OnceLock::new();
-            if let Some(t) = &c.ty {
-                let _ = ty.set(d.ty(m, t, &[], diags));
-            }
-            // Si no hay tipo escrito, el resultado se completa al revisarla.
-            let ret = ty.get().cloned().unwrap_or(body::HOLE);
-            d.sigs.push(value_sig(c.name.text, vec![], ret));
-            code.push((m, Code::Const(d.consts.len())));
-            d.consts.push(Const {
-                module: m,
-                func: code.len() - 1,
-                value: &c.value,
-                ty,
-                out: Mutex::new(None),
-            });
+            constant(&mut d, &mut code, m, c, diags);
         }
+    }
+    for (i, (m, s)) in structs.iter().enumerate() {
+        d.structs[i].consts = s
+            .consts
+            .iter()
+            .map(|c| {
+                if d.structs[i].methods.contains_key(c.name.text) {
+                    diags.push(Diag::error(format!("`{}` ya está definido", c.name.text), c.name.span));
+                }
+                (c.name.text, constant(&mut d, &mut code, *m, c, diags))
+            })
+            .collect();
+    }
+    for (i, (m, e)) in enums.iter().enumerate() {
+        d.enums[i].consts =
+            e.consts.iter().map(|c| (c.name.text, constant(&mut d, &mut code, *m, c, diags))).collect();
     }
 
     // Lo que solo se puede revisar cuando todos los tipos están completos.
+    // Un valor opcional del mismo tipo se guarda aparte: `next: Node?`.
+    for i in 0..structs.len() {
+        if d.contains_itself(Item::Struct(i)) {
+            for j in 0..d.structs[i].fields.len() {
+                let ty = d.structs[i].fields[j].ty.clone();
+                if matches!(ty, Ty::Opt(_)) && d.reaches(vec![ty], Item::Struct(i)) {
+                    d.structs[i].fields[j].boxed = true;
+                }
+            }
+        }
+    }
+    for i in 0..enums.len() {
+        if d.contains_itself(Item::Enum(i)) {
+            let mut boxed = vec![];
+            for (c, case) in d.enums[i].cases.iter().enumerate() {
+                for (j, (_, ty)) in case.1.iter().enumerate() {
+                    if d.reaches(vec![ty.clone()], Item::Enum(i)) {
+                        boxed.push((c, j));
+                    }
+                }
+            }
+            d.enums[i].boxed = boxed;
+        }
+    }
     let struct_names = structs.iter().enumerate().map(|(i, s)| (Item::Struct(i), &s.1.name));
     let enum_names = enums.iter().enumerate().map(|(i, e)| (Item::Enum(i), &e.1.name));
     for (item, name) in struct_names.chain(enum_names) {
         if d.contains_itself(item) {
             let n = &name.text;
             let msg = format!("`{n}` se contiene a sí mismo, así que su tamaño sería infinito");
-            diags.push(Diag::error(msg, name.span).help(format!("guárdalo en una lista: `list[{n}]`")));
+            diags.push(
+                Diag::error(msg, name.span)
+                    .help(format!("hazlo opcional, `{n}?`, o guárdalo en una lista: `list[{n}]`")),
+            );
         }
     }
     let sig_types = |f: &'a ast::Func| f.params.iter().map(|p| &p.ty).chain(&f.ret.ty);
@@ -385,9 +529,16 @@ fn declare<'a>(
             sig_types(f).for_each(|t| d.check_type(*m, t, gs, diags));
         }
     }
+    for (m, t) in &interfaces {
+        t.methods.iter().flat_map(sig_types).for_each(|t| d.check_type(*m, t, &[], diags));
+    }
     for (i, (m, e)) in enums.iter().enumerate() {
         let data = e.cases.iter().flat_map(|c| &c.1);
         data.for_each(|p| d.check_type(*m, &p.ty, &d.enums[i].generics, diags));
+        for f in &e.methods {
+            let gs = &d.sigs[d.enums[i].methods[f.name.text]].generics;
+            sig_types(f).for_each(|t| d.check_type(*m, t, gs, diags));
+        }
     }
     for (m, module) in modules.iter().enumerate() {
         module.consts.iter().filter_map(|c| c.ty.as_ref()).for_each(|t| d.check_type(m, t, &[], diags));
@@ -396,7 +547,7 @@ fn declare<'a>(
     for (m, module) in modules.iter().enumerate() {
         let blocks = module.molly.iter().map(|f| ("molly", &f.body));
         for (name, body) in blocks.chain(module.tests.iter().map(|t| ("test", &t.body))) {
-            d.sigs.push(value_sig(name, vec![], Ty::Unit));
+            d.sigs.push(value_sig(name, m, vec![], Ty::Unit));
             code.push((m, Code::Top(body)));
         }
     }
@@ -404,8 +555,102 @@ fn declare<'a>(
 }
 
 /// La forma de algo que se calcula sin recibir nada.
-fn value_sig(name: &'static str, generics: Vec<Ty>, ret: Ty) -> Sig {
-    Sig { name, this: SelfKind::None, generics, params: vec![], ret, external: None }
+fn value_sig(name: &'static str, module: usize, generics: Vec<Ty>, ret: Ty) -> Sig {
+    Sig {
+        name,
+        this: SelfKind::None,
+        generics,
+        params: vec![],
+        defaults: vec![],
+        ret,
+        external: None,
+        private: false,
+        module,
+    }
+}
+
+type Codes<'a> = Vec<(usize, Code<'a>)>;
+
+/// Declara un valor con nombre y entrega su número de constante.
+fn constant<'a>(
+    d: &mut Decls<'a>,
+    code: &mut Codes<'a>,
+    m: usize,
+    c: &'a ast::Const,
+    diags: &mut Vec<Diag>,
+) -> usize {
+    let ty = OnceLock::new();
+    if let Some(t) = &c.ty {
+        let _ = ty.set(d.ty(m, t, &[], diags));
+    }
+    // Si no hay tipo escrito, el resultado se completa al revisarla.
+    let ret = ty.get().cloned().unwrap_or(body::HOLE);
+    d.sigs.push(value_sig(c.name.text, m, vec![], ret));
+    code.push((m, Code::Const(d.consts.len())));
+    let func = code.len() - 1;
+    d.consts.push(Const { public: c.public, module: m, func, value: &c.value, ty, out: Mutex::new(None) });
+    d.consts.len() - 1
+}
+
+/// Declara las funciones de un `struct` o `enum`.
+fn methods<'a>(
+    d: &mut Decls<'a>,
+    code: &mut Codes<'a>,
+    m: usize,
+    funcs: &'a [ast::Func],
+    owner: Ty,
+    diags: &mut Vec<Diag>,
+) -> HashMap<&'static str, usize> {
+    let mut out = HashMap::default();
+    for f in funcs {
+        let i = code.len();
+        if out.insert(f.name.text, i).is_some() {
+            diags.push(Diag::error(format!("`{}` ya está definido", f.name.text), f.name.span));
+        }
+        let sig = signature(d, m, f, Some(owner.clone()), diags);
+        d.sigs.push(sig);
+        code.push((m, Code::Func(f)));
+        defaults(d, code, m, f, i, diags);
+    }
+    out
+}
+
+/// Declara los valores que toman los parámetros que se omiten en la función `i`.
+fn defaults<'a>(
+    d: &mut Decls<'a>,
+    code: &mut Codes<'a>,
+    m: usize,
+    f: &'a ast::Func,
+    i: usize,
+    diags: &mut Vec<Diag>,
+) {
+    if f.params.iter().all(|p| p.default.is_none()) {
+        return;
+    }
+    let first = d.sigs[i].params.len() - f.params.len();
+    let mut out = vec![None; first];
+    for (j, p) in f.params.iter().enumerate() {
+        out.push(match &p.default {
+            Some(e) => {
+                let (gs, ty) = (d.sigs[i].generics.clone(), d.sigs[i].params[first + j].1.clone());
+                d.sigs.push(value_sig(p.name.text, m, gs, ty));
+                code.push((m, Code::Default(e)));
+                Some(code.len() - 1)
+            }
+            None => {
+                if out.last().is_some_and(Option::is_some) {
+                    let msg =
+                        format!("`{}` necesita un valor inicial, como el parámetro anterior", p.name.text);
+                    diags.push(
+                        Diag::error(msg, p.name.span)
+                            .help("los parámetros que se pueden omitir van al final"),
+                    );
+                }
+                None
+            }
+        });
+    }
+    d.sigs[i].defaults = out;
 }
 
 fn generics(gs: &[ast::Generic], first: usize, diags: &mut Vec<Diag>) -> Vec<Ty> {
@@ -450,29 +695,84 @@ fn permission(u: &Name, scope: &mut Scope, diags: &mut Vec<Diag>) {
     }
 }
 
-fn signature(d: &Decls, m: usize, f: &ast::Func, this: Option<Ty>, diags: &mut Vec<Diag>) -> Sig {
-    let mut all = match &this {
-        Some(Ty::Struct(_, gs)) => gs.to_vec(),
+/// `owner` es el `struct` o `enum` que la contiene.
+fn signature(d: &Decls, m: usize, f: &ast::Func, owner: Option<Ty>, diags: &mut Vec<Diag>) -> Sig {
+    let mut all = match &owner {
+        Some(Ty::Struct(_, gs) | Ty::Enum(_, gs)) => gs.to_vec(),
         _ => vec![],
     };
     all.extend(generics(&f.generics, all.len(), diags));
-    let mut params: Vec<(&'static str, Ty)> = this.into_iter().map(|t| ("self", t)).collect();
+    let mut params: Vec<(&'static str, Ty)> =
+        owner.into_iter().filter(|_| f.this != SelfKind::None).map(|t| ("self", t)).collect();
     for p in &f.params {
         params.push((p.name.text, d.ty(m, &p.ty, &all, diags)));
     }
     let ret = d.ret(m, &f.ret, &all, diags);
-    Sig { name: f.name.text, this: f.this, generics: all, params, ret, external: None }
+    if f.yields && yielded(&ret).is_none() && !has_bad(&ret) {
+        diags.push(
+            Diag::error("una función con `yield` entrega sus valores de a uno", f.name.span)
+                .help("se escribe `-> fn() -> int?`: cada llamada da el siguiente, o `none` al terminar"),
+        );
+    }
+    if f.yields && f.this == SelfKind::Change {
+        diags.push(
+            Diag::error("una función con `yield` no puede cambiar el objeto", f.name.span)
+                .help("usa `self`: trabaja con su propia copia"),
+        );
+    }
+    let defaults = vec![None; params.len()];
+    Sig {
+        name: f.name.text,
+        this: f.this,
+        generics: all,
+        params,
+        defaults,
+        ret,
+        external: None,
+        private: f.private,
+        module: m,
+    }
 }
 
-fn external(f: &ast::Func, links: &Arc<Vec<(String, u32)>>, diags: &mut Vec<Diag>) -> Sig {
+/// Lo que entrega cada vez una función que recorre algo: `fn() -> T?`.
+fn yielded(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::Fn(ps, r) if ps.is_empty() => match &**r {
+            Ty::Opt(t) => Some((**t).clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Una función que C puede llamar solo usa valores simples.
+fn c_callback(t: &ast::Type) -> Option<Ty> {
+    let ast::Type::Fn(ps, r) = t else { return None };
+    let simple = |t: &ast::Type| {
+        c_type(t).filter(|(c, _)| {
+            matches!(c, CType::Int { signed: true, bits: 64 } | CType::F64 | CType::Bool | CType::Pointer)
+        })
+    };
+    let ps: Option<Vec<Ty>> = ps.iter().map(|p| simple(p).map(|t| t.1)).collect();
+    let ret = match &r.ty {
+        Some(t) => simple(t)?.1,
+        None => Ty::Unit,
+    };
+    Some(Ty::Fn(ps?.into(), Box::new(ret)))
+}
+
+fn external(f: &ast::Func, module: usize, links: &Arc<Vec<(String, u32)>>, diags: &mut Vec<Diag>) -> Sig {
     let mut convert = |t: &ast::Type, span: Span, back: bool| {
         // Una lista no se puede recibir: C no dice su largo.
-        let found = c_type(t).filter(|(c, _)| !(back && matches!(c, CType::Ints | CType::Floats)));
+        let lists = [CType::Ints, CType::Floats, CType::Floats32, CType::Bytes];
+        let found = c_type(t).filter(|(c, _)| !(back && lists.contains(c)));
+        let found = found.or_else(|| c_callback(t).filter(|_| !back).map(|t| (CType::Func, t)));
         found.unwrap_or_else(|| {
             let what = if back { "entregarse desde" } else { "pasarse a" };
             diags.push(Diag::error(format!("este tipo no puede {what} C"), span).help(
                 "sirven `int`, `i8` a `i64`, `u8` a `u64`, `float`, `f32`, `bool`, `text`, `pointer`, \
-                 y como parámetros `list[int]` y `list[float]`",
+                 y como parámetros `list[int]`, `list[float]`, `list[float32]`, `list[byte]` y funciones \
+                 con valores simples",
             ));
             (CType::Bool, Ty::Bad)
         })
@@ -489,9 +789,12 @@ fn external(f: &ast::Func, links: &Arc<Vec<(String, u32)>>, diags: &mut Vec<Diag
         name: f.name.text,
         this: SelfKind::None,
         generics: vec![],
+        defaults: vec![None; params.len()],
         params: params.into_iter().map(|(n, (_, t))| (n, t)).collect(),
         ret: ret.map_or(Ty::Unit, |r| r.1),
         external: Some(Arc::new(external)),
+        private: false,
+        module,
     }
 }
 
@@ -525,6 +828,7 @@ fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<String> {
             params.push(match s.this {
                 SelfKind::Read if j == 0 => "self".to_string(),
                 SelfKind::Change if j == 0 => "var self".to_string(),
+                _ if s.defaults[j].is_some() => format!("{n}: {} = ...", d.show(t)),
                 _ => format!("{n}: {}", d.show(t)),
             });
         }
@@ -560,6 +864,25 @@ fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<String> {
             let data = if data.is_empty() { String::new() } else { format!("({})", data.join(", ")) };
             out.push(format!("    {name}{data}"));
         }
+        for f in &e.methods {
+            out.push(format!("    {}", func(def.methods[f.name.text], false, def.generics.len())));
+        }
+    }
+    for t in &module.interfaces {
+        let Some((Item::Interface(i), _)) = d.scopes[m].names.get(t.name.text) else { continue };
+        out.push(format!("{}interface {}", public(t.public), t.name.text));
+        for f in &d.interfaces[*i].methods {
+            let own = if f.changes { "var self" } else { "self" };
+            let params: String = f.params.iter().map(|(n, t)| format!(", {n}: {}", d.show(t))).collect();
+            let ret = if f.ret == Ty::Unit { String::new() } else { format!(" -> {}", d.show(&f.ret)) };
+            out.push(format!("    fn {}({own}{params}){ret}", f.name));
+        }
+    }
+    for a in &module.aliases {
+        let Some((Item::Alias(i), _)) = d.scopes[m].names.get(a.name.text) else { continue };
+        let gs = &d.aliases[*i].generics;
+        let ty = d.show(&d.ty(m, &a.ty, gs, &mut vec![]));
+        out.push(format!("{}type {}{} = {ty}", public(a.public), a.name.text, brackets(gs)));
     }
     for f in &module.funcs {
         if let Some((Item::Func(i), p)) = d.scopes[m].names.get(f.name.text) {
@@ -586,6 +909,8 @@ impl Decls<'_> {
             Ty::Int => "int".into(),
             Ty::Float => "float".into(),
             Ty::Bool => "bool".into(),
+            Ty::Float32 => "float32".into(),
+            Ty::Byte => "byte".into(),
             Ty::Text => "text".into(),
             Ty::Error => "Error".into(),
             Ty::Pointer => "pointer".into(),
@@ -594,6 +919,10 @@ impl Decls<'_> {
             Ty::Opt(t) if matches!(**t, Ty::Fn(..)) => format!("({})?", self.show(t)),
             Ty::Opt(t) => format!("{}?", self.show(t)),
             Ty::Result(t) => format!("{} or Error", self.show(t)),
+            Ty::Array(t, n) => format!("array[{}, {n}]", self.show(t)),
+            Ty::Boxed(t) => self.show(t),
+            Ty::Interface(i) => self.interfaces[*i].name.into(),
+            Ty::Struct(i, ts) if self.structs[*i].tuple => format!("({})", all(ts)),
             Ty::Struct(i, ts) => named(self.structs[*i].name, ts),
             Ty::Enum(i, ts) => named(self.enums[*i].name, ts),
             Ty::Fn(ps, r) if **r == Ty::Unit => format!("fn({})", all(ps)),
@@ -601,6 +930,42 @@ impl Decls<'_> {
             Ty::Param(_, _, name) => name.to_string(),
             Ty::Unit => "none".into(),
             Ty::Bad => "?".into(),
+        }
+    }
+
+    /// Una tupla con esos tipos.
+    fn tuple(&self, types: Types) -> Ty {
+        Ty::Struct(self.tuples + types.len() - 2, types)
+    }
+
+    /// Si para saber qué es `t` hace falta alguno de los tipos de `seen`.
+    fn alias_loops(&self, m: usize, t: &ast::Type, seen: &mut Vec<usize>) -> bool {
+        let mut inside = |t: &ast::Type| self.alias_loops(m, t, seen);
+        match t {
+            ast::Type::List(t) | ast::Type::Opt(t) | ast::Type::Array(t, _) => inside(t),
+            ast::Type::Dict(k, v, _) => inside(k) || inside(v),
+            ast::Type::Fn(ps, r) => ps.iter().chain(&r.ty).any(inside),
+            ast::Type::Tuple(ts, _) => ts.iter().any(inside),
+            ast::Type::Name(module, n, args) => {
+                if args.iter().any(inside) {
+                    return true;
+                }
+                let from = match module {
+                    None => m,
+                    Some(name) => match self.scopes[m].names.get(name.text) {
+                        Some((Item::Module(i), _)) => *i,
+                        _ => return false,
+                    },
+                };
+                let Some((Item::Alias(i), _)) = self.scopes[from].names.get(n.text) else { return false };
+                if seen.contains(i) {
+                    return true;
+                }
+                seen.push(*i);
+                let loops = self.alias_loops(self.aliases[*i].module, &self.aliases[*i].alias.ty, seen);
+                seen.pop();
+                loops
+            }
         }
     }
 
@@ -612,6 +977,15 @@ impl Decls<'_> {
                 return Ty::Dict(Box::new(self.ty(m, k, gs, diags)), Box::new(self.ty(m, v, gs, diags)));
             }
             ast::Type::Opt(t) => return opt(self.ty(m, t, gs, diags)),
+            ast::Type::Array(t, n) => return Ty::Array(Box::new(self.ty(m, t, gs, diags)), *n),
+            ast::Type::Tuple(ts, span) => {
+                let types: Types = ts.iter().map(|t| self.ty(m, t, gs, diags)).collect();
+                if types.len() > TUPLE_FIELDS.len() {
+                    diags.push(Diag::error("una tupla lleva hasta 8 valores", *span));
+                    return Ty::Bad;
+                }
+                return self.tuple(types);
+            }
             ast::Type::Fn(ps, r) => {
                 let ps = ps.iter().map(|p| self.ty(m, p, gs, diags)).collect();
                 return Ty::Fn(ps, Box::new(self.ret(m, r, gs, diags)));
@@ -633,6 +1007,8 @@ impl Decls<'_> {
             let simple = match n.text {
                 "int" => Some(Ty::Int),
                 "float" => Some(Ty::Float),
+                "float32" => Some(Ty::Float32),
+                "byte" => Some(Ty::Byte),
                 "bool" => Some(Ty::Bool),
                 "text" => Some(Ty::Text),
                 "Error" => Some(Ty::Error),
@@ -653,6 +1029,16 @@ impl Decls<'_> {
         let (ty, wanted) = match found {
             Some((Item::Struct(i), _)) => (Ty::Struct(*i, args), &self.structs[*i].generics),
             Some((Item::Enum(i), _)) => (Ty::Enum(*i, args), &self.enums[*i].generics),
+            Some((Item::Interface(i), _)) => (Ty::Interface(*i), &NO_TYPES),
+            Some((Item::Alias(i), _)) if self.aliases[*i].endless => return Ty::Bad,
+            Some((Item::Alias(i), _)) => {
+                let a = &self.aliases[*i];
+                // El tipo queda en `Fn` solo para llevar también los elegidos.
+                (
+                    Ty::Fn(args, Box::new(self.ty(a.module, &a.alias.ty, &a.generics, &mut vec![]))),
+                    &a.generics,
+                )
+            }
             _ => {
                 let d = Diag::error(format!("no existe el tipo `{}`", n.text), n.span);
                 diags.push(match n.text.to_lowercase().as_str() {
@@ -672,7 +1058,10 @@ impl Decls<'_> {
         if from != m && !found.unwrap().1 {
             diags.push(private(n));
         }
-        let (Ty::Struct(_, args) | Ty::Enum(_, args)) = &ty else { unreachable!() };
+        let args: &[Ty] = match &ty {
+            Ty::Struct(_, args) | Ty::Enum(_, args) | Ty::Fn(args, _) => args,
+            _ => &[],
+        };
         if args.len() != wanted.len() {
             let example: Vec<_> = wanted.iter().map(|g| self.show(g)).collect();
             let msg = format!("`{}` lleva {} entre corchetes", n.text, count(wanted.len(), "tipo"));
@@ -687,7 +1076,10 @@ impl Decls<'_> {
             });
             return Ty::Bad;
         }
-        ty
+        match ty {
+            Ty::Fn(args, of) => of.with(&args),
+            ty => ty,
+        }
     }
 
     fn ret(&self, m: usize, r: &ast::Ret, gs: &[Ty], diags: &mut Vec<Diag>) -> Ty {
@@ -704,7 +1096,10 @@ impl Decls<'_> {
     /// tipos que no se conocen no se informan, porque `ty` ya lo hizo.
     fn check_type(&self, m: usize, t: &ast::Type, gs: &[Ty], diags: &mut Vec<Diag>) {
         match t {
-            ast::Type::List(t) | ast::Type::Opt(t) => self.check_type(m, t, gs, diags),
+            ast::Type::List(t) | ast::Type::Opt(t) | ast::Type::Array(t, _) => {
+                self.check_type(m, t, gs, diags)
+            }
+            ast::Type::Tuple(ts, _) => ts.iter().for_each(|t| self.check_type(m, t, gs, diags)),
             ast::Type::Dict(k, v, span) => {
                 diags.extend(self.unmet(Bound::Key, &self.ty(m, k, gs, &mut vec![]), *span));
                 if let ast::Type::Opt(_) = **v {
@@ -771,8 +1166,8 @@ impl Decls<'_> {
     /// El primer tipo dentro de `t` que impide usarlo como clave.
     fn unfit_key(&self, t: &Ty, seen: &mut HashSet<Ty>) -> Option<Ty> {
         let parts: Vec<Ty> = match t {
-            Ty::Int | Ty::Text | Ty::Bool | Ty::Bad | Ty::Param(_, Bound::Key, _) => return None,
-            Ty::List(t) | Ty::Opt(t) => vec![(**t).clone()],
+            Ty::Int | Ty::Byte | Ty::Text | Ty::Bool | Ty::Bad | Ty::Param(_, Bound::Key, _) => return None,
+            Ty::List(t) | Ty::Opt(t) | Ty::Array(t, _) => vec![(**t).clone()],
             Ty::Struct(..) | Ty::Enum(..) => self.parts(t),
             _ => return Some(t.clone()),
         };
@@ -794,6 +1189,25 @@ impl Decls<'_> {
         }
     }
 
+    /// Como `parts`, sin lo que se guarda aparte.
+    fn inside(&self, t: &Ty) -> Vec<Ty> {
+        match t {
+            Ty::Struct(i, args) => {
+                self.structs[*i].fields.iter().filter(|f| !f.boxed).map(|f| f.ty.with(args)).collect()
+            }
+            Ty::Enum(i, args) if !self.enums[*i].boxed.is_empty() => {
+                let e = &self.enums[*i];
+                let mut out = vec![];
+                for (c, case) in e.cases.iter().enumerate() {
+                    let kept = case.1.iter().enumerate().filter(|(j, _)| !e.boxed.contains(&(c, *j)));
+                    out.extend(kept.map(|(_, p)| p.1.with(args)));
+                }
+                out
+            }
+            t => self.parts(t),
+        }
+    }
+
     /// Si guarda dentro otro valor de su mismo tipo. Las listas no cuentan,
     /// porque su contenido vive aparte.
     fn contains_itself(&self, item: Item) -> bool {
@@ -802,25 +1216,31 @@ impl Decls<'_> {
             Item::Enum(i) => Ty::Enum(i, self.enums[i].generics.clone().into()),
             _ => return false,
         };
-        let same = |t: &Ty| match (t, &start) {
-            (Ty::Struct(a, _), Ty::Struct(b, _)) | (Ty::Enum(a, _), Ty::Enum(b, _)) => a == b,
+        self.reaches(self.inside(&start), item)
+    }
+
+    /// Si alguno de esos tipos es `item` o lo guarda dentro.
+    fn reaches(&self, mut pending: Vec<Ty>, item: Item) -> bool {
+        let same = |t: &Ty| match (t, item) {
+            (Ty::Struct(a, _), Item::Struct(b)) | (Ty::Enum(a, _), Item::Enum(b)) => *a == b,
             _ => false,
         };
         let mut seen: HashSet<Ty> = HashSet::default();
-        let mut pending = self.parts(&start);
         while let Some(t) = pending.pop() {
             if same(&t) {
                 return true;
             }
-            if let Ty::Opt(t) = t {
+            if let Ty::Opt(t) | Ty::Array(t, _) = t {
                 pending.push(*t);
             } else if t.depth() <= MAX_TYPE_DEPTH && seen.insert(t.clone()) {
-                pending.extend(self.parts(&t));
+                pending.extend(self.inside(&t));
             }
         }
         false
     }
 }
+
+static NO_TYPES: Vec<Ty> = Vec::new();
 
 /// Más allá de esto, un tipo que se usa a sí mismo crecería sin fin.
 pub const MAX_TYPE_DEPTH: usize = 24;

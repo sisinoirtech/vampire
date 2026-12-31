@@ -1,6 +1,6 @@
 struct P { x: int, y: int = "a" } //! se esperaba `int`, pero esto es `text`
 struct Q { q: Q } //! se contiene a sí mismo
-struct A { b: B? } //! se contiene a sí mismo
+struct A { b: B } //! se contiene a sí mismo
 enum B { C(a: A) } //! se contiene a sí mismo
 enum Color { Rojo, Verde }
 

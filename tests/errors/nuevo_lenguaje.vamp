@@ -1,0 +1,54 @@
+type A = list[B] //! se define a partir de sí mismo
+type B = A? //! se define a partir de sí mismo
+
+interface Vivo { fn latir(self) -> int }
+struct Piedra { peso: int }
+struct Raro { fn latir(self) -> text { return "" } }
+
+struct Punto {
+    x: int
+    fn cero() -> Punto { return Punto(x: 0) }
+    fn mover(var self) { self.x += 1 }
+}
+
+struct Infinito { otro: Infinito } //! hazlo opcional
+
+fn f(a: int, b: int = 2, c: int) { } //! `c` necesita un valor inicial
+fn g(uno: int, dos: int = 2) -> int { return uno + dos }
+fn h() -> int { yield 3 } //! una función con `yield` entrega sus valores de a uno
+
+fn cierra() -> int {
+    defer {
+        return 3 //! de un `defer` no se puede salir
+    }
+    return 1
+}
+
+molly {
+    let a: Vivo = Piedra(peso: 1) //! le falta la función `latir`
+    let b: Vivo = Raro() //! su función debe ser `fn latir(self) -> int`
+    print(g(dos: 1)) //! a `g` le falta `uno`
+    print(g(1, tres: 1)) //! no tiene el parámetro `tres`
+    print(g(uno: 1, 2)) //! los valores sin nombre van antes
+    print(g(1, uno: 2)) //! el parámetro `uno` está repetido
+    let p = Punto.cero()
+    print(p.cero()) //! es del tipo, no de cada objeto
+    Punto.mover() //! se llama desde un objeto
+    print(true & false) //! usa `and`
+    print(1.5 << 2) //! `<<` no funciona con `float`
+    let (x, y) = (1, 2, 3) //! esto tiene 3 valores, pero hay 2 nombres
+    let {z} = p //! no tiene el campo `z`
+    for i in 0..3 { break afuera } //! ningún ciclo de los que rodean esto se llama `afuera`
+    for i in 0..3 step 0 { } //! no avanzaría nunca
+    print(p?.x) //! usa `.` en vez de `?.`
+    let t = if p.x == 1 { 1 } else { "dos" } //! se esperaba `int`, pero esto es `text`
+    let m = match p.x { //! le falta `else`
+        1, 2: "a"
+        2: "b" //! el caso `2` está repetido
+    }
+    let c: array[int, 3] = [1, 2] //! este `array` lleva 3 valores
+    let d: byte = 300 //! se esperaba `byte`
+    print([1, 2][0, 1]) //! se lee con una sola posición
+    let v = Vivo() //! es una `interface`
+    (x, _) = (1, 2) //! no puede cambiar
+}

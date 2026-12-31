@@ -17,7 +17,11 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
 /// Permisos con nombre decidido, todavía sin funciones.
 pub const PLANNED: &[&str] = &["camera", "microphone", "location"];
 
-pub const TYPE_NAMES: &[&str] = &["int", "float", "text", "bool", "list", "dict", "pointer", "Error"];
+pub const TYPE_NAMES: &[&str] =
+    &["int", "float", "float32", "byte", "text", "bool", "list", "array", "dict", "pointer", "Error"];
+
+/// Los que un programa puede tener también como nombre de otra cosa.
+pub const NEW_TYPES: &[&str] = &["byte", "float32", "array"];
 
 pub const FUNCTIONS: &[&str] = &["print", "input", "len", "max", "min", "abs", "panic"];
 
@@ -85,6 +89,8 @@ pub fn c_type(t: &Type) -> Option<(CType, Ty)> {
         Type::List(t) => match name(t) {
             "int" => Some((CType::Ints, list(Ty::Int))),
             "float" => Some((CType::Floats, list(Ty::Float))),
+            "float32" => Some((CType::Floats32, list(Ty::Float32))),
+            "byte" => Some((CType::Bytes, list(Ty::Byte))),
             _ => None,
         },
         t => match name(t) {
@@ -98,6 +104,8 @@ pub fn c_type(t: &Type) -> Option<(CType, Ty)> {
             "u8" => int(false, 8),
             "float" => Some((CType::F64, Ty::Float)),
             "f32" => Some((CType::F32, Ty::Float)),
+            "float32" => Some((CType::F32, Ty::Float32)),
+            "byte" => Some((CType::Int { signed: false, bits: 8 }, Ty::Byte)),
             "bool" => Some((CType::Bool, Ty::Bool)),
             "text" => Some((CType::Text, Ty::Text)),
             "pointer" => Some((CType::Pointer, Ty::Pointer)),
@@ -131,6 +139,7 @@ pub fn method(ty: &Ty, name: &str) -> Option<Method> {
         (Ty::Text, "upper") => m("text.upper", vec![], Ty::Text),
         (Ty::Text, "lower") => m("text.lower", vec![], Ty::Text),
         (Ty::List(t), "to_text") if **t == Ty::Int => m("list.to_text", vec![], Ty::Text),
+        (Ty::Array(t, _), "to_list") => m("array.to_list", vec![], list((**t).clone())),
         (Ty::List(t), "contains") => m("list.contains", vec![(**t).clone()], Ty::Bool),
         (Ty::List(_), "slice") => m("list.slice", vec![Ty::Int, Ty::Int], ty.clone()),
         (Ty::List(t), "join") if **t == Ty::Text => m("list.join", vec![Ty::Text], Ty::Text),
@@ -149,9 +158,9 @@ pub fn method(ty: &Ty, name: &str) -> Option<Method> {
 }
 
 pub fn is_number(t: &Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Param(_, Bound::Number, _))
+    matches!(t, Ty::Int | Ty::Float | Ty::Float32 | Ty::Param(_, Bound::Number, _))
 }
 
 pub fn is_ordered(t: &Ty) -> bool {
-    is_number(t) || matches!(t, Ty::Text | Ty::Param(_, Bound::Order, _))
+    is_number(t) || matches!(t, Ty::Text | Ty::Byte | Ty::Param(_, Bound::Order, _))
 }

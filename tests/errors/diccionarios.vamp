@@ -15,7 +15,7 @@ molly {
     print(d["a"] + 1) //! `+` no funciona con `int?`
     let n: int = d["a"] //! se esperaba `int`, pero esto es `int?`
     for k in d { } //! `for` no puede recorrer `dict[text, int]`
-    for k, v in [1, 2] { } //! `for` recorre un `dict`
+    for k, v in 5 { } //! para contar usa un rango
     for k, v in 0..3 { } //! un rango entrega un solo valor
     let e = [1.5: 2] //! `float` no sirve como clave
     let r = ["a": 1, "b": 2, "a": 3] //! está repetida

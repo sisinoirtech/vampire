@@ -67,6 +67,11 @@ fn run() {
         return;
     }
     let command = args.remove(0).to_string_lossy().into_owned();
+    let _ = parser::TARGET.set(parser::Target {
+        os: std::env::consts::OS,
+        release: command == "build" || command == "emit-c",
+        test: command == "test",
+    });
     match command.as_str() {
         "new" => new(&args),
         "run" => {
@@ -339,13 +344,13 @@ fn analyze_with(
                 }
                 let dir = queue[first + i].0.parent().unwrap_or(Path::new("")).to_path_buf();
                 for import in &mut module.imports {
-                    let mut path = dir.join(format!("{}.vamp", import.name.text));
+                    let mut path = dir.join(format!("{}.vamp", import.path.text));
                     // Un archivo del proyecto tiene prioridad sobre la biblioteca.
-                    if LIBRARY.iter().any(|l| l.0 == import.name.text) && !path.is_file() {
-                        path = Path::new(LIBRARY_DIR).join(format!("{}.vamp", import.name.text));
+                    if LIBRARY.iter().any(|l| l.0 == import.path.text) && !path.is_file() {
+                        path = Path::new(LIBRARY_DIR).join(format!("{}.vamp", import.path.text));
                     }
                     import.module = *known.entry(real(&path)).or_insert_with(|| {
-                        queue.push((path, Some(import.name.span)));
+                        queue.push((path, Some(import.path.span)));
                         queue.len() - 1
                     });
                 }
@@ -363,7 +368,26 @@ fn analyze_with(
         let outline = vec![vec![]; modules.len()];
         return (sources, check::Checked { program: None, diags, outline });
     }
-    let checked = check::check(&modules, auto, outline, trust);
+    // Un `module` dentro de un archivo es como otro archivo, con sus permisos y
+    // lo que importa.
+    let mut files: Vec<usize> = (0..modules.len()).collect();
+    for m in 0..files.len() {
+        for (name, mut inner) in std::mem::take(&mut modules[m].inner) {
+            inner.bundled = modules[m].bundled;
+            inner.uses = modules[m].uses.clone();
+            inner.shared = true;
+            inner.imports = modules[m]
+                .imports
+                .iter()
+                .map(|i| ast::Import { name: i.name, path: i.path, module: i.module })
+                .collect();
+            files.push(m);
+            let module = modules.len();
+            modules[m].imports.push(ast::Import { name, path: name, module });
+            modules.push(inner);
+        }
+    }
+    let checked = check::check(&modules, files, auto, outline, trust);
     std::mem::forget(modules);
     (sources, checked)
 }

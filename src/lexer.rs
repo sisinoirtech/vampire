@@ -48,11 +48,11 @@ macro_rules! words {
 words!(keyword:
     "molly" "let" "var" "fn" "return" "true" "false" "none" "import" "pub" "use" "test" "assert"
     "if" "elif" "else" "match" "for" "in" "while" "break" "continue" "struct" "enum" "self" "and"
-    "or" "not" "try" "extern" "unsafe"
+    "or" "not" "try" "extern" "unsafe" "interface" "defer" "yield" "module"
 );
 
 // Palabras que nadie puede usar como nombre y que aún no tienen función.
-words!(reserved: "sisi" "noir" "rex" "vampire" "module");
+words!(reserved: "sisi" "noir" "rex" "vampire");
 
 pub fn is_reserved(word: &str) -> bool {
     reserved(word).is_some()
@@ -70,7 +70,14 @@ fn mark(a: u8, b: u8) -> Option<&'static str> {
         (b'-', b'=') => "-=",
         (b'*', b'=') => "*=",
         (b'/', b'=') => "/=",
+        (b'%', b'=') => "%=",
+        (b'&', b'=') => "&=",
+        (b'|', b'=') => "|=",
+        (b'^', b'=') => "^=",
+        (b'<', b'<') => "<<",
+        (b'>', b'>') => ">>",
         (b'?', b'?') => "??",
+        (b'?', b'.') => "?.",
         (b'.', b'.') => "..",
         (b'(', _) => "(",
         (b')', _) => ")",
@@ -90,20 +97,38 @@ fn mark(a: u8, b: u8) -> Option<&'static str> {
         (b'*', _) => "*",
         (b'/', _) => "/",
         (b'%', _) => "%",
+        (b'&', _) => "&",
+        (b'|', _) => "|",
+        (b'^', _) => "^",
+        (b'~', _) => "~",
+        (b';', _) => ";",
         _ => return None,
     })
 }
 
 const MAX_NESTING: usize = 32;
 
+/// Los signos de tres letras empiezan como uno de dos.
+fn longer(two: &str, third: u8) -> Option<&'static str> {
+    Some(match (two, third) {
+        ("..", b'=') => "..=",
+        ("??", b'=') => "??=",
+        ("<<", b'=') => "<<=",
+        (">>", b'=') => ">>=",
+        _ => return None,
+    })
+}
+
 struct Lexer {
     src: &'static str,
     file: usize,
     pos: usize,
+    /// Lo anterior fue un punto: `par.0.1` no lleva el número `0.1`.
+    after_dot: bool,
 }
 
 pub fn lex(src: &'static str, file: usize) -> Result<Vec<Token>, Diag> {
-    let mut l = Lexer { src, file, pos: 0 };
+    let mut l = Lexer { src, file, pos: 0, after_dot: false };
     if src.starts_with('\u{feff}') {
         l.pos = 3;
     }
@@ -226,6 +251,7 @@ impl Lexer {
     fn token(&mut self, nesting: usize) -> Result<Token, Diag> {
         let start = self.pos;
         let c = self.peek().unwrap();
+        let after_dot = std::mem::take(&mut self.after_dot);
         let tok = if c.is_ascii_alphabetic() || c.is_alphabetic() || c == '_' {
             let word = self.name();
             match keyword(word).or_else(|| reserved(word)) {
@@ -233,21 +259,27 @@ impl Lexer {
                 None => Tok::Ident(word),
             }
         } else if c.is_ascii_digit() {
-            self.number()?
+            self.number(after_dot)?
         } else if c == '"' {
             self.pos += 1;
-            self.string(start, nesting)?
-        } else if let Some(m) = mark(self.byte(0), self.byte(1)) {
+            if self.src[self.pos..].starts_with("\"\"") {
+                self.pos += 2;
+                self.long_string(start, nesting)?
+            } else {
+                self.string(start, nesting)?
+            }
+        } else if let Some(mut m) = mark(self.byte(0), self.byte(1)) {
+            if m.len() == 2 {
+                m = longer(m, self.byte(2)).unwrap_or(m);
+            }
             self.pos += m.len();
+            self.after_dot = m == ".";
             Tok::Sym(m)
         } else {
             self.pos += c.len_utf8();
             let d = Diag::error(format!("no se esperaba el signo `{c}`"), self.span(start));
             return Err(match c {
-                '&' => d.help("para unir condiciones usa `and`"),
-                '|' => d.help("para unir condiciones usa `or`"),
                 '!' => d.help("para negar una condición usa `not`"),
-                ';' => d.help("cada instrucción termina con el fin de la línea"),
                 '\'' => d.help("los textos van entre comillas dobles"),
                 '#' => d.help("los comentarios empiezan con `//`"),
                 _ => d,
@@ -256,10 +288,38 @@ impl Lexer {
         Ok(Token { tok, span: self.span(start) })
     }
 
-    fn number(&mut self) -> Result<Tok, Diag> {
+    fn number(&mut self, after_dot: bool) -> Result<Tok, Diag> {
         let start = self.pos;
         let digits = |c: char| c.is_ascii_digit() || c == '_';
+        // `0xff` y `0b1010`
+        let radix = match (self.byte(0), self.byte(1)) {
+            (b'0', b'x' | b'X') => 16,
+            (b'0', b'b' | b'B') => 2,
+            _ => 10,
+        };
+        if radix != 10 {
+            self.pos += 2;
+            let text = self.take_while(is_name).replace('_', "");
+            // Con todos sus bits, un número puede ser negativo.
+            return match u64::from_str_radix(&text, radix) {
+                Ok(n) if n > i64::MAX as u64 => {
+                    Err(Diag::error("este número es demasiado grande", self.span(start)))
+                }
+                Ok(n) => Ok(Tok::Int(n)),
+                Err(_) => Err(Diag::error("este número no es válido", self.span(start)).help(match radix {
+                    16 => "después de `0x` van números y letras de la `a` a la `f`",
+                    _ => "después de `0b` van solo `0` y `1`",
+                })),
+            };
+        }
         self.take_while(digits);
+        if after_dot {
+            let text = &self.src[start..self.pos];
+            return text
+                .parse()
+                .map(Tok::Int)
+                .map_err(|_| Diag::error("este número no es válido", self.span(start)));
+        }
         let mut float = false;
         let after = |s: &Self, n: usize| s.src[s.pos..].chars().nth(n);
         if self.peek() == Some('.') && after(self, 1).is_some_and(|c| c.is_ascii_digit()) {
@@ -318,6 +378,61 @@ impl Lexer {
                     parts.push(StrTok::Code(self.interpolation(at, nesting + 1)?));
                 }
                 _ => lit.push(self.escape(at)?),
+            }
+        }
+    }
+
+    /// Un texto de varias líneas entre `"""`. Las líneas pierden el margen que
+    /// tenga la última, la de las comillas de cierre.
+    fn long_string(&mut self, start: usize, nesting: usize) -> Result<Tok, Diag> {
+        let rest = &self.src[self.pos..];
+        let open =
+            |s: &Self| Diag::error("a este texto le faltan las comillas `\"\"\"` de cierre", s.span(start));
+        let end = self.pos + rest.find("\"\"\"").ok_or_else(|| open(self))?;
+        let last = &self.src[self.pos..end];
+        let margin = last.rfind('\n').map_or("", |n| &last[n + 1..]);
+        let margin = if margin.trim().is_empty() { margin.len() } else { 0 };
+        let skip_margin = |s: &mut Self| {
+            let from = s.pos;
+            while s.pos - from < margin && matches!(s.byte(0), b' ' | b'\t') {
+                s.pos += 1;
+            }
+        };
+        if self.src[self.pos..].trim_start_matches([' ', '\t', '\r']).starts_with('\n') {
+            self.skip_spaces();
+            self.pos += 1;
+            skip_margin(self);
+        }
+        let mut parts = Vec::new();
+        let mut lit = String::new();
+        loop {
+            let at = self.pos;
+            let c = self.peek().ok_or_else(|| open(self))?;
+            if self.src[at..].starts_with("\"\"\"") {
+                self.pos += 3;
+                if !lit.is_empty() {
+                    parts.push(StrTok::Lit(lit));
+                }
+                return Ok(Tok::Str(parts));
+            }
+            self.pos += c.len_utf8();
+            match c {
+                '\r' if self.byte(0) == b'\n' => {}
+                '\n' => {
+                    skip_margin(self);
+                    // La línea de las comillas de cierre no cuenta.
+                    if self.pos != end {
+                        lit.push('\n');
+                    }
+                }
+                '{' => {
+                    if !lit.is_empty() {
+                        parts.push(StrTok::Lit(std::mem::take(&mut lit)));
+                    }
+                    parts.push(StrTok::Code(self.interpolation(at, nesting + 1)?));
+                }
+                '\\' => lit.push(self.escape(at)?),
+                c => lit.push(c),
             }
         }
     }

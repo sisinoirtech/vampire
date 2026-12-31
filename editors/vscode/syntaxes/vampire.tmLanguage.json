@@ -7,6 +7,7 @@
       "patterns": [
         { "include": "#comment" },
         { "include": "#header" },
+        { "include": "#longstring" },
         { "include": "#string" },
         { "include": "#declarations" },
         { "include": "#keywords" },
@@ -18,6 +19,21 @@
     },
     "comment": { "name": "comment.line.double-slash.vampire", "match": "//.*$" },
     "header": { "name": "punctuation.definition.header.vampire keyword.control.header.vampire", "match": "^\\s*---\\s*$" },
+    "longstring": {
+      "name": "string.quoted.triple.vampire",
+      "begin": "\"\"\"",
+      "end": "\"\"\"",
+      "patterns": [
+        { "name": "constant.character.escape.vampire", "match": "\\\\([ntr\"\\\\{}]|u\\{[0-9a-fA-F]+\\})" },
+        {
+          "name": "meta.embedded.interpolation.vampire",
+          "contentName": "source.vampire",
+          "begin": "\\{",
+          "end": "\\}|(?=$)",
+          "patterns": [{ "include": "#code" }]
+        }
+      ]
+    },
     "string": {
       "name": "string.quoted.double.vampire",
       "begin": "\"",
@@ -43,7 +59,7 @@
           "captures": { "1": { "name": "storage.type.function.vampire" }, "2": { "name": "entity.name.function.vampire" } }
         },
         {
-          "match": "\\b(struct|enum)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "match": "\\b(struct|enum|interface|module|type)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
           "captures": { "1": { "name": "storage.type.vampire" }, "2": { "name": "entity.name.type.vampire" } }
         },
         {
@@ -55,24 +71,25 @@
     "keywords": {
       "patterns": [
         { "name": "entity.name.function.molly.vampire keyword.other.molly.vampire", "match": "\\bmolly\\b" },
-        { "name": "keyword.control.vampire", "match": "\\b(if|elif|else|match|for|in|while|break|continue|return|try|assert|test|use|import|unsafe)\\b" },
-        { "name": "storage.type.vampire", "match": "\\b(let|var|fn|struct|enum|extern)\\b" },
-        { "name": "storage.modifier.vampire", "match": "\\bpub\\b" },
+        { "name": "keyword.control.vampire", "match": "\\b(if|elif|else|match|for|in|while|break|continue|return|try|assert|test|use|import|unsafe|yield|defer)\\b" },
+        { "name": "keyword.control.vampire", "match": "\\b(when|step|as|columns)(?=\\s+[\\p{L}\\p{N}_(-])" },
+        { "name": "storage.type.vampire", "match": "\\b(let|var|fn|struct|enum|extern|interface|module)\\b" },
+        { "name": "storage.modifier.vampire", "match": "\\bpub\\b|\\bprivate(?=\\s+[\\p{L}_])" },
         { "name": "keyword.operator.logical.vampire", "match": "\\b(and|or|not)\\b" },
         { "name": "constant.language.vampire", "match": "\\b(true|false|none)\\b" },
         { "name": "variable.language.self.vampire", "match": "\\bself\\b" },
-        { "name": "invalid.illegal.reserved.vampire", "match": "\\b(sisi|noir|rex|vampire|module)\\b" }
+        { "name": "invalid.illegal.reserved.vampire", "match": "\\b(sisi|noir|rex|vampire)\\b" }
       ]
     },
     "numbers": {
       "name": "constant.numeric.vampire",
-      "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?\\b"
+      "match": "\\b(0[xX][0-9a-fA-F_]+|0[bB][01_]+)\\b|\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?\\b"
     },
     "types": {
       "patterns": [
         {
           "name": "support.type.vampire",
-          "match": "(?<![.\\p{L}\\p{N}_])(int|float|text|bool|list|dict|pointer|[iu](?:8|16|32|64)|f32)(?![\\p{L}\\p{N}_]|\\s*[(:=])"
+          "match": "(?<![.\\p{L}\\p{N}_])(int|float32|float|byte|text|bool|list|array|dict|pointer|[iu](?:8|16|32|64)|f32)(?![\\p{L}\\p{N}_]|\\s*[(:=])"
         },
         { "name": "entity.name.type.vampire", "match": "\\b\\p{Lu}[\\p{L}\\p{N}_]*" }
       ]

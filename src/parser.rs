@@ -13,7 +13,22 @@ struct Parser {
     pos: usize,
     depth: usize,
     needs: [bool; 2],
+    tuples: bool,
+    /// La función que se está leyendo usa `yield`. `None` donde no se puede.
+    yields: Option<bool>,
 }
+
+/// Para qué sistema y en qué modo se compila, para los bloques `when`.
+pub static TARGET: std::sync::OnceLock<Target> = std::sync::OnceLock::new();
+
+pub struct Target {
+    pub os: &'static str,
+    pub release: bool,
+    pub test: bool,
+}
+
+/// Las condiciones que entiende `when`.
+const WHEN: &[&str] = &["windows", "linux", "macos", "web", "android", "ios", "debug", "release", "test"];
 
 /// Funciones de listas escritas en Vampire, en `lib/lists.vamp`. Ese archivo
 /// solo se carga si el programa usa alguna.
@@ -62,7 +77,7 @@ pub const TEXT_FUNCTIONS: &[&str] = &[
 ];
 
 pub fn parse(toks: Vec<Token>) -> Res<Module> {
-    Parser { toks, pos: 0, depth: 0, needs: [false; 2] }.module()
+    Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, yields: None }.module(false)
 }
 
 fn describe(t: &Tok) -> String {
@@ -92,11 +107,16 @@ fn binary_op(s: &str) -> Option<(BinOp, u8)> {
         ">" => (BinOp::Gt, 4),
         ">=" => (BinOp::Ge, 4),
         "??" => (BinOp::Default, 5),
-        "+" => (BinOp::Add, 6),
-        "-" => (BinOp::Sub, 6),
-        "*" => (BinOp::Mul, 7),
-        "/" => (BinOp::Div, 7),
-        "%" => (BinOp::Rem, 7),
+        "|" => (BinOp::BitOr, 6),
+        "^" => (BinOp::BitXor, 7),
+        "&" => (BinOp::BitAnd, 8),
+        "<<" => (BinOp::Shl, 9),
+        ">>" => (BinOp::Shr, 9),
+        "+" => (BinOp::Add, 10),
+        "-" => (BinOp::Sub, 10),
+        "*" => (BinOp::Mul, 11),
+        "/" => (BinOp::Div, 11),
+        "%" => (BinOp::Rem, 11),
         _ => return None,
     })
 }
@@ -168,8 +188,28 @@ impl Parser {
         if self.eat_tok(Tok::Newline) || self.at("}") || *self.tok() == Tok::Eof {
             Ok(())
         } else {
-            Err(self.unexpected("el fin de la línea"))
+            let d = self.unexpected("el fin de la línea");
+            Err(if self.at(";") { d.help("cada instrucción termina con el fin de la línea") } else { d })
         }
+    }
+
+    /// Si aquí está el nombre `word`, que solo tiene un significado especial en
+    /// algunos lugares.
+    fn at_word(&self, word: &str) -> bool {
+        matches!(self.tok(), Tok::Ident(s) if *s == word)
+    }
+
+    fn eat_word(&mut self, word: &str) -> bool {
+        let yes = self.at_word(word);
+        if yes {
+            self.next();
+        }
+        yes
+    }
+
+    /// Una palabra como `type` solo es especial si después viene un nombre.
+    fn before_name(&self) -> bool {
+        matches!(self.after(), Some(Tok::Ident(_)))
     }
 
     fn name(&mut self, what: &str) -> Res<Name> {
@@ -200,24 +240,53 @@ impl Parser {
 
     // ---- Declaraciones ----
 
-    fn module(&mut self) -> Res<Module> {
+    /// Un archivo, o con `inside` lo que va entre las llaves de `module` o `when`.
+    fn module(&mut self, inside: bool) -> Res<Module> {
         let mut m = Module::default();
-        if self.eat_tok(Tok::Fence) {
+        if !inside && self.eat_tok(Tok::Fence) {
             self.header(&mut m)?;
         }
-        while *self.tok() != Tok::Eof {
+        loop {
+            self.skip_lines();
+            if *self.tok() == Tok::Eof || (inside && self.at("}")) {
+                break;
+            }
             let span = self.span();
             if self.at("use") || self.at("import") {
                 return Err(self.unexpected("`molly`, `fn`, `struct`, `enum` o `test`").help(
                     "`use` e `import` van en la cabecera, entre dos líneas `---` al comienzo del archivo",
                 ));
             }
+            if self.at("module") {
+                self.next();
+                let name = self.name("nombre de módulo")?;
+                self.expect("{")?;
+                let inner = self.module(true)?;
+                self.expect("}")?;
+                if inner.molly.is_some() || !inner.tests.is_empty() || !inner.inner.is_empty() {
+                    return Err(Diag::error("un `module` solo lleva funciones, valores y tipos", name.span)
+                        .help("`molly` y las pruebas van fuera de él"));
+                }
+                m.inner.push((name, inner));
+                self.end_of_line()?;
+                continue;
+            }
+            if self.at_when() {
+                self.when_items(&mut m)?;
+                self.end_of_line()?;
+                continue;
+            }
             let public = self.eat("pub");
-            if self.eat("let") {
-                let name = self.name("nombre de constante")?;
-                let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+            if self.at("let") {
+                m.consts.push(self.constant(public)?);
+            } else if self.eat("interface") {
+                m.interfaces.push(self.interface(public)?);
+            } else if self.at_word("type") && self.before_name() {
+                self.next();
+                let name = self.name("nombre de tipo")?;
+                let generics = self.generics()?;
                 self.expect("=")?;
-                m.consts.push(Const { public, name, ty, value: self.expr()? });
+                m.aliases.push(Alias { public, name, generics, ty: self.ty()? });
             } else if self.at("var") {
                 return Err(Diag::error("fuera de las funciones solo hay valores fijos", self.span())
                     .help("usa `let`, o crea la variable en `molly` y pásala a las funciones"));
@@ -248,6 +317,8 @@ impl Parser {
                 m.molly = Some(Func {
                     public,
                     external: false,
+                    yields: false,
+                    private: false,
                     name: Name { text: "molly", span },
                     generics: vec![],
                     this: SelfKind::None,
@@ -276,7 +347,13 @@ impl Parser {
             }
             self.end_of_line()?;
         }
+        for i in 0..m.structs.len() {
+            if let Some(of) = m.structs[i].columns {
+                self.columns(&mut m, i, of)?;
+            }
+        }
         m.needs = self.needs;
+        m.tuples = self.tuples;
         Ok(m)
     }
 
@@ -295,7 +372,9 @@ impl Parser {
                 if uses {
                     m.uses.push(self.name("permiso")?);
                 } else {
-                    m.imports.push(Import { name: self.name("nombre de archivo")?, module: 0 });
+                    let path = self.name("nombre de archivo")?;
+                    let name = if self.eat_word("as") { self.name("nombre")? } else { path };
+                    m.imports.push(Import { name, path, module: 0 });
                 }
                 if !self.eat(",") {
                     break;
@@ -306,32 +385,153 @@ impl Parser {
         self.end_of_line()
     }
 
-    fn func(&mut self, public: bool, method: bool) -> Res<Func> {
-        let name = self.name("nombre de función")?;
-        let generics = self.generics()?;
-        self.expect("(")?;
+    fn constant(&mut self, public: bool) -> Res<Const> {
+        self.expect("let")?;
+        let name = self.name("nombre de constante")?;
+        let ty = if self.eat(":") { Some(self.ty()?) } else { None };
+        self.expect("=")?;
+        Ok(Const { public, name, ty, value: self.expr()? })
+    }
+
+    fn at_when(&self) -> bool {
+        self.at_word("when") && matches!(self.after(), Some(Tok::Ident(_) | Tok::Sym("not" | "test")))
+    }
+
+    /// Si se cumple la condición de un `when`, que se sabe al compilar.
+    fn when_cond(&mut self) -> Res<bool> {
+        let target = TARGET.get_or_init(|| Target { os: std::env::consts::OS, release: false, test: false });
+        let mut ok = false;
+        loop {
+            let negate = self.eat("not");
+            let span = self.span();
+            let name = match self.eat("test") {
+                true => Name { text: "test", span },
+                false => self.name("sistema o modo")?,
+            };
+            let is = match name.text {
+                "debug" => !target.release,
+                "release" => target.release,
+                "test" => target.test,
+                n if WHEN.contains(&n) => n == target.os,
+                n => {
+                    return Err(Diag::error(format!("`when` no conoce `{n}`"), name.span).help(format!(
+                        "sirven {}",
+                        WHEN.iter().map(|w| format!("`{w}`")).collect::<Vec<_>>().join(", ")
+                    )))
+                }
+            };
+            ok |= is != negate;
+            if !self.eat("or") {
+                return Ok(ok);
+            }
+        }
+    }
+
+    /// `when windows { ... } else { ... }` fuera de las funciones.
+    fn when_items(&mut self, m: &mut Module) -> Res<()> {
+        self.next();
+        let mut ok = self.when_cond()?;
+        loop {
+            self.expect("{")?;
+            let part = self.module(true)?;
+            self.expect("}")?;
+            if ok {
+                if part.molly.is_some() && m.molly.is_some() {
+                    return Err(Diag::error("un archivo tiene un solo bloque `molly`", self.prev_span()));
+                }
+                m.consts.extend(part.consts);
+                m.links.extend(part.links);
+                m.structs.extend(part.structs);
+                m.enums.extend(part.enums);
+                m.interfaces.extend(part.interfaces);
+                m.aliases.extend(part.aliases);
+                m.inner.extend(part.inner);
+                m.funcs.extend(part.funcs);
+                m.tests.extend(part.tests);
+                m.molly = part.molly.or(m.molly.take());
+            }
+            let mark = self.pos;
+            self.skip_lines();
+            if !self.eat("else") {
+                self.pos = mark;
+                return Ok(());
+            }
+            ok = !ok;
+        }
+    }
+
+    fn interface(&mut self, public: bool) -> Res<Interface> {
+        let name = self.name("nombre de `interface`")?;
+        let mut methods: Vec<Func> = vec![];
+        self.lines(|p| {
+            if !p.eat("fn") {
+                return Err(p
+                    .unexpected("`fn`")
+                    .help("una `interface` dice qué funciones debe tener un tipo"));
+            }
+            let name = p.name("nombre de función")?;
+            if methods.iter().any(|m| m.name.text == name.text) {
+                return Err(Diag::error(format!("`{}` ya está definido", name.text), name.span));
+            }
+            p.expect("(")?;
+            let this = p.this()?;
+            if this == SelfKind::None {
+                return Err(p
+                    .unexpected("`self`")
+                    .help("usa `self` para leer el objeto o `var self` para cambiarlo"));
+            }
+            let params = p.params()?;
+            let ret = p.ret()?;
+            if p.at("{") {
+                return Err(p.unexpected("el fin de la línea").help("su contenido lo pone cada `struct`"));
+            }
+            methods.push(Func {
+                public,
+                external: false,
+                yields: false,
+                private: false,
+                name,
+                generics: vec![],
+                this,
+                params,
+                ret,
+                body: vec![],
+            });
+            Ok(())
+        })?;
+        Ok(Interface { public, name, methods })
+    }
+
+    /// El `self` o `var self` con que empiezan los parámetros, y su coma.
+    fn this(&mut self) -> Res<SelfKind> {
         let mut this = SelfKind::None;
-        let start = self.span();
         if self.eat("var") {
             self.expect("self")?;
             this = SelfKind::Change;
         } else if self.eat("self") {
             this = SelfKind::Read;
         }
-        if this != SelfKind::None {
-            if !method {
-                return Err(Diag::error("`self` solo existe en las funciones de un `struct`", start));
-            }
-            if !self.at(")") {
-                self.expect(",")?;
-            }
-        } else if method {
-            return Err(Diag::error("la función de un `struct` empieza con `self`", start)
-                .help("usa `self` para leer el objeto o `var self` para cambiarlo"));
+        if this != SelfKind::None && !self.at(")") {
+            self.expect(",")?;
+        }
+        Ok(this)
+    }
+
+    fn func(&mut self, public: bool, method: bool) -> Res<Func> {
+        let name = self.name("nombre de función")?;
+        let generics = self.generics()?;
+        self.expect("(")?;
+        let start = self.span();
+        let this = self.this()?;
+        if this != SelfKind::None && !method {
+            return Err(Diag::error("`self` solo existe en las funciones de un `struct`", start));
         }
         let params = self.params()?;
         let ret = self.ret()?;
-        Ok(Func { public, external: false, name, generics, this, params, ret, body: self.block()? })
+        let outside = self.yields.replace(false);
+        let body = self.block()?;
+        let yields = std::mem::replace(&mut self.yields, outside) == Some(true);
+        Ok(Func { public, external: false, yields, private: false, name, generics, this, params, ret, body })
     }
 
     /// `extern "biblioteca", "archivo.c" { fn ... }`
@@ -372,6 +572,8 @@ impl Parser {
             m.funcs.push(Func {
                 public: false,
                 external: true,
+                yields: false,
+                private: false,
                 name,
                 generics: vec![],
                 this: SelfKind::None,
@@ -389,7 +591,9 @@ impl Parser {
         while !self.eat(")") {
             let name = self.name("nombre de parámetro")?;
             self.expect(":")?;
-            params.push(Param { name, ty: self.ty()?, default: None });
+            let ty = self.ty()?;
+            let default = if self.eat("=") { Some(self.expr()?) } else { None };
+            params.push(Param { name, ty, default, private: false });
             if !self.eat(",") && !self.at(")") {
                 return Err(self.unexpected("`,` o `)`"));
             }
@@ -458,38 +662,117 @@ impl Parser {
 
     fn structure(&mut self, public: bool) -> Res<Struct> {
         let name = self.name("nombre de `struct`")?;
-        let mut s = Struct { public, name, generics: self.generics()?, fields: vec![], methods: vec![] };
-        self.lines(|p| {
-            if p.at("pub") {
-                let msg = "aquí no se usa `pub`: basta con ponerlo en el `struct`";
-                return Err(Diag::error(msg, p.span()));
+        let generics = self.generics()?;
+        let mut s =
+            Struct { public, name, generics, fields: vec![], methods: vec![], consts: vec![], columns: None };
+        if self.eat_word("columns") {
+            s.columns = Some(self.name("nombre de `struct`")?);
+            if !self.at("{") {
+                return Ok(s);
             }
-            if p.eat("fn") {
-                s.methods.push(p.func(public, true)?);
+        }
+        self.lines(|p| {
+            if p.member(public, &mut s.methods, &mut s.consts)? {
                 return Ok(());
             }
+            let private = p.at_word("private") && p.before_name() && p.eat_word("private");
             let name = p.name("nombre de campo")?;
             p.expect(":")?;
             let ty = p.ty()?;
             let default = if p.eat("=") { Some(p.expr()?) } else { None };
-            s.fields.push(Param { name, ty, default });
+            s.fields.push(Param { name, ty, default, private });
             Ok(())
         })?;
         Ok(s)
+    }
+
+    /// Completa `struct Balas columns Bala`: una lista por cada campo, y las
+    /// funciones para usarlas como si fuera una lista de `Bala`.
+    fn columns(&mut self, m: &mut Module, i: usize, of: Name) -> Res<()> {
+        let Some(from) = m.structs.iter().find(|s| s.name.text == of.text) else {
+            return Err(Diag::error(format!("no existe el `struct` `{}` en este archivo", of.text), of.span));
+        };
+        if from.fields.is_empty() || !from.generics.is_empty() || !m.structs[i].generics.is_empty() {
+            let msg = "`columns` necesita un `struct` con campos y sin tipos por elegir";
+            return Err(Diag::error(msg, of.span));
+        }
+        let (item, one) = (of.text, from.fields[0].name.text);
+        let each = |f: &dyn Fn(&str) -> String, sep: &str| {
+            from.fields.iter().map(|p| f(p.name.text)).collect::<Vec<_>>().join(sep)
+        };
+        let code = format!(
+            "{{ fn count(self) -> int {{ return len(self.{one}) }}
+fn push(var self, item: {item}) {{\n{}\n}}
+fn get(self, i: int) -> {item} {{ return {item}({}) }}
+fn set(var self, i: int, item: {item}) {{\n{}\n}}
+fn remove(var self, i: int) -> {item} {{ return {item}({}) }}
+fn swap_remove(var self, i: int) {{\nlet last = self.count() - 1\n{}\n}}
+fn clear(var self) {{\n{}\n}} }}",
+            each(&|n| format!("self.{n}.push(item.{n})"), "\n"),
+            each(&|n| format!("{n}: self.{n}[i]"), ", "),
+            each(&|n| format!("self.{n}[i] = item.{n}"), "\n"),
+            each(&|n| format!("{n}: self.{n}.remove(i)"), ", "),
+            each(&|n| format!("self.{n}[i] = self.{n}[last]\nself.{n}.pop()"), "\n"),
+            each(&|n| format!("self.{n} = []"), "\n"),
+        );
+        let mut toks = crate::lexer::lex(code.leak(), of.span.file as usize)?;
+        toks.iter_mut().for_each(|t| t.span = of.span);
+        let mut p = Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, yields: None };
+        let empty = |span| Expr { kind: ExprKind::List(vec![]), span };
+        let fields: Vec<Param> = from
+            .fields
+            .iter()
+            .map(|p| Param {
+                name: p.name,
+                ty: Type::List(Box::new(p.ty.clone())),
+                default: Some(empty(p.name.span)),
+                private: p.private,
+            })
+            .collect();
+        let s = &mut m.structs[i];
+        s.fields.splice(0..0, fields);
+        p.lines(|p| p.member(s.public, &mut s.methods, &mut s.consts).map(|_| ()))
+    }
+
+    /// Una función o un valor fijo dentro de un `struct` o `enum`.
+    fn member(&mut self, public: bool, methods: &mut Vec<Func>, consts: &mut Vec<Const>) -> Res<bool> {
+        if self.at("pub") {
+            let msg = "aquí no se usa `pub`: basta con ponerlo en el `struct`";
+            return Err(Diag::error(msg, self.span()));
+        }
+        let private = self.at_word("private") && matches!(self.after(), Some(Tok::Sym("fn" | "let")));
+        if private {
+            self.next();
+        }
+        if self.at("let") {
+            consts.push(self.constant(public && !private)?);
+            return Ok(true);
+        }
+        if self.eat("fn") {
+            let mut f = self.func(public, true)?;
+            f.private = private;
+            methods.push(f);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn enumeration(&mut self, public: bool) -> Res<Enum> {
         let name = self.name("nombre de `enum`")?;
         let generics = self.generics()?;
         let mut cases = vec![];
+        let (mut methods, mut consts) = (vec![], vec![]);
         self.lines(|p| {
+            if p.member(public, &mut methods, &mut consts)? {
+                return Ok(());
+            }
             let name = p.name("nombre de caso")?;
             let mut data = vec![];
             if p.eat("(") {
                 while !p.eat(")") {
                     let name = p.name("nombre de dato")?;
                     p.expect(":")?;
-                    data.push(Param { name, ty: p.ty()?, default: None });
+                    data.push(Param { name, ty: p.ty()?, default: None, private: false });
                     if !p.eat(",") && !p.at(")") {
                         return Err(p.unexpected("`,` o `)`"));
                     }
@@ -498,7 +781,7 @@ impl Parser {
             cases.push((name, data));
             Ok(())
         })?;
-        Ok(Enum { public, name, generics, cases })
+        Ok(Enum { public, name, generics, cases, methods, consts })
     }
 
     fn ty(&mut self) -> Res<Type> {
@@ -518,8 +801,17 @@ impl Parser {
                 return Ok(Type::Fn(params, Box::new(p.ret()?)));
             }
             if p.eat("(") {
-                // Para una función opcional: `(fn(int) -> int)?`.
-                let t = p.ty()?;
+                // Una tupla, o una función opcional: `(fn(int) -> int)?`.
+                let start = p.prev_span();
+                let mut t = p.ty()?;
+                if p.at(",") {
+                    let mut all = vec![t];
+                    while p.eat(",") && !p.at(")") {
+                        all.push(p.ty()?);
+                    }
+                    p.tuples = true;
+                    t = Type::Tuple(all, start.to(p.span()));
+                }
                 p.expect(")")?;
                 return Ok(if p.eat("?") { Type::Opt(Box::new(t)) } else { t });
             }
@@ -534,6 +826,21 @@ impl Parser {
                 let inner = p.ty()?;
                 p.expect("]")?;
                 Type::List(Box::new(inner))
+            } else if first.text == "array" && p.at("[") {
+                p.next();
+                let inner = p.ty()?;
+                p.expect(",")?;
+                let span = p.span();
+                let size = match *p.tok() {
+                    Tok::Int(n) if (1..=1 << 20).contains(&n) => n as usize,
+                    _ => {
+                        return Err(Diag::error("aquí va cuántos valores lleva, entre 1 y un millón", span)
+                            .help("por ejemplo `array[float, 16]`"))
+                    }
+                };
+                p.next();
+                p.expect("]")?;
+                Type::Array(Box::new(inner), size)
             } else if first.text == "dict" {
                 if !p.at("[") {
                     return Err(p
@@ -616,19 +923,46 @@ impl Parser {
 
     fn stmt(&mut self) -> Res<Stmt> {
         let start = self.span();
+        // Lo más común es una línea que empieza con el nombre de algo.
+        if matches!(self.tok(), Tok::Ident(_))
+            && !matches!(self.after(), Some(Tok::Sym(":")))
+            && !self.at_when()
+        {
+            let kind = self.simple()?;
+            return Ok(Stmt { kind, span: start.to(self.prev_span()) });
+        }
         self.reserved()?;
+        // `afuera: for ...`
+        let mut label = None;
+        if matches!(self.tok(), Tok::Ident(_)) && self.after() == Some(&Tok::Sym(":")) {
+            if let Some(Tok::Sym("for" | "while")) = self.toks.get(self.pos + 2).map(|t| &t.tok) {
+                label = Some(self.name("nombre de ciclo")?);
+                self.next();
+            }
+        }
         let kind = if self.eat("if") {
             self.if_rest()?
         } else if self.eat("while") {
             let cond = self.cond()?;
-            StmtKind::While { cond, body: self.block()? }
+            StmtKind::While { cond, body: self.block()?, label }
         } else if self.eat("for") {
-            let name = self.name("nombre de variable")?;
-            let second = if self.eat(",") { Some(self.name("nombre de variable")?) } else { None };
-            self.expect("in")?;
-            let from = self.expr()?;
-            let iter = if self.eat("..") { Iter::Range(from, self.expr()?) } else { Iter::Each(from) };
-            StmtKind::For { name, second, iter, body: self.block()? }
+            self.for_rest(label)?
+        } else if self.at("{") {
+            StmtKind::Block(self.block()?)
+        } else if self.eat("defer") {
+            let body = if self.at("{") { self.block()? } else { vec![self.stmt()?] };
+            StmtKind::Defer(body)
+        } else if self.eat("yield") {
+            match &mut self.yields {
+                Some(y) => *y = true,
+                None => {
+                    return Err(Diag::error("`yield` solo se usa dentro de una función con nombre", start)
+                        .help("por ejemplo `fn contar() -> fn() -> int? { yield 1 }`"))
+                }
+            }
+            StmtKind::Yield(self.expr()?)
+        } else if self.at_when() {
+            StmtKind::Block(self.when_stmt()?)
         } else if self.eat("unsafe") {
             StmtKind::Unsafe(self.block()?)
         } else if self.eat("match") {
@@ -639,10 +973,83 @@ impl Parser {
         Ok(Stmt { kind, span: start.to(self.prev_span()) })
     }
 
+    fn for_rest(&mut self, label: Option<Name>) -> Res<StmtKind> {
+        let mut unpack = None;
+        let start = self.span();
+        let name = if self.eat("(") {
+            unpack = Some(self.name_list(")")?);
+            Name { text: "_", span: start.to(self.prev_span()) }
+        } else {
+            self.name("nombre de variable")?
+        };
+        let mut second = None;
+        if self.eat(",") {
+            if self.eat("(") {
+                unpack = Some(self.name_list(")")?);
+                second = Some(Name { text: "_", span: self.prev_span() });
+            } else {
+                second = Some(self.name("nombre de variable")?);
+            }
+        }
+        self.expect("in")?;
+        let from = self.expr()?;
+        let inclusive = self.at("..=");
+        let iter = if self.eat("..") || self.eat("..=") {
+            let to = self.expr()?;
+            let step = if self.eat_word("step") { Some(self.expr()?) } else { None };
+            Iter::Range { from, to, step, inclusive }
+        } else {
+            Iter::Each(from)
+        };
+        Ok(StmtKind::For(Box::new(For { name, second, unpack, label, iter, body: self.block()? })))
+    }
+
+    /// Los nombres de `(a, b)` o `{x, y}`, después del signo que abre.
+    fn name_list(&mut self, close: &str) -> Res<Vec<Name>> {
+        let mut out = vec![];
+        while !self.eat(close) {
+            out.push(self.name("nombre de variable")?);
+            if !self.eat(",") && !self.at(close) {
+                return Err(self.unexpected(&format!("`,` o `{close}`")));
+            }
+        }
+        if out.is_empty() {
+            return Err(Diag::error("faltan los nombres", self.prev_span()));
+        }
+        Ok(out)
+    }
+
+    /// `when debug { ... } else { ... }` dentro de una función.
+    fn when_stmt(&mut self) -> Res<Block> {
+        self.next();
+        let ok = self.when_cond()?;
+        let first = self.block()?;
+        let mark = self.pos;
+        self.skip_lines();
+        let mut other = vec![];
+        if self.eat("else") {
+            other = self.block()?;
+        } else {
+            self.pos = mark;
+        }
+        Ok(if ok { first } else { other })
+    }
+
     fn simple(&mut self) -> Res<StmtKind> {
+        if let Tok::Ident(_) = self.tok() {
+            return self.assignment();
+        }
         if self.at("let") || self.at("var") {
             let mutable = self.at("var");
             self.next();
+            for (open, close) in [("(", ")"), ("{", "}")] {
+                if self.eat(open) {
+                    let names = self.name_list(close)?;
+                    self.expect("=")?;
+                    let by_field = open == "{";
+                    return Ok(StmtKind::Unpack { names, by_field, mutable, value: self.expr()? });
+                }
+            }
             let name = self.name("nombre de variable")?;
             let ty = if self.eat(":") { Some(self.ty()?) } else { None };
             self.expect("=")?;
@@ -652,11 +1059,12 @@ impl Parser {
             let done = matches!(self.tok(), Tok::Newline | Tok::Eof | Tok::Sym("}"));
             return Ok(StmtKind::Return(if done { None } else { Some(self.expr()?) }));
         }
-        if self.eat("break") {
-            return Ok(StmtKind::Break);
-        }
-        if self.eat("continue") {
-            return Ok(StmtKind::Continue);
+        if self.at("break") || self.at("continue") {
+            let stops = self.at("break");
+            self.next();
+            let label =
+                if let Tok::Ident(_) = self.tok() { Some(self.name("nombre de ciclo")?) } else { None };
+            return Ok(if stops { StmtKind::Break(label) } else { StmtKind::Continue(label) });
         }
         if self.eat("assert") {
             return Ok(StmtKind::Assert(self.expr()?));
@@ -666,6 +1074,10 @@ impl Parser {
                 return Err(Diag::error(format!("este `{word}` no sigue a ningún `if`"), self.span()));
             }
         }
+        self.assignment()
+    }
+
+    fn assignment(&mut self) -> Res<StmtKind> {
         let target = self.expr()?;
         let op = match self.tok() {
             Tok::Sym("=") => None,
@@ -673,6 +1085,13 @@ impl Parser {
             Tok::Sym("-=") => Some(BinOp::Sub),
             Tok::Sym("*=") => Some(BinOp::Mul),
             Tok::Sym("/=") => Some(BinOp::Div),
+            Tok::Sym("%=") => Some(BinOp::Rem),
+            Tok::Sym("&=") => Some(BinOp::BitAnd),
+            Tok::Sym("|=") => Some(BinOp::BitOr),
+            Tok::Sym("^=") => Some(BinOp::BitXor),
+            Tok::Sym("<<=") => Some(BinOp::Shl),
+            Tok::Sym(">>=") => Some(BinOp::Shr),
+            Tok::Sym("??=") => Some(BinOp::Default),
             _ => return Ok(StmtKind::Expr(target)),
         };
         self.next();
@@ -735,9 +1154,14 @@ impl Parser {
                 other = Some((start, p.arm_body()?));
                 return Ok(());
             }
-            let pattern = p.pattern()?;
+            let mut patterns = vec![p.pattern()?];
+            while p.eat(",") {
+                p.skip_lines();
+                patterns.push(p.pattern()?);
+            }
+            let guard = if p.eat("if") { Some(p.expr()?) } else { None };
             let span = start.to(p.prev_span());
-            arms.push(Arm { pattern, span, body: p.arm_body()? });
+            arms.push(Arm { patterns, guard, span, body: p.arm_body()? });
             Ok(())
         })?;
         Ok(StmtKind::Match { value, arms, other })
@@ -759,6 +1183,19 @@ impl Parser {
         }
         let e = self.unary(COMPARE_LEVEL)?;
         match e.kind {
+            ExprKind::Int(n) if self.at("..") || self.at("..=") => {
+                let inclusive = self.at("..=");
+                self.next();
+                let last = self.unary(COMPARE_LEVEL)?;
+                let ExprKind::Int(to) = last.kind else {
+                    return Err(Diag::error("un rango de `match` lleva dos números", last.span));
+                };
+                let to = if inclusive { Some(to) } else { to.checked_sub(1) };
+                match to.filter(|to| *to >= n) {
+                    Some(to) => Ok(Pattern::Range(n, to)),
+                    None => Err(Diag::error("este rango está vacío", e.span.to(last.span))),
+                }
+            }
             ExprKind::Int(n) => Ok(Pattern::Int(n)),
             ExprKind::Bool(b) => Ok(Pattern::Bool(b)),
             ExprKind::Str(parts) => match parts.as_slice() {
@@ -830,6 +1267,11 @@ impl Parser {
             let span = start.to(e.span);
             return Ok(Expr { kind: ExprKind::Try(Box::new(e)), span });
         }
+        if self.eat("~") {
+            let e = self.deeper(|p| p.unary(u8::MAX))?;
+            let span = start.to(e.span);
+            return Ok(Expr { kind: ExprKind::Flip(Box::new(e)), span });
+        }
         if self.eat("-") {
             // Se lee aquí para poder escribir el menor `int`.
             if let Tok::Int(n) = *self.tok() {
@@ -850,13 +1292,33 @@ impl Parser {
 
     fn postfix(&mut self, mut e: Expr) -> Res<Expr> {
         loop {
+            // Casi siempre no sigue nada.
+            match self.tok() {
+                Tok::Newline => {}
+                Tok::Sym(s) if matches!(s.as_bytes()[0], b'.' | b'?' | b'[' | b'(') => {}
+                _ => return Ok(e),
+            }
             // Una línea que empieza con `.` continúa la anterior.
-            if *self.tok() == Tok::Newline && self.after() == Some(&Tok::Sym(".")) {
+            if *self.tok() == Tok::Newline && matches!(self.after(), Some(Tok::Sym("." | "?."))) {
                 self.next();
             }
             let start = e.span;
-            let kind = if self.eat(".") {
-                let name = self.name("nombre de campo o función")?;
+            let kind = if self.at("?.") {
+                // Lo que sigue se aplica solo si hay valor.
+                self.toks[self.pos].tok = Tok::Sym(".");
+                let base = Expr { kind: ExprKind::Var("?"), span: start };
+                let rest = self.deeper(|p| p.postfix(base))?;
+                ExprKind::Chain(Box::new(e), Box::new(rest))
+            } else if self.eat(".") {
+                let span = self.span();
+                let name = match *self.tok() {
+                    // `par.0`
+                    Tok::Int(n) if n < 8 => {
+                        self.next();
+                        Name { text: TUPLE_FIELDS[n as usize], span }
+                    }
+                    _ => self.name("nombre de campo o función")?,
+                };
                 if self.eat("(") {
                     self.needs[0] |= LIST_FUNCTIONS.contains(&name.text);
                     self.needs[1] |= TEXT_FUNCTIONS.contains(&name.text);
@@ -865,9 +1327,12 @@ impl Parser {
                     ExprKind::Field(Box::new(e), name)
                 }
             } else if self.eat("[") {
-                let index = self.expr()?;
+                let mut index = vec![self.expr()?];
+                while self.eat(",") {
+                    index.push(self.expr()?);
+                }
                 self.expect("]")?;
-                ExprKind::Index(Box::new(e), Box::new(index))
+                ExprKind::Index(Box::new(e), index)
             } else if self.eat("(") {
                 ExprKind::CallValue(Box::new(e), self.args()?)
             } else {
@@ -901,6 +1366,7 @@ impl Parser {
     }
 
     /// Lo que sigue a un `[`: `1, 2]` es una lista y `"a": 1]` un diccionario.
+    /// `0; 100]` es una lista con un valor repetido.
     fn list_or_dict(&mut self) -> Res<ExprKind> {
         if self.at(":") {
             return Err(self.unexpected("un valor").help("un diccionario vacío se escribe `[]`"));
@@ -912,6 +1378,10 @@ impl Parser {
             if self.at(":") && items.is_empty() {
                 self.next();
                 pairs.push((first, self.expr()?));
+            } else if items.is_empty() && pairs.is_empty() && self.eat(";") {
+                let count = self.expr()?;
+                self.expect("]")?;
+                return Ok(ExprKind::Repeat(Box::new(first), Box::new(count)));
             } else if pairs.is_empty() {
                 items.push(first);
             } else {
@@ -933,7 +1403,9 @@ impl Parser {
                 Tok::Sym(")" | "]") => depth -= 1,
                 Tok::Eof | Tok::Newline => return false,
                 // Ahí solo puede haber nombres y tipos.
-                Tok::Ident(_) | Tok::Sym("," | ":" | "." | "?" | "fn" | "->" | "or" | "none") => {}
+                Tok::Int(_)
+                | Tok::Ident(_)
+                | Tok::Sym("," | ":" | "." | "?" | "fn" | "->" | "or" | "none") => {}
                 _ => return false,
             }
             if depth == 0 {
@@ -955,11 +1427,13 @@ impl Parser {
             }
         }
         self.expect("=>")?;
+        let outside = self.yields.take();
         let body = if self.at("{") {
             ClosureBody::Block(self.block()?)
         } else {
             ClosureBody::Expr(Box::new(self.expr()?))
         };
+        self.yields = outside;
         Ok(ExprKind::Closure(params, body))
     }
 
@@ -992,9 +1466,17 @@ impl Parser {
                     out.push(match part {
                         StrTok::Lit(s) => StrPart::Lit(s),
                         StrTok::Code(toks) => {
-                            let mut p = Parser { toks, pos: 0, depth: self.depth + 1, needs: [false; 2] };
+                            let mut p = Parser {
+                                toks,
+                                pos: 0,
+                                depth: self.depth + 1,
+                                needs: [false; 2],
+                                tuples: false,
+                                yields: None,
+                            };
                             let e = p.expr()?;
                             (0..2).for_each(|i| self.needs[i] |= p.needs[i]);
+                            self.tuples |= p.tuples;
                             if *p.tok() != Tok::Eof {
                                 return Err(p.unexpected("`}`"));
                             }
@@ -1024,9 +1506,34 @@ impl Parser {
                 self.next();
                 ExprKind::None
             }
+            Tok::Sym("if") => {
+                self.next();
+                self.if_value()?
+            }
+            Tok::Sym("match") => {
+                self.next();
+                // Un caso de `match` usado como valor no puede entregar valores de a uno.
+                let outside = self.yields.take();
+                let kind = self.match_rest()?;
+                self.yields = outside;
+                ExprKind::Match(Box::new(Stmt { kind, span: start.to(self.prev_span()) }))
+            }
             Tok::Sym("(") => {
                 self.next();
                 let e = self.expr()?;
+                if self.at(",") {
+                    let mut all = vec![e];
+                    while self.eat(",") && !self.at(")") {
+                        all.push(self.expr()?);
+                    }
+                    self.expect(")")?;
+                    let span = start.to(self.prev_span());
+                    if all.len() > TUPLE_FIELDS.len() {
+                        return Err(Diag::error("una tupla lleva hasta 8 valores", span)
+                            .help("con tantos conviene un `struct`, que les da nombre"));
+                    }
+                    return self.end_tuple(all, span);
+                }
                 self.expect(")")?;
                 return Ok(Expr { kind: e.kind, span: start.to(self.prev_span()) });
             }
@@ -1037,9 +1544,53 @@ impl Parser {
             other => {
                 self.toks[self.pos].tok = other;
                 self.reserved()?;
-                return Err(self.unexpected("un valor"));
+                let d = self.unexpected("un valor");
+                return Err(match self.tok() {
+                    Tok::Sym("&") => d.help("para unir condiciones usa `and`"),
+                    Tok::Sym("|") => d.help("para unir condiciones usa `or`"),
+                    _ => d,
+                });
             }
         };
         Ok(Expr { kind, span: start.to(self.prev_span()) })
     }
+
+    fn end_tuple(&mut self, all: Vec<Expr>, span: Span) -> Res<Expr> {
+        Ok(match <[Expr; 1]>::try_from(all) {
+            Ok([one]) => Expr { kind: one.kind, span },
+            Err(all) => {
+                self.tuples = true;
+                Expr { kind: ExprKind::Tuple(all), span }
+            }
+        })
+    }
+
+    /// `if a { 1 } elif b { 2 } else { 3 }` usado como valor.
+    fn if_value(&mut self) -> Res<ExprKind> {
+        self.deeper(|p| {
+            let outside = p.yields.take();
+            let cond = p.cond()?;
+            let then = p.block()?;
+            // `else` puede empezar la línea siguiente.
+            let mark = p.pos;
+            p.skip_lines();
+            let span = p.span();
+            let other = if p.eat("elif") {
+                let kind = p.if_value()?;
+                vec![Stmt { kind: StmtKind::Expr(Expr { kind, span }), span }]
+            } else if p.eat("else") {
+                p.block()?
+            } else {
+                p.pos = mark;
+                return Err(p
+                    .unexpected("`else`")
+                    .help("un `if` usado como valor necesita `else`, para tener siempre un valor"));
+            };
+            p.yields = outside;
+            Ok(ExprKind::If(Box::new(cond), then, other))
+        })
+    }
 }
+
+/// Los nombres de los valores de una tupla.
+pub static TUPLE_FIELDS: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];

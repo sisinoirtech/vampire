@@ -1,0 +1,271 @@
+---
+import math as m
+---
+
+type Grilla = list[list[int]]
+type Par[T] = (T, T)
+
+interface Figura {
+    fn area(self) -> float
+    fn crecer(var self, n: float)
+}
+
+struct Cuadro {
+    lado: float
+    private secreto: int = 3
+
+    let MAXIMO = 100
+
+    fn unidad() -> Cuadro { return Cuadro(lado: 1.0) }
+    fn area(self) -> float { return self.lado * self.lado }
+    fn crecer(var self, n: float) { self.lado += n }
+    fn neg(self) -> Cuadro { return Cuadro(lado: -self.lado) }
+}
+
+struct Circulo {
+    radio: float
+    nombre: text = "circulo"
+    fn area(self) -> float { return 3.0 * self.radio * self.radio }
+    fn crecer(var self, n: float) { self.radio += n }
+}
+
+enum Rumbo {
+    norte
+    sur
+    a(grados: int)
+
+    let TOTAL = 3
+    fn opuesto(self) -> Rumbo {
+        return match self {
+            norte: Rumbo.sur
+            sur: Rumbo.norte
+            a(g): Rumbo.a((g + 180) % 360)
+        }
+    }
+    fn girar(var self) { self = self.opuesto() }
+    fn inicial() -> Rumbo { return Rumbo.norte }
+}
+
+struct Nodo {
+    valor: int
+    sigue: Nodo? = none
+}
+
+enum Cuenta {
+    num(n: int)
+    suma(a: Cuenta, b: Cuenta)
+    fn total(self) -> int {
+        match self {
+            num(n): return n
+            suma(a, b): return a.total() + b.total()
+        }
+    }
+}
+
+struct Tablero {
+    datos: list[int] = [0; 9]
+    fn get(self, x: int, y: int) -> int { return self.datos[y * 3 + x] }
+    fn set(var self, x: int, y: int, v: int) { self.datos[y * 3 + x] = v }
+}
+
+struct SinMana {
+    falta: int
+    fn message(self) -> text { return "faltan {self.falta} de maná" }
+}
+
+struct Bala { x: float
+    y: float
+    vive: bool }
+struct Balas columns Bala
+
+module fisica {
+    pub let GRAVEDAD = 10
+    pub fn caer(t: int) -> int { return doble(GRAVEDAD * t) }
+    fn doble(n: int) -> int { return n * 2 }
+}
+
+when linux {
+    fn sistema() -> text { return "linux" }
+} else {
+    fn sistema() -> text { return "otro" }
+}
+
+fn contar(hasta: int, paso: int = 1) -> fn() -> int? {
+    let nombre = "contador {hasta}"
+    for i in 0..hasta step paso {
+        yield i
+        if i > 100 { return }
+    }
+    for c in nombre.chars() {
+        if c == "r" { yield len(nombre) }
+    }
+}
+
+fn lanzar(mana: int) -> int or Error {
+    if mana < 5 { return Error(SinMana(falta: 5 - mana)) }
+    return mana - 5
+}
+
+fn saludo(nombre: text, veces: int = 2, signo: text = "!") -> text {
+    var out = ""
+    for _ in 0..veces { out += "hola {nombre}{signo} " }
+    return out.trim()
+}
+
+fn cierre(n: int) -> int {
+    defer print("chau {n}")
+    defer { print("antes {n}") }
+    if n == 0 { return 0 }
+    for i in 0..3 {
+        defer print("vuelta {i}")
+        if i == 1 { break }
+    }
+    return n
+}
+
+fn dividir(a: int, b: int) -> (int, int) { return (a / b, a % b) }
+
+molly {
+    print(0xff + 0b101)
+    print(6 & 3)
+    print(6 | 1)
+    print(6 ^ 2)
+    print(1 << 10)
+    print(-16 >> 2)
+    print(~5)
+    var bits = 1
+    bits |= 8
+    bits <<= 2
+    print(bits)
+    let largo = """
+        hola {bits}
+          con margen
+        "comillas"
+        """
+    print(largo)
+    let (q, r) = dividir(17, 5)
+    print("{q} {r}")
+    var par = (1, "uno", 2.5)
+    par.0 += 4
+    print(par)
+    print(par.1)
+    var (a, b) = (1, 2)
+    (a, b) = (b, a)
+    print("{a} {b}")
+    print(saludo("sisi"))
+    print(saludo("rex", signo: "?"))
+    print(saludo(veces: 1, nombre: "noir"))
+    var figuras: list[Figura] = [Cuadro.unidad(), Circulo(radio: 2.0)]
+    for i, f in figuras { print("{i}: {f.area()} {f}") }
+    figuras[1].crecer(1.0)
+    let copia = figuras
+    figuras[0].crecer(9.0)
+    print(figuras[0].area())
+    print(copia[0].area())
+    if let c = Circulo.from(figuras[1]) { print(c.radio) }
+    print(Circulo.from(figuras[0]) == none)
+    print(Cuadro.MAXIMO + Rumbo.TOTAL)
+    var rumbo = Rumbo.inicial()
+    rumbo.girar()
+    print(rumbo)
+    print(Rumbo.a(grados: 90).opuesto())
+    let edad = 15
+    let tipo = if edad < 13 { "niñez" } elif edad < 18 { "joven" } else { "adulto" }
+    print(tipo)
+    let nota = match edad {
+        1, 2, 3: "poco"
+        4..10: "algo"
+        10..=20 if edad % 2 == 0: "par"
+        10..=20: "impar"
+        else: "mucho"
+    }
+    print(nota)
+    for i in 10..0 step -3 { print(i) }
+    for i in 1..=3 { print(i) }
+    afuera: for i in 0..5 {
+        for j in 0..5 {
+            if j == 2 { continue afuera }
+            if i == 2 { break afuera }
+            print("{i}{j}")
+        }
+    }
+    let nodo = Nodo(valor: 1, sigue: Nodo(valor: 2, sigue: Nodo(valor: 3)))
+    print(nodo)
+    var largo2 = Nodo(valor: 0)
+    for i in 1..5 { largo2 = Nodo(valor: i, sigue: largo2) }
+    var total = 0
+    var ahora: Nodo? = largo2
+    while let n = ahora {
+        total += n.valor
+        ahora = n.sigue
+    }
+    print(total)
+    print(nodo.sigue?.valor)
+    print(nodo.sigue?.sigue?.sigue?.valor ?? -1)
+    print(Cuenta.suma(Cuenta.num(3), Cuenta.suma(Cuenta.num(4), Cuenta.num(5))).total())
+    var t = Tablero()
+    t[1, 2] = 7
+    t[1, 2] += 3
+    print(t[1, 2])
+    let res = lanzar(2)
+    if let e = res.error() {
+        print(e.message)
+        if let s = SinMana.from(e) { print(s.falta) }
+    }
+    var balas = Balas()
+    balas.push(Bala(x: 1.0, y: 2.0, vive: true))
+    balas.push(Bala(x: 3.0, y: 4.0, vive: false))
+    balas.x[0] += 0.5
+    print(balas[0])
+    balas.swap_remove(0)
+    print("{balas.count()} {balas[0].x}")
+    print(fisica.caer(3))
+    print(sistema())
+    for n in contar(7, paso: 3) { print("n {n}") }
+    let sigue = contar(2)
+    print(sigue())
+    print(sigue())
+    print(sigue())
+    print(cierre(5))
+    print(cierre(0))
+    let q2 = Cuadro(lado: 3.0)
+    let area = q2.area
+    print(area())
+    print((-q2).lado)
+    let sacar = Cuadro.area
+    print(sacar(q2))
+    var fijo: array[int, 4] = [1, 2, 3, 4]
+    fijo[2] = 30
+    print(fijo)
+    print(len(fijo))
+    var suma = 0
+    for x in fijo { suma += x }
+    print(suma)
+    let otra: array[float, 3] = [0.5; 3]
+    print(otra.to_list().sum())
+    let f32: float32 = 0.1
+    print(f32 * 3)
+    print(float(f32) > 0.1)
+    let crudo: list[byte] = [255, 0, 12]
+    print(int(crudo[0]) + 1)
+    print(crudo.contains(12))
+    print([7; 3])
+    let {lado} = q2
+    print(lado)
+    for (k, v) in [(1, "a"), (2, "b")] { print("{k}{v}") }
+    var quiza: int? = none
+    quiza ??= 4
+    quiza ??= 5
+    print(quiza)
+    let g: Grilla = [[1, 2], [3]]
+    print(g)
+    let p2: Par[int] = (3, 4)
+    print(p2 == (3, 4))
+    print(m.sqrt(16.0))
+    var dicc: dict[(int, int), text] = []
+    dicc[(1, 2)] = "casilla"
+    print(dicc[(1, 2)])
+    when debug { print("depurando") }
+    let cual = [3, 1, 2].map((x) => if x > 1 { x * 10 } else { x })
+    print(cual)
+}

@@ -10,6 +10,10 @@ use std::sync::Arc;
 pub enum Ty {
     Int,
     Float,
+    /// Con la mitad de los dígitos de `Float`.
+    Float32,
+    /// De 0 a 255.
+    Byte,
     Bool,
     Text,
     /// Un error con su mensaje.
@@ -17,7 +21,14 @@ pub enum Ty {
     /// Una dirección de memoria que entregó C.
     Pointer,
     List(Box<Ty>),
+    /// Una cantidad fija de valores, guardados en el lugar.
+    Array(Box<Ty>, usize),
     Dict(Box<Ty>, Box<Ty>),
+    /// Un valor de cualquier tipo que tenga las funciones de esa `interface`.
+    Interface(usize),
+    /// Un valor guardado aparte, para que un tipo pueda contenerse a sí mismo.
+    /// Solo lo usa el generador de código.
+    Boxed(Box<Ty>),
     /// `T?`
     Opt(Box<Ty>),
     /// `T or Error`
@@ -83,6 +94,8 @@ impl Ty {
             Ty::Enum(i, ts) => Ty::Enum(*i, all(ts)),
             Ty::Fn(ps, r) => Ty::Fn(all(ps), Box::new(f(r))),
             Ty::List(t) => Ty::List(Box::new(f(t))),
+            Ty::Array(t, n) => Ty::Array(Box::new(f(t)), *n),
+            Ty::Boxed(t) => Ty::Boxed(Box::new(f(t))),
             Ty::Dict(k, v) => Ty::Dict(Box::new(f(k)), Box::new(f(v))),
             Ty::Opt(t) => Ty::Opt(Box::new(f(t))),
             Ty::Result(t) => Ty::Result(Box::new(f(t))),
@@ -105,7 +118,7 @@ impl Ty {
                 Ty::Struct(_, ts) | Ty::Enum(_, ts) => ts.iter().any(|t| t.any(f)),
                 Ty::Fn(ps, r) => ps.iter().any(|t| t.any(f)) || r.any(f),
                 Ty::Dict(k, v) => k.any(f) || v.any(f),
-                Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => t.any(f),
+                Ty::List(t) | Ty::Array(t, _) | Ty::Boxed(t) | Ty::Opt(t) | Ty::Result(t) => t.any(f),
                 _ => false,
             }
     }
@@ -117,7 +130,7 @@ impl Ty {
             Ty::Struct(_, ts) | Ty::Enum(_, ts) => max(ts),
             Ty::Fn(ps, r) => max(ps).max(r.depth()),
             Ty::Dict(k, v) => k.depth().max(v.depth()),
-            Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => t.depth(),
+            Ty::List(t) | Ty::Array(t, _) | Ty::Boxed(t) | Ty::Opt(t) | Ty::Result(t) => t.depth(),
             _ => 0,
         }
     }
@@ -128,6 +141,9 @@ pub struct Program {
     pub has_permissions: bool,
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
+    pub interfaces: Vec<Interface>,
+    /// El archivo donde está cada módulo: dos `module` pueden compartirlo.
+    pub files: Vec<usize>,
     pub funcs: Vec<Arc<Func>>,
     /// Función que calcula cada constante.
     pub consts: Vec<usize>,
@@ -142,6 +158,24 @@ pub struct Struct {
     pub generics: Vec<Ty>,
     pub fields: Vec<Field>,
     pub methods: HashMap<&'static str, usize>,
+    /// Sus valores fijos, por su número de constante.
+    pub consts: HashMap<&'static str, usize>,
+    pub module: usize,
+    /// Es una tupla: sus campos no se muestran con nombre.
+    pub tuple: bool,
+}
+
+pub struct Interface {
+    pub name: &'static str,
+    pub methods: Vec<Method>,
+}
+
+/// Una función que pide una `interface`. `self` no está entre sus parámetros.
+pub struct Method {
+    pub name: &'static str,
+    pub changes: bool,
+    pub params: Vec<(&'static str, Ty)>,
+    pub ret: Ty,
 }
 
 pub struct Field {
@@ -149,12 +183,19 @@ pub struct Field {
     pub ty: Ty,
     /// Función que calcula el valor inicial.
     pub default: Option<usize>,
+    pub private: bool,
+    /// Se guarda aparte, porque dentro lleva otro valor del mismo tipo.
+    pub boxed: bool,
 }
 
 pub struct Enum {
     pub name: &'static str,
     pub generics: Vec<Ty>,
     pub cases: Vec<Case>,
+    /// Los datos que se guardan aparte: número de caso y de dato.
+    pub boxed: Vec<(usize, usize)>,
+    pub methods: HashMap<&'static str, usize>,
+    pub consts: HashMap<&'static str, usize>,
 }
 
 /// Un caso y sus datos, con nombre y tipo.
@@ -177,6 +218,8 @@ pub struct Func {
     pub body: Vec<Stmt>,
     /// Está escrita en C.
     pub external: Option<Arc<External>>,
+    /// Usa `yield`, y esto es lo que entrega cada vez.
+    pub yields: Option<Ty>,
 }
 
 /// Cómo se llama en C una función declarada en `extern`.
@@ -208,11 +251,17 @@ pub enum CType {
     /// Listas: C recibe un puntero a los datos y el largo.
     Ints,
     Floats,
+    Floats32,
+    Bytes,
+    /// Una función: C recibe dónde está y un puntero que debe devolverle.
+    Func,
 }
 
 #[derive(Clone)]
 pub enum Stmt {
     Let(usize, Expr),
+    /// Le da su primer valor a una variable de `Kind::Block`.
+    Set(usize, Expr),
     Assign {
         place: Place,
         op: Option<BinOp>,
@@ -239,9 +288,15 @@ pub enum Stmt {
         var: usize,
         from: Expr,
         to: Expr,
+        step: Option<Box<Expr>>,
+        inclusive: bool,
         body: Vec<Stmt>,
+        span: Span,
     },
+    /// Recorre una lista, un `array` o una función que entrega valores de a uno.
     Each {
+        /// La variable que lleva la cuenta, si hay.
+        index: Option<usize>,
         var: usize,
         list: Expr,
         body: Vec<Stmt>,
@@ -256,14 +311,24 @@ pub enum Stmt {
     Block(Vec<Stmt>),
     Match {
         value: Expr,
-        arms: Vec<(Pattern, Vec<Stmt>)>,
+        arms: Vec<Arm>,
         other: Vec<Stmt>,
     },
     Return(Option<Expr>),
-    Break,
-    Continue,
+    /// Cuántos ciclos más afuera está el que termina.
+    Break(usize),
+    Continue(usize),
+    Defer(Vec<Stmt>),
+    Yield(Expr),
     Assert(Expr, Span),
     Expr(Expr),
+}
+
+#[derive(Clone)]
+pub struct Arm {
+    pub patterns: Vec<Pattern>,
+    pub guard: Option<Expr>,
+    pub body: Vec<Stmt>,
 }
 
 #[derive(Clone)]
@@ -277,6 +342,7 @@ pub enum Cond {
 pub enum Pattern {
     Case(usize, Vec<usize>),
     Int(i64),
+    Range(i64, i64),
     Text(String),
     Bool(bool),
 }
@@ -315,6 +381,19 @@ pub enum Kind {
     Local(usize),
     Const(usize),
     List(Vec<Expr>),
+    /// `[valor; cantidad]`, en una lista o un `array`.
+    Repeat(Box<Expr>, Box<Expr>),
+    /// Instrucciones que dejan su valor en una variable, si entregan uno.
+    Block(Vec<Stmt>, Option<usize>),
+    /// Un valor usado como `interface`.
+    Object(Box<Expr>),
+    /// `Tipo.from(objeto)`: el valor que hay adentro, si es de ese tipo.
+    Unwrap(Box<Expr>),
+    /// Un error con un valor propio, y el texto que lo explica.
+    ErrorWith(Box<Expr>, Box<Expr>),
+    /// Función de una `interface`: su número, el objeto y los argumentos.
+    CallObject(usize, Vec<Expr>),
+    CallObjectChange(usize, Box<Place>, Vec<Expr>),
     Dict(Vec<(Expr, Expr)>),
     /// Función, tipos elegidos y argumentos.
     Call(usize, Vec<Ty>, Vec<Expr>),
@@ -334,6 +413,7 @@ pub enum Kind {
     Index(Box<Expr>, Box<Expr>),
     Neg(Box<Expr>),
     Not(Box<Expr>),
+    Flip(Box<Expr>),
     /// `T` usado donde se espera `T?`.
     Some(Box<Expr>),
     /// `T` usado donde se espera `T or Error`.
@@ -351,6 +431,7 @@ impl Func {
     pub fn with(&self, args: &[Ty]) -> Func {
         let mut f = self.clone();
         f.ret = f.ret.with(args);
+        f.yields = f.yields.map(|t| t.with(args));
         f.locals.iter_mut().for_each(|l| l.1 = l.1.with(args));
         block(&mut f.body, args);
         f
@@ -360,7 +441,9 @@ impl Func {
 fn block(b: &mut [Stmt], args: &[Ty]) {
     for s in b {
         match s {
-            Stmt::Let(_, e) | Stmt::Assert(e, _) | Stmt::Expr(e) => e.choose(args),
+            Stmt::Let(_, e) | Stmt::Set(_, e) | Stmt::Assert(e, _) | Stmt::Expr(e) | Stmt::Yield(e) => {
+                e.choose(args)
+            }
             Stmt::Assign { place, value, .. } => {
                 place.choose(args);
                 value.choose(args);
@@ -379,9 +462,10 @@ fn block(b: &mut [Stmt], args: &[Ty]) {
                 cond.choose(args);
                 block(body, args);
             }
-            Stmt::Range { from, to, body, .. } => {
+            Stmt::Range { from, to, step, body, .. } => {
                 from.choose(args);
                 to.choose(args);
+                step.iter_mut().for_each(|e| e.choose(args));
                 block(body, args);
             }
             Stmt::Each { list: e, body, .. } | Stmt::Pairs { dict: e, body, .. } => {
@@ -390,12 +474,15 @@ fn block(b: &mut [Stmt], args: &[Ty]) {
             }
             Stmt::Match { value, arms, other } => {
                 value.choose(args);
-                arms.iter_mut().for_each(|a| block(&mut a.1, args));
+                for a in arms {
+                    a.guard.iter_mut().for_each(|e| e.choose(args));
+                    block(&mut a.body, args);
+                }
                 block(other, args);
             }
-            Stmt::Block(b) => block(b, args),
+            Stmt::Block(b) | Stmt::Defer(b) => block(b, args),
             Stmt::Return(e) => e.iter_mut().for_each(|e| e.choose(args)),
-            Stmt::Break | Stmt::Continue => {}
+            Stmt::Break(_) | Stmt::Continue(_) => {}
         }
     }
 }
@@ -427,6 +514,12 @@ impl Expr {
             Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::None | Kind::Text(_) => {}
             Kind::Local(_) | Kind::Const(_) => {}
             Kind::Interp(es) | Kind::List(es) | Kind::Case(_, es) | Kind::Builtin(_, es) => all(es),
+            Kind::CallObject(_, es) => all(es),
+            Kind::Block(b, _) => block(b, args),
+            Kind::CallObjectChange(_, p, es) => {
+                p.choose(args);
+                all(es);
+            }
             Kind::Dict(pairs) => pairs.iter_mut().for_each(|(k, v)| {
                 k.choose(args);
                 v.choose(args);
@@ -451,12 +544,14 @@ impl Expr {
                 p.choose(args);
                 all(es);
             }
-            Kind::Index(a, b) | Kind::Binary(_, a, b) => {
+            Kind::Index(a, b) | Kind::Binary(_, a, b) | Kind::Repeat(a, b) | Kind::ErrorWith(a, b) => {
                 a.choose(args);
                 b.choose(args);
             }
             Kind::Field(e, _) | Kind::Neg(e) | Kind::Not(e) | Kind::Some(e) | Kind::Ok(e) => e.choose(args),
-            Kind::Fail(e) | Kind::Try(e) => e.choose(args),
+            Kind::Fail(e) | Kind::Try(e) | Kind::Flip(e) | Kind::Object(e) | Kind::Unwrap(e) => {
+                e.choose(args)
+            }
         }
     }
 }
