@@ -7,6 +7,7 @@ mod check;
 mod codegen;
 mod diag;
 mod format;
+mod ide;
 mod lexer;
 mod live;
 mod names;
@@ -39,6 +40,7 @@ Uso:
   vampire test [archivo]          corre las pruebas del archivo
   vampire format [archivos]       ordena espacios y sangrías; con --check solo avisa
   vampire map [archivo]           resume permisos, tipos y funciones
+  vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
   vampire guide                   muestra la guía del lenguaje
   vampire libs                    muestra las bibliotecas incluidas
   vampire emit-c [archivo]        muestra el código C generado
@@ -149,7 +151,7 @@ fn run() {
                     continue;
                 }
                 println!("// {}", s.name);
-                lines.iter().for_each(|l| println!("{l}"));
+                lines.iter().for_each(|l| println!("{}", l.text));
                 println!();
             }
             if checked.program.is_none() {
@@ -161,6 +163,8 @@ fn run() {
             print!("{}", to_c(&p, &sources, false, false).code);
         }
         "format" => format_files(args),
+        "lsp" => ide::serve(),
+        "ask" => ide::ask(args),
         "libs" => print!("{}", names::list()),
         "guide" => print!("{}", include_str!("../docs/lenguaje.md")),
         "clean" => {
@@ -315,7 +319,8 @@ fn read(id: usize, file: &Pending, trust: bool) -> Parsed {
             None => {
                 let found = LIBRARY.iter().chain(&AUTO).find(|l| name.as_os_str() == l.0);
                 let (_, code, short) = found.unwrap();
-                if trust { *short } else { *code }.into()
+                // Al editor le sirven también los comentarios.
+                if trust && !ide::is_asking() { *short } else { *code }.into()
             }
         };
         let (source, module) = parse(id, file, Ok(text));
@@ -416,6 +421,9 @@ fn analyze_with(
                 diags.push(d);
                 ast::Module::default()
             });
+            if first + i == 0 && ide::is_asking() {
+                module.needs = [true; 2];
+            }
             if !module.imports.is_empty() {
                 let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
                 if known.is_empty() {
@@ -444,7 +452,7 @@ fn analyze_with(
         }
     }
     if !diags.is_empty() {
-        let outline = vec![vec![]; modules.len()];
+        let outline = modules.iter().map(|_| vec![]).collect();
         return (sources, check::Checked { program: None, diags, outline });
     }
     // Un `module` dentro de un archivo es como otro archivo, con sus permisos y

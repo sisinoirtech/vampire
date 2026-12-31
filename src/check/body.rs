@@ -181,6 +181,23 @@ impl<'d> Body<'d> {
 
     /// Informa un tipo que no sirve, con la ayuda que corresponda si es
     /// opcional o puede fallar.
+    /// Le dice al editor qué se puede nombrar aquí: las variables a la vista y lo
+    /// del archivo.
+    fn name_hints(&mut self) {
+        let mut out: Vec<ask::Hint> = vec![];
+        for f in self.outer.iter().chain([&self.f]).rev() {
+            for v in f.scopes.iter().flatten().rev() {
+                if !out.iter().any(|h| h.name == v.name) && !v.name.is_empty() {
+                    let word = if v.mutable { "var" } else { "let" };
+                    let detail = format!("{word} {}: {}", v.name, self.d.show(&f.locals[v.id].1));
+                    out.push(ask::Hint { name: v.name.into(), kind: "variable", detail, at: Some(v.name) });
+                }
+            }
+        }
+        out.extend(self.d.name_hints(self.module));
+        ask::found(out);
+    }
+
     fn wrong_type(&mut self, msg: String, ty: &Ty, span: Span) {
         match ty {
             Ty::Opt(_) => self.error_help(msg, span, MAYBE_NONE),
@@ -1125,6 +1142,10 @@ impl<'d> Body<'d> {
         if let Ty::Interface(i) = ty {
             is_method = self.d.interfaces[*i].methods.iter().any(|m| m.name == name.text);
         }
+        if ask::is_asked(name.text) {
+            ask::found(self.d.member_hints(ty, self.module));
+            return None;
+        }
         if !has_bad(ty) {
             let msg = format!("{} no tiene el campo `{}`", self.show(ty), name.text);
             if is_method {
@@ -1559,6 +1580,7 @@ impl<'d> Body<'d> {
                 let help = format!("es una función; llámala con `{name}(...)`, o usa `(x) => {name}(x)`");
                 self.error_help(msg, span, help)
             }
+            None if ask::is_asked(name) => self.name_hints(),
             None => {
                 let lower = name.to_lowercase();
                 match lower.as_str() {
@@ -2337,6 +2359,11 @@ impl<'d> Body<'d> {
                 let args = self.args(text, args, &[Some(Ty::Int)], span);
                 make(Kind::Builtin("byte", args), Ty::Byte)
             }
+            _ if ask::is_asked(text) => {
+                self.name_hints();
+                self.check_args(args);
+                Self::bad(span)
+            }
             _ => {
                 let msg = format!("no existe la función `{text}`");
                 match text {
@@ -2426,6 +2453,9 @@ impl<'d> Body<'d> {
         let mut complete = true;
         for a in args {
             let Some(n) = &a.name else {
+                if matches!(a.value.kind, ExprKind::Var(v) if ask::is_asked(v)) {
+                    ask::found(self.d.field_hints(i));
+                }
                 let first = fields.first().map_or("campo", |f| f.name);
                 self.error_help(
                     format!("al crear `{}` cada valor lleva el nombre de su campo", name.text),
@@ -2436,6 +2466,9 @@ impl<'d> Body<'d> {
                 continue;
             };
             let Some(f) = fields.iter().position(|f| f.name == n.text) else {
+                if ask::is_asked(n.text) {
+                    ask::found(self.d.field_hints(i));
+                }
                 self.error(format!("`{}` no tiene el campo `{}`", name.text, n.text), n.span);
                 continue;
             };
@@ -2620,6 +2653,7 @@ impl<'d> Body<'d> {
                     Some((Item::Enum(_), _)) => {
                         self.error(format!("`{}` es un `enum`; elige uno de sus casos", name.text), span)
                     }
+                    _ if ask::is_asked(name.text) => ask::found(d.module_hints(*m)),
                     _ => self.error(format!("`{first}` no tiene `{}`", name.text), name.span),
                 }
                 return Some(Self::bad(span));
@@ -2628,6 +2662,10 @@ impl<'d> Body<'d> {
         }
         let (permission, _) = PERMISSIONS.iter().find(|p| p.0 == *first)?;
         let Some((id, params, ret)) = guarded(permission, name.text) else {
+            if ask::is_asked(name.text) {
+                ask::found(d.permission_hints(permission));
+                return Some(Self::bad(span));
+            }
             self.error(format!("`{permission}` no tiene `{}`", name.text), name.span);
             return Some(Self::bad(span));
         };
@@ -2659,6 +2697,10 @@ impl<'d> Body<'d> {
     ) -> Expr {
         let e = &self.d.enums[i];
         let Some(c) = e.cases.iter().position(|c| c.0 == name.text) else {
+            if ask::is_asked(name.text) {
+                ask::found(self.d.case_hints(i));
+                return Self::bad(span);
+            }
             self.error(format!("`{}` no tiene el caso `{}`", e.name, name.text), name.span);
             return Self::bad(span);
         };
@@ -2768,6 +2810,11 @@ impl<'d> Body<'d> {
                 let mut all = vec![r];
                 all.extend(self.args(name.text, args, &params, span));
                 make(Kind::Builtin(m.id, all), m.ret)
+            }
+            None if ask::is_asked(name.text) => {
+                ask::found(self.d.member_hints(&r.ty, self.module));
+                self.check_args(args);
+                Self::bad(span)
             }
             None => {
                 if !has_bad(&r.ty) {

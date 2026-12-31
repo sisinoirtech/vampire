@@ -4,6 +4,7 @@
 //! función se revisa por separado, usando solo esas declaraciones; por eso se
 //! pueden revisar en paralelo.
 
+pub mod ask;
 mod body;
 mod builtins;
 
@@ -112,7 +113,16 @@ pub struct Checked {
     pub program: Option<Program>,
     pub diags: Vec<Diag>,
     /// Resumen de cada archivo para `vampire map`.
-    pub outline: Vec<Vec<String>>,
+    pub outline: Vec<Vec<Line>>,
+}
+
+/// Una línea del resumen: un permiso, un tipo, un campo, una función.
+pub struct Line {
+    pub text: String,
+    /// Su nombre, que apunta al texto del archivo.
+    pub at: Option<&'static str>,
+    /// No se ve desde otros archivos.
+    pub private: bool,
 }
 
 /// `auto` son las posiciones de los archivos con funciones de listas y de textos,
@@ -798,101 +808,78 @@ fn external(f: &ast::Func, module: usize, links: &Arc<Vec<(String, u32)>>, diags
     }
 }
 
-fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<String> {
-    let mut out = vec![];
+/// Los permisos que hay, y para qué sirve cada uno.
+pub fn permissions() -> &'static [(&'static str, &'static str)] {
+    PERMISSIONS
+}
+
+fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<Line> {
+    let mut out: Vec<Line> = vec![];
+    let mut add = |text: String, at: Option<&'static str>, private: bool| out.push(Line { text, at, private });
     for (p, _) in &d.scopes[m].uses {
-        out.push(format!("use {p}"));
+        add(format!("use {p}"), None, true);
     }
     for i in &module.imports {
-        out.push(format!("import {}", i.name.text));
+        add(format!("import {}", i.name.text), None, true);
     }
     let public = |p: bool| if p { "pub " } else { "" };
-    let brackets = |gs: &[Ty]| {
-        let show = |g: &Ty| match g {
-            Ty::Param(_, Bound::Key, n) => format!("{n}: key"),
-            Ty::Param(_, Bound::Order, n) => format!("{n}: order"),
-            Ty::Param(_, Bound::Number, n) => format!("{n}: number"),
-            g => d.show(g),
-        };
-        let names: Vec<_> = gs.iter().map(show).collect();
-        if names.is_empty() {
-            String::new()
-        } else {
-            format!("[{}]", names.join(", "))
-        }
-    };
-    let func = |i: usize, p: bool, outer: usize| {
-        let s = &d.sigs[i];
-        let mut params = vec![];
-        for (j, (n, t)) in s.params.iter().enumerate() {
-            params.push(match s.this {
-                SelfKind::Read if j == 0 => "self".to_string(),
-                SelfKind::Change if j == 0 => "var self".to_string(),
-                _ if s.defaults[j].is_some() => format!("{n}: {} = ...", d.show(t)),
-                _ => format!("{n}: {}", d.show(t)),
-            });
-        }
-        let ret = match &s.ret {
-            Ty::Unit => String::new(),
-            t => format!(" -> {}", d.show(t)),
-        };
-        format!("{}fn {}{}({}){ret}", public(p), s.name, brackets(&s.generics[outer..]), params.join(", "))
-    };
     for c in &module.consts {
         if let Some((Item::Const(i), p)) = d.scopes[m].names.get(c.name.text) {
             let ty = d.consts[*i].ty.get().map_or("?".into(), |t| d.show(t));
-            out.push(format!("{}let {}: {ty}", public(*p), c.name.text));
+            add(format!("{}let {}: {ty}", public(*p), c.name.text), Some(c.name.text), !p);
         }
     }
     for s in &module.structs {
         let Some((Item::Struct(i), _)) = d.scopes[m].names.get(s.name.text) else { continue };
         let def = &d.structs[*i];
-        out.push(format!("{}struct {}{}", public(s.public), s.name.text, brackets(&def.generics)));
+        add(format!("{}struct {}{}", public(s.public), s.name.text, d.brackets(&def.generics)), Some(s.name.text), !s.public);
         for f in &def.fields {
-            out.push(format!("    {}: {}", f.name, d.show(&f.ty)));
+            add(format!("    {}: {}", f.name, d.show(&f.ty)), Some(f.name), f.private);
         }
         for f in &s.methods {
-            out.push(format!("    {}", func(def.methods[f.name.text], false, def.generics.len())));
+            let i = def.methods[f.name.text];
+            add(format!("    {}", d.signature(i, def.generics.len(), 0)), Some(f.name.text), f.private);
         }
     }
     for e in &module.enums {
         let Some((Item::Enum(i), _)) = d.scopes[m].names.get(e.name.text) else { continue };
         let def = &d.enums[*i];
-        out.push(format!("{}enum {}{}", public(e.public), e.name.text, brackets(&def.generics)));
+        add(format!("{}enum {}{}", public(e.public), e.name.text, d.brackets(&def.generics)), Some(e.name.text), !e.public);
         for (name, data) in &def.cases {
             let data: Vec<_> = data.iter().map(|(n, t)| format!("{n}: {}", d.show(t))).collect();
             let data = if data.is_empty() { String::new() } else { format!("({})", data.join(", ")) };
-            out.push(format!("    {name}{data}"));
+            add(format!("    {name}{data}"), Some(name), false);
         }
         for f in &e.methods {
-            out.push(format!("    {}", func(def.methods[f.name.text], false, def.generics.len())));
+            let i = def.methods[f.name.text];
+            add(format!("    {}", d.signature(i, def.generics.len(), 0)), Some(f.name.text), f.private);
         }
     }
     for t in &module.interfaces {
         let Some((Item::Interface(i), _)) = d.scopes[m].names.get(t.name.text) else { continue };
-        out.push(format!("{}interface {}", public(t.public), t.name.text));
+        add(format!("{}interface {}", public(t.public), t.name.text), Some(t.name.text), !t.public);
         for f in &d.interfaces[*i].methods {
             let own = if f.changes { "var self" } else { "self" };
             let params: String = f.params.iter().map(|(n, t)| format!(", {n}: {}", d.show(t))).collect();
             let ret = if f.ret == Ty::Unit { String::new() } else { format!(" -> {}", d.show(&f.ret)) };
-            out.push(format!("    fn {}({own}{params}){ret}", f.name));
+            add(format!("    fn {}({own}{params}){ret}", f.name), Some(f.name), false);
         }
     }
     for a in &module.aliases {
         let Some((Item::Alias(i), _)) = d.scopes[m].names.get(a.name.text) else { continue };
         let gs = &d.aliases[*i].generics;
         let ty = d.show(&d.ty(m, &a.ty, gs, &mut vec![]));
-        out.push(format!("{}type {}{} = {ty}", public(a.public), a.name.text, brackets(gs)));
+        add(format!("{}type {}{} = {ty}", public(a.public), a.name.text, d.brackets(gs)), Some(a.name.text), !a.public);
     }
     for f in &module.funcs {
         if let Some((Item::Func(i), p)) = d.scopes[m].names.get(f.name.text) {
-            out.push(func(*i, *p, 0));
+            add(format!("{}{}", public(*p), d.signature(*i, 0, 0)), Some(f.name.text), !p);
         }
     }
     if module.molly.is_some() {
-        out.push("molly".into());
+        add("molly".into(), None, true);
     }
-    out.extend(module.tests.iter().map(|t| format!("test {:?}", t.name)));
+    module.tests.iter().for_each(|t| add(format!("test {:?}", t.name), None, true));
     out
 }
 
@@ -1038,6 +1025,10 @@ impl Decls<'_> {
                     Ty::Fn(args, Box::new(self.ty(a.module, &a.alias.ty, &a.generics, &mut vec![]))),
                     &a.generics,
                 )
+            }
+            _ if ask::is_asked(n.text) => {
+                ask::found(self.type_hints(from));
+                return Ty::Bad;
             }
             _ => {
                 let d = Diag::error(format!("no existe el tipo `{}`", n.text), n.span);
