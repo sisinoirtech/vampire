@@ -190,13 +190,20 @@ fn saved_programs_follow_the_code() {
 fn documentation_examples_are_valid() {
     let dir = std::env::temp_dir().join(format!("vampire-docs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    // El primer ejemplo de la guía importa este archivo.
-    std::fs::write(dir.join("tienda.vamp"), "pub fn precio(n: int) -> int { return n }\n").unwrap();
-    for doc in ["README.md", "docs/lenguaje.md"] {
-        let doc_text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(doc)).unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let docs = [
+        "README.md",
+        "README.es.md",
+        "docs/en/language.md",
+        "docs/en/games.md",
+        "docs/es/lenguaje.md",
+        "docs/es/juegos.md",
+    ];
+    for doc in docs {
+        let doc_text = std::fs::read_to_string(root.join(doc)).unwrap().replace("\r\n", "\n");
         let blocks: Vec<&str> =
             doc_text.split("```vampire\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
-        assert!(!blocks.is_empty());
+        assert!(!blocks.is_empty(), "{doc}");
         for code in blocks {
             let file = dir.join("ejemplo.vamp");
             std::fs::write(&file, code).unwrap();
@@ -205,6 +212,16 @@ fn documentation_examples_are_valid() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+    // Todas las bibliotecas están en las dos listas.
+    for doc in ["docs/en/libraries.md", "docs/es/bibliotecas.md"] {
+        let list = std::fs::read_to_string(root.join(doc)).unwrap();
+        for file in files("lib") {
+            let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+            // Las de listas y textos son parte del lenguaje.
+            let own = ["lists", "texts"].contains(&name.as_str());
+            assert!(own || list.contains(&format!("[`{name}`]")), "falta `{name}` en {doc}");
+        }
+    }
 }
 
 /// Los editores revisan así un archivo con cambios sin guardar.

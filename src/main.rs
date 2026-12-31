@@ -56,7 +56,8 @@ Uso:
   vampire debug [archivo] [...]   lo ejecuta de a una línea, mostrando las variables
   vampire profile [archivo] [...] ejecuta y muestra qué función tarda más
   vampire memory [archivo] [...]  ejecuta y muestra quién usa la memoria
-  vampire map [archivo]           resume permisos, tipos y funciones
+  vampire map [archivo]           resume permisos, tipos y funciones; `vampire map audio`
+                                  muestra lo que trae una biblioteca
   vampire add <autor/nombre>      trae una biblioteca de otra persona, desde GitHub
   vampire install                 baja las que faltan; también hay update y remove
   vampire doc [archivo] [-o x]    crea páginas con la documentación del código
@@ -64,7 +65,7 @@ Uso:
   vampire setup [web|android|ios] trae el compilador de C, si tu equipo no tiene, o
                                   lo que hace falta para navegadores y teléfonos
   vampire serve [carpeta]         muestra una página exportada en tu navegador
-  vampire guide                   muestra la guía del lenguaje
+  vampire guide [en]              muestra la guía del lenguaje, en español o en inglés
   vampire libs                    muestra las bibliotecas incluidas
   vampire emit-c [archivo]        muestra el código C generado
   vampire clean                   borra los programas guardados para no recompilar
@@ -198,10 +199,35 @@ fn run() {
         }
         "test" => test(only_file(args)),
         "map" => {
-            let (sources, checked) = analyze_with(only_file(args), None, true, true);
-            report(&sources, &checked.diags, false);
+            let mut file = only_file(args);
+            // El nombre solo es el de una biblioteca incluida: `vampire map physics2d`.
+            let name = file.display().to_string();
+            let library = !file.exists() && is_library(&name);
+            let mut text = None;
+            if library {
+                file = "biblioteca.vamp".into();
+                let uses: String = check::permissions().iter().map(|p| format!("use {}\n", p.0)).collect();
+                text = Some(format!("---\n{uses}import {name}\n---\n").into_bytes());
+            }
+            let (sources, checked) = analyze_with(file, text, true, true);
+            if !library {
+                report(&sources, &checked.diags, false);
+            }
+            let wanted = Path::new(LIBRARY_DIR).join(format!("{name}.vamp")).display().to_string();
             for (s, lines) in sources.iter().zip(&checked.outline) {
-                if s.name.starts_with(LIBRARY_DIR) {
+                if if library { s.name != wanted } else { s.name.starts_with(LIBRARY_DIR) } {
+                    continue;
+                }
+                if library {
+                    // Solo lo que se puede usar desde afuera.
+                    let mut shown = false;
+                    for l in lines {
+                        let inside = l.text.starts_with(' ');
+                        shown = if inside { shown } else { l.text.starts_with("pub ") };
+                        if shown && !(inside && l.text.contains("private ")) {
+                            println!("{}", l.text.trim_start_matches("pub "));
+                        }
+                    }
                     continue;
                 }
                 println!("// {}", s.name);
@@ -230,7 +256,11 @@ fn run() {
         "lsp" => ide::serve(),
         "ask" => ide::ask(args),
         "libs" => print!("{}", names::list()),
-        "guide" => print!("{}", include_str!("../docs/lenguaje.md")),
+        "guide" => {
+            let english = args.first().is_some_and(|a| a == "en");
+            let (en, es) = (include_str!("../docs/en/language.md"), include_str!("../docs/es/lenguaje.md"));
+            print!("{}", if english { en } else { es });
+        }
         "clean" => {
             if let Some(dir) = cache::dir().filter(|d| d.exists()) {
                 if let Err(e) = std::fs::remove_dir_all(&dir) {

@@ -1,82 +1,93 @@
-# Colaborar con Vampire
+# Working on Vampire
 
-Las tareas pendientes están en [docs/plan.md](docs/plan.md). Para algo grande, abre primero un issue y conversemos el diseño.
+[Español](CONTRIBUTING.es.md)
 
-## Preparar
+This page is for people who want to change Vampire itself. To use it, start with the [README](README.md).
+
+For something large, open an issue first so we can talk about the design. The code, its comments and its messages are in Spanish.
+
+## Build it
+
+You need [Rust](https://rustup.rs) 1.77 or newer, and `gcc` or `clang`. On Windows, use the `x86_64-pc-windows-gnu` version of Rust with [WinLibs](https://winlibs.com) or MSYS2.
+
+```bash
+git clone https://github.com/sisinoirtech/vampire
+```
+
+```bash
+cd vampire && cargo build --release
+```
+
+The program is left in `target/release/vampire`. While you work on the libraries, set `VAMPIRE_LIB` to the `lib` folder and your changes are used without building again. Changes to `.h` files do need it.
+
+## Test it
 
 ```bash
 cargo test
 ```
 
-Necesitas Rust y `gcc` o `clang`. Las pruebas compilan programas reales y, si el compilador lo permite, buscan errores de memoria mientras corren.
+The tests compile real programs and, if the C compiler allows it, look for memory errors while they run. The examples in the documentation are checked too.
 
-## Cómo está organizado
-
-| Archivo | Qué hace |
+| Folder | What it holds |
 |---|---|
-| `src/lexer.rs` | Texto a piezas. Aquí están las palabras del lenguaje |
-| `src/parser.rs`, `src/ast.rs` | Piezas a un árbol con el programa |
-| `src/check/`, `src/typed.rs` | Revisa nombres, tipos y permisos |
-| `src/codegen.rs` | Programa revisado a C |
-| `src/parts.rs` | Divide ese C para compilar solo lo que cambió |
-| `src/live.rs` | `vampire live`: cambios con el programa abierto |
-| `runtime/` | Código C que acompaña a cada programa |
-| `lib/` | Bibliotecas incluidas, escritas en Vampire; algunas se apoyan en archivos `.c` |
-| `build.rs`, `src/signatures.rs` | Meten las bibliotecas dentro de la herramienta, con un resumen para revisar rápido |
-| `src/names.rs` | El nombre de cada biblioteca y cómo se la suele buscar |
-| `src/cache.rs` | Guarda programas ya compilados |
-| `src/arena.rs` | Memoria rápida para el compilador |
-| `src/main.rs` | Comandos de la herramienta |
-| `editors/vscode/` | Extensión para VS Code |
+| `tests/run/` | A program, and in a `.out` file with the same name, what it has to print |
+| `tests/errors/` | Code with mistakes, each one marked with `//! part of the message` on its line |
+| `tests/panics/` | Programs that have to stop, marked the same way |
+| `tests/window/` | Programs with a window |
+| `tests/phone/` | The game that is opened on the simulated phones |
 
-## Agregar una prueba
+3D is only drawn if there is a screen:
 
-- `tests/run/`: un programa y, en un `.out` con el mismo nombre, lo que debe mostrar.
-- `tests/errors/`: código con errores. Cada uno se marca con `//! parte del mensaje` en su línea.
-- `tests/panics/`: programas que deben detenerse, marcados igual.
+```bash
+VAMPIRE_TEST_SDL=1 VAMPIRE_TEST_3D=1 cargo test windows_images
+```
 
-Los ejemplos de la documentación también se revisan.
-
-Las de la extensión se corren aparte, después de `cargo build`:
+The VS Code extension has its own tests:
 
 ```bash
 cd editors/vscode && npm install && npm test
 ```
 
-Si agregas una palabra al lenguaje, agrégala también en `editors/vscode/syntaxes`; una prueba avisa si falta.
+## How it is organized
 
-## Criterios
+A program goes through these steps: text → tokens → tree → checked tree → C → executable.
 
-- Una sola forma de escribir cada cosa.
-- Todo error dice dónde está y, si se puede, cómo arreglarlo.
-- Un programa sin `unsafe` no puede dañar la memoria.
-- La revisión se mantiene rápida. Para medirla:
+| File | What it does |
+|---|---|
+| `src/lexer.rs` | Text to tokens. The words of the language are here |
+| `src/parser.rs`, `src/ast.rs` | Tokens to a tree |
+| `src/check/`, `src/typed.rs` | Names, types and permissions |
+| `src/codegen.rs` | Checked program to C |
+| `src/parts.rs` | Splits that C to compile only what changed |
+| `src/target.rs`, `src/export.rs`, `src/phones.rs` | Other systems, and games ready to share |
+| `src/live.rs`, `src/debug.rs`, `src/measure.rs` | `live`, `debug`, `profile` and `memory` |
+| `src/ide.rs`, `src/format.rs`, `src/doc.rs` | Editors, formatter and documentation |
+| `src/names.rs` | The name of each library, and other names people search for |
+| `runtime/` | C code that goes with every program |
+| `lib/` | The libraries, written in Vampire; some rely on a `.c` file |
+| `editors/vscode/` | The VS Code extension |
+
+A new word in the language also goes in `editors/vscode/syntaxes`, and a new library in `src/names.rs`, `docs/en/libraries.md` and `docs/es/bibliotecas.md`. A test tells you if one is missing.
+
+## Principles
+
+- One way to write each thing.
+- Every error says where it is and, if possible, how to fix it.
+- A program without `unsafe` cannot corrupt memory.
+- Checking stays fast: microseconds for a normal file.
+
+To measure it:
 
 ```bash
-python3 benches/generar.py 100000 > /tmp/grande.vamp
+python3 benches/generar.py 100000 > big.vamp
 ```
 
 ```bash
-cargo run --release -- check /tmp/grande.vamp
+target/release/vampire check big.vamp
 ```
 
-Al publicar un número, indica en qué equipo se midió.
+## Publishing a version
 
-## Código de otros
+Change the number in `Cargo.toml` and in `editors/vscode/package.json`, and push a tag like `v0.11.0`. GitHub builds everything, installs it on clean machines, and publishes it only if it works on all of them.
 
-`lib/third_party` tiene bibliotecas de otros autores, sin cambios salvo el nombre de algún archivo. El texto de cada licencia está en el mismo archivo o a su lado.
-
-| Archivo | Para qué | De quién | Licencia |
-|---|---|---|---|
-| `stb_truetype.h`, `stb_image.h`, `stb_vorbis.h` | Tipografías, JPG y OGG | [Sean Barrett](https://github.com/nothings/stb) | MIT o dominio público |
-| `dr_mp3.h` | MP3 | [David Reid](https://github.com/mackron/dr_libs) | MIT-0 o dominio público |
-| `pl_mpeg.h` | Video MPEG-1 | [Dominic Szablewski](https://github.com/phoboslab/pl_mpeg) | MIT |
-| `monocypher.h`, `monocypher_code.h` | Cifrado | [Loup Vaillant](https://github.com/LoupVaillant/Monocypher) | BSD de 2 cláusulas o CC0 |
-
-## Probar el 3D
-
-Las pruebas corren sin pantalla, y ahí no hay OpenGL. Para dibujar de verdad y comparar el resultado, en un equipo con pantalla:
-
-```bash
-VAMPIRE_TEST_3D=1 cargo test windows_images
-```
+Code by other people goes in `lib/third_party`, unchanged, with its license, and is listed in [THIRD_PARTY.md](THIRD_PARTY.md).

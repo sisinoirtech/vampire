@@ -134,7 +134,7 @@ pub const GROUPS: &[Group] = &[
                 "posiciones, figuras, giros y matrices en 2D y 3D",
             ),
             ("grid", "astar map laberinto", "mapas de casillas y caminos"),
-            ("tilemap", "tiled tiles cripta", "mapas de casillas hechos con Tiled"),
+            ("tilemap", "tiled tiles cripta", "mapas de casillas hechos con Tiled o LDtk"),
             ("noise", "perlin simplex tormenta", "ruido para crear mundos"),
         ],
     ),
@@ -313,7 +313,13 @@ pub const GROUPS: &[Group] = &[
             ("lsystem", "grammar tracery", "plantas y textos que crecen con reglas"),
         ],
     ),
-    ("Números", &[("statistics", "stats_math", "promedios, curvas y pruebas")]),
+    (
+        "Números",
+        &[
+            ("statistics", "stats_math", "promedios, curvas y pruebas"),
+            ("simd", "vector intrinsics burst mathf", "muchas cuentas a la vez"),
+        ],
+    ),
     (
         "Animación",
         &[
@@ -390,7 +396,6 @@ pub const GROUPS: &[Group] = &[
             ("video_convert", "ffmpeg webm mov", "usar videos en cualquier formato"),
         ],
     ),
-    ("Números", &[("simd", "vector intrinsics burst mathf", "muchas cuentas a la vez")]),
 ];
 
 /// La biblioteca que se suele llamar `common` en otros lenguajes.
