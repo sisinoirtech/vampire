@@ -1,0 +1,8 @@
+---
+use c
+---
+
+// Usa el mismo archivo de C que `puente.vamp`.
+extern "puente.c" { fn chico(n: i8) -> i8 }
+
+pub fn otra_vez(n: int) -> int { unsafe { return chico(n) } }

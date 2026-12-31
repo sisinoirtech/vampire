@@ -1,0 +1,4 @@
+una ventana no puede medir 0 por 10
+Error("ya hay una ventana abierta")
+5 true
+listo

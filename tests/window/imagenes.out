@@ -1,0 +1,18 @@
+4 2
+Error("no se pudo abrir `archivos/roto.png`: el archivo está cortado")
+Error("no se pudo leer `archivos/no.png`")
+Error("todas las filas del dibujo deben tener el mismo largo")
+[4, 5, 6, 4, 5, 6, 4]
+1 false
+2 true
+true
+Vec2(x: 50.0, y: 15.0) Vec2(x: 0.0, y: 20.0) Vec2(x: 7.0, y: 9.0)
+true
+0.1
+true
+Error("no se pudo leer `archivos/no.wav`")
+true true true
+false true false
+true
+false
+listo

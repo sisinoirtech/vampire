@@ -19,8 +19,10 @@ extern "window.c" {
     fn vw_rect(x: float, y: float, w: float, h: float, r: int, g: int, b: int, a: int)
     fn vw_line(ax: float, ay: float, bx: float, by: float, r: int, g: int, b: int, a: int)
     fn vw_polygon(points: list[float], r: int, g: int, b: int, a: int)
-    fn vw_text(x: float, y: float, content: text, scale: float, r: int, g: int, b: int, a: int)
+    fn vw_text(x: float, y: float, content: text, size: float, r: int, g: int, b: int, a: int)
     fn vw_pixel(x: int, y: int) -> int
+    fn vw_draw(id: int, sx: float, sy: float, sw: float, sh: float, dx: float, dy: float, dw: float, dh: float,
+        angle: float, px: float, py: float, flip: bool, r: int, g: int, b: int, a: int)
 }
 
 // Rojo, verde, azul y opacidad, de 0 a 255.
@@ -50,6 +52,34 @@ fn channel(n: int, k: float) -> int { return int(float(n) * k) ?? 255 }
 
 pub let WHITE = Color(r: 255, g: 255, b: 255)
 pub let BLACK = Color(r: 0, g: 0, b: 0)
+
+// Una imagen cargada con `image`. Sirve mientras siga abierta la ventana.
+pub struct Image {
+    id: int
+    width: int
+    height: int
+}
+
+// Un rectángulo dentro de una imagen, en puntos.
+pub struct Part {
+    x: float
+    y: float
+    width: float
+    height: float
+}
+
+// Cómo se dibuja una imagen.
+pub struct Look {
+    scale: float = 1
+    flip: bool = false
+    // En radianes, en el sentido del reloj.
+    angle: float = 0
+    // Tiñe la imagen; con `fade` también la transparenta.
+    color: Color = WHITE
+    // Qué punto de la imagen queda en el lugar pedido y sirve de eje al girar:
+    // 0, 0 es la esquina de arriba a la izquierda, y 0.5, 1 el centro de abajo.
+    pivot: vec.Vec2 = vec.Vec2()
+}
 
 fn key_code(name: text) -> int {
     unsafe {
@@ -125,9 +155,28 @@ pub struct Window {
         self.polygon(points, color)
     }
 
-    // Letras simples de `size` puntos de alto. Por ahora, sin tildes ni ñ.
+    // Dibuja una imagen con su esquina de arriba a la izquierda en `at`.
+    fn image(self, image: Image, at: vec.Vec2) {
+        self.image_part(image, Part(x: 0, y: 0, width: float(image.width), height: float(image.height)), at, Look())
+    }
+
+    // Dibuja una parte de una imagen, con todas las opciones.
+    fn image_part(self, image: Image, part: Part, at: vec.Vec2, look: Look) {
+        let size = vec.Vec2(x: part.width, y: part.height) * look.scale
+        let pivot = vec.Vec2(x: size.x * look.pivot.x, y: size.y * look.pivot.y)
+        let corner = at - pivot
+        let c = look.color
+        unsafe {
+            vw_draw(
+                image.id, part.x, part.y, part.width, part.height, corner.x, corner.y, size.x, size.y,
+                look.angle * 57.29577951308232, pivot.x, pivot.y, look.flip, c.r, c.g, c.b, c.a,
+            )
+        }
+    }
+
+    // Letras simples de `size` puntos de lado, con tildes. `\n` baja una línea.
     fn text(self, x: float, y: float, content: text, size: float, color: Color) {
-        unsafe { vw_text(x, y, content, size / 8, color.r, color.g, color.b, color.a) }
+        unsafe { vw_text(x, y, content, size, color.r, color.g, color.b, color.a) }
     }
 
     // El color de un punto ya dibujado en este cuadro.

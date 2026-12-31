@@ -1,3 +1,4 @@
 # Las pruebas comparan textos exactos, también en Windows.
 * text=auto eol=lf
 *.png binary
+*.wav binary

@@ -1,0 +1,36 @@
+---
+import math, vec
+---
+
+// La parte del mundo que se ve en la ventana.
+
+pub struct Camera {
+    // El punto del mundo que queda al centro.
+    center: vec.Vec2 = vec.Vec2()
+    // Tamaño de la ventana.
+    view: vec.Vec2
+    zoom: float = 1
+
+    fn to_screen(self, p: vec.Vec2) -> vec.Vec2 { return (p - self.center) * self.zoom + self.view / 2 }
+    fn to_world(self, p: vec.Vec2) -> vec.Vec2 { return (p - self.view / 2) / self.zoom + self.center }
+
+    // Se acerca de a poco a `target`. Con `speed` mayor llega antes.
+    fn follow(var self, target: vec.Vec2, speed: float, dt: float) {
+        self.center = self.center.lerp(target, 1 - math.pow(2, -speed * dt))
+    }
+
+    // Evita mostrar lo que está fuera del mundo.
+    fn keep_inside(var self, low: vec.Vec2, high: vec.Vec2) {
+        let half = self.view / 2 / self.zoom
+        self.center = vec.Vec2(
+            x: inside(self.center.x, low.x + half.x, high.x - half.x),
+            y: inside(self.center.y, low.y + half.y, high.y - half.y),
+        )
+    }
+}
+
+// Si el mundo es más chico que la ventana, queda centrado.
+fn inside(x: float, low: float, high: float) -> float {
+    if low > high { return (low + high) / 2 }
+    return math.clamp(x, low, high)
+}

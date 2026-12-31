@@ -1,6 +1,6 @@
 # Guía de Vampire
 
-Todo lo que el lenguaje tiene en la versión 0.3. También se ve con `vampire guide`.
+Todo lo que el lenguaje tiene en la versión 0.4. También se ve con `vampire guide`.
 
 ## Un archivo
 
@@ -354,6 +354,9 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `random` | `from_seed(n)`, que entrega un `Random` con `.int(a, b)` `.float()` `.chance(p)` `.pick(xs)` `.shuffled(xs)` |
 | `queue` | `Queue`, que entrega primero lo de menor prioridad: `.push(x, prioridad)` `.pop()` `.size()` |
 | `window` | Ventana, dibujo, teclado y ratón |
+| `image`, `sprite` | Imágenes PNG, láminas y animaciones |
+| `sound` | Efectos y música en WAV |
+| `camera` | `Camera`, la parte del mundo que se ve |
 | `grid` | `Cell` y `Grid` para mapas de casillas: `.get(c)` `.set(c, x)` `.where(f)` `.path(a, b, f)`; `filled` `from_text` `from_iso` |
 
 ```vampire
@@ -416,9 +419,63 @@ molly {
 | Colores | `window.rgb(r, g, b)`, `WHITE`, `BLACK`, `.shade(k)` para aclarar u oscurecer, `.fade(a)` para transparentar |
 | Otros | `.width` `.height` `.dt` `.time` `.pixel(x, y)` `.close()` |
 
-`polygon` dibuja figuras sin entradas, como un triángulo o un rombo. `text` usa letras simples, por ahora sin tildes ni ñ.
+`polygon` dibuja figuras sin entradas, como un triángulo o un rombo. `text` usa letras simples, con tildes y signos del español.
 
-Para ejecutarlo hace falta SDL 3. En macOS, `brew install sdl3`; en Linux, el paquete `libsdl3` o `sdl3` de tu sistema; en Windows, `SDL3.dll` de [sus descargas](https://github.com/libsdl-org/SDL/releases) en la carpeta de tu proyecto, y junto al ejecutable si lo compartes.
+### Imágenes y animaciones
+
+```vampire
+---
+use files
+import window, vec, image, sprite
+---
+
+molly {
+    var w = try window.open("Luna", 640, 360)
+    let fondo = try image.load("dibujos/fondo.png")
+    let luna = sprite.Sheet(image: try image.load("dibujos/luna.png"), columns: 4, rows: 2)
+    var caminar = sprite.Animation(frames: [0, 1, 2, 3], speed: 9)
+
+    while w.next_frame() {
+        caminar.update(w.dt)
+        w.image(fondo, vec.Vec2())
+        luna.draw(w, caminar.frame(), vec.Vec2(x: 320, y: 300))
+    }
+}
+```
+
+`image.load` abre archivos PNG y pide el permiso `files`, porque los lee. Una ruta como `"dibujos/luna.png"` parte de la carpeta de tu programa: la del `.vamp` mientras lo desarrollas, y la del ejecutable cuando lo compartes. También se puede dibujar con letras, usando `image.from_text(filas, colores)`.
+
+| | |
+|---|---|
+| `sprite.Sheet` | Una lámina con varios cuadros: `.draw(w, cuadro, pie)` `.draw_with(w, cuadro, lugar, look)` `.size()` |
+| `sprite.Animation` | `.update(dt)` `.frame()` `.is_done()` `.restart()`; con `repeat: false` se muestra una vez |
+| `window.Look` | Cómo se dibuja: `scale`, `flip`, `angle`, `color` y `pivot`, el punto del dibujo que queda en el lugar pedido |
+| `w.image_part` | Dibuja un rectángulo de una imagen, `window.Part`, con un `Look` |
+| `camera.Camera` | `.follow(punto, velocidad, dt)` `.to_screen(p)` `.to_world(p)` `.keep_inside(a, b)`, y `zoom` |
+
+### Sonido
+
+```vampire
+---
+use files
+import sound
+---
+
+molly {
+    let moneda = try sound.load("sonidos/moneda.wav")
+    let musica = (try sound.load("sonidos/tema.wav")).loop(0.5)
+    moneda.play()
+    moneda.play_with(0.8, 1.2)      // volumen y tono
+    musica.set_volume(0.2)
+    musica.stop()
+}
+```
+
+Los archivos son WAV. `sound.tone(440, 0.2)` y `sound.from_samples(valores, 44100)` crean sonidos sin archivos. Si el equipo no tiene salida de audio, el juego sigue en silencio.
+
+### SDL
+
+Para ejecutar un programa con ventana o sonido hace falta SDL 3. En macOS, `brew install sdl3`; en Linux, el paquete `libsdl3` o `sdl3` de tu sistema; en Windows, `SDL3.dll` de [sus descargas](https://github.com/libsdl-org/SDL/releases) en la carpeta de tu proyecto. Si compartes tu juego, pon junto al ejecutable ese archivo y las carpetas de dibujos y sonidos.
 
 ## Código en C
 

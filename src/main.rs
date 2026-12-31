@@ -70,7 +70,8 @@ fn run() {
             let (sources, p) = load(file);
             need_molly(&sources, &p);
             let exe = compile(&to_c(&p, &sources, false), &sources, false);
-            let status = Command::new(&exe.path).args(&args).status();
+            let status =
+                Command::new(&exe.path).args(&args).env("VAMPIRE_DIR", program_dir(&sources)).status();
             drop(exe);
             exit(code(status.unwrap_or_else(|e| fail(format!("no se pudo ejecutar: {e}")))))
         }
@@ -156,21 +157,39 @@ fn run() {
 
 /// Archivos que vienen dentro de la herramienta y se usan con `import`.
 const LIBRARY: &[(&str, &str)] = &[
+    ("camera", include_str!("../lib/camera.vamp")),
     ("grid", include_str!("../lib/grid.vamp")),
+    ("image", include_str!("../lib/image.vamp")),
     ("math", include_str!("../lib/math.vamp")),
     ("queue", include_str!("../lib/queue.vamp")),
     ("random", include_str!("../lib/random.vamp")),
+    ("sound", include_str!("../lib/sound.vamp")),
+    ("sprite", include_str!("../lib/sprite.vamp")),
     ("vec", include_str!("../lib/vec.vamp")),
     ("window", include_str!("../lib/window.vamp")),
 ];
 /// Archivos de C que usan esas bibliotecas.
-const LIBRARY_C: &[(&str, &str)] = &[("window.c", include_str!("../lib/window.c"))];
+const LIBRARY_C: &[(&str, &str)] = &[
+    ("asset.h", include_str!("../lib/asset.h")),
+    ("font.h", include_str!("../lib/font.h")),
+    ("image.c", include_str!("../lib/image.c")),
+    ("sdl.h", include_str!("../lib/sdl.h")),
+    ("sound.c", include_str!("../lib/sound.c")),
+    ("window.c", include_str!("../lib/window.c")),
+];
 const LISTS: &str = include_str!("../lib/lists.vamp");
 /// Carpeta que aparece en los mensajes sobre esos archivos.
 const LIBRARY_DIR: &str = "<vampire>";
 
 fn to_c(p: &typed::Program, sources: &[Source], tests: bool) -> codegen::Output {
     codegen::generate(p, sources, tests).unwrap_or_else(|e| fail(e))
+}
+
+/// La carpeta del archivo principal, donde el programa busca sus dibujos y
+/// sonidos mientras no tiene un ejecutable propio.
+fn program_dir(sources: &[Source]) -> PathBuf {
+    let dir = Path::new(&sources[0].name).parent().unwrap_or(Path::new(""));
+    std::env::current_dir().unwrap_or_default().join(dir)
 }
 
 fn human(t: std::time::Duration) -> String {
@@ -434,6 +453,7 @@ fn compile(program: &codegen::Output, sources: &[Source], release: bool) -> Exe 
         link.push(build.object(code.as_bytes(), None).into());
     }
     let mut libraries: Vec<OsString> = vec![];
+    let mut objects: Vec<PathBuf> = vec![];
     for (name, file) in &program.links {
         let from = &sources[*file as usize].name;
         if !name.ends_with(".c") {
@@ -445,14 +465,18 @@ fn compile(program: &codegen::Output, sources: &[Source], release: bool) -> Exe 
             }
         } else if from.starts_with(LIBRARY_DIR) {
             let code = LIBRARY_C.iter().find(|l| l.0 == name).unwrap().1;
-            link.push(build.object(code.as_bytes(), None).into());
+            objects.push(build.object(code.as_bytes(), None));
         } else {
             let path = Path::new(from).parent().unwrap_or(Path::new("")).join(name);
             let code = std::fs::read(&path)
                 .unwrap_or_else(|e| build.fail(format!("no se pudo leer `{}`: {e}", path.display())));
-            link.push(build.object(&code, Some(&path)).into());
+            objects.push(build.object(&code, Some(&path)));
         }
     }
+    // Varios archivos pueden usar el mismo `.c`.
+    objects.sort();
+    objects.dedup();
+    link.extend(objects.into_iter().map(OsString::from));
     link.extend(libraries);
     if cfg!(target_os = "linux") {
         link.push("-ldl".into());
@@ -560,10 +584,17 @@ impl Build {
                 key.add_bytes(&std::fs::read(&p).unwrap_or_default());
             }
         }
+        // Los que vienen con Vampire pueden incluir sus encabezados.
+        let headers = LIBRARY_C.iter().filter(|l| path.is_none() && l.0.ends_with(".h"));
+        headers.clone().for_each(|h| key.add(h.1));
         let name = format!("{}.o", key.finish());
         let mut o = self.once(&name, |b, out| {
             let source = b.temp().join(format!("{name}.c"));
             b.write(&source, code);
+            for (name, code) in headers {
+                let path = b.temp().join(name);
+                b.write(&path, code.as_bytes());
+            }
             let mut c = Command::new(&b.cc);
             c.args(&b.flags).arg("-c").arg("-o").arg(out);
             if let (Some(p), Some(dir)) = (path, &dir) {
@@ -591,7 +622,14 @@ impl Build {
 fn run_cc(c: &mut Command) -> Result<(), String> {
     match c.output() {
         Ok(o) if o.status.success() => Ok(()),
-        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim_end().to_string()),
+        Ok(o) => {
+            let text = String::from_utf8_lossy(&o.stderr);
+            let mut lines: Vec<&str> = text.trim_end().lines().take(25).collect();
+            if text.lines().count() > lines.len() {
+                lines.push("...");
+            }
+            Err(lines.join("\n"))
+        }
         Err(e) => fail(format!(
             "no se pudo abrir el compilador de C `{}`: {e}\n\
              Instala gcc o clang, o indica cuál usar con la variable CC.",
@@ -655,10 +693,11 @@ fn test(file: PathBuf) {
         println!("{count} bien, sin cambios desde la última vez");
         return;
     }
+    let assets = program_dir(&sources);
     let mut failed = 0;
     for (i, (name, _)) in p.tests.iter().enumerate() {
         // Cada prueba corre en su propio proceso: si una falla, las demás siguen.
-        match Command::new(&exe.path).arg(i.to_string()).output() {
+        match Command::new(&exe.path).arg(i.to_string()).env("VAMPIRE_DIR", &assets).output() {
             Ok(o) if o.status.success() => println!("bien   {name}"),
             Ok(o) => {
                 failed += 1;

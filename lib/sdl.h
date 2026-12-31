@@ -1,0 +1,72 @@
+/* Conexión con SDL 3. Antes de incluir este archivo se define `SDL_FUNCTIONS`
+ * con el resultado, nombre y parámetros de cada función que se usa.
+ *
+ * SDL se busca al usarlo, no al compilar: para crear un juego no hace falta
+ * tener sus archivos de desarrollo, y si falta se puede explicar qué hacer. Por
+ * eso se repite la parte de sus declaraciones que se usa, que SDL garantiza que
+ * no cambia dentro de la versión 3. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#undef CreateWindow /* Windows le da otro significado a este nombre. */
+#else
+#include <dlfcn.h>
+#endif
+
+#define SDL_DECLARE(ret, name, params) ret (*name) params;
+static struct { SDL_FUNCTIONS(SDL_DECLARE) } sdl;
+
+/* El último problema, para mostrarlo. */
+static char message[512];
+
+static void *sdl_library(void) {
+#ifdef _WIN32
+    return (void *)LoadLibraryW(L"SDL3.dll");
+#else
+    static const char *const names[] = {
+#ifdef __APPLE__
+        "libSDL3.0.dylib", "/opt/homebrew/lib/libSDL3.0.dylib", "/usr/local/lib/libSDL3.0.dylib",
+#else
+        "libSDL3.so.0",
+#endif
+    };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        void *lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+        if (lib) return lib;
+    }
+    return NULL;
+#endif
+}
+
+static bool sdl_load(void) {
+    static bool ready;
+    if (ready) return true;
+    void *lib = sdl_library();
+    if (!lib) {
+        snprintf(message, sizeof message, "no se encontró SDL 3, que Vampire usa para la ventana y el sonido; "
+#if defined(_WIN32)
+            "descarga SDL3.dll de https://github.com/libsdl-org/SDL/releases y déjala junto a tu programa");
+#elif defined(__APPLE__)
+            "instálalo con: brew install sdl3");
+#else
+            "instala el paquete libsdl3 de tu sistema (en algunos se llama sdl3 o SDL3)");
+#endif
+        return false;
+    }
+#ifdef _WIN32
+#define SDL_FIND(ret, name, params) *(void **)&sdl.name = (void *)GetProcAddress((HMODULE)lib, "SDL_" #name);
+#else
+#define SDL_FIND(ret, name, params) *(void **)&sdl.name = dlsym(lib, "SDL_" #name);
+#endif
+#define SDL_CHECK(ret, name, params) \
+    if (!sdl.name) { \
+        snprintf(message, sizeof message, "a esta versión de SDL 3 le falta SDL_" #name); \
+        return false; \
+    }
+    SDL_FUNCTIONS(SDL_FIND)
+    SDL_FUNCTIONS(SDL_CHECK)
+    ready = true;
+    return true;
+}

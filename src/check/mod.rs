@@ -217,7 +217,8 @@ fn imported_permissions(
             }
         }
         for (p, span) in &decls.scopes[m].uses {
-            if !used.contains(&(m, *p)) {
+            // Las bibliotecas incluidas pueden usarlo desde C.
+            if !used.contains(&(m, *p)) && !module.bundled {
                 let msg = format!("se pide el permiso `{p}`, pero no se usa");
                 diags.push(Diag::warning(msg, *span).help("quítalo para pedir solo lo necesario"));
             }

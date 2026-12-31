@@ -1,23 +1,10 @@
 /* Ventana, dibujo, teclado y ratón, sobre SDL 3.
  *
- * SDL se busca al abrir la ventana, no al compilar: para crear un juego no hace
- * falta tener sus archivos de desarrollo, y si falta se puede explicar qué
- * hacer. Por eso aquí se repite la parte de sus declaraciones que se usa, que
- * SDL garantiza que no cambia dentro de la versión 3.
- *
  * Hay una sola ventana. Los colores van de 0 a 255 y los puntos de una figura
  * llegan como una lista x, y, x, y... */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#ifdef _WIN32
-#include <windows.h>
-#undef CreateWindow /* Windows le da otro significado a este nombre. */
-#else
-#include <dlfcn.h>
-#endif
 
 typedef struct { float x, y; } Point;
 typedef struct { float x, y, w, h; } Rect;
@@ -39,13 +26,16 @@ enum {
     WINDOW_HIGH_DENSITY = 0x2000,
     PRESENT_LETTERBOX = 2,
     BLEND = 1,
+    SCALE_NEAREST = 0,
+    FLIP_HORIZONTAL = 1,
+    TEXTURE_STATIC = 0,
     KEYS = 512
 };
 
 /* Resultado, nombre y parámetros de cada función de SDL. */
 #define SDL_FUNCTIONS(F) \
-    F(bool, Init, (uint32_t)) \
-    F(void, Quit, (void)) \
+    F(bool, InitSubSystem, (uint32_t)) \
+    F(void, QuitSubSystem, (uint32_t)) \
     F(const char *, GetError, (void)) \
     F(void *, CreateWindow, (const char *, int, int, uint64_t)) \
     F(void, DestroyWindow, (void *)) \
@@ -56,13 +46,18 @@ enum {
     F(bool, RenderCoordinatesFromWindow, (void *, float, float, float *, float *)) \
     F(bool, SetRenderDrawBlendMode, (void *, uint32_t)) \
     F(bool, SetRenderDrawColor, (void *, uint8_t, uint8_t, uint8_t, uint8_t)) \
-    F(bool, SetRenderScale, (void *, float, float)) \
     F(bool, RenderClear, (void *)) \
     F(bool, RenderFillRect, (void *, const Rect *)) \
     F(bool, RenderLine, (void *, float, float, float, float)) \
     F(bool, RenderGeometry, (void *, void *, const Vertex *, int, const int *, int)) \
-    F(bool, RenderDebugText, (void *, float, float, const char *)) \
     F(bool, RenderPresent, (void *)) \
+    F(void *, CreateTexture, (void *, uint32_t, int, int, int)) \
+    F(bool, UpdateTexture, (void *, const void *, const void *, int)) \
+    F(bool, SetTextureBlendMode, (void *, uint32_t)) \
+    F(bool, SetTextureScaleMode, (void *, int)) \
+    F(bool, SetTextureColorMod, (void *, uint8_t, uint8_t, uint8_t)) \
+    F(bool, SetTextureAlphaMod, (void *, uint8_t)) \
+    F(bool, RenderTextureRotated, (void *, void *, const Rect *, const Rect *, double, const Point *, int)) \
     F(void *, RenderReadPixels, (void *, const void *)) \
     F(bool, ReadSurfacePixel, (void *, int, int, uint8_t *, uint8_t *, uint8_t *, uint8_t *)) \
     F(void, DestroySurface, (void *)) \
@@ -73,66 +68,19 @@ enum {
     F(uint64_t, GetTicksNS, (void)) \
     F(void, DelayNS, (uint64_t))
 
-#define DECLARE(ret, name, params) ret (*name) params;
-static struct { SDL_FUNCTIONS(DECLARE) } sdl;
+#include "sdl.h"
+#include "font.h"
 
 static void *window, *renderer;
 static int logical_width, logical_height;
 /* `pressed` cuenta lo que se apretó en este cuadro, aunque ya se haya soltado. */
 static bool vsync, down[KEYS], pressed[KEYS];
 static uint32_t buttons_down, buttons_pressed;
+/* Una imagen se reconoce por su posición y por cuántas ventanas se habían
+ * abierto: así, las de una ventana cerrada no se confunden con las de otra. */
+static void **textures;
+static int64_t texture_count, texture_cap, windows_opened;
 static uint64_t last_frame;
-static char message[512];
-
-static void *open_library(void) {
-#ifdef _WIN32
-    return (void *)LoadLibraryW(L"SDL3.dll");
-#else
-    static const char *const names[] = {
-#ifdef __APPLE__
-        "libSDL3.0.dylib", "/opt/homebrew/lib/libSDL3.0.dylib", "/usr/local/lib/libSDL3.0.dylib",
-#else
-        "libSDL3.so.0",
-#endif
-    };
-    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
-        void *lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
-        if (lib) return lib;
-    }
-    return NULL;
-#endif
-}
-
-static bool load(void) {
-    static bool ready;
-    if (ready) return true;
-    void *lib = open_library();
-    if (!lib) {
-        snprintf(message, sizeof message, "no se encontró SDL 3, que Vampire usa para abrir ventanas; "
-#if defined(_WIN32)
-            "descarga SDL3.dll de https://github.com/libsdl-org/SDL/releases y déjala junto a tu programa");
-#elif defined(__APPLE__)
-            "instálalo con: brew install sdl3");
-#else
-            "instala el paquete libsdl3 de tu sistema (en algunos se llama sdl3 o SDL3)");
-#endif
-        return false;
-    }
-#ifdef _WIN32
-#define FIND(ret, name, params) *(void **)&sdl.name = (void *)GetProcAddress((HMODULE)lib, "SDL_" #name);
-#else
-#define FIND(ret, name, params) *(void **)&sdl.name = dlsym(lib, "SDL_" #name);
-#endif
-#define CHECK(ret, name, params) \
-    if (!sdl.name) { \
-        snprintf(message, sizeof message, "a esta versión de SDL 3 le falta SDL_" #name); \
-        return false; \
-    }
-    SDL_FUNCTIONS(FIND)
-    SDL_FUNCTIONS(CHECK)
-    ready = true;
-    return true;
-}
 
 static const char *sdl_error(const char *what) {
     snprintf(message, sizeof message, "%s: %s", what, sdl.GetError());
@@ -140,20 +88,22 @@ static const char *sdl_error(const char *what) {
 }
 
 void vw_close(void) {
+    /* Las imágenes se liberan con el dibujante. */
     if (renderer) sdl.DestroyRenderer(renderer);
-    if (window) sdl.DestroyWindow(window), sdl.Quit();
+    if (window) sdl.DestroyWindow(window), sdl.QuitSubSystem(INIT_VIDEO);
     window = renderer = NULL;
+    texture_count = 0;
 }
 
 /* Entrega NULL si se abrió, o el motivo por el que no. */
 const char *vw_open(const char *title, int64_t width, int64_t height) {
     if (window) return "ya hay una ventana abierta";
-    if (!load()) return message;
-    if (!sdl.Init(INIT_VIDEO)) return sdl_error("no se pudo iniciar SDL");
+    if (!sdl_load()) return message;
+    if (!sdl.InitSubSystem(INIT_VIDEO)) return sdl_error("no se pudo iniciar SDL");
     window = sdl.CreateWindow(title, (int)width, (int)height, WINDOW_RESIZABLE | WINDOW_HIGH_DENSITY);
     if (!window) {
         sdl_error("no se pudo abrir la ventana");
-        sdl.Quit();
+        sdl.QuitSubSystem(INIT_VIDEO);
         return message;
     }
     renderer = sdl.CreateRenderer(window, NULL);
@@ -171,6 +121,7 @@ const char *vw_open(const char *title, int64_t width, int64_t height) {
     memset(pressed, 0, sizeof pressed);
     buttons_down = buttons_pressed = 0;
     last_frame = 0;
+    windows_opened++;
     return NULL;
 }
 
@@ -264,13 +215,110 @@ void vw_polygon(const double *points, int64_t count, int64_t r, int64_t g, int64
     free(v);
 }
 
-/* Letras simples de 8x8 puntos, agrandadas `scale` veces. */
-void vw_text(double x, double y, const char *text, double scale, int64_t r, int64_t g, int64_t b, int64_t a) {
-    if (!color(r, g, b, a) || !(scale > 0)) return;
-    float s = (float)scale;
-    sdl.SetRenderScale(renderer, s, s);
-    sdl.RenderDebugText(renderer, (float)x / s, (float)y / s, text);
-    sdl.SetRenderScale(renderer, 1, 1);
+/* Guarda una imagen de 4 bytes por punto. Entrega su número, o 0 si no pudo. */
+static int64_t add_texture(const void *pixels, int64_t width, int64_t height) {
+    if (!window) return 0;
+    if (texture_count == texture_cap) {
+        int64_t cap = texture_cap ? texture_cap * 2 : 16;
+        void **more = realloc(textures, (size_t)cap * sizeof *more);
+        if (!more) return 0;
+        textures = more, texture_cap = cap;
+    }
+    const uint32_t one = 1;
+    uint32_t rgba = *(const uint8_t *)&one ? 0x16762004 : 0x16462004;
+    void *t = sdl.CreateTexture(renderer, rgba, TEXTURE_STATIC, (int)width, (int)height);
+    if (!t) return 0;
+    sdl.UpdateTexture(t, NULL, pixels, (int)width * 4);
+    sdl.SetTextureBlendMode(t, BLEND);
+    /* Los dibujos de puntos se agrandan sin volverse borrosos. */
+    sdl.SetTextureScaleMode(t, SCALE_NEAREST);
+    textures[texture_count++] = t;
+    return windows_opened << 32 | texture_count;
+}
+
+int64_t vw_image(void *pixels, int64_t width, int64_t height) { return add_texture(pixels, width, height); }
+
+/* La misma imagen a partir de colores 0xRRGGBBAA, uno por punto. */
+int64_t vw_image_from(const int64_t *colors, int64_t count, int64_t width, int64_t height) {
+    if (width < 1 || height < 1 || width > 16384 || height > 16384 || count != width * height) return 0;
+    uint8_t *pixels = malloc((size_t)count * 4);
+    if (!pixels) return 0;
+    for (int64_t i = 0; i < count; i++)
+        for (int c = 0; c < 4; c++) pixels[i * 4 + c] = (uint8_t)(colors[i] >> (24 - c * 8));
+    int64_t id = add_texture(pixels, width, height);
+    free(pixels);
+    return id;
+}
+
+bool vw_is_open(void) { return window != NULL; }
+
+/* Dibuja la parte `s` de una imagen en el lugar `d`, girada en grados alrededor
+ * del punto `px, py`, contado desde la esquina de `d`. */
+void vw_draw(int64_t id, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh,
+             double angle, double px, double py, bool flip, int64_t r, int64_t g, int64_t b, int64_t a) {
+    int64_t i = (id & 0xFFFFFFFF) - 1;
+    if (!window || id >> 32 != windows_opened || i < 0 || i >= texture_count) return;
+    Rect from = {(float)sx, (float)sy, (float)sw, (float)sh}, to = {(float)dx, (float)dy, (float)dw, (float)dh};
+    Point pivot = {(float)px, (float)py};
+    sdl.SetTextureColorMod(textures[i], (uint8_t)r, (uint8_t)g, (uint8_t)b);
+    sdl.SetTextureAlphaMod(textures[i], (uint8_t)a);
+    sdl.RenderTextureRotated(renderer, textures[i], &from, &to, angle, &pivot, flip ? FLIP_HORIZONTAL : 0);
+}
+
+/* La posición en `font` de la próxima letra de un texto UTF-8, o -1 si no se
+ * dibuja. Avanza `*s`. */
+static int next_letter(const char **s) {
+    const uint8_t *p = (const uint8_t *)*s;
+    int size = p[0] < 0x80 ? 1 : p[0] < 0xE0 ? 2 : p[0] < 0xF0 ? 3 : 4;
+    uint32_t c = size == 1 ? p[0] : p[0] & (0x7F >> size);
+    for (int i = 1; i < size; i++) {
+        if ((p[i] & 0xC0) != 0x80) {
+            size = i;
+            break;
+        }
+        c = c << 6 | (p[i] & 0x3F);
+    }
+    *s += size;
+    /* Comillas, guiones y puntos suspensivos de imprenta. */
+    if (c == 0x2018 || c == 0x2019) c = 0x27;
+    if (c == 0x201C || c == 0x201D) c = '"';
+    if (c == 0x2013 || c == 0x2014) c = '-';
+    if (c <= ' ' || (c > '~' && c <= 0xA0)) return -1;
+    return c <= '~' ? (int)c - '!' : c <= 0xFF ? (int)c - 0xA1 + 94 : FONT_LETTERS - 1;
+}
+
+/* Las letras van en una imagen propia, de 16 por fila. */
+static void *font_texture(void) {
+    static int64_t id;
+    if (id >> 32 == windows_opened) return textures[(id & 0xFFFFFFFF) - 1];
+    static uint8_t pixels[96 * 128 * 4];
+    for (int i = 0; i < FONT_LETTERS; i++)
+        for (int y = 0; y < 8; y++)
+            for (int x = 0; x < 8; x++)
+                memset(pixels + (((i / 16) * 8 + y) * 128 + (i % 16) * 8 + x) * 4, font[i][y] >> x & 1 ? 255 : 0, 4);
+    id = add_texture(pixels, 128, 96);
+    return id ? textures[(id & 0xFFFFFFFF) - 1] : NULL;
+}
+
+/* Letras simples de `size` puntos por lado. */
+void vw_text(double x, double y, const char *text, double size, int64_t r, int64_t g, int64_t b, int64_t a) {
+    void *t = window && size > 0 ? font_texture() : NULL;
+    if (!t) return;
+    sdl.SetTextureColorMod(t, (uint8_t)r, (uint8_t)g, (uint8_t)b);
+    sdl.SetTextureAlphaMod(t, (uint8_t)a);
+    double start = x;
+    while (*text) {
+        if (*text == '\n') {
+            text++, x = start, y += size * 1.25;
+            continue;
+        }
+        int i = next_letter(&text);
+        if (i >= 0) {
+            Rect from = {(float)(i % 16 * 8), (float)(i / 16 * 8), 8, 8}, to = {(float)x, (float)y, (float)size, (float)size};
+            sdl.RenderTextureRotated(renderer, t, &from, &to, 0, NULL, 0);
+        }
+        x += size;
+    }
 }
 
 /* El color de un punto como 0xRRGGBB, o -1 si está fuera de la ventana. */

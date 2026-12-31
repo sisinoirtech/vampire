@@ -11,7 +11,7 @@ Dos reglas valen para todos:
 |---|---|---|---|
 | 1 | Lenguaje completo | Escribir bibliotecas útiles solo en Vampire | Listo |
 | 2 | Puente con C | Abrir una ventana con SDL | Listo |
-| 3 | Juegos | Un personaje isométrico camina, choca y recoge un objeto | [Funciona con figuras](../examples/isometrico.vamp); sigue con imágenes y sonido |
+| 3 | Juegos | Un personaje isométrico camina, choca y recoge un objeto | [Listo](../examples/isometrico.vamp); se sigue ampliando |
 | 4 | Velocidad | Ver un cambio en el juego en menos de 50 ms | |
 | 5 | Instalar y compartir | Alguien nuevo ejecuta su primer programa en 5 minutos | |
 | 6 | Conexión | Una tabla de puntajes en línea | |
@@ -37,10 +37,14 @@ Dos reglas valen para todos:
 
 - [x] Ventana, figuras, teclado y ratón
 - [ ] Mandos
-- [ ] Imágenes, animaciones y cámara
-- [ ] Texto con cualquier letra y tilde
-- [ ] Sonido y música
-- [ ] Mapas de casillas dibujados y colisiones
+- [x] Imágenes PNG, láminas, animaciones y cámara
+- [x] Efectos y música en WAV
+- [x] Letras simples con tildes
+- [ ] Tipografías propias
+- [ ] Música en OGG, que pesa diez veces menos
+- [ ] Colisiones entre figuras
+- [ ] Guardar y cargar partidas
+- [ ] Mapas hechos con un editor como Tiled
 
 ## 4. Velocidad
 

@@ -28,15 +28,15 @@ molly {
 - **Los permisos se ven.** Un programa que no declara `use files` en su cabecera no puede tocar archivos: el compilador lo rechaza.
 - **Revisión en microsegundos.** Un archivo de 100 líneas se revisa en unas 0,2 milésimas de segundo.
 - **Programas rápidos y chicos.** Se compila a código nativo, sin intérprete ni recolector de basura. Un programa simple pesa unos 15 KB.
-- **Listo para juegos.** Incluye ventana, dibujo, teclado y ratón, vectores, números al azar y mapas de casillas con búsqueda de caminos.
+- **Listo para juegos.** Incluye ventana, imágenes, animaciones, sonido, teclado y ratón, cámara, vectores, números al azar y mapas de casillas con búsqueda de caminos.
 - **Se entiende con C.** Puede usar cualquier biblioteca escrita en C, y ese código queda a la vista.
 - **Sin sorpresas.** No hay valores nulos, los errores no se pueden ignorar, y salirse de una lista o pasarse del número máximo detiene el programa con un mensaje claro.
 
-![Un personaje en un mapa isométrico con muros y monedas](docs/isometrico.png)
+![Luna, una vampira de pixeles, en un laberinto isométrico con monedas](docs/isometrico.png)
 
-_[`examples/isometrico.vamp`](examples/isometrico.vamp): unas 200 líneas, en un ejecutable de 100 KB._
+_[`examples/isometrico.vamp`](examples/isometrico.vamp): unas 250 líneas, en un ejecutable de 120 KB._
 
-> Vampire recién empieza; esta es la versión 0.3. La sintaxis todavía puede cambiar.
+> Vampire recién empieza; esta es la versión 0.4. La sintaxis todavía puede cambiar.
 
 ## Instalar
 
@@ -69,7 +69,7 @@ cd juego && vampire run
 | `vampire map` | Resume permisos, tipos y funciones |
 | `vampire guide` | Muestra la guía del lenguaje |
 
-Para abrir ventanas hace falta también [SDL 3](docs/lenguaje.md#una-ventana).
+Para abrir ventanas hace falta también [SDL 3](docs/lenguaje.md#sdl).
 
 Todos usan `main.vamp` si no indicas otro archivo.
 
@@ -82,7 +82,7 @@ cd vampire/editors/vscode && npm run package
 ```
 
 ```bash
-code --install-extension vampire-0.3.0.vsix
+code --install-extension vampire-0.4.0.vsix
 ```
 
 ## Errores que ayudan

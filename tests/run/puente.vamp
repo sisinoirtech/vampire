@@ -1,5 +1,6 @@
 ---
 use c
+import puente_dos
 ---
 
 extern "puente.c", "m" {
@@ -48,6 +49,7 @@ molly {
         let nombres = ["a", "bb"].map((s) => largo(s))
         print(nombres)
     }
+    print(puente_dos.otra_vez(5))
     let c = caja(42)
     let copia = c
     print("{c.valor()} {copia.valor()} {c == copia} {c}")
