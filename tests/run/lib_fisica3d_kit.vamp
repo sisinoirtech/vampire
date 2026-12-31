@@ -1,0 +1,161 @@
+---
+import physics3d, physics3d_kit, vehicles, fluid, geometry, math, mesh, random
+---
+
+fn piso() -> physics3d.World {
+    var w = physics3d.World()
+    w.add(physics3d.wall(geometry.vec3(0, -0.5, 0), geometry.vec3(4000, 1, 4000)))
+    return w
+}
+fn pasa(w: physics3d.World, segundos: float) -> physics3d.World {
+    var out = w
+    for _ in 0..math.round(segundos * 60) { out.step(1.0 / 60) }
+    return out
+}
+fn v(x: float, y: float, z: float) -> geometry.Vec3 { return geometry.vec3(x, y, z) }
+
+molly {
+    // Varias formas en un cuerpo, un cilindro parado, y dormir.
+    var w = piso()
+    let mesa = w.add(physics3d.Body(position: v(0, 2, 0), shape: physics3d.compound([
+        physics3d.Part(shape: physics3d.box(2, 0.2, 1)),
+        physics3d.Part(shape: physics3d.box(0.2, 1, 1), at: v(-0.8, -0.6, 0)),
+        physics3d.Part(shape: physics3d.box(0.2, 1, 1), at: v(0.8, -0.6, 0)),
+    ])))
+    let lata = w.add(physics3d.Body(position: v(5, 1, 0), shape: physics3d.cylinder(0.3, 1)))
+    let trompo = w.add(physics3d.Body(position: v(8, 1, 0), shape: physics3d.balanced(physics3d.box(1, 2, 1), v(0, -0.9, 0)), rotation: geometry.from_axis(v(0, 0, 1), 0.7)))
+    w = pasa(w, 4)
+    let m = w.bodies[mesa]
+    print("{abs(m.bounds().low.y) < 0.02} {m.rotation.up().y > 0.99} {m.asleep}")
+    print("{abs(w.bodies[lata].position.y - 0.5) < 0.02} {w.bodies[trompo].rotation.up().y > 0.99}")
+    print("{w.ray(v(0, 5, 0), v(0, -5, 0), -1)?.body == mesa} {w.ray(v(0, 5, 0), v(0, -5, 0), -1, [9])} {w.overlap(physics3d.sphere(0.2), v(0.8, 0.5, 0), geometry.Quaternion())}")
+
+    // Un terreno de alturas.
+    var alturas: list[float] = []
+    for j in 0..21 { for i in 0..21 { alturas.push(math.sin(float(i) * 0.5) + float(j) * 0.1) } }
+    var t = physics3d.World()
+    t.add(physics3d.Body(shape: physics3d.height_field(21, 21, 1, alturas), mass: 0))
+    let bola = t.add(physics3d.Body(position: v(0, 5, 0), shape: physics3d.sphere(0.4)))
+    t = pasa(t, 3)
+    let abajo = t.ray(t.bodies[bola].position, t.bodies[bola].position - v(0, 5, 0), bola)
+    print("{(abajo?.distance ?? 9) < 0.6} {t.bodies[bola].position.y > -1}")
+
+    // Ejes trabados, avisos, planetas y uniones a medida.
+    var p = physics3d.World(gravity: geometry.Vec3())
+    let riel = p.add(physics3d.Body(velocity: v(1, 2, 3), free_move: v(1, 0, 0), free_turn: v(0, 1, 0), spin: v(1, 1, 1), spin_drag: 0, drag: 0))
+    p.zones.push(physics3d.Zone(area: geometry.Box3(low: v(-900, -900, -900), high: v(900, 900, 900)), pull: physics3d.Pull.Planet(v(100, 0, 0), 10)))
+    let caja = p.add(physics3d.Body(position: v(100, 30, 0), shape: physics3d.box(1, 1, 1)))
+    p.add(physics3d.Body(position: v(100, 0, 0), shape: physics3d.sphere(10), mass: 0))
+    p = pasa(p, 0.5)
+    print("{p.bodies[riel].position.y} {p.bodies[riel].spin.x} {p.bodies[riel].spin.y}")
+    p = pasa(p, 3)
+    print("{abs(p.bodies[caja].position.y - 10.5) < 0.1} {p.up_at(v(100, 50, 0))}")
+    var u = physics3d.World()
+    let techo = u.add(physics3d.wall(v(0, 5, 0), v(1, 1, 1)))
+    let peso = u.add(physics3d.Body(position: v(0, 4, 0), shape: physics3d.box(0.5, 0.5, 0.5)))
+    u.connect(techo, peso, v(0, 4, 0), physics3d.Link.Custom(v(0, -1, 0), v(0, 0, 0), v(0, 0, 0), v(0, 0, 0)))
+    u.bodies[peso].velocity = v(3, 0, 0)
+    u = pasa(u, 2)
+    print("{abs(u.bodies[peso].position.y - 3) < 0.05} {abs(u.bodies[peso].position.x) < 0.05}")
+
+    // Un auto con cambios.
+    var (r, auto) = vehicles.add_car(piso(), v(0, 1, 0), v(1.8, 0.6, 4))
+    var motor = vehicles.Engine()
+    var subio = 1
+    for _ in 0..720 {
+        let b = r.bodies[auto.body]
+        let gas = motor.update(b.velocity.dot(b.rotation.forward()), 1, 1.0 / 60)
+        r.bodies[auto.body] = auto.drive(r, gas * 1.6, 0, 0, 1.0 / 60)
+        r.step(1.0 / 60)
+        subio = max(subio, motor.gear)
+    }
+    print("{r.bodies[auto.body].position.z < -30} {subio > 1} {motor.rpm > 900} {r.bodies[auto.body].rotation.up().y > 0.98}")
+
+    // Una moto se inclina al doblar y no se cae.
+    var g = piso()
+    let moto = g.add(physics3d.Body(position: v(0, 0.8, 0), shape: physics3d.box(0.3, 0.6, 1.6), mass: 200, spin_drag: 1, can_sleep: false))
+    var bici = vehicles.Bike(car: physics3d.Car(body: moto, wheels: [physics3d.Wheel(at: v(0, -0.1, -0.7), steers: true, drives: false), physics3d.Wheel(at: v(0, -0.1, 0.7))]))
+    for i in 0..300 {
+        g.bodies[moto] = bici.drive(g, 1, if i > 200 { 0.6 } else { 0 }, 0, 1.0 / 60)
+        g.step(1.0 / 60)
+    }
+    print("{g.bodies[moto].rotation.up().y > 0.6} {g.bodies[moto].rotation.up().y < 0.999} {g.bodies[moto].position.z < -10}")
+
+    // Barco, avión y helicóptero.
+    var mar = physics3d.World()
+    let casco = mar.add(physics3d.Body(position: v(0, 1, 0), shape: physics3d.box(2, 1, 5), mass: 500, can_sleep: false))
+    let barco = vehicles.Boat(floats: vehicles.hull_points(2, 1, 5))
+    for _ in 0..400 {
+        mar.bodies[casco] = barco.drive(mar, casco, (x, z) => math.sin(x * 0.3) * 0.1, 1, 0.3, 1.0 / 60)
+        mar.step(1.0 / 60)
+    }
+    print("{abs(mar.bodies[casco].position.y) < 0.8} {mar.bodies[casco].position.length() > 5} {mar.bodies[casco].rotation.up().y > 0.9}")
+    var cielo = physics3d.World()
+    let nave = cielo.add(physics3d.Body(position: v(0, 100, 0), velocity: v(0, 0, -40), shape: physics3d.box(8, 1, 6), mass: 1000, can_sleep: false))
+    var avion = vehicles.Plane(throttle: 1)
+    for _ in 0..300 {
+        cielo.bodies[nave] = avion.fly(cielo, nave, 1, geometry.vec2(0, 0.15), 0, 1.0 / 60)
+        cielo.step(1.0 / 60)
+    }
+    print("{cielo.bodies[nave].position.y > 90} {cielo.bodies[nave].position.z < -100}")
+    var h = physics3d.World()
+    let heli = h.add(physics3d.Body(position: v(0, 20, 0), shape: physics3d.box(2, 1, 4), mass: 800, can_sleep: false))
+    let rotor = vehicles.Helicopter()
+    for i in 0..300 {
+        h.bodies[heli] = rotor.fly(h, heli, 0, geometry.vec2(0, if i < 150 { 1 } else { 0 }), 0, 1.0 / 60)
+        h.step(1.0 / 60)
+    }
+    print("{abs(h.bodies[heli].position.y - 20) < 3} {h.bodies[heli].position.z < -4}")
+
+    // Una ele con entrada no se rellena.
+    let ele = mesh.join([mesh.box(v(2, 0.4, 0.4)), mesh.box(v(0.4, 1.2, 0.4)).moved(v(-0.8, 0.8, 0))])
+    let forma = physics3d_kit.decompose(ele, 10)
+    var q = physics3d.World()
+    q.add(physics3d.Body(shape: forma, mass: 0))
+    print("{len(q.overlap(physics3d.sphere(0.1), v(0.2, 0.4, 0), geometry.Quaternion()))} {len(q.overlap(physics3d.sphere(0.1), v(-0.8, 0.8, 0), geometry.Quaternion()))}")
+
+    // Romper un vidrio.
+    var c = piso()
+    let vidrio = c.add(physics3d.Body(position: v(0, 2, 0), shape: physics3d.box(2, 2, 0.1), mass: 5))
+    let rota = physics3d_kit.shatter(c, vidrio, v(0.3, 2, 0), 9, 3)
+    let quieto = pasa(rota.world, 1)
+    print("{len(rota.bodies)} {rota.bodies.all((i) => quieto.bodies[i].position.y > -0.1 and quieto.bodies[i].position.y < 3)}")
+
+    // Un muñeco que se queda parado, y otro que no.
+    let huesos = [
+        physics3d.Limb(name: "torso", from: v(0, 1, 0), to: v(0, 1.5, 0), radius: 0.15),
+        physics3d.Limb(name: "head", from: v(0, 1.55, 0), to: v(0, 1.75, 0), radius: 0.12, parent: "torso"),
+        physics3d.Limb(name: "leg", from: v(0, 0.95, 0), to: v(0, 0.15, 0), radius: 0.1, parent: "torso"),
+    ]
+    var firme = physics3d.add_ragdoll(piso(), huesos, 60, 3)
+    var suelto = firme
+    for _ in 0..180 {
+        firme.world = physics3d_kit.hold_pose(firme.world, firme.ragdoll, [], 1, 1.0 / 60)
+        firme.world = physics3d_kit.stand(firme.world, firme.ragdoll, "torso", 1.25, 1, 1.0 / 60)
+        firme.world.step(1.0 / 60)
+        suelto.world.bodies[suelto.ragdoll.bodies["head"] ?? 0].push(v(0.2, 0, 0))
+        suelto.world.step(1.0 / 60)
+    }
+    let alto = (f: physics3d.Falling) => f.world.bodies[f.ragdoll.bodies["head"] ?? 0].position.y
+    print("{alto(firme) > 1.4} {alto(suelto) < 0.8}")
+
+    // Repartir entre núcleos da casi lo mismo que hacerlo todo junto.
+    var muchas = piso()
+    for i in 0..80 { muchas.add(physics3d.Body(position: v(float(i % 10) * 4, 1 + float(i / 40), float(i / 10 % 4) * 4), shape: physics3d.box(1, 1, 1))) }
+    var juntas = muchas
+    for _ in 0..60 {
+        muchas = physics3d_kit.step(muchas, 1.0 / 60)
+        juntas.step(1.0 / 60)
+    }
+    var lejos = 0.0
+    for i, b in muchas.bodies { lejos = max(lejos, b.position.distance(juntas.bodies[i].position)) }
+    print("{lejos < 0.001} {len(muchas.contacts) == len(juntas.contacts)}")
+
+    // Agua que se derrama y no se escapa.
+    var agua = fluid.Fluid(radius: 0.3)
+    for i in 0..150 { agua.add(v(float(i % 5) * 0.15 - 0.9, 0.1 + float(i / 25) * 0.15, float(i / 5 % 5) * 0.15 - 0.3)) }
+    let pecera = geometry.Box3(low: v(-1, 0, -0.5), high: v(1, 3, 0.5))
+    for _ in 0..180 { agua.step(1.0 / 60, (g) => fluid.in_box(g, pecera)) }
+    let ancho = agua.points.map((g) => g.x).max_by((x) => x) ?? 0
+    print("{ancho > 0.6} {agua.points.all((g) => pecera.contains(g))} {agua.density(v(0, 0.1, 0)) > 0}")
+}

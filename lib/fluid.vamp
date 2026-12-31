@@ -1,0 +1,105 @@
+---
+import geometry, math, spatial
+---
+
+// Líquidos hechos de gotas: agua que se derrama, lava y barro. Con mil gotas anda bien
+// en vivo; con muchas más conviene un efecto.
+//
+//   var water = fluid.Fluid(radius: 0.25)
+//   water.add(geometry.vec3(0, 2, 0))
+//   water.step(dt, (p) => box.keep(p))
+
+pub struct Fluid {
+    // Hasta dónde se sienten dos gotas.
+    radius: float = 0.3
+    gravity: geometry.Vec3 = geometry.Vec3(y: -9.8)
+    // Cuánto se resiste a apretarse, y a que dos gotas se encimen.
+    stiffness: float = 60
+    near_stiffness: float = 130
+    // Cuántas gotas hay alrededor cuando está en reposo.
+    rest: float = 5
+    // El agua 0.1, la miel 5.
+    thickness: float = 0.3
+    points: list[geometry.Vec3] = []
+    speeds: list[geometry.Vec3] = []
+
+    fn add(var self, at: geometry.Vec3, velocity: geometry.Vec3 = geometry.Vec3()) {
+        self.points.push(at)
+        self.speeds.push(velocity)
+    }
+    fn count(self) -> int { return len(self.points) }
+
+    // `keep` recibe el lugar de una gota y entrega dónde debe quedar: así choca con lo
+    // que haya.
+    fn step(var self, dt: float, keep: fn(geometry.Vec3) -> geometry.Vec3) {
+        let n = len(self.points)
+        if n == 0 or dt <= 0 { return }
+        let t = min(dt, 0.02)
+        let before = self.points
+        for i in 0..n {
+            self.speeds[i] += self.gravity * t
+            self.points[i] += self.speeds[i] * t
+        }
+        var near = spatial.hash3d(self.radius)
+        for i, p in self.points { near.add(i, p) }
+        var around: list[list[int]] = []
+        for i, p in self.points { around.push(near.around(p, self.radius).filter((j) => j != i)) }
+        // Las que están juntas tienden a ir igual.
+        for i in 0..n {
+            for j in around[i] {
+                if j < i { continue }
+                let gap = self.points[j] - self.points[i]
+                let d = gap.length()
+                let way = if d > 0.00001 { gap / d } else { geometry.vec3(0, 1, 0) }
+                let closing = (self.speeds[i] - self.speeds[j]).dot(way)
+                if closing <= 0 { continue }
+                let push = way * (min(closing * self.thickness * (1 - d / self.radius) * t * 60, closing) * 0.5)
+                self.points[i] -= push * t
+                self.points[j] += push * t
+            }
+        }
+        // Si están muy apretadas se separan, y si están muy sueltas se juntan un poco.
+        for i in 0..n {
+            var tight = 0.0
+            var close = 0.0
+            for j in around[i] {
+                let q = 1 - self.points[i].distance(self.points[j]) / self.radius
+                if q > 0 {
+                    tight += q * q
+                    close += q * q * q
+                }
+            }
+            let press = self.stiffness * (tight - self.rest * 0.12)
+            let near_press = self.near_stiffness * close
+            var back = geometry.Vec3()
+            for j in around[i] {
+                let gap = self.points[j] - self.points[i]
+                let d = gap.length()
+                let q = 1 - d / self.radius
+                if q <= 0 { continue }
+                let way = if d > 0.00001 { gap / d } else { geometry.vec3(float(j - i) * 0.001, 1, 0).normalized() }
+                let push = way * (t * t * (press * q + near_press * q * q) * self.radius)
+                self.points[j] += push * 0.5
+                back -= push * 0.5
+            }
+            self.points[i] += back
+        }
+        for i in 0..n {
+            self.points[i] = keep(self.points[i])
+            self.speeds[i] = ((self.points[i] - before[i]) / t).limit(self.radius / t)
+        }
+    }
+
+    // Qué tanto líquido hay en un punto, para dibujar su superficie con `voxel`.
+    fn density(self, p: geometry.Vec3) -> float {
+        var out = 0.0
+        for q in self.points {
+            let k = 1 - p.distance(q) / self.radius
+            if k > 0 { out += k * k }
+        }
+        return out
+    }
+}
+
+// Mantiene algo dentro de una caja.
+pub fn in_box(p: geometry.Vec3, box: geometry.Box3) -> geometry.Vec3 { return box.closest(p) }

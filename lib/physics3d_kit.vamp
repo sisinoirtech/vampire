@@ -1,0 +1,269 @@
+---
+import geometry, math, mesh, parallel, physics3d, random
+---
+
+// Más herramientas para la física en 3D: muñecos que intentan pararse, formas con
+// entradas, cosas que se rompen, y repartir el trabajo entre los núcleos.
+
+// ---- Muñecos con fuerza ----
+
+// Empuja cada hueso hacia la pose que se quiere: con fuerza 1 la copia, y con 0 cae como
+// un trapo. `pose` es cuánto debe girar cada hueso, como entrega `model3d`.
+pub fn hold_pose(world: physics3d.World, doll: physics3d.Ragdoll, pose: dict[text, geometry.Quaternion], strength: float, dt: float) -> physics3d.World {
+    var w = world
+    for name, body in doll.bodies {
+        let goal = (pose[name] ?? geometry.Quaternion()) * (doll.start[name] ?? geometry.Quaternion())
+        let b = w.bodies[body]
+        w.bodies[body].spin = b.spin.lerp(toward(b.rotation, goal) * 14, min(strength * 18 * dt, 1.0))
+    }
+    return w
+}
+// Sostiene el cuerpo parado: lleva la cadera a esa altura y la endereza.
+pub fn stand(world: physics3d.World, doll: physics3d.Ragdoll, hip: text, height: float, strength: float, dt: float) -> physics3d.World {
+    var w = world
+    if let i = doll.bodies[hip] {
+        let b = w.bodies[i]
+        var whole = 0.0
+        for _, k in doll.bodies { whole += w.bodies[k].mass }
+        let push = math.clamp((height - b.position.y) * 60 - b.velocity.y * 10, -10, 40)
+        w.bodies[i].velocity.y += (push - w.gravity.y) * strength * dt * min(whole / max(b.mass, 0.001) * 0.35, 6.0)
+        let up = b.rotation * (doll.start[hip] ?? geometry.Quaternion()).inverse()
+        w.bodies[i].spin = b.spin.lerp(up.up().cross(geometry.vec3(0, 1, 0)) * 12, min(strength * 12 * dt, 1.0))
+    }
+    return w
+}
+// El giro que falta, como eje y ángulo.
+fn toward(from: geometry.Quaternion, to: geometry.Quaternion) -> geometry.Vec3 {
+    var q = to * from.inverse()
+    if q.w < 0 { q = geometry.Quaternion(x: -q.x, y: -q.y, z: -q.z, w: -q.w) }
+    let v = geometry.vec3(q.x, q.y, q.z)
+    let s = v.length()
+    return if s < 0.000001 { geometry.Vec3() } else { v / s * (2 * math.atan2(s, q.w)) }
+}
+
+// ---- Formas con entradas ----
+
+// Parte una malla en varias formas sin entradas, para que un cuerpo móvil choque como
+// se ve: sillas, arcos, eles. `detail` es en cuántos cubos se divide su lado más largo.
+pub fn decompose(m: mesh.Mesh, detail: int = 12) -> physics3d.Shape {
+    let area = m.bounds()
+    let size = area.size()
+    let cell = max(max(size.x, size.y), size.z) / float(max(detail, 2))
+    let nx = max(math.ceil(size.x / cell - 0.001), 1)
+    let ny = max(math.ceil(size.y / cell - 0.001), 1)
+    let nz = max(math.ceil(size.z / cell - 0.001), 1)
+    let at = (x: int, y: int, z: int) => (y * nz + z) * nx + x
+    // Qué cubos quedan adentro: un rayo por columna los cruza a todos.
+    var solid = [false; nx * ny * nz]
+    for z in 0..nz {
+        for x in 0..nx {
+            let from = area.low + geometry.vec3((float(x) + 0.5) * cell * 0.9999, -1, (float(z) + 0.5) * cell * 0.9999)
+            let ray = geometry.Ray(origin: from, direction: geometry.vec3(0, 1, 0))
+            var hits: list[float] = []
+            for f in m.order.chunks(3) {
+                // Se mira por los dos lados: interesa entrar y salir.
+                if let d = ray.hit_triangle(m.points[f[0]], m.points[f[1]], m.points[f[2]]) { hits.push(d) }
+                elif let d = ray.hit_triangle(m.points[f[0]], m.points[f[2]], m.points[f[1]]) { hits.push(d) }
+            }
+            hits = joined(hits.sorted())
+            for k in 0..len(hits) / 2 {
+                for y in 0..ny {
+                    let h = 1 + (float(y) + 0.5) * cell
+                    if h > hits[k * 2] and h < hits[k * 2 + 1] { solid[at(x, y, z)] = true }
+                }
+            }
+        }
+    }
+    // Se juntan en cajas lo más grandes posible.
+    var parts: list[physics3d.Part] = []
+    for y in 0..ny {
+        for z in 0..nz {
+            for x in 0..nx {
+                if not solid[at(x, y, z)] { continue }
+                var w = 1
+                var d = 1
+                var h = 1
+                let full = (x1: int, y1: int, z1: int) => {
+                    for j in y..y1 { for k in z..z1 { for i in x..x1 { if not solid[at(i, j, k)] { return false } } } }
+                    return true
+                }
+                while x + w < nx and full(x + w + 1, y + 1, z + 1) { w += 1 }
+                while z + d < nz and full(x + w, y + 1, z + d + 1) { d += 1 }
+                while y + h < ny and full(x + w, y + h + 1, z + d) { h += 1 }
+                for j in y..y + h { for k in z..z + d { for i in x..x + w { solid[at(i, j, k)] = false } } }
+                let half = geometry.vec3(float(w), float(h), float(d)) * (cell / 2)
+                parts.push(physics3d.Part(shape: physics3d.Shape.Box(half), at: area.low + geometry.vec3(float(x), float(y), float(z)) * cell + half))
+            }
+        }
+    }
+    if len(parts) == 0 { return physics3d.hull(m.points) }
+    // El centro queda en el de la malla, para que se dibuje donde choca.
+    return physics3d.compound(parts, geometry.Vec3())
+}
+// Dos caras en el mismo lugar cuentan como una.
+fn joined(xs: list[float]) -> list[float] {
+    var out: list[float] = []
+    for x in xs { if len(out) == 0 or x - out[len(out) - 1] > 0.00001 { out.push(x) } }
+    return out
+}
+
+// ---- Romper ----
+
+// Parte una caja en pedazos alrededor de un golpe. El cuerpo viejo queda apagado.
+pub struct Broken {
+    world: physics3d.World
+    bodies: list[int]
+    // La malla de cada pedazo, en el mismo orden.
+    pieces: list[list[geometry.Vec3]]
+}
+pub fn shatter(world: physics3d.World, body: int, at: geometry.Vec3, count: int, force: float, seed: int = 1) -> Broken {
+    var w = world
+    let b = w.bodies[body]
+    let half = match b.shape {
+        Box(h): h
+        else: b.bounds().size() / 2
+    }
+    var dice = random.from_seed(seed)
+    let hit = b.to_local(at)
+    var seeds: list[geometry.Vec3] = []
+    for i in 0..count {
+        let p = dice.in_box(geometry.Box3(low: -half, high: half))
+        seeds.push(if i % 2 == 0 { p.lerp(hit, 0.55) } else { p })
+    }
+    var pieces: list[list[geometry.Vec3]] = []
+    for i, p in seeds {
+        // Lo que está más cerca de este punto que de los demás.
+        var planes: list[geometry.Plane] = []
+        for (n, d) in [(geometry.vec3(1, 0, 0), half.x), (geometry.vec3(0, 1, 0), half.y), (geometry.vec3(0, 0, 1), half.z)] {
+            planes += [geometry.Plane(normal: n, distance: d), geometry.Plane(normal: -n, distance: d)]
+        }
+        for j, q in seeds {
+            if i == j or p == q { continue }
+            let n = (q - p).normalized()
+            planes.push(geometry.Plane(normal: n, distance: n.dot(p.lerp(q, 0.5))))
+        }
+        let corners = corners_of(planes)
+        if len(corners) >= 4 { pieces.push(corners) }
+    }
+    var ids: list[int] = []
+    var kept: list[list[geometry.Vec3]] = []
+    let whole = max(half.x * half.y * half.z * 8, 0.000001)
+    for ps in pieces {
+        var c = geometry.Vec3()
+        for p in ps { c += p }
+        c = c / float(len(ps))
+        let size = physics3d.Body(shape: physics3d.hull(ps)).bounds().size()
+        let spot = b.to_world(c)
+        var part = b
+        part.position = spot
+        part.shape = physics3d.hull(ps)
+        part.mass = max(b.mass, 0.1) * max(size.x * size.y * size.z * 0.4 / whole, 0.002)
+        part.velocity = b.velocity_at(spot) + (spot - at).normalized() * (force / (1 + spot.distance(at)))
+        part.spin = dice.in_sphere(force * 0.3)
+        part.asleep = false
+        ids.push(w.add(part))
+        kept.push(ps.map((p) => p - c))
+    }
+    w.bodies[body].active = false
+    return Broken(world: w, bodies: ids, pieces: kept)
+}
+// Las esquinas de lo que encierran unos planos que miran hacia afuera.
+fn corners_of(planes: list[geometry.Plane]) -> list[geometry.Vec3] {
+    var out: list[geometry.Vec3] = []
+    for i in 0..len(planes) {
+        for j in i + 1..len(planes) {
+            let line = planes[i].normal.cross(planes[j].normal)
+            if line.length() < 0.00001 { continue }
+            for k in j + 1..len(planes) {
+                let d = line.dot(planes[k].normal)
+                if abs(d) < 0.00001 { continue }
+                let p = (planes[j].normal.cross(planes[k].normal) * planes[i].distance + planes[k].normal.cross(planes[i].normal) * planes[j].distance + line * planes[k].distance) / d
+                if planes.all((s) => s.distance_to(p) < 0.0001) and not out.any((q) => q.distance(p) < 0.0001) { out.push(p) }
+            }
+        }
+    }
+    return out
+}
+
+// ---- Varios núcleos ----
+
+// Un paso del mundo repartido entre los núcleos: los grupos de cuerpos que no se tocan
+// se calculan a la vez. Conviene con cientos de cuerpos; con pocos demora más.
+pub fn step(world: physics3d.World, dt: float) -> physics3d.World {
+    let n = len(world.bodies)
+    let cores = parallel.cores()
+    if n < 60 or cores < 2 {
+        var w = world
+        w.step(dt)
+        return w
+    }
+    // Se agrupan los que se tocan, los que podrían tocarse en este paso y los unidos.
+    var root: list[int] = []
+    for i in 0..n { root.push(i) }
+    let still = (i: int) => world.bodies[i].mass <= 0
+    var areas: list[geometry.Box3] = []
+    for b in world.bodies { areas.push(b.bounds().grown(0.1 + (b.velocity.length() + b.spin.length()) * dt)) }
+    for i in 0..n { if not still(i) { for j in i + 1..n { if not still(j) and areas[i].touches(areas[j]) { root = united(root, i, j) } } } }
+    for j in world.joints { if j.active and not still(j.a) and not still(j.b) { root = united(root, j.a, j.b) } }
+    var groups: dict[int, list[int]] = []
+    for i in 0..n {
+        if still(i) or not world.bodies[i].active { continue }
+        let r = top(root, i)
+        if not groups.contains(r) { groups[r] = [] }
+        groups[r].push(i)
+    }
+    // Cada núcleo recibe grupos enteros, de los más grandes a los más chicos.
+    var loads: list[list[int]] = [[]; cores]
+    for g in groups.values().sorted_by((g) => -len(g)) {
+        let least = loads.index_of(loads.min_by((l) => len(l)) ?? []) ?? 0
+        loads[least] += g
+    }
+    loads = loads.filter((l) => len(l) > 0)
+    if len(loads) < 2 {
+        var w = world
+        w.step(dt)
+        return w
+    }
+    let parts = parallel.map(loads, (mine) => {
+        // Los de otro grupo quedan apagados, y los fijos los ven todos.
+        var w = world
+        var own = [false; len(w.bodies)]
+        for i in mine { own[i] = true }
+        for i in 0..len(w.bodies) { if w.bodies[i].mass > 0 and not own[i] { w.bodies[i].active = false } }
+        for k in 0..len(w.joints) {
+            let j = w.joints[k]
+            if not own[j.a] and not own[j.b] { w.joints[k].active = false }
+        }
+        w.contacts = w.contacts.filter((c) => own[c.a] or own[c.b])
+        w.step(dt)
+        return w
+    })
+    var out = world
+    out.contacts = []
+    out.entered = []
+    out.left = []
+    out.memory = []
+    for k, w in parts {
+        for i in loads[k] { out.bodies[i] = w.bodies[i] }
+        for i, j in w.joints { if world.joints[i].active and (loads[k].contains(j.a) or loads[k].contains(j.b)) { out.joints[i] = j } }
+        out.contacts += w.contacts
+        out.entered += w.entered
+        out.left += w.left
+        for m, v in w.memory { out.memory[m] = v }
+    }
+    return out
+}
+fn top(root: list[int], i: int) -> int {
+    var r = i
+    while root[r] != r { r = root[r] }
+    return r
+}
+fn united(root: list[int], a: int, b: int) -> list[int] {
+    var out = root
+    let x = top(out, a)
+    let y = top(out, b)
+    out[max(x, y)] = min(x, y)
+    out[a] = min(x, y)
+    out[b] = min(x, y)
+    return out
+}

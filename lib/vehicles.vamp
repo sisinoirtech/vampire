@@ -1,0 +1,234 @@
+---
+import geometry, math, physics3d
+---
+
+// Autos con cambios y derrape, motos, barcos, aviones y helicópteros, sobre
+// `physics3d`.
+//
+//   var engine = vehicles.Engine()
+//   let gas = engine.update(car.speed, pedal, dt)
+//   world.bodies[i] = car.drive(world, gas, wheel, brake, dt)
+
+// ---- El motor y los cambios ----
+
+pub struct Engine {
+    // Revoluciones por minuto: quieto y al máximo.
+    idle: float = 900
+    top: float = 6500
+    // Cuánto multiplica cada cambio, y el final.
+    gears: list[float] = [3.4, 2.1, 1.45, 1.1, 0.88]
+    reverse: float = 3.2
+    final: float = 3.6
+    wheel_radius: float = 0.35
+    // Cambia solo.
+    automatic: bool = true
+    // El cambio puesto: -1 es marcha atrás y 0, neutro.
+    gear: int = 1
+    rpm: float = 900
+    private shifting: float = 0
+
+    // Qué tan fuerte empuja a esas revoluciones, de 0 a 1: más en el medio.
+    fn torque(self, rpm: float) -> float {
+        let t = math.clamp(rpm / self.top, 0, 1.1)
+        return math.clamp(0.45 + 1.7 * t - 1.35 * t * t, 0, 1)
+    }
+
+    // `speed` son metros por segundo hacia adelante. Entrega la fuerza para
+    // `physics3d.Car.drive`, que cuenta el cambio puesto.
+    fn update(var self, speed: float, gas: float, dt: float) -> float {
+        self.shifting = max(self.shifting - dt, 0.0)
+        if self.automatic {
+            if gas < 0 and speed < 1 { self.gear = -1 } elif self.gear < 1 and gas > 0 { self.gear = 1 }
+        }
+        let ratio = self.ratio()
+        let want = max(abs(speed) / self.wheel_radius * ratio * 9.549, self.idle)
+        self.rpm = math.damp(self.rpm, min(want, self.top * 1.05), 12, dt)
+        if self.automatic and self.gear > 0 and self.shifting == 0 {
+            if self.rpm > self.top * 0.92 and self.gear < len(self.gears) { self.shift(1) }
+            elif self.rpm < self.top * 0.38 and self.gear > 1 { self.shift(-1) }
+        }
+        // Mientras cambia no empuja, y al tope de vueltas corta.
+        if self.gear == 0 or self.shifting > 0 or self.rpm > self.top { return 0 }
+        let push = self.torque(self.rpm) * ratio / (self.gears[0] * self.final)
+        return if self.gear < 0 { -abs(gas) * push } else { max(gas, 0) * push }
+    }
+    private fn ratio(self) -> float {
+        return self.final * if self.gear < 0 { self.reverse } elif self.gear == 0 { 1 } else { self.gears[self.gear - 1] }
+    }
+    fn shift(var self, by: int) {
+        self.gear = math.clamp(self.gear + by, -1, len(self.gears))
+        self.shifting = 0.18
+    }
+}
+
+// Derrape: con el freno de mano las ruedas de atrás pierden agarre.
+pub fn handbrake(car: physics3d.Car, on: bool, usual: float = 2.2) -> physics3d.Car {
+    var c = car
+    for i in 0..len(c.wheels) { if c.wheels[i].at.z > 0 { c.wheels[i].grip = if on { usual * 0.35 } else { usual } } }
+    return c
+}
+// Cuánto va de lado, de 0 a 1: para el humo, las marcas y los puntos.
+pub fn drift(b: physics3d.Body) -> float {
+    let v = geometry.vec3(b.velocity.x, 0, b.velocity.z)
+    if v.length() < 3 { return 0 }
+    return math.clamp(abs(v.normalized().dot(b.rotation.right())) * 1.4, 0, 1)
+}
+
+// ---- Motos y bicicletas ----
+
+// Dos ruedas que se mantienen paradas y se inclinan al doblar.
+pub struct Bike {
+    car: physics3d.Car
+    // Cuánto se inclina como máximo, y con cuánta fuerza se endereza.
+    lean: float = 0.75
+    balance: float = 60
+
+    fn drive(var self, world: physics3d.World, gas: float, wheel: float, brake: float, dt: float) -> physics3d.Body {
+        var b = self.car.drive(world, gas, wheel, brake, dt)
+        let speed = b.velocity.dot(b.rotation.forward())
+        // Se inclina justo lo que pide la curva, según la velocidad.
+        let want = wheel * self.lean * math.clamp(abs(speed) / 12, 0, 1)
+        let front = b.rotation.forward()
+        let flat = front.cross(geometry.vec3(0, 1, 0)).normalized()
+        let up = b.rotation.up()
+        let now = math.atan2(up.dot(flat), max(up.y, 0.01))
+        let spin = b.spin.dot(front)
+        b.spin += front * (((want - now) * self.balance - spin * 10) * dt)
+        return b
+    }
+}
+
+// ---- Barcos ----
+
+// Flota sobre cualquier agua: `level` dice a qué altura está en cada lugar, con olas y
+// todo.
+pub struct Boat {
+    // Los puntos del casco que se apoyan en el agua, desde el centro.
+    floats: list[geometry.Vec3]
+    // Cuánto se hunde cada punto antes de sostener su parte del peso.
+    depth: float = 0.5
+    power: float = 6
+    turn: float = 1.2
+    drag: float = 0.6
+    side_drag: float = 3
+
+    fn drive(self, world: physics3d.World, body: int, level: fn(float, float) -> float, gas: float, wheel: float, dt: float) -> physics3d.Body {
+        var b = world.bodies[body]
+        let n = float(max(len(self.floats), 1))
+        var wet = 0.0
+        for f in self.floats {
+            let p = b.to_world(f)
+            let under = math.clamp((level(p.x, p.z) - p.y) / self.depth, 0, 2)
+            if under <= 0 { continue }
+            wet += min(under, 1) / n
+            let v = b.velocity_at(p)
+            b.push_at(-world.gravity * (b.mass / n * under * dt) - geometry.vec3(0, v.y, 0) * (b.mass / n * min(3 * dt, 1.0)), p)
+        }
+        if wet > 0 {
+            let front = b.rotation.forward()
+            let flat = geometry.vec3(front.x, 0, front.z).normalized()
+            let right = geometry.vec3(-flat.z, 0, flat.x)
+            b.velocity += flat * (gas * self.power * wet * dt)
+            b.velocity -= flat * (b.velocity.dot(flat) * min(self.drag * wet * dt, 1.0)) + right * (b.velocity.dot(right) * min(self.side_drag * wet * dt, 1.0))
+            // El timón gira más con velocidad.
+            let speed = b.velocity.dot(flat)
+            b.spin += geometry.vec3(0, -wheel * self.turn * math.clamp(speed / 4, -1, 1) * wet * dt * 2, 0)
+            b.spin = b.spin * (1 / (1 + 1.5 * wet * dt))
+        }
+        return b
+    }
+}
+// Un casco de caja: cuatro puntos en cada punta y dos al medio.
+pub fn hull_points(width: float, height: float, length: float) -> list[geometry.Vec3] {
+    var out: list[geometry.Vec3] = []
+    for z in [-0.45, 0.0, 0.45] { for x in [-0.4, 0.4] { out.push(geometry.vec3(width * x, -height / 2, length * z)) } }
+    return out
+}
+
+// ---- Aviones ----
+
+pub struct Plane {
+    power: float = 14
+    // Cuánto sostienen las alas a una velocidad de 1 metro por segundo.
+    lift: float = 0.012
+    // Desde qué inclinación las alas dejan de sostener.
+    stall: float = 0.35
+    drag: float = 0.0015
+    pitch: float = 1.6
+    roll: float = 2.6
+    yaw: float = 0.7
+    throttle: float = 0
+    is_stalled: bool = false
+
+    // `stick` es la palanca: `x` rola e `y` levanta la nariz. `pedals` gira de lado.
+    fn fly(var self, world: physics3d.World, body: int, throttle: float, stick: geometry.Vec2, pedals: float, dt: float) -> physics3d.Body {
+        var b = world.bodies[body]
+        self.throttle = math.approach(self.throttle, math.clamp(throttle, 0, 1), dt * 0.7)
+        let front = b.rotation.forward()
+        let up = b.rotation.up()
+        let right = b.rotation.right()
+        let v = b.velocity
+        let speed = v.length()
+        b.velocity += front * (self.power * self.throttle * dt)
+        if speed < 0.1 { return b }
+        // El ángulo con que el aire llega a las alas.
+        let along = max(v.dot(front), 0.0)
+        let attack = math.atan2(-v.dot(up), max(along, 0.1))
+        self.is_stalled = abs(attack) > self.stall
+        let hold = if self.is_stalled { 0.25 } else { 1 }
+        let raise = self.lift * along * along * (attack * 5 + 0.25) * hold
+        b.velocity += up * (math.clamp(raise, -60, 60) * dt)
+        // El timón de cola evita que vaya de lado.
+        b.velocity -= right * (v.dot(right) * min(2 * dt * min(along / 20, 1.0), 1.0))
+        b.velocity -= v * min(self.drag * speed * (1 + abs(attack) * 6) * dt, 0.5)
+        // Los mandos responden según el aire que pasa.
+        let grip = math.clamp(along / 25, 0, 1.2)
+        let want = right * (stick.y * self.pitch * grip) + front * (stick.x * self.roll * grip) - up * (pedals * self.yaw * grip)
+        // La nariz busca sola la dirección en que va.
+        let nose = front.cross(v / speed) * (0.8 * grip)
+        b.spin = b.spin.lerp(want + nose, min(4 * dt, 1.0))
+        return b
+    }
+}
+
+pub struct Helicopter {
+    power: float = 1.8
+    tilt: float = 0.45
+    yaw: float = 1.8
+    drag: float = 0.35
+
+    // `lift` de -1 a 1 (0 se queda a la misma altura), `stick` inclina y `pedals` gira.
+    fn fly(self, world: physics3d.World, body: int, lift: float, stick: geometry.Vec2, pedals: float, dt: float) -> physics3d.Body {
+        var b = world.bodies[body]
+        let up = b.rotation.up()
+        let weight = -world.gravity.y
+        // Al inclinarse empuja un poco más, para no caer.
+        b.velocity += up * (weight * (1 / max(up.y, 0.6) + lift * (self.power - 1)) * dt)
+        b.velocity = b.velocity * (1 / (1 + self.drag * dt))
+        let front = b.rotation.forward()
+        let flat = geometry.vec3(front.x, 0, front.z).normalized()
+        let right = geometry.vec3(-flat.z, 0, flat.x)
+        // Hacia dónde tendría que apuntar el rotor.
+        let goal = (geometry.vec3(0, 1, 0) + flat * (stick.y * self.tilt) + right * (stick.x * self.tilt)).normalized()
+        let fix = up.cross(goal) * 5
+        b.spin = b.spin.lerp(fix + geometry.vec3(0, -pedals * self.yaw, 0), min(5 * dt, 1.0))
+        return b
+    }
+}
+
+// ---- El orden de los pasos ----
+
+// Una carrocería lista: cuatro ruedas, motor adelante o atrás.
+pub fn add_car(world: physics3d.World, at: geometry.Vec3, size: geometry.Vec3, mass: float = 1200, all_wheels: bool = false) -> (physics3d.World, physics3d.Car) {
+    var w = world
+    // El peso va abajo: así no vuelca en cada curva.
+    let shape = physics3d.balanced(physics3d.box(size.x, size.y, size.z), geometry.vec3(0, -size.y * 0.45, 0))
+    let body = w.add(physics3d.Body(position: at, shape: shape, mass: mass, spin_drag: 0.6, can_sleep: false))
+    var wheels: list[physics3d.Wheel] = []
+    for z in [-0.34, 0.34] {
+        for x in [-0.46, 0.46] {
+            wheels.push(physics3d.Wheel(at: geometry.vec3(size.x * x, size.y * 0.05, size.z * z), steers: z < 0, drives: all_wheels or z > 0))
+        }
+    }
+    return (w, physics3d.Car(body: body, wheels: wheels))
+}
