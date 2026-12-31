@@ -58,7 +58,7 @@ main() {
     "$home/bin/vampire" --version
     echo "Listo. Abre otra terminal y prueba:"
     echo
-    echo "    vampire new juego && cd juego && vampire run"
+    echo "    vampire new juego && cd juego && vampire live"
 }
 
 get() {

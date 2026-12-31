@@ -1,0 +1,571 @@
+---
+import combat, geometry, grid, math, physics3d, random
+---
+
+// Las reglas de «La última cripta», sin nada de dibujo: así un robot puede jugarla
+// miles de veces, y las pruebas revisan cada mecánica por separado.
+
+// Cada letra es un cuadrado de 4 metros.
+//   S empieza    ^ trampa de púas    K cofre con la llave    G reja    J jefe
+//   e esbirro    l ladrón    b barriles    . piso    # nada
+pub let MAPA = [
+    "################",
+    "#b..###b.e.#####",
+    "#.S.^^^..e.#####",
+    "#..b###.b.l#####",
+    "#########.######",
+    "##.e.b###.######",
+    "##K...^^.l.#####",
+    "##.e.b###b.#####",
+    "#########G######",
+    "#######.....####",
+    "#######.....####",
+    "#######..J..####",
+    "#######b...b####",
+    "################",
+]
+pub let LADO = 4.0
+let RADIO = 0.45
+
+pub fn centro(c: grid.Cell) -> geometry.Vec3 { return geometry.vec3(float(c.x) * LADO, 0, float(c.y) * LADO) }
+pub fn celda(p: geometry.Vec3) -> grid.Cell { return grid.Cell(x: math.round(p.x / LADO), y: math.round(p.z / LADO)) }
+
+// Lo que quiere hacer quien juega en este cuadro.
+pub struct Mando {
+    // Hacia dónde, ya en el mundo: `x` y `z`.
+    rumbo: geometry.Vec3 = geometry.Vec3()
+    tajo: bool = false
+    rodar: bool = false
+    cubrir: bool = false
+    usar: bool = false
+    beber: bool = false
+}
+
+// Lo que pasó, para que el dibujo y el sonido lo muestren.
+pub enum Aviso {
+    Tajo(cual: int)
+    Acierto(lugar: geometry.Vec3, cuanto: int, fuerte: bool)
+    Herida(cuanto: int)
+    Parada(lugar: geometry.Vec3)
+    Rodada
+    Puas(lugar: geometry.Vec3)
+    Rompe(lugar: geometry.Vec3)
+    Moneda(lugar: geometry.Vec3)
+    Trago
+    Cofre(lugar: geometry.Vec3)
+    Reja(lugar: geometry.Vec3)
+    SinLlave
+    Despierta(lugar: geometry.Vec3)
+    Cae(lugar: geometry.Vec3, jefe: bool)
+    Temblor(lugar: geometry.Vec3)
+    Llama
+}
+
+pub enum Modo {
+    Libre
+    Tajando
+    Rodando
+    Cubierto
+    Usando
+    Herido
+    Muerto
+    // Solo de los enemigos.
+    Dormido
+    Despertando
+    Preparando
+    Burlando
+}
+
+pub struct Heroe {
+    cuerpo: int
+    vida: float = 100
+    aliento: float = 100
+    modo: Modo = Modo.Libre
+    // Segundos en ese modo.
+    t: float = 0
+    frente: float = 1.57
+    rumbo: geometry.Vec3 = geometry.Vec3()
+    empuje: geometry.Vec3 = geometry.Vec3()
+    rapidez: float = 0
+    combo: combat.Combo
+    tajo: int = 0
+    alcanzados: list[int] = []
+    monedas: int = 0
+    pociones: int = 1
+    llave: bool = false
+    a_salvo: float = 0
+}
+
+pub enum Clase {
+    Esbirro
+    Ladron
+    Jefe
+}
+
+pub struct Enemigo {
+    clase: Clase
+    cuerpo: int
+    vida: float
+    toda: float
+    modo: Modo = Modo.Dormido
+    t: float = 0
+    frente: float = 0
+    empuje: geometry.Vec3 = geometry.Vec3()
+    espera: float = 0
+    ataque: int = 0
+    pego: bool = false
+    rapidez: float = 0
+    ayuda: bool = false
+
+    fn vivo(self) -> bool { return self.modo != Modo.Muerto }
+    fn despierto(self) -> bool { return self.modo != Modo.Muerto and self.modo != Modo.Dormido }
+    fn alcance(self) -> float { return if self.clase == Clase.Jefe { 3.4 } else { 2.1 } }
+    // Cuánto avisa antes de pegar, y cuánto dura el ataque entero.
+    fn aviso(self) -> float { return if self.clase == Clase.Jefe { 0.85 } elif self.clase == Clase.Ladron { 0.4 } else { 0.55 } }
+    fn largo(self) -> float { return self.aviso() + if self.clase == Clase.Jefe { 0.85 } else { 0.55 } }
+}
+
+pub struct Barril {
+    cuerpo: int
+    entero: bool = true
+    premio: int
+}
+pub struct Suelta {
+    lugar: geometry.Vec3
+    pocion: bool
+    edad: float = 0
+}
+pub struct Astilla {
+    cuerpo: int
+    vida: float
+}
+
+pub struct Juego {
+    mundo: physics3d.World
+    heroe: Heroe
+    enemigos: list[Enemigo]
+    barriles: list[Barril]
+    sueltas: list[Suelta] = []
+    astillas: list[Astilla] = []
+    mapa: grid.Grid[text]
+    puas: list[grid.Cell]
+    cofre: geometry.Vec3
+    cofre_abierto: float = -1
+    reja: geometry.Vec3
+    reja_cuerpo: int
+    reja_abierta: float = -1
+    dado: random.Random
+    tiempo: float = 0
+    ganado: float = -1
+    avisos: list[Aviso] = []
+
+    fn lugar(self) -> geometry.Vec3 { return self.mundo.bodies[self.heroe.cuerpo].position }
+    fn lugar_de(self, i: int) -> geometry.Vec3 { return self.mundo.bodies[self.enemigos[i].cuerpo].position }
+    fn terminado(self) -> bool { return self.ganado >= 0 or self.heroe.modo == Modo.Muerto }
+    fn quien_manda(self) -> int? {
+        for i, e in self.enemigos { if e.clase == Clase.Jefe { return i } }
+        return none
+    }
+
+    // ---- Trampas ----
+
+    // De 0 a 3 segundos: hasta 0.9 las púas están afuera. Avanzan como una ola.
+    fn ciclo(self, c: grid.Cell) -> float { return (self.tiempo - float(c.x) * 0.73 + 30.0) % 3.0 }
+    fn salidas(self, c: grid.Cell) -> float {
+        let t = self.ciclo(c)
+        if t < 0.12 { return t / 0.12 }
+        if t < 0.9 { return 1 }
+        if t < 1.3 { return 1.0 - (t - 0.9) / 0.4 }
+        // Asoman un poco antes de saltar.
+        return if t > 2.6 { 0.12 } else { 0 }
+    }
+
+    // ---- Golpes ----
+
+    fn lastimar(var self, i: int, cuanto: float, desde: geometry.Vec3, fuerte: bool) {
+        let p = self.lugar_de(i)
+        let dir = plano(p - desde).normalized()
+        let jefe = self.enemigos[i].clase == Clase.Jefe
+        self.enemigos[i].vida -= cuanto
+        self.enemigos[i].empuje = dir * (if jefe { 1.5 } elif fuerte { 11.0 } else { 6.0 })
+        self.avisos.push(Aviso.Acierto(p + geometry.vec3(0, 0.6, 0), math.round(cuanto), fuerte))
+        if self.enemigos[i].vida <= 0.0 {
+            self.enemigos[i].modo = Modo.Muerto
+            self.enemigos[i].t = 0
+            self.mundo.bodies[self.enemigos[i].cuerpo].active = false
+            self.avisos.push(Aviso.Cae(p, jefe))
+            for k in 0..(if jefe { 12 } else { 2 }) { self.soltar(p, false) }
+            if jefe { self.ganado = 0 }
+        } elif not jefe or fuerte and self.enemigos[i].modo == Modo.Libre {
+            self.enemigos[i].modo = Modo.Herido
+            self.enemigos[i].t = 0
+        }
+    }
+
+    fn herir(var self, cuanto: float, desde: geometry.Vec3, se_para: bool) {
+        if self.heroe.a_salvo > 0 or self.heroe.modo == Modo.Muerto { return }
+        let dir = plano(self.lugar() - desde).normalized()
+        // Con el escudo hacia el golpe, lo para, si queda aliento.
+        let mira = rumbo_de(self.heroe.frente)
+        if se_para and self.heroe.modo == Modo.Cubierto and mira.dot(dir * -1.0) > 0.2 and self.heroe.aliento > 5 {
+            self.heroe.aliento = max(self.heroe.aliento - cuanto * 1.4, 0.0)
+            self.heroe.empuje = dir * 5
+            self.avisos.push(Aviso.Parada(self.lugar() + mira * 0.7 + geometry.vec3(0, 0.3, 0)))
+            return
+        }
+        self.heroe.vida = max(self.heroe.vida - cuanto, 0.0)
+        self.heroe.empuje = dir * 7
+        self.heroe.a_salvo = 0.6
+        self.heroe.t = 0
+        self.heroe.modo = if self.heroe.vida <= 0 { Modo.Muerto } else { Modo.Herido }
+        self.avisos.push(Aviso.Herida(math.round(cuanto)))
+    }
+
+    fn soltar(var self, p: geometry.Vec3, pocion: bool) {
+        let a = self.dado.float() * math.TAU
+        let q = p + geometry.vec3(math.cos(a), 0, math.sin(a)) * (0.4 + self.dado.float() * 0.9)
+        self.sueltas.push(Suelta(lugar: geometry.vec3(q.x, 0.5, q.z), pocion: pocion))
+    }
+
+    fn romper(var self, i: int, desde: geometry.Vec3) {
+        let p = self.mundo.bodies[self.barriles[i].cuerpo].position
+        self.barriles[i].entero = false
+        self.mundo.bodies[self.barriles[i].cuerpo].active = false
+        self.avisos.push(Aviso.Rompe(p))
+        let dir = plano(p - desde).normalized()
+        for k in 0..9 {
+            let d = geometry.vec3(self.dado.float() - 0.5, self.dado.float(), self.dado.float() - 0.5)
+            let vuelo = dir * 3.0 + d * 6.0
+            let forma = physics3d.box(0.12, 0.5, 0.3)
+            let c = self.mundo.add(physics3d.Body(position: p + d * 0.8, shape: forma, mass: 0.4, velocity: vuelo, spin: d * 9.0, layer: 2))
+            self.astillas.push(Astilla(cuerpo: c, vida: 4.0 + self.dado.float()))
+        }
+        for k in 0..self.barriles[i].premio % 4 { self.soltar(p, false) }
+        if self.barriles[i].premio >= 4 { self.soltar(p, true) }
+    }
+
+    // ---- El héroe ----
+
+    fn mover_heroe(var self, m: Mando, dt: float) {
+        self.heroe.t += dt
+        self.heroe.a_salvo = max(self.heroe.a_salvo - dt, 0.0)
+        let quiere = m.rumbo.limit(1)
+        var v = geometry.Vec3()
+        let puede = self.heroe.modo == Modo.Libre or self.heroe.modo == Modo.Cubierto
+        if m.tajo and self.heroe.aliento > 4 and (puede or self.heroe.modo == Modo.Tajando) { self.heroe.combo.press("tajo") }
+        let empieza = self.heroe.combo.update(dt)
+
+        if self.heroe.modo == Modo.Muerto {
+            self.heroe.rapidez = 0
+        } elif empieza and (puede or self.heroe.modo == Modo.Tajando) {
+            self.heroe.modo = Modo.Tajando
+            self.heroe.t = 0
+            self.heroe.tajo = self.heroe.combo.count
+            self.heroe.alcanzados = []
+            self.heroe.aliento = max(self.heroe.aliento - 9, 0.0)
+            // Ayuda a apuntar: mira al enemigo cercano, o hacia donde se camina.
+            if quiere.length() > 0.2 { self.heroe.frente = giro_de(quiere) }
+            if let i = self.cercano(3.6, 0.1) { self.heroe.frente = giro_de(self.lugar_de(i) - self.lugar()) }
+            self.avisos.push(Aviso.Tajo(self.heroe.tajo))
+        }
+        if m.rodar and self.heroe.aliento >= 22 and self.heroe.modo != Modo.Rodando and (puede or self.heroe.modo == Modo.Tajando) {
+            self.heroe.modo = Modo.Rodando
+            self.heroe.t = 0
+            self.heroe.aliento -= 22
+            self.heroe.a_salvo = max(self.heroe.a_salvo, 0.38)
+            self.heroe.rumbo = if quiere.length() > 0.2 { quiere.normalized() } else { rumbo_de(self.heroe.frente) }
+            self.heroe.frente = giro_de(self.heroe.rumbo)
+            self.avisos.push(Aviso.Rodada)
+        }
+
+        match self.heroe.modo {
+            Libre, Cubierto: {
+                self.heroe.modo = if m.cubrir and self.heroe.aliento > 5 { Modo.Cubierto } else { Modo.Libre }
+                let tope = if self.heroe.modo == Modo.Cubierto { 2.2 } else { 5.6 }
+                v = quiere * tope
+                if quiere.length() > 0.1 and self.heroe.modo == Modo.Libre { self.heroe.frente = math.lerp_angle(self.heroe.frente, giro_de(quiere), min(dt * 14, 1.0)) }
+                if self.heroe.modo == Modo.Cubierto { if let i = self.cercano(8, -1) { self.heroe.frente = math.lerp_angle(self.heroe.frente, giro_de(self.lugar_de(i) - self.lugar()), min(dt * 12, 1.0)) } }
+                if m.usar { self.usar() }
+                if m.beber and self.heroe.pociones > 0 and self.heroe.vida < 100 {
+                    self.heroe.pociones -= 1
+                    self.heroe.vida = min(self.heroe.vida + 45, 100.0)
+                    self.avisos.push(Aviso.Trago)
+                }
+            }
+            Tajando: {
+                if let paso = self.heroe.combo.move() {
+                    if self.heroe.t < paso.to { v = rumbo_de(self.heroe.frente) * 2.6 }
+                    if self.heroe.combo.is_striking() { self.cortar(paso.damage) }
+                } else { self.heroe.modo = Modo.Libre }
+            }
+            Rodando: {
+                v = self.heroe.rumbo * (if self.heroe.t < 0.35 { 9.5 } else { 4.0 })
+                if self.heroe.t > 0.5 { self.heroe.modo = Modo.Libre }
+            }
+            Usando: { if self.heroe.t > 0.9 { self.heroe.modo = Modo.Libre } }
+            Herido: { if self.heroe.t > 0.35 { self.heroe.modo = Modo.Libre } }
+            else: {}
+        }
+        if self.heroe.modo != Modo.Cubierto and self.heroe.t > 0.4 { self.heroe.aliento = min(self.heroe.aliento + dt * 34, 100.0) }
+        v += self.heroe.empuje
+        self.heroe.empuje = self.heroe.empuje * math.pow(0.002, dt)
+        self.heroe.rapidez = math.lerp(self.heroe.rapidez, plano(v).length(), min(dt * 16, 1.0))
+        let s = self.mundo.move_and_slide(self.heroe.cuerpo, geometry.vec3(v.x, -6, v.z), 0.3, dt)
+        for i in s.touched { if self.mundo.bodies[i].mass > 0.0 { self.mundo.bodies[i].push(plano(v) * dt * 30) } }
+    }
+
+    // El enemigo despierto más cerca, dentro de un ángulo.
+    fn cercano(self, hasta: float, abre: float) -> int? {
+        let aqui = self.lugar()
+        let mira = rumbo_de(self.heroe.frente)
+        var mejor = hasta
+        var cual: int? = none
+        for i, e in self.enemigos {
+            if not e.despierto() { continue }
+            let d = plano(self.lugar_de(i) - aqui)
+            if d.length() < mejor and d.normalized().dot(mira) > abre {
+                mejor = d.length()
+                cual = i
+            }
+        }
+        return cual
+    }
+
+    fn cortar(var self, cuanto: float) {
+        let aqui = self.lugar()
+        let mira = rumbo_de(self.heroe.frente)
+        let fuerte = self.heroe.tajo % 3 == 0
+        let llega = (d: geometry.Vec3, r: float) => d.length() < 2.0 + r and (d.length() < 0.9 or d.normalized().dot(mira) > 0.25)
+        for i in 0..len(self.enemigos) {
+            let e = self.enemigos[i]
+            if not e.vivo() or self.heroe.alcanzados.contains(i) { continue }
+            if llega(plano(self.lugar_de(i) - aqui), if e.clase == Clase.Jefe { 0.9 } else { 0.45 }) {
+                self.heroe.alcanzados.push(i)
+                // A quien duerme le duele el doble.
+                self.lastimar(i, if e.modo == Modo.Dormido { cuanto * 2 } else { cuanto }, aqui, fuerte)
+            }
+        }
+        for i in 0..len(self.barriles) {
+            if self.barriles[i].entero and llega(plano(self.mundo.bodies[self.barriles[i].cuerpo].position - aqui), 0.8) { self.romper(i, aqui) }
+        }
+    }
+
+    fn usar(var self) {
+        let aqui = self.lugar()
+        if self.cofre_abierto < 0 and plano(self.cofre - aqui).length() < 2.6 {
+            self.cofre_abierto = 0
+            self.heroe.llave = true
+            self.heroe.modo = Modo.Usando
+            self.heroe.t = 0
+            self.heroe.frente = giro_de(self.cofre - aqui)
+            for i in 0..8 { self.soltar(self.cofre + geometry.vec3(1.6, 0, 0), false) }
+            self.avisos.push(Aviso.Cofre(self.cofre))
+        } elif self.reja_abierta < 0 and plano(self.reja - aqui).length() < 3.2 {
+            if self.heroe.llave {
+                self.reja_abierta = 0
+                self.heroe.modo = Modo.Usando
+                self.heroe.t = 0
+                self.mundo.bodies[self.reja_cuerpo].active = false
+                self.avisos.push(Aviso.Reja(self.reja))
+            } else { self.avisos.push(Aviso.SinLlave) }
+        }
+    }
+
+    // ---- Los enemigos ----
+
+    fn se_ven(self, a: geometry.Vec3, b: geometry.Vec3) -> bool {
+        let alto = geometry.vec3(0, 0.3, 0)
+        return self.mundo.ray(a + alto, b + alto, -1, [1]) == none
+    }
+
+    fn mover_enemigo(var self, i: int, dt: float) {
+        self.enemigos[i].t += dt
+        self.enemigos[i].espera -= dt
+        let e = self.enemigos[i]
+        if e.modo == Modo.Muerto { return }
+        let aqui = self.lugar_de(i)
+        let falta = plano(self.lugar() - aqui)
+        let lejos = falta.length()
+        var v = geometry.Vec3()
+        match e.modo {
+            Dormido: {
+                let oye = if e.clase == Clase.Jefe { 11.0 } else { 6.5 }
+                if lejos < oye and self.se_ven(aqui, self.lugar()) {
+                    self.enemigos[i].modo = Modo.Despertando
+                    self.enemigos[i].t = 0
+                    self.avisos.push(Aviso.Despierta(aqui))
+                }
+            }
+            Despertando: { if e.t > 1.5 { self.enemigos[i].modo = Modo.Libre } }
+            Herido: { if e.t > 0.45 { self.enemigos[i].modo = Modo.Libre } }
+            Burlando: {
+                if e.t > 1.6 {
+                    self.enemigos[i].modo = Modo.Libre
+                    for lado in [-1.0, 1.0] { self.enemigos.push(self.nacer(Clase.Esbirro, aqui + geometry.vec3(lado * 5, 0, 2), Modo.Despertando)) }
+                }
+            }
+            Preparando: {
+                // Sigue a su presa hasta que baja el arma.
+                if e.t < e.aviso() * 0.7 { self.enemigos[i].frente = math.lerp_angle(e.frente, giro_de(falta), min(dt * 7, 1.0)) }
+                if e.t > e.aviso() and not e.pego {
+                    self.enemigos[i].pego = true
+                    let gira = e.clase == Clase.Jefe and e.ataque % 3 == 2
+                    if e.clase == Clase.Jefe { self.avisos.push(Aviso.Temblor(aqui + rumbo_de(e.frente) * (if gira { 0.0 } else { 2.0 }))) }
+                    if lejos < e.alcance() + 0.5 and (gira or falta.normalized().dot(rumbo_de(e.frente)) > 0.35) {
+                        self.herir(if e.clase == Clase.Jefe { 26.0 } elif e.clase == Clase.Ladron { 15.0 } else { 11.0 }, aqui, not gira)
+                    }
+                }
+                if e.t > e.largo() {
+                    self.enemigos[i].modo = Modo.Libre
+                    self.enemigos[i].espera = 0.5 + self.dado.float() * 0.9
+                }
+            }
+            Libre: {
+                if self.heroe.modo == Modo.Muerto {
+                    self.enemigos[i].rapidez = 0
+                } elif e.clase == Clase.Jefe and not e.ayuda and e.vida < e.toda * 0.55 {
+                    self.enemigos[i].ayuda = true
+                    self.enemigos[i].modo = Modo.Burlando
+                    self.enemigos[i].t = 0
+                    self.avisos.push(Aviso.Llama)
+                } elif lejos < e.alcance() and e.espera <= 0 {
+                    self.enemigos[i].modo = Modo.Preparando
+                    self.enemigos[i].t = 0
+                    self.enemigos[i].pego = false
+                    self.enemigos[i].ataque += 1
+                } else {
+                    let rapido = if e.clase == Clase.Ladron { 4.2 } elif e.clase == Clase.Jefe { 2.9 } else { 2.9 }
+                    var dir = falta
+                    if not self.se_ven(aqui, self.lugar()) { if let c = self.camino(aqui, self.lugar()) { if len(c) > 1 { dir = plano(centro(c[1]) - aqui) } } }
+                    // Cerca y esperando su turno, rodea.
+                    if lejos < e.alcance() * 0.9 { dir = geometry.vec3(-falta.z, 0, falta.x) * (if i % 2 == 0 { 0.4 } else { -0.4 }) - falta * 0.25 }
+                    v = dir.normalized() * (if lejos < e.alcance() * 0.9 { 1.2 } else { rapido })
+                    self.enemigos[i].frente = math.lerp_angle(e.frente, giro_de(falta), min(dt * 8, 1.0))
+                }
+            }
+            else: {}
+        }
+        // Que no se amontonen.
+        for k, o in self.enemigos {
+            if k == i or not o.despierto() { continue }
+            let d = plano(aqui - self.lugar_de(k))
+            if d.length() < 1.3 and d.length() > 0.01 and v.length() > 0 { v += d.normalized() * (1.3 - d.length()) * 4 }
+        }
+        v += self.enemigos[i].empuje
+        self.enemigos[i].empuje = self.enemigos[i].empuje * math.pow(0.002, dt)
+        self.enemigos[i].rapidez = math.lerp(self.enemigos[i].rapidez, v.length(), min(dt * 10, 1.0))
+        if v.length() > 0.01 { self.mundo.move_and_slide(e.cuerpo, geometry.vec3(v.x, -6, v.z), 0.3, dt) }
+    }
+
+    fn camino(self, a: geometry.Vec3, b: geometry.Vec3) -> list[grid.Cell]? {
+        let cerrada = self.reja_abierta < 0
+        return self.mapa.path(celda(a), celda(b), (c) => c != "#" and not (cerrada and c == "G"))
+    }
+
+    fn nacer(var self, clase: Clase, lugar: geometry.Vec3, modo: Modo) -> Enemigo {
+        let grande = clase == Clase.Jefe
+        let vida = if grande { 260.0 } elif clase == Clase.Ladron { 45.0 } else { 34.0 }
+        let c = self.mundo.add(physics3d.Body(position: geometry.vec3(lugar.x, 0.95, lugar.z), shape: physics3d.capsule(if grande { 0.8 } else { RADIO }, 1.8), mass: 0, layer: 3))
+        return Enemigo(clase: clase, cuerpo: c, vida: vida, toda: vida, modo: modo, frente: self.dado.float() * math.TAU)
+    }
+
+    // ---- Todo junto ----
+
+    fn avanzar(var self, m: Mando, dt: float) {
+        self.avisos = []
+        self.tiempo += dt
+        self.mover_heroe(m, dt)
+        for i in 0..len(self.enemigos) { self.mover_enemigo(i, dt) }
+        let aqui = self.lugar()
+        for c in self.puas {
+            let d = plano(centro(c) - aqui)
+            if self.salidas(c) > 0.6 and abs(d.x) < 1.35 and abs(d.z) < 1.35 {
+                if self.heroe.a_salvo <= 0 and self.heroe.modo != Modo.Muerto { self.avisos.push(Aviso.Puas(aqui)) }
+                self.herir(18, centro(c), false)
+            }
+        }
+        if self.cofre_abierto >= 0 { self.cofre_abierto += dt }
+        if self.reja_abierta >= 0 { self.reja_abierta += dt }
+        if self.ganado >= 0 { self.ganado += dt }
+        // Las monedas vuelan hacia el héroe cuando está cerca.
+        for i in 0..len(self.sueltas) {
+            self.sueltas[i].edad += dt
+            let d = aqui - self.sueltas[i].lugar
+            if self.sueltas[i].edad > 0.5 and d.length() < 3.2 { self.sueltas[i].lugar += d.normalized() * min(dt * 11, d.length()) }
+        }
+        for s in self.sueltas {
+            if s.edad > 0.5 and s.lugar.distance(aqui) < 0.8 {
+                if s.pocion { self.heroe.pociones += 1 } else { self.heroe.monedas += 1 }
+                self.avisos.push(Aviso.Moneda(s.lugar))
+            }
+        }
+        self.sueltas = self.sueltas.filter((s) => s.edad <= 0.5 or s.lugar.distance(aqui) >= 0.8)
+        for i in 0..len(self.astillas) {
+            self.astillas[i].vida -= dt
+            if self.astillas[i].vida <= 0 { self.mundo.bodies[self.astillas[i].cuerpo].active = false }
+        }
+        self.astillas = self.astillas.filter((a) => a.vida > 0)
+        self.mundo.step(dt)
+    }
+}
+
+pub fn plano(v: geometry.Vec3) -> geometry.Vec3 { return geometry.vec3(v.x, 0, v.z) }
+pub fn giro_de(v: geometry.Vec3) -> float { return math.atan2(v.x, v.z) }
+pub fn rumbo_de(giro: float) -> geometry.Vec3 { return geometry.vec3(math.sin(giro), 0, math.cos(giro)) }
+
+pub fn crear(semilla: int) -> Juego or Error {
+    var dado = random.from_seed(semilla)
+    let mapa = try grid.from_text(MAPA)
+    var mundo = physics3d.World()
+    mundo.add(physics3d.wall(geometry.vec3(30, -0.5, 26), geometry.vec3(90, 1, 80)))
+    // Un muro donde un cuadrado con piso toca uno sin piso.
+    let hay = (c: grid.Cell) => (mapa.get(c) ?? "#") != "#"
+    for y in 0..mapa.height {
+        for x in 0..mapa.width {
+            let c = grid.Cell(x: x, y: y)
+            if hay(c) or not c.neighbors().any(hay) { continue }
+            mundo.add(physics3d.wall(centro(c) + geometry.vec3(0, 2, 0), geometry.vec3(LADO - 0.9, 4, LADO + 0.9)))
+            mundo.add(physics3d.wall(centro(c) + geometry.vec3(0, 2, 0), geometry.vec3(LADO + 0.9, 4, LADO - 0.9)))
+        }
+    }
+    for i in 0..len(mundo.bodies) { mundo.bodies[i].layer = 1 }
+    let en = (l: text) => centro(mapa.where((c) => c == l)[0])
+    let reja = en("G")
+    let reja_cuerpo = mundo.add(physics3d.wall(reja + geometry.vec3(0, 2, 0), geometry.vec3(LADO, 4, 0.8)))
+    mundo.bodies[reja_cuerpo].layer = 1
+    let cofre = en("K") + geometry.vec3(-0.9, 0, 0)
+    let cofre_cuerpo = mundo.add(physics3d.wall(cofre + geometry.vec3(0, 0.5, 0), geometry.vec3(1.4, 1, 1.8)))
+    mundo.bodies[cofre_cuerpo].layer = 4
+    let inicio = en("S")
+    let yo = mundo.add(physics3d.Body(position: inicio + geometry.vec3(0, 0.95, 0), shape: physics3d.capsule(RADIO, 1.8), mass: 0, layer: 3))
+    var barriles: list[Barril] = []
+    for c in mapa.where((c) => c == "b") {
+        for k in 0..2 {
+            let p = centro(c) + geometry.vec3(dado.float() * 0.6 - 0.9 + float(k) * 1.5, 0.75, dado.float() * 1.4 - 0.7)
+            let b = mundo.add(physics3d.Body(position: p, shape: physics3d.cylinder(0.65, 1.5), mass: 30, layer: 5, friction: 0.9))
+            barriles.push(Barril(cuerpo: b, premio: if len(barriles) % 5 == 2 { 5 } else { dado.int(1, 3) }))
+        }
+    }
+    let combo = combat.Combo(moves: [
+        combat.Move(name: "uno", button: "tajo", time: 0.55, from: 0.16, to: 0.3, damage: 12, cancel: 0.33, next: ["dos"]),
+        combat.Move(name: "dos", button: "tajo", time: 0.55, from: 0.14, to: 0.28, damage: 12, cancel: 0.33, next: ["tres"]),
+        combat.Move(name: "tres", button: "tajo", time: 0.8, from: 0.3, to: 0.45, damage: 24),
+    ])
+    var j = Juego(
+        mundo: mundo,
+        heroe: Heroe(cuerpo: yo, combo: combo),
+        enemigos: [],
+        barriles: barriles,
+        mapa: mapa,
+        puas: mapa.where((c) => c == "^"),
+        cofre: cofre,
+        reja: reja,
+        reja_cuerpo: reja_cuerpo,
+        dado: dado,
+    )
+    for (letra, clase) in [("e", Clase.Esbirro), ("l", Clase.Ladron), ("J", Clase.Jefe)] {
+        for c in mapa.where((x) => x == letra) { j.enemigos.push(j.nacer(clase, centro(c), Modo.Dormido)) }
+    }
+    if let i = j.quien_manda() { j.enemigos[i].frente = math.PI }
+    return j
+}

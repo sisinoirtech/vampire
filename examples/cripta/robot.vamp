@@ -1,0 +1,127 @@
+---
+import geometry, grid, math
+import juego
+---
+
+// Alguien que sabe jugar «La última cripta». Las pruebas lo usan para comprobar que
+// se puede ganar, y el juego, para mostrarse solo cuando nadie toca nada.
+
+pub struct Robot {
+    // Si ahora mismo va peleando.
+    pelea: bool = false
+    private lado: float = 1
+    private espera: float = 0
+
+    fn pensar(var self, j: juego.Juego, dt: float) -> juego.Mando {
+        self.espera -= dt
+        var m = juego.Mando()
+        let aqui = j.lugar()
+        let h = j.heroe
+        if h.vida < 45 and h.pociones > 0 { m.beber = true }
+
+        // Con un enemigo cerca, pelea.
+        var cual: int? = none
+        var lejos = 7.5
+        for i, e in j.enemigos {
+            if not e.despierto() { continue }
+            let d = juego.plano(j.lugar_de(i) - aqui).length()
+            if d < lejos and j.se_ven(aqui, j.lugar_de(i)) {
+                lejos = d
+                cual = i
+            }
+        }
+        self.pelea = cual != none
+        if let i = cual {
+            let falta = juego.plano(j.lugar_de(i) - aqui)
+            let e = j.enemigos[i]
+            // Cualquiera que esté por pegar cuenta, no solo el elegido.
+            for k, o in j.enemigos {
+                if o.modo != juego.Modo.Preparando or o.pego { continue }
+                let d = juego.plano(aqui - j.lugar_de(k))
+                if d.length() > o.alcance() + 1.2 { continue }
+                let queda = o.aviso() - o.t
+                if queda < 0.26 and queda > 0.02 {
+                    if h.aliento >= 22 and (o.clase == juego.Clase.Jefe or h.aliento > 60) {
+                        let costado = geometry.vec3(-d.z, 0, d.x).normalized() * self.lado
+                        m.rumbo = (costado + d.normalized() * 0.4).normalized()
+                        m.rodar = true
+                        self.lado = -self.lado
+                    } else { m.cubrir = true }
+                    return m
+                }
+                if queda < 0.55 and h.modo == juego.Modo.Libre and h.aliento < 60 {
+                    m.cubrir = true
+                    return m
+                }
+            }
+            let llega = if e.clase == juego.Clase.Jefe { 2.5 } else { 2.0 }
+            if falta.length() > llega { m.rumbo = falta.normalized() } elif h.aliento > 20 {
+                m.rumbo = falta.normalized() * 0.3
+                m.tajo = true
+            } else { m.rumbo = falta.normalized() * -0.8 }
+            return self.con_cuidado(j, m)
+        }
+
+        // Un barril a mano: puede tener una poción.
+        for b in j.barriles {
+            if not b.entero { continue }
+            let d = juego.plano(j.mundo.bodies[b.cuerpo].position - aqui)
+            if d.length() < 5 and j.se_ven(aqui, aqui + d * 0.8) {
+                m.rumbo = d.normalized()
+                m.tajo = d.length() < 2.3
+                return self.con_cuidado(j, m)
+            }
+        }
+        for s in j.sueltas {
+            let d = juego.plano(s.lugar - aqui)
+            if d.length() < 5 and d.length() > 0.3 and j.se_ven(aqui, s.lugar) {
+                m.rumbo = d.normalized()
+                return self.con_cuidado(j, m)
+            }
+        }
+
+        var meta = aqui
+        if not h.llave { meta = j.cofre } elif j.reja_abierta < 0 { meta = j.reja } elif let i = j.quien_manda() { meta = j.lugar_de(i) }
+        if juego.plano(meta - aqui).length() < 2.5 and (not h.llave or j.reja_abierta < 0) and self.espera <= 0 {
+            m.usar = true
+            self.espera = 0.5
+            return m
+        }
+        var paso = meta
+        // La reja cerrada corta el camino: se va hasta la casilla de antes.
+        let llegada = if h.llave and j.reja_abierta < 0 { juego.celda(meta).sub(grid.Cell(x: 0, y: 1)) } else { juego.celda(meta) }
+        if let c = j.mapa.path(juego.celda(aqui), llegada, (c) => c != "#") { if len(c) > 1 { paso = juego.centro(c[1]) } }
+        m.rumbo = juego.plano(paso - aqui).normalized()
+        return self.con_cuidado(j, m)
+    }
+
+    // Antes de pisar unas púas espera a que bajen.
+    fn con_cuidado(self, j: juego.Juego, m: juego.Mando) -> juego.Mando {
+        let aqui = j.lugar()
+        for c in j.puas {
+            let d = juego.plano(juego.centro(c) - aqui)
+            let dentro = abs(d.x) < 1.5 and abs(d.z) < 1.5
+            let cerca = d.length() < 2.9 and d.normalized().dot(m.rumbo) > 0.4
+            let t = j.ciclo(c)
+            if cerca and not dentro and (t < 1.1 or t > 2.1) {
+                var q = m
+                q.rumbo = geometry.Vec3()
+                q.rodar = false
+                return q
+            }
+        }
+        return m
+    }
+}
+
+// Juega hasta terminar, o hasta que pasen esos segundos.
+pub fn partida(semilla: int, segundos: float) -> juego.Juego or Error {
+    var j = try juego.crear(semilla)
+    var r = Robot()
+    let dt = 1.0 / 60
+    for _ in 0..math.round(segundos * 60) {
+        j.avanzar(r.pensar(j, dt), dt)
+        if j.terminado() { break }
+    }
+    return j
+}

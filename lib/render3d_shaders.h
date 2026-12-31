@@ -182,7 +182,7 @@ static const char *LIT_FRAGMENT =
     "#endif\n"
     "  if (s.alpha < cut) discard;\n"
     "  vec3 n = s.normal, sum;\n"
-    "  if (unlit > 0.5) sum = s.color; else {\n"
+    "  if (unlit > 0.5) sum = s.color * max(unlit - 1.0, step(unlit, 1.0)); else {\n"
     "    sum = lamp(s, v, sun_way, linear(sun_color), s.rough) * lit_by_sun(n0);\n"
     "    vec3 around = mix(linear(ground), linear(ambient), n.y * 0.5 + 0.5);\n"
     "    if (has_bounce > 0.5) around = max(bounce[0] + bounce[1] * n.x + bounce[2] * n.y + bounce[3] * n.z, 0.0);\n"
@@ -206,7 +206,7 @@ static const char *LIT_FRAGMENT =
     "#endif\n"
     "  }\n"
     "  sum += s.glow;\n"
-    "  float mist = 1.0 - exp(-far * far * fog_density * fog_density); if (fog_top < 9000.0) mist *= clamp(exp((fog_top - place.y) * 0.8), 0.0, 1.0); sum = mix(sum, linear(fog), mist);\n"
+    "  float mist = 1.0 - exp(-far * far * fog_density * fog_density); if (fog_top < 9000.0) mist *= clamp(exp((fog_top - place.y) * 0.8), 0.0, 1.0); sum = mix(sum, unlit > 1.0 ? vec3(0.0) : linear(fog), mist);\n"
     "  if (raw > 0.5) { gl_FragColor = vec4(min(sum, 500.0), s.alpha); return; }\n"
     /* Lo muy brillante se aplasta de a poco en vez de quedar blanco de golpe. */
     "  sum *= exposure; if (unlit < 0.5) sum = clamp(sum * (2.51 * sum + 0.03) / (sum * (2.43 * sum + 0.59) + 0.14) * 1.18, 0.0, 1.0);\n"

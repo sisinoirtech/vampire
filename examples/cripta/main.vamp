@@ -1,0 +1,115 @@
+---
+use files, args
+import geometry, input, math, recorder, window
+import dibujo, juego, robot
+---
+
+// La última cripta
+//
+// Un caballero, una llave, trampas y un rey que no debió despertar. Muestra combate con
+// combos, escudo y rodadas, personajes animados, física, luces con sombra y efectos de
+// cine. Sin tocar nada, lo juega un robot.
+//
+//   vampire run
+//
+//   WASD o palanca      caminar          ratón o palanca derecha   mirar
+//   clic o X            golpear          clic derecho o LB         cubrirse
+//   espacio o A         rodar            E o Y     usar            Q o B     beber
+//
+// Los modelos son de Kay Lousberg (kaylousberg.com), CC0.
+
+fn controles() -> input.Controls {
+    var c = input.Controls()
+    c.bind("izquierda", ["a", "left", "stick:left"])
+    c.bind("derecha", ["d", "right", "stick:right"])
+    c.bind("arriba", ["w", "up", "stick:up"])
+    c.bind("abajo", ["s", "down", "stick:down"])
+    c.bind("tajo", ["mouse:left", "j", "pad:x"])
+    c.bind("cubrir", ["mouse:right", "k", "pad:left_shoulder"])
+    c.bind("rodar", ["space", "pad:a"])
+    c.bind("usar", ["e", "return", "pad:y"])
+    c.bind("beber", ["q", "pad:b"])
+    return c
+}
+
+molly {
+    var j = try juego.crear(7)
+    var e = try dibujo.abrir(j)
+    let c = controles()
+    var r = robot.Robot()
+    // `--grabar archivo.mp4 segundos` deja un video de la partida del robot.
+    let pedido = args.list()
+    var cintas: list[recorder.Film] = []
+    var hasta = 1.0e9
+    var desde = 0.0
+    if len(pedido) >= 3 and pedido[0] == "--grabar" {
+        cintas.push(try recorder.start(pedido[1], 30))
+        hasta = float(pedido[2]) ?? 10
+        desde = if len(pedido) > 3 { float(pedido[3]) ?? 0 } else { 0 }
+    }
+    let graba = len(cintas) > 0
+    var solo = true
+    var quieto = 0.0
+
+    while e.w.next_frame() {
+        let dt = if graba { 1.0 / 30 } else { min(e.w.dt, 0.05) }
+        if e.w.was_pressed("escape") { break }
+        let raton = e.w.mouse_motion()
+        let x = c.axis(e.w, "izquierda", "derecha")
+        let y = c.axis(e.w, "abajo", "arriba")
+        let toca = abs(x) + abs(y) > 0.2 or ["tajo", "cubrir", "rodar", "usar", "beber"].any((a) => c.down(e.w, a))
+        quieto = if toca { 0 } else { quieto + dt }
+        if toca and solo {
+            solo = false
+            e.w.capture_mouse(true)
+        }
+        if j.terminado() and max(j.ganado, j.heroe.t) > 6 {
+            j = try juego.crear(math.round(e.tiempo * 60))
+            e.volver(j)
+            solo = quieto > 20
+        }
+
+        // La cámara: con ratón o palanca, o sola detrás del robot.
+        var m = juego.Mando()
+        if solo {
+            m = r.pensar(j, dt)
+            var hacia = e.giro
+            if m.rumbo.length() > 0.1 and not r.pelea { hacia = juego.giro_de(m.rumbo * -1.0) }
+            e.girar(-math.angle_between(e.giro, hacia) * min(dt * 1.1, 1.0), 0)
+        } else {
+            let palanca = e.w.stick(0, "right")
+            e.girar(raton.x * 0.0032 + palanca.x * dt * 2.8, raton.y * 0.0026 + palanca.y * dt * 1.8)
+            m = juego.Mando(
+                rumbo: e.rumbo(x, y),
+                tajo: c.pressed(e.w, "tajo"),
+                rodar: c.pressed(e.w, "rodar"),
+                cubrir: c.down(e.w, "cubrir"),
+                usar: c.pressed(e.w, "usar"),
+                beber: c.pressed(e.w, "beber"),
+            )
+        }
+
+        // Un golpe bueno detiene el mundo un instante: se siente el peso.
+        if e.pausa > 0 { e.pausa -= dt } else {
+            // Pasos de tamaño fijo: el juego da lo mismo en un equipo lento.
+            e.resto += dt
+            while e.resto >= 1.0 / 60 {
+                e.resto -= 1.0 / 60
+                j.avanzar(m, 1.0 / 60)
+                e.contar(j)
+                m.tajo = false
+                m.rodar = false
+                m.usar = false
+                m.beber = false
+            }
+        }
+        e.actualizar(j, dt)
+        if not graba or e.tiempo >= desde {
+            try e.pintar(j)
+            e.encima(j, solo and not graba)
+            if graba { cintas[0].add(dt) }
+        }
+        if e.tiempo > desde + hasta { break }
+    }
+    if graba { try cintas[0].finish() }
+}

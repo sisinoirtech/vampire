@@ -39,5 +39,5 @@
     if (($env:Path -split ';') -notcontains $bin) { $env:Path += ";$bin" }
     Write-Host ''
     & "$bin\vampire.exe" --version
-    Write-Host "Listo. Prueba:`n`n    vampire new juego; cd juego; vampire run"
+    Write-Host "Listo. Prueba:`n`n    vampire new juego; cd juego; vampire live"
 }

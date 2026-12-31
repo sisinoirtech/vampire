@@ -235,8 +235,9 @@ pub struct Emitter {
 }
 
 // Un material que brilla por sí solo, con un dibujo suave.
-pub fn material(image: window.Image) -> render3d.Material {
-    return render3d.Material(image: image, unlit: true, transparent: true, two_sided: true, casts_shadow: false)
+// Con `light` mayor que 0 suman luz, como el fuego y las chispas; sin eso tapan, como el humo.
+pub fn material(image: window.Image, light: float = 0) -> render3d.Material {
+    return render3d.Material(image: image, unlit: true, transparent: true, additive: light, two_sided: true, casts_shadow: false)
 }
 
 fn push(f: Force, s: Speck, time: float) -> geometry.Vec3 {

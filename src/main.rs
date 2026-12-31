@@ -224,7 +224,7 @@ fn run() {
                     for l in lines {
                         let inside = l.text.starts_with(' ');
                         shown = if inside { shown } else { l.text.starts_with("pub ") };
-                        if shown && !(inside && l.text.contains("private ")) {
+                        if shown && !(inside && l.private) {
                             println!("{}", l.text.trim_start_matches("pub "));
                         }
                     }
@@ -1197,5 +1197,5 @@ fn new(args: &[OsString]) {
             fail(format!("no se pudo escribir `{file}`: {e}"));
         }
     }
-    println!("Listo. Para probarlo:\n\n  cd {}\n  vampire run", dir.display());
+    println!("Listo. Para probarlo:\n\n  cd {}\n  vampire live", dir.display());
 }

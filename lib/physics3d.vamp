@@ -116,6 +116,24 @@ pub fn capsule(radius: float, height: float) -> Shape { return Shape.Capsule(max
 pub struct Solid {
     points: list[geometry.Vec3]
     faces: list[list[int]]
+    // Un borde por cada dirección, sin repetir las paralelas. Se busca una sola vez.
+    private edges: list[(int, int)]
+}
+
+fn solid(points: list[geometry.Vec3], faces: list[list[int]]) -> Solid {
+    var edges: list[(int, int)] = []
+    var ways: list[geometry.Vec3] = []
+    for f in faces {
+        for k in 0..len(f) {
+            let a = f[k]
+            let b = f[(k + 1) % len(f)]
+            let way = (points[b] - points[a]).normalized()
+            if ways.any((w) => abs(w.dot(way)) > 0.999) { continue }
+            ways.push(way)
+            edges.push((a, b))
+        }
+    }
+    return Solid(points: points, faces: faces, edges: edges)
 }
 
 // La envoltura de unos puntos, hasta 64. Los corre para que su centro quede en 0.
@@ -162,7 +180,7 @@ pub fn hull(points: list[geometry.Vec3]) -> Shape {
         }
     }
     center = center / total
-    return Shape.Hull(Solid(points: points.map((p) => p - center), faces: faces))
+    return Shape.Hull(solid(points.map((p) => p - center), faces))
 }
 
 struct Tile {
@@ -495,15 +513,8 @@ fn form_of(shape: Shape, at: geometry.Vec3, q: geometry.Quaternion) -> Form {
         }
         Hull(solid): {
             let points = solid.points.map((p) => at + q.rotate(p))
-            var normals: list[geometry.Vec3] = []
-            var ways: list[geometry.Vec3] = []
-            for f in solid.faces {
-                normals.push((points[f[1]] - points[f[0]]).cross(points[f[2]] - points[f[0]]).normalized())
-                for k in 0..len(f) {
-                    let way = (points[f[(k + 1) % len(f)]] - points[f[k]]).normalized()
-                    if not ways.any((w) => abs(w.dot(way)) > 0.999) { ways.push(way) }
-                }
-            }
+            let normals = solid.faces.map((f) => (points[f[1]] - points[f[0]]).cross(points[f[2]] - points[f[0]]).normalized())
+            let ways = solid.edges.map((e) => (points[e.1] - points[e.0]).normalized())
             return Form(points: points, faces: solid.faces, normals: normals, ways: ways)
         }
         else: panic("esta forma no puede usarse sola para buscar")
@@ -1303,10 +1314,13 @@ pub struct World {
     fn touching(self) -> list[Contact] {
         var edges: list[Edge] = []
         var areas: list[geometry.Box3] = []
+        // La forma de cada uno en su lugar. Se calcula recién cuando tiene a alguien cerca.
         var all: list[list[Form]] = []
+        var known: list[bool] = []
         for i in 0..len(self.bodies) {
             let b = self.bodies[i]
-            all.push(forms(b))
+            all.push([])
+            known.push(false)
             let r = b.bounds()
             areas.push(r)
             if b.active { edges.push(Edge(low: r.low.x, high: r.high.x, body: i)) }
@@ -1325,6 +1339,12 @@ pub struct World {
                 if self.bodies[a].asleep and self.bodies[b].asleep { continue }
                 if not self.collides(self.bodies[a], self.bodies[b]) or self.are_joined(a, b) { continue }
                 if len(self.apart) > 0 and self.apart.contains(Pair(a: a, b: b)) { continue }
+                for k in [a, b] {
+                    if not known[k] {
+                        all[k] = forms(self.bodies[k])
+                        known[k] = true
+                    }
+                }
                 var touches: list[Touch] = []
                 if len(all[a]) == 0 {
                     if len(all[b]) > 0 { touches = turned(touch_all(all[b], self.bodies[a])) }

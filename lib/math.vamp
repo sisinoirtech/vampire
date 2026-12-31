@@ -29,6 +29,12 @@ pub fn clamp[T: order](x: T, low: T, high: T) -> T {
     return x
 }
 
+// De 0 a 1 entre `from` y `to`, empezando y terminando suave: para aparecer y desaparecer.
+pub fn smoothstep(from: float, to: float, x: float) -> float {
+    let t = clamp((x - from) / (to - from), 0, 1)
+    return t * t * (3.0 - 2.0 * t)
+}
+
 // El punto entre `a` y `b`: 0 es `a`, 1 es `b` y 0.5 es la mitad.
 pub fn lerp(a: float, b: float, t: float) -> float {
     return a + (b - a) * t

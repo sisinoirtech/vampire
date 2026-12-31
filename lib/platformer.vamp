@@ -141,6 +141,14 @@ pub struct Hero {
         self.on_floor = false
     }
 
+    // Cuántos saltos le quedan en el aire.
+    fn jumps(self) -> int { return self.jumps_left }
+    // Le devuelve los saltos y la embestida, como si pisara: resortes, orbes y enemigos.
+    fn refill(var self) {
+        self.jumps_left = self.extra_jumps
+        self.dash_ready = 0
+    }
+
     // Un empujón: resortes, golpes y ventiladores.
     fn launch(var self, v: geometry.Vec2, lock: float = 0.1) {
         self.velocity = v

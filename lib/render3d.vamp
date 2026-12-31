@@ -222,6 +222,9 @@ pub struct Material {
     unlit: bool = false
     // Para vidrio, agua o humo. Necesita un color con transparencia.
     transparent: bool = false
+    // Suma su luz a lo que tiene detrás, esta cantidad de veces: fuego, magia, rayos. Con
+    // más de 1 y `post.Step.Bloom` deslumbra.
+    additive: float = 0
     // Los puntos del dibujo menos opacos que esto no se ven: hojas, rejas.
     cutout: float = 0
     two_sided: bool = false
@@ -689,12 +692,12 @@ fn more_values(m: Material, light: list[float], edge: bool) -> list[float] {
 fn flags_of(m: Material) -> int {
     var out = 0
     if m.unlit { out += 1 }
-    if m.transparent { out += 2 }
+    if m.transparent or m.additive > 0 { out += 2 }
     if m.two_sided { out += 4 }
-    if m.casts_shadow and not m.transparent { out += 8 }
+    if m.casts_shadow and not m.transparent and m.additive <= 0 { out += 8 }
     if m.receives_shadow { out += 16 }
     if m.wireframe { out += 32 }
-    return out
+    return out + math.round(math.clamp(m.additive, 0, 500) * 16) * 64
 }
 
 fn corner(b: geometry.Box3, k: int) -> geometry.Vec3 {

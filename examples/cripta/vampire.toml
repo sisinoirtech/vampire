@@ -1,0 +1,5 @@
+name = "La última cripta"
+version = "1.0"
+id = "com.vampire.cripta"
+files = ["modelos", "letras"]
+orientation = "landscape"

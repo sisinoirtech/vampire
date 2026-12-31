@@ -1,0 +1,694 @@
+---
+use files
+import audio, camera3d, color, drawing, font, geometry, grid, hud, image, math, mesh, model3d, particles3d, post, random, render3d, window
+import juego
+---
+
+// Cómo se ve y se oye «La última cripta». Solo mira el juego: nunca lo cambia.
+
+pub let ANCHO = 1920
+pub let ALTO = 1080
+let ARRIBA = geometry.vec3(0, 1, 0)
+let ROJO = window.rgb(214, 19, 44)
+let ORO = window.rgb(238, 196, 92)
+let FUEGO = window.rgb(255, 146, 62)
+
+// Una parte de un modelo, con su lugar dentro de él.
+struct Parte {
+    model: render3d.Model
+    nodo: int
+}
+
+struct Objeto {
+    modelo: model3d.Model
+    partes: list[Parte]
+    lugares: list[geometry.Matrix]
+}
+
+fn objeto(nombre: text) -> Objeto or Error {
+    let m = try model3d.load("modelos/{nombre}.glb")
+    let lugares = m.places(geometry.Transform3D(), m.rest())
+    var partes: list[Parte] = []
+    for i, n in m.nodes { for p in n.pieces { partes.push(Parte(model: m.pieces[p].model, nodo: i)) } }
+    return Objeto(modelo: m, partes: partes, lugares: lugares)
+}
+
+// Una figura hecha con código, como si viniera de un archivo.
+fn suelta(m: mesh.Mesh) -> Objeto or Error {
+    let q = try render3d.upload(m)
+    return Objeto(modelo: model3d.Model(nodes: [], order: [], pieces: [], skins: [], clips: []), partes: [Parte(model: q, nodo: 0)], lugares: [geometry.Transform3D().matrix()])
+}
+
+// Un personaje con su animación.
+struct Actor {
+    anima: model3d.Animator
+    modo: juego.Modo = juego.Modo.Libre
+    clave: int = -1
+    clip: text = ""
+    brillo: float = 0
+    caido: float = 0
+
+    fn poner(var self, clip: text, fade: float, rapido: float) {
+        self.anima.speed = rapido
+        if clip == self.clip { return }
+        self.clip = clip
+        self.anima.play(clip, fade)
+    }
+    fn una_vez(var self, clip: text, fade: float, rapido: float) {
+        self.clip = clip
+        self.anima.speed = rapido
+        self.anima.play_once(clip, fade)
+    }
+    fn dura(self, clip: text) -> float { return self.anima.model.clips[clip]?.length ?? 1.0 }
+}
+
+struct Fogata {
+    lugar: geometry.Vec3
+    llama: particles3d.Emitter
+    fase: float
+    color: window.Color
+}
+
+pub struct Escena {
+    w: window.Window
+    cine: post.Chain
+    titulo: font.Font
+    letra: font.Font
+    cosas: dict[text, Objeto]
+    // La arquitectura, en una malla por zona.
+    zonas: list[render3d.Model]
+    piedra: render3d.Material
+    cuadrado: render3d.Model
+    punto: window.Image
+    heroe: Actor
+    moldes: dict[text, model3d.Model]
+    actores: list[Actor] = []
+    fogatas: list[Fogata]
+    chispas: particles3d.Emitter
+    polvo: particles3d.Emitter
+    magia: particles3d.Emitter
+    motas: particles3d.Emitter
+    temblor: camera3d.Shake
+    numeros: hud.Floating
+    vida: hud.Bar
+    jefe: hud.Bar
+    sonidos: dict[text, audio.Sound]
+    // La cámara.
+    giro: float = 1.57
+    altura: float = 0.42
+    private sube: float = 0.42
+    distancia: float = 6.6
+    mira: geometry.Vec3
+    vista: render3d.Camera = render3d.Camera()
+    // Cuánto se detiene el juego tras un buen golpe.
+    pausa: float = 0
+    rojo: float = 0
+    aviso: text = ""
+    aviso_queda: float = 0
+    tiempo: float = 0
+    // Lo que falta para el próximo paso de las reglas.
+    resto: float = 0
+
+    // Una partida nueva, con la misma ventana.
+    fn volver(var self, j: juego.Juego) {
+        self.actores = []
+        self.mira = j.lugar()
+        self.giro = 1.57 + math.PI
+        self.tiempo = 0
+        self.numeros = hud.Floating()
+    }
+
+    fn sonar(self, cual: text, tono: float = 1, fuerza: float = 1) {
+        if let s = self.sonidos[cual] { s.play_with(audio.Playback(volume: fuerza, pitch: tono)) }
+    }
+
+    // Lo que pasó en las reglas se vuelve chispas, sonido y temblor.
+    fn contar(var self, j: juego.Juego) {
+        for a in j.avisos {
+            match a {
+                Tajo(cual): self.sonar("tajo", 0.9 + float(cual) * 0.12, 0.7)
+                Acierto(p, cuanto, fuerte): {
+                    self.sonar("golpe", if fuerte { 0.75 } else { 1.05 })
+                    self.chispas.burst_at(p, if fuerte { 26 } else { 14 })
+                    self.temblor.hit(if fuerte { 0.5 } else { 0.22 })
+                    self.pausa = if fuerte { 0.09 } else { 0.045 }
+                    if let q = self.en_pantalla(p + geometry.vec3(0, 0.9, 0)) { self.numeros.add(q, "{cuanto}", if fuerte { ORO } else { window.WHITE }, if fuerte { 54 } else { 38 }) }
+                }
+                Herida(cuanto): {
+                    self.sonar("herida")
+                    self.rojo = 1
+                    self.temblor.hit(0.6)
+                }
+                Parada(p): {
+                    self.sonar("escudo")
+                    self.chispas.burst_at(p, 30)
+                    self.temblor.hit(0.3)
+                }
+                Rodada: {
+                    self.sonar("rueda", 1, 0.6)
+                    self.polvo.burst_at(j.lugar() - geometry.vec3(0, 0.8, 0), 7)
+                }
+                Puas(_): self.sonar("escudo", 0.7)
+                Rompe(p): {
+                    self.sonar("rompe")
+                    self.polvo.burst_at(p, 12)
+                    self.temblor.hit(0.25)
+                }
+                Moneda(_): self.sonar("moneda", 1.0 + float(j.heroe.monedas % 5) * 0.06, 0.6)
+                Trago: {
+                    self.sonar("trago")
+                    self.magia.colors = color.Gradient(colors: [window.rgb(120, 255, 150), window.rgb(30, 160, 90).fade(0)])
+                    self.magia.burst_at(j.lugar(), 26)
+                }
+                Cofre(p): {
+                    self.sonar("cofre")
+                    self.decir("Tienes la llave de la reja")
+                    self.magia.colors = color.Gradient(colors: [window.rgb(255, 230, 140), window.rgb(255, 170, 40).fade(0)])
+                    self.magia.burst_at(p + geometry.vec3(0, 1, 0), 40)
+                }
+                Reja(_): {
+                    self.sonar("reja")
+                    self.temblor.hit(0.5)
+                }
+                SinLlave: self.decir("Está cerrada. La llave tiene que estar en un cofre")
+                Despierta(p): {
+                    self.sonar("huesos", 1, 0.8)
+                    self.polvo.burst_at(p - geometry.vec3(0, 0.8, 0), 8)
+                }
+                Cae(p, jefe): {
+                    self.sonar("huesos", if jefe { 0.5 } else { 0.8 })
+                    self.magia.colors = color.Gradient(colors: [window.rgb(150, 210, 255), window.rgb(60, 60, 220).fade(0)])
+                    self.magia.burst_at(p, if jefe { 90 } else { 26 })
+                    if jefe {
+                        self.sonar("gana")
+                        self.temblor.hit(1)
+                        self.pausa = 0.35
+                    }
+                }
+                Temblor(p): {
+                    self.sonar("piso")
+                    self.temblor.hit(0.7)
+                    self.polvo.burst_at(p - geometry.vec3(0, 0.8, 0), 16)
+                }
+                Llama: {
+                    self.sonar("huesos", 0.4)
+                    self.decir("El rey llama a sus guardias")
+                }
+            }
+        }
+    }
+
+    fn decir(var self, que: text) {
+        self.aviso = que
+        self.aviso_queda = 3.2
+    }
+
+    fn en_pantalla(self, p: geometry.Vec3) -> geometry.Vec2? { return self.vista.to_screen(p, geometry.vec2(float(ANCHO), float(ALTO))) }
+
+    fn girar(var self, dx: float, dy: float) {
+        self.giro -= dx
+        self.altura = math.clamp(self.altura + dy, 0.12, 1.1)
+    }
+    // De teclas o palanca, donde `y` es hacia adelante, a un rumbo en el mundo.
+    fn rumbo(self, x: float, y: float) -> geometry.Vec3 {
+        let adelante = geometry.vec3(-math.sin(self.giro), 0, -math.cos(self.giro))
+        return adelante * y + geometry.vec3(-adelante.z, 0, adelante.x) * x
+    }
+
+    fn animar(var self, j: juego.Juego, dt: float) {
+        let h = j.heroe
+        let clave = math.round((j.tiempo - h.t) * 60)
+        var a = self.heroe
+        self.heroe = a
+        let nuevo = a.modo != h.modo or abs(a.clave - clave) > 1
+        a.modo = h.modo
+        a.clave = clave
+        match h.modo {
+            Libre, Cubierto: {
+                if h.modo == juego.Modo.Cubierto { a.poner("cubre", 0.1, 1) } elif h.rapidez > 3.4 { a.poner("corre", 0.16, h.rapidez / 5.0) } elif h.rapidez > 0.4 { a.poner("camina", 0.16, h.rapidez / 1.8) } else { a.poner("quieto", 0.2, 1) }
+            }
+            Tajando: { if nuevo {
+                let cual = "tajo{(h.tajo - 1) % 3 + 1}"
+                a.una_vez(cual, 0.06, a.dura(cual) / (if h.tajo % 3 == 0 { 0.85 } else { 0.66 }))
+            } }
+            Rodando: { if nuevo { a.una_vez("rueda", 0.05, a.dura("rueda") / 0.52) } }
+            Usando: { if nuevo { a.una_vez("usa", 0.1, 1.2) } }
+            Herido: { if nuevo { a.una_vez("golpe", 0.05, 1.8) } }
+            Muerto: { if nuevo { a.una_vez("muere", 0.1, 1) } }
+            else: {}
+        }
+        if j.ganado > 0.8 and h.modo == juego.Modo.Libre and h.rapidez < 0.4 { a.poner("festeja", 0.2, 1) }
+        a.brillo = max(a.brillo - dt * 5, 0.0)
+        a.anima.update(dt)
+        self.heroe = a
+
+        for i, e in j.enemigos {
+            if i >= len(self.actores) {
+                let molde = match e.clase {
+                    Esbirro: "esbirro"
+                    Ladron: "ladron"
+                    Jefe: "jefe"
+                }
+                if let m = self.moldes[molde] { self.actores.push(Actor(anima: model3d.Animator(model: m), modo: juego.Modo.Usando)) }
+            }
+            var b = self.actores[i]
+            let k = math.round((j.tiempo - e.t) * 60)
+            let cambia = b.modo != e.modo or abs(b.clave - k) > 1
+            b.modo = e.modo
+            b.clave = k
+            let es_jefe = e.clase == juego.Clase.Jefe
+            match e.modo {
+                Dormido: b.poner(if es_jefe { "espera" } else { "duerme" }, 0, 1)
+                Despertando: { if cambia { b.una_vez("despierta", 0.05, b.dura("despierta") / 1.5) } }
+                Preparando: { if cambia {
+                    let clip = if es_jefe and e.ataque % 3 == 2 { "giro" } elif e.ataque % 2 == 0 { "tajo2" } else { "tajo1" }
+                    b.una_vez(clip, 0.12, b.dura(clip) / e.largo())
+                } }
+                Burlando: { if cambia { b.una_vez("burla", 0.1, b.dura("burla") / 1.6) } }
+                Herido: { if cambia {
+                    b.una_vez("golpe", 0.04, 1.6)
+                    b.brillo = 1
+                } }
+                Muerto: {
+                    if cambia {
+                        b.una_vez("muere", 0.05, 1.1)
+                        b.brillo = 1
+                    }
+                    b.caido = e.t
+                }
+                else: { if e.rapidez > 2.2 { b.poner("corre", 0.18, e.rapidez / 4.0) } elif e.rapidez > 0.3 { b.poner("camina", 0.18, max(e.rapidez / 1.3, 0.6)) } else { b.poner("quieto", 0.2, 1) } }
+            }
+            b.brillo = max(b.brillo - dt * 6, 0.0)
+            if e.modo != juego.Modo.Muerto or e.t < 3 { b.anima.update(dt) }
+            self.actores[i] = b
+        }
+    }
+
+    fn actualizar(var self, j: juego.Juego, dt: float) {
+        self.tiempo += dt
+        self.animar(j, if self.pausa > 0 { 0.0 } else { dt })
+        for i in 0..len(self.fogatas) { if self.fogatas[i].lugar.distance(j.lugar()) < 24 { self.fogatas[i].llama.update(dt) } }
+        self.chispas.update(dt)
+        self.polvo.update(dt)
+        self.magia.update(dt)
+        self.motas.at = j.lugar() + geometry.vec3(0, 1.5, 0)
+        self.motas.update(dt)
+        self.numeros.update(dt)
+        self.rojo = max(self.rojo - dt * 2, 0.0)
+        self.aviso_queda = max(self.aviso_queda - dt, 0.0)
+        self.vida.update(j.heroe.vida / 100, dt)
+        if let i = j.quien_manda() { self.jefe.update(max(j.enemigos[i].vida, 0.0) / j.enemigos[i].toda, dt) }
+
+        // La cámara sigue de lejos, y mira entre el héroe y a quien enfrenta.
+        var centro = j.lugar() + geometry.vec3(0, 0.75, 0)
+        if let i = j.cercano(7, -1) { centro = centro.lerp(j.lugar_de(i), 0.18) }
+        self.mira = self.mira.lerp(centro, min(dt * 9, 1.0))
+        // Si un muro le tapa la vista, sube hasta ver por encima en vez de pegarse al héroe.
+        let alto = geometry.vec3(0, 0.4, 0)
+        var quiere = self.altura
+        for _ in 0..8 {
+            let prueba = render3d.Camera(target: self.mira).orbit(self.giro, quiere, self.distancia)
+            if j.mundo.ray(self.mira + alto, prueba.at, -1, [1]) == none { break }
+            quiere = min(quiere + 0.12, 1.15)
+        }
+        self.sube = math.lerp(self.sube, quiere, min(dt * 5, 1.0))
+        var c = render3d.Camera(target: self.mira, angle: 0.95).orbit(self.giro, self.sube, self.distancia)
+        if let h = j.mundo.ray(self.mira + alto, c.at, -1, [1]) { c.at = self.mira.lerp(c.at, max(h.distance / self.distancia - 0.05, 0.4)) }
+        let v = self.temblor.apply(camera3d.View(eye: c.at, target: c.target), dt)
+        c.at = v.eye
+        c.target = v.target
+        c.up = v.up
+        self.vista = c
+    }
+
+    fn poner(self, f: render3d.Frame, cual: text, t: geometry.Transform3D, m: render3d.Material) -> render3d.Frame {
+        var q = f
+        if let o = self.cosas[cual] { for p in o.partes { q.draw_posed(p.model, t.matrix() * o.lugares[p.nodo], m, []) } }
+        return q
+    }
+
+    // Un personaje, con lo que lleva en las manos.
+    fn personaje(self, f: render3d.Frame, a: Actor, lugar: geometry.Vec3, frente: float, talla: float, armas: list[(text, text)], hueso: render3d.Material) -> render3d.Frame {
+        var q = f
+        let t = geometry.Transform3D(position: lugar, rotation: geometry.from_axis(ARRIBA, frente), scale: geometry.vec3(talla, talla, talla))
+        let pose = a.anima.pose()
+        for d in a.anima.model.drawings(t, pose) {
+            var m = d.material
+            if a.brillo > 0 { m.glow = window.WHITE.shade(a.brillo * 0.8) }
+            q.draw_posed(d.model, d.at, m, d.pose)
+        }
+        if len(armas) > 0 {
+            let lugares = a.anima.model.places(t, pose)
+            for (mano, arma) in armas {
+                if let n = a.anima.model.node(mano) { if let o = self.cosas[arma] { for p in o.partes { q.draw_posed(p.model, lugares[n], hueso, []) } } }
+            }
+        }
+        return q
+    }
+
+    fn pintar(var self, j: juego.Juego) -> none or Error {
+        var mundo = render3d.World(sky: false, sun: geometry.vec3(-0.35, -1, -0.5), sun_color: window.rgb(110, 130, 220), sun_power: 0.32)
+        mundo.ambient = window.rgb(52, 50, 96)
+        mundo.ground = window.rgb(34, 24, 34)
+        mundo.fog = window.rgb(16, 12, 30)
+        mundo.fog_density = 0.024
+        mundo.shadow_distance = 34
+        var f = render3d.Frame(camera: self.vista, world: mundo, time: self.tiempo)
+        for z in self.zonas { f.draw(z, geometry.Transform3D(), self.piedra) }
+
+        // Lo que se mueve.
+        for c in j.puas {
+            let p = juego.centro(c)
+            if let o = self.cosas["trampa"] {
+                for q in o.partes {
+                    let pua = o.modelo.nodes[q.nodo].name == "spikes"
+                    let baja = if pua { -1.9 + 1.85 * j.salidas(c) } else { 0.0 }
+                    f.draw_posed(q.model, geometry.Transform3D(position: p + geometry.vec3(0, baja, 0)).matrix() * o.lugares[q.nodo], if pua { render3d.Material(color: window.rgb(190, 196, 214), metallic: 0.7, roughness: 0.35) } else { self.piedra }, [])
+                }
+            }
+        }
+        for b in j.barriles {
+            if not b.entero { continue }
+            let k = j.mundo.bodies[b.cuerpo]
+            let t = geometry.Transform3D(position: k.position + k.rotation.rotate(geometry.vec3(0, -0.75, 0)), rotation: k.rotation, scale: geometry.vec3(0.72, 0.75, 0.72))
+            f = self.poner(f, "barril", t, self.piedra)
+        }
+        for a in j.astillas {
+            let k = j.mundo.bodies[a.cuerpo]
+            f = self.poner(f, "tabla", geometry.Transform3D(position: k.position, rotation: k.rotation, scale: geometry.vec3(1, 1, 1) * min(a.vida * 2, 1.0)), render3d.Material(color: window.rgb(150, 88, 52), roughness: 0.9))
+        }
+        let oro = render3d.Material(color: ORO, metallic: 1, roughness: 0.28, glow: window.rgb(70, 46, 8))
+        for i, s in j.sueltas {
+            let sube = math.sin(self.tiempo * 3 + float(i)) * 0.08
+            let salto = if s.edad < 0.5 { math.sin(s.edad * math.TAU) * 0.7 } else { 0.0 }
+            let t = geometry.Transform3D(position: s.lugar + geometry.vec3(0, sube + salto, 0), rotation: geometry.from_axis(ARRIBA, self.tiempo * 3 + float(i)))
+            if s.pocion {
+                f = self.poner(f, "pocion", t, self.piedra)
+                f.light(render3d.Light(at: s.lugar + geometry.vec3(0, 0.5, 0), color: window.rgb(90, 255, 130), power: 1.4, radius: 3))
+            } else { f = self.poner(f, "moneda", geometry.Transform3D(position: t.position, rotation: t.rotation * geometry.from_axis(geometry.vec3(1, 0, 0), math.PI / 2), scale: geometry.vec3(1.3, 1.3, 1.3)), oro) }
+        }
+        if let o = self.cosas["cofre"] {
+            let abre = math.smoothstep(0, 1, j.cofre_abierto)
+            for p in o.partes {
+                var local = o.lugares[p.nodo]
+                if o.modelo.nodes[p.nodo].name.ends_with("lid") { local = local * geometry.Transform3D(rotation: geometry.from_axis(geometry.vec3(1, 0, 0), -1.9 * abre)).matrix() }
+                f.draw_posed(p.model, geometry.Transform3D(position: j.cofre, rotation: geometry.from_axis(ARRIBA, math.PI / 2)).matrix() * local, self.piedra, [])
+            }
+            f.light(render3d.Light(at: j.cofre + geometry.vec3(0.9, 1.4, 0), color: ORO, power: 1.6 + 5.0 * abre, radius: 5))
+        }
+        if j.cofre_abierto < 0 or j.cofre_abierto < 2.2 and j.cofre_abierto > 0.3 {
+            if j.cofre_abierto > 0 { f = self.poner(f, "llave", geometry.Transform3D(position: j.cofre + geometry.vec3(0, 1.1 + j.cofre_abierto * 0.4, 0), rotation: geometry.from_axis(ARRIBA, self.tiempo * 4), scale: geometry.vec3(1.4, 1.4, 1.4)), oro) }
+        }
+        let sube = math.smoothstep(0, 1.4, j.reja_abierta) * 3.7
+        for k in 0..9 { f = self.poner(f, "barrote", geometry.Transform3D(position: j.reja + geometry.vec3(float(k) * 0.42 - 1.68, sube, 0)), render3d.Material(color: window.rgb(70, 72, 88), metallic: 0.8, roughness: 0.45)) }
+        for y in [0.9, 2.5] { f = self.poner(f, "travesano", geometry.Transform3D(position: j.reja + geometry.vec3(0, y + sube, 0)), render3d.Material(color: window.rgb(70, 72, 88), metallic: 0.8, roughness: 0.45)) }
+
+        // Los personajes. El suelo queda 0.95 más abajo que su centro.
+        let pies = geometry.vec3(0, 0.95, 0)
+        let hueso = render3d.Material(image: self.cosas_imagen(), roughness: 0.6)
+        f = self.personaje(f, self.heroe, j.lugar() - pies, j.heroe.frente, 0.82, [], hueso)
+        for i, a in self.actores {
+            let e = j.enemigos[i]
+            if a.caido > 4.5 { continue }
+            let hunde = max(a.caido - 3, 0.0) * 0.9
+            let es_jefe = e.clase == juego.Clase.Jefe
+            let armas = if es_jefe { [("handslot.r", "hacha")] } elif e.clase == juego.Clase.Ladron { [("handslot.r", "hoja"), ("handslot.l", "hoja")] } else { [("handslot.r", "hoja"), ("handslot.l", "escudo")] }
+            f = self.personaje(f, a, j.lugar_de(i) - pies - geometry.vec3(0, hunde, 0), e.frente, if es_jefe { 1.5 } else { 0.8 }, if e.modo == juego.Modo.Dormido and not es_jefe { [] } else { armas }, hueso)
+            if es_jefe and e.vivo() { f.light(render3d.Light(at: j.lugar_de(i) + geometry.vec3(0, 1.8, 0) + juego.rumbo_de(e.frente) * 0.9, color: window.rgb(90, 160, 255), power: 2.4, radius: 5)) }
+        }
+
+        // La luz de las antorchas, que tiembla. Las cuatro más cercanas hacen sombra.
+        let cerca = self.fogatas.sorted_by((q) => q.lugar.distance(self.mira))
+        for i, q in cerca {
+            if q.lugar.distance(self.mira) > 26 { break }
+            let vive = 1.0 + math.sin(self.tiempo * 11 + q.fase) * 0.07 + math.sin(self.tiempo * 23 + q.fase * 3) * 0.05
+            f.light(render3d.Light(at: q.lugar + geometry.vec3(0, 0.35, 0), color: q.color, power: 5.4 * vive, radius: 10.5, shadows: i < 4))
+            f.draw_many(self.cuadrado, q.llama.copies(f.camera), particles3d.material(self.punto, 2.2))
+        }
+        // Un poco de luz con el héroe, para que siempre se lea.
+        f.light(render3d.Light(at: j.lugar() + geometry.vec3(0, 2.4, 0), color: window.rgb(255, 214, 180), power: 1.5, radius: 6))
+        for e in [self.chispas, self.magia, self.motas] { f.draw_many(self.cuadrado, e.copies(f.camera), particles3d.material(self.punto, 3)) }
+        for l in self.magia.lights(4, 6) { f.light(l) }
+        var humo = particles3d.material(self.punto)
+        humo.unlit = false
+        f.draw_many(self.cuadrado, self.polvo.copies(f.camera), humo)
+        return self.cine.show(self.w, f)
+    }
+
+    fn cosas_imagen(self) -> window.Image? { return self.cosas["hoja"]?.modelo.pieces[0].material.image }
+
+    // ---- Lo que va encima ----
+
+    fn escribir(self, x: float, y: float, que: text, alto: float, c: window.Color, al_medio: bool = false) {
+        let ancho = self.letra.sized(alto).width(que)
+        let p = geometry.vec2(if al_medio { x - ancho / 2 } else { x }, y)
+        self.letra.draw_sized(self.w, p + geometry.vec2(0, 2), que, alto, window.BLACK.fade(200))
+        self.letra.draw_sized(self.w, p, que, alto, c)
+    }
+    fn grande(self, y: float, que: text, alto: float, c: window.Color) {
+        let ancho = self.titulo.sized(alto).width(que)
+        let p = geometry.vec2(float(ANCHO) / 2 - ancho / 2, y)
+        self.titulo.draw_sized(self.w, p + geometry.vec2(0, 5), que, alto, window.BLACK.fade(220))
+        self.titulo.draw_sized(self.w, p, que, alto, c)
+    }
+
+    fn encima(self, j: juego.Juego, automatico: bool) {
+        let w = self.w
+        let h = j.heroe
+        // Rojo en los bordes al recibir un golpe, y cuando queda poca vida.
+        let mal = max(self.rojo, if h.vida < 30 { 0.45 + math.sin(self.tiempo * 5) * 0.2 } else { 0.0 })
+        if mal > 0.01 {
+            let r = ROJO.shade(0.7)
+            let c = (a: float) => r.fade(math.round(a * mal * 170))
+            for (x, ancho, a, b) in [(0.0, 420.0, 1.0, 0.0), (1500.0, 420.0, 0.0, 1.0)] { drawing.linear_gradient(w, geometry.Rect(x: x, y: 0, width: ancho, height: float(ALTO)), [drawing.Stop(at: 0, color: c(a)), drawing.Stop(at: 1, color: c(b))]) }
+        }
+        // Vida y aliento.
+        drawing.shadow(w, geometry.Rect(x: 56, y: 56, width: 470, height: 34), 8, 18, window.BLACK.fade(160))
+        self.vida.draw(w, geometry.Rect(x: 56, y: 56, width: 470, height: 34))
+        self.escribir(70, 56, "{math.ceil(h.vida)}", 28, window.WHITE)
+        drawing.rounded_rect(w, geometry.Rect(x: 56, y: 98, width: 340, height: 12), 6, window.BLACK.fade(170))
+        drawing.rounded_rect(w, geometry.Rect(x: 58, y: 100, width: max(336 * h.aliento / 100, 8.0), height: 8), 4, window.rgb(120, 214, 140))
+        // Lo que lleva.
+        var x = 74.0
+        w.circle(geometry.vec2(x, 146), 13, ORO.shade(0.7))
+        w.circle(geometry.vec2(x, 146), 9, ORO)
+        self.escribir(x + 24, 128, "{h.monedas}", 32, window.WHITE)
+        x += 110
+        w.circle(geometry.vec2(x, 150), 11, window.rgb(80, 220, 120))
+        w.rect(x - 4, 132, 8, 12, window.rgb(160, 240, 180))
+        self.escribir(x + 24, 128, "{h.pociones}", 32, window.WHITE)
+        if h.llave and j.reja_abierta < 0 {
+            x += 110
+            w.ring(geometry.vec2(x, 146), 9, 4, ORO)
+            w.rect(x + 8, 144, 24, 5, ORO)
+            w.rect(x + 24, 146, 5, 10, ORO)
+        }
+
+        if let i = j.quien_manda() {
+            let e = j.enemigos[i]
+            if e.despierto() {
+                self.grande(880, "El Rey de Hueso", 58, window.WHITE)
+                self.jefe.draw(w, geometry.Rect(x: 480, y: 962, width: 960, height: 22))
+            }
+        }
+        // La vida de los demás, sobre su cabeza, solo si ya están peleando.
+        for i, e in j.enemigos {
+            if not e.despierto() or e.clase == juego.Clase.Jefe or e.vida >= e.toda { continue }
+            if let p = self.en_pantalla(j.lugar_de(i) + geometry.vec3(0, 1.35, 0)) {
+                w.rect(p.x - 42, p.y, 84, 9, window.BLACK.fade(190))
+                w.rect(p.x - 40, p.y + 2, 80 * max(e.vida, 0.0) / e.toda, 5, ROJO)
+            }
+        }
+        self.numeros.draw(w, (p) => p, (p, que, alto, c) => self.escribir(p.x, p.y, que, alto, c, true))
+
+        let aqui = j.lugar()
+        if j.cofre_abierto < 0 and juego.plano(j.cofre - aqui).length() < 2.6 { self.boton("E", "Abrir el cofre") } elif j.reja_abierta < 0 and juego.plano(j.reja - aqui).length() < 3.2 { self.boton("E", if h.llave { "Abrir la reja" } else { "Cerrada" }) }
+        if self.aviso_queda > 0 { self.escribir(960, 760, self.aviso, 40, ORO.fade(math.round(min(self.aviso_queda, 1.0) * 255)), true) }
+
+        if self.tiempo < 4.5 {
+            let a = math.smoothstep(0, 0.8, self.tiempo) * (1.0 - math.smoothstep(3.4, 4.5, self.tiempo))
+            self.grande(330, "La última cripta", 170, window.WHITE.fade(math.round(a * 255)))
+        }
+        if automatico { self.escribir(960, 1010, "Juega un robot. Toca una tecla para jugar tú", 32, window.WHITE.fade(math.round(170 + 60 * math.sin(self.tiempo * 3))), true) }
+        if j.ganado > 1.5 {
+            self.grande(330, "Cripta liberada", 170, ORO)
+            self.escribir(960, 560, "{h.monedas} monedas en {math.round(j.tiempo)} segundos", 46, window.WHITE, true)
+        }
+        if h.modo == juego.Modo.Muerto and h.t > 1.2 {
+            w.rect(0, 0, float(ANCHO), float(ALTO), window.BLACK.fade(math.round(min(h.t - 1.2, 1.0) * 150)))
+            self.grande(380, "Caíste", 190, ROJO)
+        }
+    }
+
+    fn boton(self, tecla: text, que: text) {
+        let ancho = self.letra.sized(36).width(que)
+        let r = geometry.Rect(x: 960 - ancho / 2 - 50, y: 660, width: ancho + 84, height: 60)
+        drawing.rounded_rect(self.w, r, 12, window.BLACK.fade(170))
+        drawing.rounded_rect(self.w, geometry.Rect(x: r.x + 10, y: r.y + 10, width: 40, height: 40), 8, window.WHITE)
+        self.letra.draw_sized(self.w, geometry.vec2(r.x + 22, r.y + 10), tecla, 34, window.BLACK)
+        self.escribir(r.x + 64, r.y + 10, que, 36, window.WHITE)
+    }
+}
+
+// Todos los sonidos salen de aquí, sin archivos.
+fn hacer_sonidos() -> dict[text, audio.Sound] or Error {
+    let s = (f: float, hasta: float, dura: float, onda: audio.Wave, vol: float) => audio.synth(audio.Synth(wave: onda, frequency: f, end_frequency: hasta, seconds: dura, volume: vol))
+    return [
+        "tajo": try s(900, 260, 0.16, audio.Wave.Noise, 0.25),
+        "golpe": try s(210, 60, 0.18, audio.Wave.Square, 0.35),
+        "herida": try s(170, 70, 0.35, audio.Wave.Saw, 0.4),
+        "escudo": try s(1250, 700, 0.22, audio.Wave.Triangle, 0.5),
+        "rueda": try s(400, 120, 0.3, audio.Wave.Noise, 0.2),
+        "rompe": try s(500, 60, 0.4, audio.Wave.Noise, 0.45),
+        "moneda": try s(1180, 1760, 0.14, audio.Wave.Triangle, 0.3),
+        "trago": try s(320, 900, 0.4, audio.Wave.Sine, 0.4),
+        "cofre": try s(440, 1320, 0.7, audio.Wave.Triangle, 0.4),
+        "reja": try s(90, 40, 1.3, audio.Wave.Noise, 0.5),
+        "huesos": try s(700, 200, 0.35, audio.Wave.Noise, 0.3),
+        "piso": try s(75, 30, 0.6, audio.Wave.Sine, 0.8),
+        "gana": try s(330, 990, 1.6, audio.Wave.Triangle, 0.5),
+    ]
+}
+
+// Pisos, muros, pilares y adornos: todo lo que no se mueve, junto y por zonas.
+fn arquitectura(j: juego.Juego, cosas: dict[text, Objeto]) -> (list[render3d.Model], list[(geometry.Vec3, float)]) or Error {
+    var dado = random.from_seed(11)
+    var zonas: dict[grid.Cell, list[mesh.Mesh]] = []
+    var antorchas: list[(geometry.Vec3, float)] = []
+    let hay = (c: grid.Cell) => (j.mapa.get(c) ?? "#") != "#"
+    var puestas: list[(text, geometry.Transform3D)] = []
+    var turno = 0
+    for y in 0..j.mapa.height {
+        for x in 0..j.mapa.width {
+            let c = grid.Cell(x: x, y: y)
+            let que = j.mapa.get(c) ?? "#"
+            if que == "#" { continue }
+            let p = juego.centro(c)
+            let giro = geometry.from_axis(ARRIBA, float(dado.int(0, 3)) * math.PI / 2)
+            if que != "^" { puestas.push((if dado.chance(0.12) and que == "." { "piso_rejilla" } elif dado.chance(0.2) { "piso_rocas" } else { "piso" }, geometry.Transform3D(position: p, rotation: giro))) }
+            for (dx, dz, ang) in [(0, -1, 0.0), (-1, 0, math.PI / 2), (0, 1, math.PI), (1, 0, -math.PI / 2)] {
+                if hay(grid.Cell(x: x + dx, y: y + dz)) { continue }
+                let borde = p + geometry.vec3(float(dx), 0, float(dz)) * 2.0
+                let t = geometry.Transform3D(position: borde, rotation: geometry.from_axis(ARRIBA, ang))
+                turno += 1
+                let estante = que != "S" and dado.chance(0.12)
+                let cual = if estante { "muro_estante" } elif dado.chance(0.2) { "muro_roto" } else { "muro" }
+                puestas.push((cual, t))
+                let adentro = geometry.vec3(-float(dx), 0, -float(dz))
+                if turno % 3 == 1 and not estante {
+                    puestas.push(("antorcha", geometry.Transform3D(position: borde + adentro * 0.5 + geometry.vec3(0, 2.1, 0), rotation: t.rotation)))
+                    antorchas.push((borde + adentro * 0.95 + geometry.vec3(0, 2.75, 0), p.z))
+                } elif turno % 5 == 0 and not estante { puestas.push(("estandarte", geometry.Transform3D(position: borde + adentro * 0.12, rotation: t.rotation))) }
+            }
+            // Un pilar en cada esquina de una sala.
+            for (dx, dz) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                if not hay(grid.Cell(x: x + dx, y: y)) and not hay(grid.Cell(x: x, y: y + dz)) { puestas.push(("pilar", geometry.Transform3D(position: p + geometry.vec3(float(dx) * 1.75, 0, float(dz) * 1.75), scale: geometry.vec3(0.9, 1.02, 0.9)))) }
+            }
+        }
+    }
+    // Un poco de vida: velas, cajas y una mesa.
+    for (que, x, z, giro) in [("mesa", 34.0, 5.4, 0.4), ("cajas", 6.6, 13.2, 0.3), ("cajas", 41.2, 24.6, 1.2), ("velas", 9.4, 5.6, 0.0), ("velas", 7.0, 22.4, 1.0), ("velas", 7.0, 25.6, 2.0), ("escombros", 29.3, 13.6, 0.2)] {
+        puestas.push((que, geometry.Transform3D(position: geometry.vec3(x, 0, z), rotation: geometry.from_axis(ARRIBA, giro))))
+    }
+    for (que, t) in puestas {
+        if let o = cosas[que] {
+            let z = grid.Cell(x: math.floor(t.position.x / 16), y: math.floor(t.position.z / 16))
+            if not zonas.contains(z) { zonas[z] = [] }
+            for i, n in o.modelo.nodes { for k in n.pieces { zonas[z].push(o.modelo.pieces[k].mesh.placed(t * o.modelo.nodes[i].rest)) } }
+        }
+    }
+    var out: list[render3d.Model] = []
+    for _, partes in zonas { out.push(try render3d.upload(mesh.join(partes))) }
+    return (out, antorchas)
+}
+
+pub fn abrir(j: juego.Juego) -> Escena or Error {
+    var w = try render3d.open("La última cripta", ANCHO, ALTO)
+    var cine = try post.chain(ANCHO, ALTO)
+    cine.steps = [
+        post.Step.Occlusion(0.6, 1.1),
+        post.Step.Bloom(0.75, 1.0, 46),
+        post.Step.Tonemap(post.Curve.Film, 1.25),
+        post.Step.Grade(0.0, 1.06, 1.12, window.rgb(255, 248, 242)),
+        post.Step.Smooth,
+        post.Step.Sharpen(0.25),
+        post.Step.Vignette(0.55),
+    ]
+    var cosas: dict[text, Objeto] = []
+    for n in ["muro", "muro_roto", "muro_estante", "piso", "piso_rocas", "piso_rejilla", "trampa", "pilar", "antorcha", "barril", "cofre", "moneda", "llave", "pocion", "estandarte", "velas", "escombros", "mesa", "cajas", "hoja", "hacha", "escudo"] { cosas[n] = try objeto(n) }
+    cosas["tabla"] = try suelta(mesh.box(geometry.vec3(0.1, 0.55, 0.26)))
+    cosas["barrote"] = try suelta(mesh.join([mesh.cylinder(0.07, 3.6, 10).moved(geometry.vec3(0, 1.8, 0)), mesh.cone(0.11, 0.35, 8).moved(geometry.vec3(0, 3.75, 0))]))
+    cosas["travesano"] = try suelta(mesh.box(geometry.vec3(3.9, 0.14, 0.18)))
+    let atlas = try image.load("modelos/mazmorra.png")
+    let huesos = try image.load("modelos/esqueletos.png")
+    if len(cosas["hoja"]?.modelo.pieces ?? []) > 0 { cosas["hoja"].modelo.pieces[0].material.image = huesos }
+    let (zonas, antorchas) = try arquitectura(j, cosas)
+    var moldes: dict[text, model3d.Model] = []
+    for n in ["esbirro", "ladron", "jefe"] {
+        var m = try model3d.load("modelos/{n}.glb")
+        // Los ojos brillan en la oscuridad.
+        for nodo in m.nodes {
+            if not nodo.name.contains("Eyes") { continue }
+            for p in nodo.pieces {
+                m.pieces[p].material.glow = if n == "jefe" { window.rgb(80, 170, 255) } else { window.rgb(255, 90, 40) }
+                m.pieces[p].material.unlit = true
+            }
+        }
+        moldes[n] = m
+    }
+    let caballero = try model3d.load("modelos/caballero.glb")
+    // Un punto difuso, para el fuego y las chispas.
+    let punto = try image.build(64, 64, (x, y) => {
+        let k = max(1.0 - geometry.vec2(float(x) - 31.5, float(y) - 31.5).length() / 32, 0.0)
+        return window.WHITE.fade(math.round(k * k * 255))
+    }).to_image()
+    punto.set_smooth(true)
+    var fogatas: list[Fogata] = []
+    for i, (p, z) in antorchas {
+        var llama = particles3d.fire()
+        llama.at = p - geometry.vec3(0, 0.12, 0)
+        llama.size *= 0.55
+        llama.speed *= 0.7
+        // En la sala del rey el fuego es azul.
+        let azul = z > 34
+        if azul { llama.colors = color.Gradient(colors: [window.rgb(190, 230, 255), window.rgb(70, 140, 255), window.rgb(40, 40, 160).fade(0)]) }
+        for _ in 0..40 { llama.update(0.03) }
+        fogatas.push(Fogata(lugar: p, llama: llama, fase: float(i) * 1.7, color: if azul { window.rgb(100, 160, 255) } else { FUEGO }))
+    }
+    var chispas = particles3d.sparks()
+    chispas.rate = 0
+    var polvo = particles3d.smoke()
+    polvo.rate = 0
+    polvo.life = 0.8
+    polvo.size = 0.5
+    polvo.end_size = 1.6
+    polvo.colors = color.Gradient(colors: [window.rgb(150, 140, 160).fade(110), window.rgb(110, 100, 130).fade(0)])
+    let magia = particles3d.Emitter(life: 1.1, speed: 2.6, drag: 1.6, gravity: geometry.vec3(0, 1.6, 0), size: 0.16, end_size: 0.02)
+    var motas = particles3d.Emitter(source: particles3d.Source.Box(geometry.vec3(9, 2.4, 9)), rate: 26, life: 5, speed: 0.16, size: 0.035, end_size: 0.03)
+    motas.colors = color.Gradient(colors: [window.rgb(255, 210, 150).fade(0), window.rgb(255, 200, 130).fade(120), window.rgb(255, 180, 120).fade(0)])
+    for _ in 0..60 { motas.update(0.08) }
+    return Escena(
+        w: w,
+        cine: cine,
+        titulo: try font.load("letras/PirataOne-Regular.ttf", 170),
+        letra: try font.load("letras/AlegreyaSans-Bold.ttf", 48),
+        cosas: cosas,
+        zonas: zonas,
+        piedra: render3d.Material(image: atlas, roughness: 0.82),
+        cuadrado: try render3d.quad(),
+        punto: punto,
+        heroe: Actor(anima: model3d.Animator(model: caballero)),
+        moldes: moldes,
+        fogatas: fogatas,
+        chispas: chispas,
+        polvo: polvo,
+        magia: magia,
+        motas: motas,
+        temblor: camera3d.Shake(distance: 0.16, turn: 0.012),
+        numeros: hud.Floating(),
+        vida: hud.Bar(),
+        jefe: hud.Bar(),
+        sonidos: try hacer_sonidos(),
+        mira: j.lugar(),
+    )
+}

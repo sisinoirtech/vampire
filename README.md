@@ -1,130 +1,133 @@
 <div align="center">
 
-<img src="docs/logo/vampire.svg" width="120" alt="Vampire">
+<img src="docs/logo/vampire.svg" width="96" alt="">
 
 # Vampire
 
-**A programming language for making games. Fast to run, easy to read.**
+### The language for making games
 
-English · [Español](README.es.md)
+Write a game the way you think about it.<br>Watch it change while you play. Ship it everywhere.
+
+[**Install**](#install-in-a-minute) · [**Learn**](docs/en/games.md) · [**Examples**](examples) · [Español](README.es.md)
+
+<img src="docs/img/cripta.gif" alt="A knight fights the Bone King in a crypt lit by blue torches" width="100%">
+
+**The Last Crypt.** Combo combat, enemies that think, physics, lights and shadows.<br>
+1,500 lines of Vampire. No engine underneath. [Read the code →](examples/cripta)
 
 </div>
 
+## Fifteen lines and it moves
+
 ```vampire
 ---
-import window, geometry
+import window
 ---
 
 molly {
-    var w = try window.open("Hello", 640, 360)
-    var at = geometry.vec2(320, 180)
+    var w = try window.open("My game", 640, 360)
+    var x = 320.0
     while w.next_frame() {
-        if w.is_down("left") { at.x -= 200 * w.dt }
-        if w.is_down("right") { at.x += 200 * w.dt }
-        w.clear(window.rgb(28, 20, 32))
-        w.circle(at, 20, window.rgb(200, 40, 66))
+        if w.is_down("right") { x += 200 * w.dt }
+        if w.is_down("left") { x -= 200 * w.dt }
+        w.clear(window.BLACK)
+        w.rect(x, 280, 40, 40, window.rgb(214, 19, 44))
     }
 }
 ```
 
-That is a complete program: it opens a window and moves a ball with the arrows. Every program starts in `molly`.
+No project to configure, no classes to inherit, no semicolons. It reads top to bottom and does what it says.
 
-## Why Vampire
-
-- **Everything for games is included.** Windows, images, sound, gamepads, 2D and 3D, physics, menus, saved games, online play and [202 libraries](docs/en/libraries.md) with names that say what they do. There is nothing else to look for.
-- **Your changes show up instantly.** With `vampire live`, you save the file and the open game continues where it was, with the new code.
-- **One game, every system.** `vampire export` creates it for Windows, Linux, macOS, browsers, Android and iPhone.
-- **It is fast.** It becomes native code, with no interpreter and no garbage collector pausing your game. A simple program takes about 20 KB.
-- **It catches mistakes before you run it.** There are no null values, you cannot ignore an error, and a small file is checked in under a tenth of a millisecond.
-- **You can see what a program may do.** Without `use files` in its header, it cannot touch a file.
-
-![A forest with grass, a stone house, a flag in the wind and a mirror ball](docs/img/bosque.png)
-
-_[`examples/bosque.vamp`](examples/bosque.vamp): tens of thousands of blades of grass moved by the wind, in about 100 lines._
-
-| | |
-|---|---|
-| ![An isometric maze with coins](docs/img/isometrico.png) | ![A village with people talking](docs/img/aldea.png) |
-| [`isometrico.vamp`](examples/isometrico.vamp) | [`aldea.vamp`](examples/aldea.vamp): each villager has a personality and remembers you |
-
-## Install
-
-**Linux and macOS**
+## Change the code. The game keeps going.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sisinoirtech/vampire/main/install.sh | sh
+vampire live
 ```
 
-**Windows**, in PowerShell
+Jump too short? Change the number and save. The enemy is still there, your health is still there, and the jump is already different. All in less than the blink of an eye.
+
+Trying an idea stops being expensive. So you try more of them, and the game gets better.
+
+## It comes with everything. Really.
+
+**202 libraries** are built in. No searching, no comparing, no installing: write `import` and keep going.
+
+- **Worlds** — 3D with lights and shadows, 2D, terrain, oceans, forests, weather
+- **Action** — physics, animation, particles, combat, vehicles, platformers
+- **Life** — enemies that decide, crowds, characters with personality and memory
+- **The parts nobody wants to write** — menus, gamepads, saved games, languages, sound
+- **With friends** — online matches, lobbies, voice chat, your own server
+
+[See all 202 →](docs/en/libraries.md)
+
+## Characters that remember you
+
+```vampire
+---
+import npc
+---
+
+molly {
+    var ana = npc.create("Ana", npc.Archetype.Guardian, true)
+    ana.live(npc.Event.Gift(60), "Luna")
+    ana.live(npc.Event.Insult, "Bruno")
+
+    print(ana.relation("Luna"))     // she likes her
+    print(ana.relation("Bruno"))    // she won't forget
+    print(ana.decide("Bruno", ""))  // and acts on it
+}
+```
+
+Emotions, opinions, memories. The same blow angers a brave one and scares off a coward. You don't script it case by case: it's part of the language.
+
+## One game. Six platforms. One command.
+
+```bash
+vampire export --target windows,linux,macos,web
+```
+
+You get a ZIP ready for itch.io or Steam, icon and files included. Android and iPhone come from the same code. [How to publish →](docs/en/publish.md)
+
+## Fast where it counts
+
+- **Your game** becomes native code. Nothing stops to clean up memory in the middle of a fight.
+- **Your mistakes** show up instantly: a thousand lines are checked in a thousandth of a second.
+- **You decide** what a program may touch. If the first lines don't say `use files`, it can't open one.
+
+## Install in a minute
+
+**Windows**, in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/sisinoirtech/vampire/main/install.ps1 | iex
 ```
 
-The installer brings everything needed to run and share games. You do not need Rust, a C compiler or anything else. To uninstall, delete the folder `~/.vampire` (on Windows, `%LOCALAPPDATA%\vampire`).
-
-## Your first program
+**macOS and Linux:**
 
 ```bash
-vampire new game
+curl -fsSL https://raw.githubusercontent.com/sisinoirtech/vampire/main/install.sh | sh
 ```
+
+And your first game:
 
 ```bash
-cd game
+vampire new my_game
+cd my_game
+vampire live
 ```
 
-```bash
-vampire run
-```
+## Where to next
 
-Open `main.vamp` with any editor and change it. For [Visual Studio Code there is an extension](docs/en/tools.md#visual-studio-code), with suggestions, errors as you type and a debugger.
+- [**Make your first game**](docs/en/games.md), from an empty window to a 3D scene
+- [**The whole language**](docs/en/language.md), with an example of each thing
+- [**The tools**](docs/en/tools.md): debugger, profiler and VS Code extension
+- [**Help build it**](CONTRIBUTING.md)
 
-## Learn
+<div align="center">
+<br>
 
-| | |
-|---|---|
-| [The language](docs/en/language.md) | Everything it has, with an example of each thing |
-| [Making games](docs/en/games.md) | From an empty window to a 3D scene |
-| [Sharing your game](docs/en/publish.md) | Windows, Linux, macOS, browsers, Android and iPhone |
-| [Libraries](docs/en/libraries.md) | The 202 that are included |
-| [Tools](docs/en/tools.md) | Commands, editor, debugger, other people's libraries |
-| [Examples](examples) | Complete programs |
+**What game are you going to make?**
 
-The compiler's messages, the comments inside the libraries and the examples are in Spanish.
+Free and open, [MIT](LICENSE) licensed · Version 0.11, beta · Compiler messages are in Spanish for now · [Credits](THIRD_PARTY.md)
 
-## Errors that help
-
-```text
-error: `luna` no puede cambiar
-  --> main.vamp:12:5
-   |
-12 |     luna.herir(30)
-   |     ^^^^
-   = ayuda: créalo con `var luna` en vez de `let luna`
-```
-
-_“`luna` cannot change. Help: create it with `var luna` instead of `let luna`.”_
-
-## Speed
-
-Measured on a Linux virtual machine with 4 cores (x86-64, gcc 13). These are medians; yours will differ.
-
-| Checking the code | Time |
-|---|---|
-| 12 lines | 0.09 ms |
-| 103 lines | 0.28 ms |
-| 1,000 lines | 0.8 ms |
-| 100,000 lines | 78 ms |
-
-| `vampire run`, with a small program | Time |
-|---|---|
-| After changing something | 55 ms |
-| If nothing changed | 7 ms |
-
-## State of the project
-
-Vampire is young: this is version 0.11, and the syntax can still change. Each change is tested on Windows, Linux and macOS, plus an Android emulator, an iPhone simulator and a browser.
-
-If you find something wrong, [open an issue](https://github.com/sisinoirtech/vampire/issues). To work on Vampire itself, read [CONTRIBUTING.md](CONTRIBUTING.md).
-
-[MIT](LICENSE) license. The code by other people that Vampire uses is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
+</div>

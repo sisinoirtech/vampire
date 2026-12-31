@@ -7,7 +7,11 @@ cd "$work"
 vampire --version
 vampire new juego
 cd juego
-vampire run < /dev/null
+vampire test
+cat > hola.vamp <<'FIN'
+molly { print("Hola, Vampire") }
+FIN
+vampire run hola.vamp < /dev/null
 cat > ventana.vamp <<'FIN'
 ---
 import window

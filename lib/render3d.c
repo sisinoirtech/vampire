@@ -52,7 +52,7 @@ typedef unsigned int U;
     F(void, RenderbufferStorage, (U, U, int, int)) F(void, FramebufferRenderbuffer, (U, U, U, U)) \
     F(void, DeleteFramebuffers, (int, const U *)) F(void, DeleteRenderbuffers, (int, const U *)) \
     F(void, TexSubImage2D, (U, int, int, int, int, int, U, U, const void *)) F(void, CopyTexSubImage2D, (U, int, int, int, int, int, int, int)) \
-    F(void, ReadPixels, (int, int, int, int, U, U, void *)) F(int, GetAttribLocation, (U, const char *)) \
+    F(void, ReadPixels, (int, int, int, int, U, U, void *)) F(int, GetAttribLocation, (U, const char *)) F(void, PixelStorei, (U, int)) \
     F(void, GetActiveUniform, (U, U, int, int *, int *, U *, char *))
 #define F(ret, name, params) ret (GLAPI *name) params;
 static struct { GL_FUNCTIONS(F) } gl;
@@ -96,7 +96,7 @@ typedef struct {
     float sway;
     int copies, copy_at; /* en `crowd`, si son muchas */
     bool unlit, see_through, two_sided, casts, receives, wires;
-    float away;
+    float away, adds; /* cuánta luz suma a lo de atrás, o 0 */
 } Item;
 typedef struct { U program; int key, where[80], knobs[KNOBS]; U kinds[KNOBS]; } Program;
 typedef struct {
@@ -366,7 +366,12 @@ static bool shadow_canvas(U *map, U *frame, int width, int height) {
 static bool begin(void) {
     void *r = vw_renderer();
     if (!r) return fail("primero abre una ventana con `render3d.open`");
-    if (ready && generation == vw_generation()) return sdl.FlushRenderer(r), true;
+    if (ready && generation == vw_generation()) {
+        sdl.FlushRenderer(r);
+        /* SDL deja anotado el largo de fila de la última imagen que subió, como las letras. */
+        gl.PixelStorei(0x0CF2, 0), gl.PixelStorei(0x0CF5, 4);
+        return true;
+    }
     if (!sdl_load()) return fail(message);
     const char *name = sdl.GetRendererName(r);
     es = name && !strcmp(name, "opengles2");
@@ -685,6 +690,7 @@ void r3_draw(int64_t mesh, int64_t image, const double *v, int64_t n, const doub
     it->image = image, it->mesh = (int)(m - meshes), it->bones = -1, it->kind = 0;
     it->more = n >= FULL ? more_of(it, v, n) : -1;
     it->unlit = flags & 1, it->see_through = flags & 2, it->two_sided = flags & 4, it->casts = flags & 8, it->receives = flags & 16, it->wires = flags & 32;
+    it->adds = (float)(flags >> 6) / 16;
     float d[3];
     for (int k = 0; k < 3; k++) d[k] = it->model[12 + k] - scene.eye[k];
     it->away = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
@@ -928,7 +934,7 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
             gl.Uniform4f(w[at_glass], more->glass[0], more->glass[1], more->glass[2], t != 0);
         }
         gl.Uniform3f(w[at_glow], it->glow[0], it->glow[1], it->glow[2]);
-        gl.Uniform1f(w[at_rough], it->rough), gl.Uniform1f(w[at_metal], it->metal), gl.Uniform1f(w[at_unlit], it->unlit);
+        gl.Uniform1f(w[at_rough], it->rough), gl.Uniform1f(w[at_metal], it->metal), gl.Uniform1f(w[at_unlit], it->adds > 0 ? 1 + it->adds : it->unlit);
         gl.Uniform1f(w[at_shadow_strength], it->receives ? scene.shadow_strength : 0);
     }
     gl.Uniform1f(w[at_skinned], it->bones >= 0 ? (float)(it->bones / (BONES * 12) + 1) : 0);
@@ -1083,7 +1089,7 @@ static int64_t pass(const Pass *q) {
     if (es) send_bones();
     int64_t seen = 0;
     int mesh = -1;
-    bool blending = false;
+    bool blending = false, adding = false;
     const Program *now = NULL;
     static int ready_kinds[KINDS], turn_;
     turn_++;
@@ -1095,6 +1101,10 @@ static int64_t pass(const Pass *q) {
             blending = true;
             if (q->canvas) keep_behind(q->canvas);
             gl.Enable(BLENDING), gl.BlendFuncSeparate(0x0302, 0x0303, 1, 0x0303), gl.DepthMask(0);
+        }
+        if (blending && adding != (it.adds > 0)) {
+            adding = !adding;
+            gl.BlendFuncSeparate(0x0302, adding ? 1 : 0x0303, adding ? 0 : 1, adding ? 1 : 0x0303);
         }
         int key = q->shadows ? (it.kind & ~(MAPS | EXTRA)) | DARK : it.kind;
         if (!now || now->key != key) {

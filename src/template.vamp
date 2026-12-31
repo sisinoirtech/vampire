@@ -1,11 +1,63 @@
-fn saludar(nombre: text) -> text {
-    return "Hola, {nombre}"
+---
+import geometry, particles, random, window
+---
+
+// Junta las monedas. Prueba a cambiar los números con `vampire live` abierto.
+
+let ANCHO = 960
+let ALTO = 540
+let RAPIDEZ = 420.0
+let ROJO = window.rgb(214, 19, 44)
+let ORO = window.rgb(238, 196, 92)
+
+struct Juego {
+    lugar: geometry.Vec2 = geometry.vec2(480, 270)
+    moneda: geometry.Vec2 = geometry.vec2(700, 160)
+    puntos: int = 0
+    dado: random.Random = random.from_seed(1)
+
+    // Avanza un instante. Entrega verdadero si junta la moneda.
+    fn avanzar(var self, rumbo: geometry.Vec2, dt: float) -> bool {
+        self.lugar += rumbo.limit(1) * RAPIDEZ * dt
+        self.lugar.x = max(24.0, min(self.lugar.x, float(ANCHO) - 24))
+        self.lugar.y = max(24.0, min(self.lugar.y, float(ALTO) - 24))
+        if self.lugar.distance(self.moneda) > 42 { return false }
+        self.puntos += 1
+        self.moneda = geometry.vec2(float(self.dado.int(40, ANCHO - 40)), float(self.dado.int(80, ALTO - 40)))
+        return true
+    }
 }
 
-test "saluda por el nombre" {
-    assert saludar("Luna") == "Hola, Luna"
+test "junta la moneda y aparece otra" {
+    var j = Juego()
+    j.lugar = j.moneda
+    let antes = j.moneda
+    assert j.avanzar(geometry.vec2(0, 0), 0.1)
+    assert j.puntos == 1 and j.moneda != antes
 }
 
 molly {
-    print(saludar("Vampire"))
+    var w = try window.open("Mi juego", ANCHO, ALTO)
+    var j = Juego()
+    var chispas = particles.sparks()
+    chispas.rate = 0
+
+    while w.next_frame() {
+        var rumbo = geometry.vec2(0, 0)
+        if w.is_down("left") or w.is_down("a") { rumbo.x -= 1 }
+        if w.is_down("right") or w.is_down("d") { rumbo.x += 1 }
+        if w.is_down("up") or w.is_down("w") { rumbo.y -= 1 }
+        if w.is_down("down") or w.is_down("s") { rumbo.y += 1 }
+        chispas.at = j.moneda
+        if j.avanzar(rumbo, w.dt) { chispas.burst(40) }
+        chispas.update(w.dt)
+
+        w.clear(window.rgb(18, 12, 20))
+        w.circle(j.moneda, 16, ORO.shade(0.7))
+        w.circle(j.moneda, 11, ORO)
+        chispas.draw(w)
+        w.circle(j.lugar, 24, ROJO)
+        w.text(24, 20, "{j.puntos}", 40, window.WHITE)
+        if j.puntos == 0 { w.text(300, 490, "Flechas para moverte", 18, window.WHITE) }
+    }
 }

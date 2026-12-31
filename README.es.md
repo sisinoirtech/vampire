@@ -1,96 +1,98 @@
 <div align="center">
 
-<img src="docs/logo/vampire.svg" width="120" alt="Vampire">
+<img src="docs/logo/vampire.svg" width="96" alt="">
 
 # Vampire
 
-**Un lenguaje de programación para hacer videojuegos. Rápido al correr, fácil de leer.**
+### El lenguaje para hacer videojuegos
 
-[English](README.md) · Español
+Escribe un juego como lo pensarías.<br>Míralo cambiar mientras lo juegas. Publícalo en todos lados.
+
+[**Instalar**](#instalar-en-un-minuto) · [**Aprender**](docs/es/juegos.md) · [**Ejemplos**](examples) · [English](README.md)
+
+<img src="docs/img/cripta.gif" alt="Un caballero pelea contra el Rey de Hueso en una cripta iluminada por antorchas azules" width="100%">
+
+**La última cripta.** Combate con combos, enemigos que piensan, física, luces y sombras.<br>
+1.500 líneas de Vampire. Ningún motor debajo. [Mira el código →](examples/cripta)
 
 </div>
 
+## Quince líneas y ya se mueve
+
 ```vampire
 ---
-import window, geometry
+import window
 ---
 
 molly {
-    var w = try window.open("Hola", 640, 360)
-    var lugar = geometry.vec2(320, 180)
+    var w = try window.open("Mi juego", 640, 360)
+    var x = 320.0
     while w.next_frame() {
-        if w.is_down("left") { lugar.x -= 200 * w.dt }
-        if w.is_down("right") { lugar.x += 200 * w.dt }
-        w.clear(window.rgb(28, 20, 32))
-        w.circle(lugar, 20, window.rgb(200, 40, 66))
+        if w.is_down("right") { x += 200 * w.dt }
+        if w.is_down("left") { x -= 200 * w.dt }
+        w.clear(window.BLACK)
+        w.rect(x, 280, 40, 40, window.rgb(214, 19, 44))
     }
 }
 ```
 
-Ese es un programa completo: abre una ventana y mueve una pelota con las flechas. Todo programa empieza en `molly`.
+Sin proyecto que configurar, sin clases que heredar, sin punto y coma. Se lee de arriba abajo y hace lo que dice.
 
-## Por qué Vampire
-
-- **Trae todo para hacer juegos.** Ventanas, imágenes, sonido, mandos, 2D y 3D, física, menús, partidas guardadas, juego en línea y [202 bibliotecas](docs/es/bibliotecas.md) con nombres que dicen lo que hacen. No hay que salir a buscar nada más.
-- **Los cambios se ven al instante.** Con `vampire live` guardas el archivo y el juego abierto sigue donde estaba, con el código nuevo.
-- **Un juego, todos los sistemas.** `vampire export` lo crea para Windows, Linux, macOS, navegadores, Android y iPhone.
-- **Es rápido.** Se convierte en código nativo, sin intérprete y sin un recolector de basura que frene el juego. Un programa simple pesa unos 20 KB.
-- **Encuentra los errores antes de ejecutar.** No hay valores nulos, un error no se puede ignorar, y un archivo chico se revisa en menos de una décima de milisegundo.
-- **Se ve qué puede hacer un programa.** Si no dice `use files` en su cabecera, no puede tocar archivos.
-
-![Un bosque con pasto, una casa de piedra, una bandera al viento y una esfera que refleja todo](docs/img/bosque.png)
-
-_[`examples/bosque.vamp`](examples/bosque.vamp): decenas de miles de pastos que mueve el viento, en unas 100 líneas._
-
-| | |
-|---|---|
-| ![Un laberinto isométrico con monedas](docs/img/isometrico.png) | ![Un pueblo con habitantes que conversan](docs/img/aldea.png) |
-| [`isometrico.vamp`](examples/isometrico.vamp) | [`aldea.vamp`](examples/aldea.vamp): cada habitante tiene su personalidad y se acuerda de ti |
-
-## Instalar
-
-**Linux y macOS**
+## Cambias el código. El juego no se detiene.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sisinoirtech/vampire/main/install.sh | sh
+vampire live
 ```
 
-**Windows**, en PowerShell
+¿El salto queda corto? Cambia el número y guarda. El enemigo sigue ahí, tu vida sigue ahí, y el salto ya es otro. Todo en menos de lo que dura un parpadeo.
 
-```powershell
-irm https://raw.githubusercontent.com/sisinoirtech/vampire/main/install.ps1 | iex
+Probar una idea deja de costar. Por eso pruebas más, y por eso el juego sale mejor.
+
+## Trae todo. De verdad.
+
+**202 bibliotecas** vienen adentro. No buscas, no comparas, no instalas: escribes `import` y sigues.
+
+- **Mundos** — 3D con luces y sombras, 2D, terrenos, mares, bosques, clima
+- **Acción** — física, animación, partículas, combate, vehículos, plataformas
+- **Vida** — enemigos que deciden, multitudes, personajes con carácter y memoria
+- **Lo que nadie quiere hacer** — menús, mandos, partidas guardadas, idiomas, sonido
+- **Con amigos** — partidas en línea, salas, chat de voz, tu propio servidor
+
+[Ver las 202 →](docs/es/bibliotecas.md)
+
+## Personajes que se acuerdan de ti
+
+```vampire
+---
+import npc
+---
+
+molly {
+    var ana = npc.create("Ana", npc.Archetype.Guardian, true)
+    ana.live(npc.Event.Gift(60), "Luna")
+    ana.live(npc.Event.Insult, "Bruno")
+
+    print(ana.relation("Luna"))     // le cae bien
+    print(ana.relation("Bruno"))    // no se le olvida
+    print(ana.decide("Bruno", ""))  // y actúa según eso
+}
 ```
 
-El instalador trae todo lo necesario para ejecutar y repartir juegos. No hace falta Rust, ni un compilador de C, ni nada más. Para quitarlo, borra la carpeta `~/.vampire` (en Windows, `%LOCALAPPDATA%\vampire`).
+Emociones, opiniones, recuerdos. El mismo golpe enoja a un valiente y espanta a un cobarde. No lo programas caso por caso: viene en el lenguaje.
 
-## Tu primer programa
+## Un juego. Seis plataformas. Un comando.
 
 ```bash
-vampire new juego
+vampire export --target windows,linux,macos,web
 ```
 
-```bash
-cd juego
-```
+Recibes un ZIP listo para subir a itch.io o Steam, con su ícono y sus archivos. Android y iPhone salen del mismo código. [Cómo publicar →](docs/es/publicar.md)
 
-```bash
-vampire run
-```
+## Rápido donde importa
 
-Abre `main.vamp` con cualquier editor y cámbialo. Para [Visual Studio Code hay una extensión](docs/es/herramientas.md#visual-studio-code), con sugerencias, errores mientras escribes y depurador.
-
-## Aprender
-
-| | |
-|---|---|
-| [El lenguaje](docs/es/lenguaje.md) | Todo lo que tiene, con un ejemplo de cada cosa |
-| [Hacer juegos](docs/es/juegos.md) | De una ventana vacía a una escena en 3D |
-| [Repartir tu juego](docs/es/publicar.md) | Windows, Linux, macOS, navegadores, Android y iPhone |
-| [Bibliotecas](docs/es/bibliotecas.md) | Las 202 que vienen incluidas |
-| [Herramientas](docs/es/herramientas.md) | Comandos, editor, depurador y bibliotecas de otras personas |
-| [Ejemplos](examples) | Programas completos |
-
-## Errores que ayudan
+- **Tu juego** se convierte en código nativo. Nada se detiene a limpiar la memoria en medio de una pelea.
+- **Tus errores** aparecen al instante: mil líneas se revisan en una milésima de segundo.
+- **Los mensajes** te dicen qué pasó, dónde y cómo arreglarlo:
 
 ```text
 error: `luna` no puede cambiar
@@ -101,26 +103,40 @@ error: `luna` no puede cambiar
    = ayuda: créalo con `var luna` en vez de `let luna`
 ```
 
-## Velocidad
+## Instalar en un minuto
 
-Medido en una máquina virtual con Linux y 4 núcleos (x86-64, gcc 13). Son medianas; en tu equipo serán distintas.
+**Windows**, en PowerShell:
 
-| Revisar el código | Tiempo |
-|---|---|
-| 12 líneas | 0,09 ms |
-| 103 líneas | 0,28 ms |
-| 1.000 líneas | 0,8 ms |
-| 100.000 líneas | 78 ms |
+```powershell
+irm https://raw.githubusercontent.com/sisinoirtech/vampire/main/install.ps1 | iex
+```
 
-| `vampire run`, con un programa chico | Tiempo |
-|---|---|
-| Después de cambiar algo | 55 ms |
-| Si no cambió nada | 7 ms |
+**macOS y Linux:**
 
-## Estado del proyecto
+```bash
+curl -fsSL https://raw.githubusercontent.com/sisinoirtech/vampire/main/install.sh | sh
+```
 
-Vampire es joven: esta es la versión 0.11, y la sintaxis todavía puede cambiar. Cada cambio se prueba en Windows, Linux y macOS, y también en un Android simulado, un iPhone simulado y un navegador.
+Y tu primer juego:
 
-Si encuentras algo mal, [abre un issue](https://github.com/sisinoirtech/vampire/issues). Para trabajar en Vampire mismo, lee [CONTRIBUTING.es.md](CONTRIBUTING.es.md).
+```bash
+vampire new mi_juego
+cd mi_juego
+vampire live
+```
 
-Licencia [MIT](LICENSE). El código de otras personas que usa Vampire está en [THIRD_PARTY.md](THIRD_PARTY.md).
+## Sigue por aquí
+
+- [**Haz tu primer juego**](docs/es/juegos.md), de una ventana vacía a una escena en 3D
+- [**El lenguaje completo**](docs/es/lenguaje.md), con un ejemplo de cada cosa
+- [**Las herramientas**](docs/es/herramientas.md): depurador, medidor y extensión para VS Code
+- [**Ayuda a construirlo**](CONTRIBUTING.es.md)
+
+<div align="center">
+<br>
+
+**¿Qué juego vas a hacer?**
+
+Libre y gratis, con licencia [MIT](LICENSE) · Versión 0.11, beta · [Créditos](THIRD_PARTY.md)
+
+</div>

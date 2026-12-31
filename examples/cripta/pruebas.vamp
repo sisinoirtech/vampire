@@ -1,0 +1,198 @@
+---
+import geometry, math
+import juego, robot
+---
+
+// Las mecánicas, una por una, y partidas enteras jugadas por un robot.
+//
+//   vampire test pruebas.vamp
+
+let DT = 1.0 / 60
+
+fn nuevo() -> juego.Juego { return juego.crear(1) ?? panic_juego() }
+fn panic_juego() -> juego.Juego {
+    panic("el mapa no se pudo leer")
+}
+
+// Deja a un solo enemigo, despierto y delante del héroe.
+fn duelo(clase: juego.Clase, lejos: float) -> (juego.Juego, int) {
+    var j = nuevo()
+    for i in 0..len(j.enemigos) { j.mundo.bodies[j.enemigos[i].cuerpo].active = false }
+    j.enemigos = [j.nacer(clase, j.lugar() + geometry.vec3(lejos, 0, 0), juego.Modo.Libre)]
+    j.heroe.frente = math.PI / 2
+    return (j, 0)
+}
+fn pasar(j: juego.Juego, m: juego.Mando, segundos: float) -> juego.Juego {
+    var q = j
+    for _ in 0..math.round(segundos * 60) { q.avanzar(m, DT) }
+    return q
+}
+let ESTE = geometry.vec3(1, 0, 0)
+
+test "camina, y los muros lo detienen" {
+    var j = nuevo()
+    let antes = j.lugar()
+    j = pasar(j, juego.Mando(rumbo: ESTE * -1.0), 0.5)
+    assert j.lugar().x < antes.x - 2
+    j = pasar(j, juego.Mando(rumbo: ESTE * -1.0), 3)
+    // El borde del muro está a 2 metros del centro de la primera casilla.
+    assert j.lugar().x > 2.4 and j.lugar().x < 3.4
+}
+
+test "rodar llega más lejos que correr y gasta aliento" {
+    var corre = pasar(nuevo(), juego.Mando(rumbo: ESTE), 0.5)
+    var rueda = nuevo()
+    rueda.avanzar(juego.Mando(rumbo: ESTE, rodar: true), DT)
+    assert rueda.heroe.aliento < 80
+    rueda = pasar(rueda, juego.Mando(), 0.48)
+    assert rueda.lugar().x > corre.lugar().x + 0.5
+}
+
+test "rodando no lo tocan" {
+    var (j, i) = duelo(juego.Clase.Esbirro, 1.5)
+    j.avanzar(juego.Mando(rumbo: ESTE * -1.0, rodar: true), DT)
+    j.herir(20, j.lugar_de(i), true)
+    assert j.heroe.vida == 100
+    // Al rato, sí.
+    j = pasar(j, juego.Mando(), 0.45)
+    j.heroe.a_salvo = 0
+    j.herir(20, j.lugar_de(i), true)
+    assert j.heroe.vida == 80
+}
+
+test "el combo encadena tres golpes y el último es el más fuerte" {
+    var (j, i) = duelo(juego.Clase.Jefe, 2.2)
+    j.enemigos[i].espera = 9
+    var golpes: list[int] = []
+    var tajos: list[int] = []
+    for _ in 0..110 {
+        j.avanzar(juego.Mando(tajo: true), DT)
+        for a in j.avisos {
+            match a {
+                Acierto(_, cuanto, _): golpes.push(cuanto)
+                Tajo(cual): tajos.push(cual)
+                else: {}
+            }
+        }
+        j.enemigos[i].espera = 9
+    }
+    assert tajos.take(3) == [1, 2, 3]
+    assert golpes.take(3) == [12, 12, 24]
+}
+
+test "el escudo para el golpe de frente, pero no por la espalda" {
+    var (j, i) = duelo(juego.Clase.Esbirro, 1.6)
+    j = pasar(j, juego.Mando(cubrir: true), 0.2)
+    let aliento = j.heroe.aliento
+    j.herir(20, j.lugar_de(i), true)
+    assert j.heroe.vida == 100 and j.heroe.aliento < aliento
+    j.herir(20, j.lugar() - geometry.vec3(2, 0, 0), true)
+    assert j.heroe.vida == 80
+}
+
+test "sin aliento no se puede rodar" {
+    var j = nuevo()
+    j.heroe.aliento = 10
+    j.avanzar(juego.Mando(rumbo: ESTE, rodar: true), DT)
+    assert j.heroe.modo != juego.Modo.Rodando
+}
+
+test "los dormidos despiertan solo si te acercas" {
+    var j = nuevo()
+    j = pasar(j, juego.Mando(), 2)
+    assert j.enemigos.all((e) => e.modo == juego.Modo.Dormido)
+    let e = j.lugar_de(0)
+    j.mundo.bodies[j.heroe.cuerpo].position = e + geometry.vec3(0, 0, 3)
+    j.avanzar(juego.Mando(), DT)
+    assert j.enemigos[0].modo == juego.Modo.Despertando
+}
+
+test "un golpe a quien duerme duele el doble" {
+    var (j, i) = duelo(juego.Clase.Jefe, 2.2)
+    j.enemigos[i].modo = juego.Modo.Dormido
+    j.enemigos[i].t = 0
+    j.heroe.alcanzados = []
+    j.cortar(10)
+    assert j.enemigos[i].vida == j.enemigos[i].toda - 20
+}
+
+test "las púas lastiman solo cuando están afuera" {
+    var j = nuevo()
+    let c = j.puas[0]
+    for _ in 0..400 {
+        j.mundo.bodies[j.heroe.cuerpo].position = juego.centro(c) + geometry.vec3(0, 0.95, 0)
+        let vida = j.heroe.vida
+        j.avanzar(juego.Mando(), DT)
+        if j.heroe.vida < vida {
+            assert j.salidas(c) > 0.6
+            return
+        }
+    }
+    assert false
+}
+
+test "el cofre da la llave, y sin ella la reja no abre" {
+    var j = nuevo()
+    let cuerpo = j.heroe.cuerpo
+    j.mundo.bodies[cuerpo].position = j.reja - geometry.vec3(0, -0.95, 2)
+    j.avanzar(juego.Mando(usar: true), DT)
+    assert j.reja_abierta < 0
+    j.mundo.bodies[cuerpo].position = j.cofre + geometry.vec3(2, 0.95, 0)
+    j.avanzar(juego.Mando(usar: true), DT)
+    assert j.heroe.llave
+    j = pasar(j, juego.Mando(), 1)
+    j.mundo.bodies[cuerpo].position = j.reja - geometry.vec3(0, -0.95, 2)
+    j.avanzar(juego.Mando(usar: true), DT)
+    assert j.reja_abierta >= 0
+    // Ahora se puede pasar.
+    j = pasar(j, juego.Mando(), 1)
+    j = pasar(j, juego.Mando(rumbo: geometry.vec3(0, 0, 1)), 1.2)
+    assert j.lugar().z > j.reja.z + 1
+}
+
+test "un barril se rompe, deja astillas y un premio que se junta solo" {
+    var j = nuevo()
+    let b = j.barriles[0]
+    j.romper(0, j.lugar())
+    assert len(j.astillas) == 9 and len(j.sueltas) == b.premio % 4
+    j.mundo.bodies[j.heroe.cuerpo].position = juego.plano(j.mundo.bodies[b.cuerpo].position) + geometry.vec3(0, 0.95, 0)
+    j = pasar(j, juego.Mando(), 1.5)
+    assert j.heroe.monedas == b.premio % 4
+    // Las astillas cayeron al piso, sin atravesarlo, y después desaparecen.
+    assert j.astillas.all((a) => j.mundo.bodies[a.cuerpo].position.y > 0 and j.mundo.bodies[a.cuerpo].position.y < 1)
+    j = pasar(j, juego.Mando(), 4)
+    assert len(j.astillas) == 0
+}
+
+test "la poción cura, pero no de más" {
+    var j = nuevo()
+    j.heroe.vida = 80
+    j.avanzar(juego.Mando(beber: true), DT)
+    assert j.heroe.vida == 100 and j.heroe.pociones == 0
+}
+
+test "el jefe pide ayuda una sola vez" {
+    var (j, i) = duelo(juego.Clase.Jefe, 6)
+    j.enemigos[i].vida = 100
+    j.heroe.a_salvo = 99
+    j = pasar(j, juego.Mando(), 4)
+    assert len(j.enemigos) == 3
+    j = pasar(j, juego.Mando(), 6)
+    assert len(j.enemigos) == 3
+}
+
+test "un robot gana la partida" {
+    var ganadas = 0
+    for semilla in 1..=5 {
+        let j = try robot.partida(semilla, 240)
+        if j.ganado >= 0 { ganadas += 1 }
+        print("semilla {semilla}: ganó {j.ganado >= 0}, {math.round(j.tiempo)} s, vida {math.round(j.heroe.vida)}, monedas {j.heroe.monedas}, quedan {j.enemigos.count((e) => e.vivo())}, en {juego.celda(j.lugar())} llave {j.heroe.llave}")
+    }
+    assert ganadas >= 4
+}
+
+test "la misma semilla da la misma partida" {
+    let a = try robot.partida(3, 60)
+    let b = try robot.partida(3, 60)
+    assert a.lugar() == b.lugar() and a.heroe.vida == b.heroe.vida
+}
