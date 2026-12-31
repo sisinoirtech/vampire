@@ -7,12 +7,14 @@
 
 static const char *LIT_VERTEX =
     "attribute vec3 at; attribute vec3 normal; attribute vec2 uv; attribute vec4 color; attribute vec4 joints; attribute vec4 weights;\n"
-    "uniform mat4 model, view, projection; uniform vec4 bones[288]; uniform float skinned, sway, time, grow; uniform vec2 tile; uniform vec3 eye;\n"
+    "uniform mat4 model, view, projection; uniform float skinned, sway, time, grow; uniform vec2 tile; uniform vec3 eye;\n"
     "#ifdef MANY\n"
     "attribute vec4 row0, row1, row2, tint;\n"
     "#endif\n"
     "varying vec3 place, face; varying vec2 image_at; varying vec4 paint; varying float far;\n"
-    "vec4 row(float j, int k) { return bones[int(j) * 3 + k]; }\n"
+    /* Muchos teléfonos no aceptan tantos valores sueltos: ahí van en una imagen. */
+    "#ifdef ES\nuniform sampler2D bone_data; vec4 row(float j, int k) { return texelFetch(bone_data, ivec2(int(j) * 3 + k, int(skinned) - 1), 0); }\n"
+    "#else\nuniform vec4 bones[288]; vec4 row(float j, int k) { return bones[int(j) * 3 + k]; }\n#endif\n"
     "#ifdef CUSTOM\n"
     "HOOK_VERTEX\n"
     "#endif\n"

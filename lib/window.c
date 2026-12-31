@@ -203,6 +203,12 @@ void vw_close(void) {
 
 /* Con qué dibujar; NULL deja que elija SDL. El 3D necesita OpenGL. */
 static const char *driver;
+/* En un teléfono no hay ventanas: ocupa todo, sin la barra de la hora. */
+#if defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#define WHOLE_SCREEN 1
+#else
+#define WHOLE_SCREEN 0
+#endif
 /* Los teléfonos y navegadores solo tienen la versión chica de OpenGL. */
 #if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
 void vw_use_opengl(void) { driver = "opengles2"; }
@@ -222,7 +228,7 @@ const char *vw_open(const char *title, int64_t width, int64_t height) {
     if (window) return "ya hay una ventana abierta";
     if (!sdl_load()) return message;
     if (!sdl.InitSubSystem(INIT_VIDEO)) return sdl_error("no se pudo iniciar SDL");
-    window = sdl.CreateWindow(title, (int)width, (int)height, WINDOW_RESIZABLE | WINDOW_HIGH_DENSITY);
+    window = sdl.CreateWindow(title, (int)width, (int)height, WINDOW_RESIZABLE | WINDOW_HIGH_DENSITY | WHOLE_SCREEN);
     if (!window) {
         sdl_error("no se pudo abrir la ventana");
         sdl.QuitSubSystem(INIT_VIDEO);

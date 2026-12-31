@@ -135,7 +135,9 @@ static int probe_count;
 static float *crowd, *near_ones;
 static int crowd_count, crowd_cap, near_cap;
 static U copies_buffer;
-static U square, shadow_map, shadow_frame, lamp_map, lamp_frame, light_data, light_tiles, white;
+static U square, shadow_map, shadow_frame, lamp_map, lamp_frame, light_data, light_tiles, white, bone_data;
+static int bone_rows; /* cuántos esqueletos caben en `bone_data` */
+static bool bones_new;
 
 static struct {
     float view[16], projection[16], eye[3];
@@ -172,7 +174,7 @@ static char *hooked(const char *code, const char *hook, const char *with) {
 static bool es;
 static const char *ES_BOTH = "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D; precision highp samplerCube; precision highp sampler2DShadow;\n"
     "#define texture2D texture\n#define textureCube texture\n#define shadow2D(s, p) vec4(texture(s, p))\n#define texture2DLod textureLod\n";
-static const char *ES_VERTEX = "#define attribute in\n#define varying out\n";
+static const char *ES_VERTEX = "#define ES\n#define attribute in\n#define varying out\n";
 static const char *ES_FRAGMENT = "#define varying in\n#define gl_FragColor frag_color_\nout vec4 frag_color_;\n";
 
 static U build(const char *start, const char *vertex, const char *fragment) {
@@ -218,6 +220,7 @@ enum { PLACES(F) WHERE };
 #define F(name) #name,
 static const char *const NAMES[WHERE] = {PLACES(F)};
 #undef F
+enum { BONE_UNIT = 16 };
 enum { MANY = 1, DARK = 2, MAPS = 4, EXTRA = 8, CUSTOM = 16, LOOK = 5 }; /* desde el bit 5, el número del código propio */
 
 static bool make(Program *p, const char *start, const char *vertex, const char *fragment) {
@@ -226,6 +229,7 @@ static bool make(Program *p, const char *start, const char *vertex, const char *
     for (int i = 0; i < WHERE; i++) p->where[i] = gl.GetUniformLocation(p->program, NAMES[i]);
     gl.UseProgram(p->program);
     for (int i = 0; i < at_model; i++) gl.Uniform1i(p->where[i], i <= at_extra ? i : 3 + i - at_extra1);
+    if (es) gl.Uniform1i(gl.GetUniformLocation(p->program, "bone_data"), BONE_UNIT);
     return true;
 }
 
@@ -309,6 +313,7 @@ static void hand_back(void) {
     /* En su versión chica, SDL enciende estas dos solo al abrir. */
     if (es) gl.EnableVertexAttribArray(0), gl.EnableVertexAttribArray(1);
     gl.BindBuffer(ARRAY, 0), gl.BindBuffer(ELEMENTS, 0);
+    if (es) put_image(BONE_UNIT, TEX2D, 0);
     for (U i = 15; i < 16; i--) put_image(i, i == 2 ? CUBE : TEX2D, 0);
     gl.Disable(DEPTH), gl.Disable(CULL), gl.Disable(OFFSET);
     gl.FrontFace(0x0901), gl.CullFace(0x0405), gl.DepthMask(1), gl.ColorMask(1, 1, 1, 1);
@@ -386,7 +391,7 @@ static bool begin(void) {
         if (!blit) *(void **)&blit = sdl.GL_GetProcAddress(full);
     }
     sdl.FlushRenderer(r);
-    generation = vw_generation(), ready = false;
+    generation = vw_generation(), ready = false, bone_data = 0, bone_rows = 0;
     mesh_count = item_count = bone_count = crowd_count = probe_count = kind_count = look_count = more_count = given_count = 0;
     memset(views, 0, sizeof views);
     size_t room = strlen(SURFACE) + strlen(SKY_FRAGMENT) + 32;
@@ -690,7 +695,7 @@ void r3_draw(int64_t mesh, int64_t image, const double *v, int64_t n, const doub
             if (!more) return;
             bones = more, bone_cap = cap;
         }
-        it->bones = bone_count;
+        it->bones = bone_count, bones_new = true;
         for (int i = 0; i < BONES * 12; i++) bones[bone_count + i] = i < pose_len ? (float)pose[i] : 0;
         bone_count += BONES * 12;
     }
@@ -926,8 +931,8 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
         gl.Uniform1f(w[at_rough], it->rough), gl.Uniform1f(w[at_metal], it->metal), gl.Uniform1f(w[at_unlit], it->unlit);
         gl.Uniform1f(w[at_shadow_strength], it->receives ? scene.shadow_strength : 0);
     }
-    gl.Uniform1f(w[at_skinned], it->bones >= 0);
-    if (it->bones >= 0) gl.Uniform4fv(w[at_bones], BONES * 3, bones + it->bones);
+    gl.Uniform1f(w[at_skinned], it->bones >= 0 ? (float)(it->bones / (BONES * 12) + 1) : 0);
+    if (it->bones >= 0 && !es) gl.Uniform4fv(w[at_bones], BONES * 3, bones + it->bones);
     U image = image_of(it->image);
     put_image(0, TEX2D, image ? image : white);
     if (image) tiled(it->image);
@@ -1060,7 +1065,22 @@ static void keep_behind(View *v) {
 }
 
 /* Dibuja la lista en orden, cambiando de programa cuando hace falta. */
+/* Lleva los esqueletos a la tarjeta, cada uno en una fila. */
+static void send_bones(void) {
+    int rows = bone_count / (BONES * 12);
+    gl.ActiveTexture(TEX0 + BONE_UNIT);
+    if (rows > bone_rows) {
+        if (bone_data) gl.DeleteTextures(1, &bone_data);
+        for (bone_rows = bone_rows ? bone_rows : 16; bone_rows < rows;) bone_rows *= 2;
+        bone_data = texture_as(WHOLE, BONES * 3, bone_rows, NULL);
+    }
+    gl.BindTexture(TEX2D, bone_data);
+    if (bones_new && rows) gl.TexSubImage2D(TEX2D, 0, 0, 0, BONES * 3, rows, RGBA, FLOATS, bones);
+    bones_new = false, gl.ActiveTexture(TEX0);
+}
+
 static int64_t pass(const Pass *q) {
+    if (es) send_bones();
     int64_t seen = 0;
     int mesh = -1;
     bool blending = false;

@@ -18,7 +18,7 @@ sleep 3
 adb exec-out screencap -p > pantalla.png
 adb logcat -d > todo.txt
 sh tests/phone/foto.sh
-grep -v "^------" salida.txt | tr -d '\r' > limpia.txt
+grep -vE "^------|^s_gl|^pixel format|^$" salida.txt | tr -d '\r' > limpia.txt
 diff limpia.txt tests/phone/esperado.txt && exit
 adb logcat -b crash -d | tail -60
 grep -E " Vampire |SDL|vampire| F |AndroidRuntime" todo.txt | head -120
