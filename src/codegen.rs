@@ -201,7 +201,10 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         true => String::new(),
         false => format!("{}\n{}{}", include_str!("../runtime/data.c"), g.saves[0], g.saves[1]),
     };
-    let code = format!("{base}\n{types}\n{list}\n{ints}\n{}\n{}\n{data}\n{}\n{}", g.texts, g.protos, g.lifted, g.out);
+    let code = format!(
+        "{base}\n{types}\n{list}\n{ints}\n{}\n{}\n{data}\n{}\n{}",
+        g.texts, g.protos, g.lifted, g.out
+    );
     let own = |names: &mut dyn Iterator<Item = &'static str>| names.map(c_name).collect();
     // Dos funciones pueden llamarse igual si están en archivos distintos.
     let mut seen: HashMap<&str, usize> = HashMap::default();
@@ -509,7 +512,9 @@ impl Gen<'_> {
     /// Escribe las funciones que guardan (`write`) o leen un tipo, y todo lo que
     /// lleva dentro.
     fn save(&mut self, t: &Ty, write: bool) {
-        if tag(t).len() == 1 && !matches!(t, Ty::Pointer | Ty::Error) || !self.saved.insert((write, t.clone())) {
+        if tag(t).len() == 1 && !matches!(t, Ty::Pointer | Ty::Error)
+            || !self.saved.insert((write, t.clone()))
+        {
             return;
         }
         self.need(t);
@@ -527,7 +532,8 @@ impl Gen<'_> {
             r += &format!("int got = 0; bool first = true; if (vd_open(r, '[')) {{ do {{ ");
             for (j, t) in types.iter().enumerate() {
                 let v = tag(t);
-                w += &format!(" {} wr_{v}(out, v.{at}m{j});", if j > 0 { "vp_puts(out, \",\");" } else { "" });
+                w +=
+                    &format!(" {} wr_{v}(out, v.{at}m{j});", if j > 0 { "vp_puts(out, \",\");" } else { "" });
                 r += &format!("if (!vd_more(r, &first, ']') || !rd_{v}(r, &v->{at}m{j})) break; got++; ");
             }
             w += " vp_puts(out, \"]\");";
@@ -620,7 +626,8 @@ impl Gen<'_> {
                     s += &if write { w } else { format!("bool ok = false; {r} return ok;") };
                 } else if write {
                     s += "vp_puts(out, \"{\"); ";
-                    for (n, (j, (name, t))) in fields.iter().enumerate().filter(|f| can(&f.1 .1)).enumerate() {
+                    for (n, (j, (name, t))) in fields.iter().enumerate().filter(|f| can(&f.1 .1)).enumerate()
+                    {
                         let label = format!("{}\"{name}\":", if n > 0 { "," } else { "" });
                         s += &format!("vp_puts(out, {}); wr_{}(out, v.m{j}); ", c_string(&label), tag(t));
                     }
@@ -646,7 +653,11 @@ impl Gen<'_> {
                             (None, Ty::Opt(_)) => "0".into(),
                             _ => {
                                 let of = format!("` de `{}`", def.name);
-                                s += &format!("if (!r->problem && !got[{j}]) vd_bad(r, \"falta el campo `\", {}, {}); ", c_string(name), c_string(&of));
+                                s += &format!(
+                                    "if (!r->problem && !got[{j}]) vd_bad(r, \"falta el campo `\", {}, {}); ",
+                                    c_string(name),
+                                    c_string(&of)
+                                );
                                 continue;
                             }
                         };
@@ -674,10 +685,16 @@ impl Gen<'_> {
                     s += "switch (v.tag) { ";
                     for (k, (name, data)) in cases.iter().enumerate() {
                         s += &match data.is_empty() {
-                            true => format!("case {k}: vp_puts(out, {}); break; ", c_string(&format!("\"{name}\""))),
+                            true => format!(
+                                "case {k}: vp_puts(out, {}); break; ",
+                                c_string(&format!("\"{name}\""))
+                            ),
                             false => {
                                 let w = row(data, &format!("u.c{k}.")).0;
-                                format!("case {k}: vp_puts(out, {}); {w} vp_puts(out, \"}}\"); break; ", c_string(&format!("{{\"{name}\":")))
+                                format!(
+                                    "case {k}: vp_puts(out, {}); {w} vp_puts(out, \"}}\"); break; ",
+                                    c_string(&format!("{{\"{name}\":"))
+                                )
                             }
                         };
                     }
@@ -704,7 +721,9 @@ impl Gen<'_> {
             }
             // Una función o un puntero no se pueden guardar.
             _ if write => s += "(void)v, vp_puts(out, \"null\");",
-            _ => s += "(void)v; return vd_bad(r, \"una función o un puntero no se pueden leer\", \"\", \"\");",
+            _ => {
+                s += "(void)v; return vd_bad(r, \"una función o un puntero no se pueden leer\", \"\", \"\");"
+            }
         }
         self.saves[1] += &format!("{head} {{ {s} }}\n");
     }
@@ -2581,7 +2600,11 @@ static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g
             let c = self.ty(&e.ty);
             self.temps += 1;
             let out = format!("t{}", self.temps);
-            put!(self, "{c} {out};\n{{ struct VpRead r = {{ {0}->data, {0}->data + {0}->len, NULL, 0 }};", v[0]);
+            put!(
+                self,
+                "{c} {out};\n{{ struct VpRead r = {{ {0}->data, {0}->data + {0}->len, NULL, 0 }};",
+                v[0]
+            );
             put!(self, "{out}.ok = rd_{}(&r, &{out}.v);", tag(t));
             put!(self, "if ({out}.ok && vd_peek(&r)) {{ drop_{}({out}.v); {out}.ok = vd_bad(&r, \"sobra algo al final\", \"\", \"\"); }}", tag(t));
             put!(self, "if (!{out}.ok) {out}.err = r.problem; }}");

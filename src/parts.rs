@@ -355,7 +355,8 @@ impl Parts {
         }
         // Las que leen valores llaman a funciones del programa: van después de
         // declararlas.
-        let (late, early): (Vec<usize>, Vec<usize>) = copies.iter().partition(|i| is_data(&self.items[**i].name));
+        let (late, early): (Vec<usize>, Vec<usize>) =
+            copies.iter().partition(|i| is_data(&self.items[**i].name));
         early.iter().for_each(|i| put(&mut code, &self.items[*i]));
         for &i in &decls {
             let t = &self.items[i];

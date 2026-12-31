@@ -42,7 +42,11 @@ pub const GROUPS: &[Group] = &[
                 "íconos, avisos, pantallas y lo demás del sistema",
             ),
             ("shaping", "bidi arabic harfbuzz", "árabe, hebreo y dónde cortar una línea en cada idioma"),
-            ("effects2d", "transition flash laser lightning", "rayos, láseres, ondas, destellos y cambios de escena"),
+            (
+                "effects2d",
+                "transition flash laser lightning",
+                "rayos, láseres, ondas, destellos y cambios de escena",
+            ),
             ("normal_lighting2d", "normalmap2d", "luz con relieve en dibujos 2D"),
         ],
     ),
@@ -88,7 +92,11 @@ pub const GROUPS: &[Group] = &[
             ("text3d", "textmesh label3d", "letras con grosor"),
             ("panel3d", "worldspace_ui subviewport", "menús y pantallas dentro del mundo"),
             ("portal", "teleport", "puertas que dejan ver otro lugar"),
-            ("gpu_particles", "gpuparticles3d vfxgraph", "cientos de miles de partículas en la tarjeta de video"),
+            (
+                "gpu_particles",
+                "gpuparticles3d vfxgraph",
+                "cientos de miles de partículas en la tarjeta de video",
+            ),
             ("shader_graph", "shadergraph visualshader", "efectos armados con piezas, sin escribir código"),
             ("compute", "computeshader gpgpu", "cuentas enormes en la tarjeta de video"),
             ("lightmap", "lightmapping baked gi", "la luz calculada de antemano, en una imagen"),
@@ -179,7 +187,11 @@ pub const GROUPS: &[Group] = &[
             ("binary", "bytebuffer streampeer bitstream", "datos en pocos bytes"),
             ("serialize", "serde jsonutility pickle", "guardar y leer cualquier valor solo"),
             ("settings", "playerprefs preferences options", "los ajustes del jugador, que se guardan solos"),
-            ("assets", "resources addressables resourceloader", "cargar cada archivo una vez, de a poco, y ver sus cambios"),
+            (
+                "assets",
+                "resources addressables resourceloader",
+                "cargar cada archivo una vez, de a poco, y ver sus cambios",
+            ),
             ("yaml", "yml toml", "leer y escribir YAML y TOML"),
             ("database", "sqlite sql", "bases de datos SQLite"),
             ("mods", "modding workshop addons", "que otros agreguen cosas al juego"),
@@ -309,7 +321,11 @@ pub const GROUPS: &[Group] = &[
             ("timeline", "sequencer cutscene", "escenas en una línea de tiempo"),
             ("skeleton2d", "skinnedmesh2d polygon2d", "personajes 2D con huesos y piel"),
             ("spine", "dragonbones", "leer personajes de Spine y DragonBones"),
-            ("rigging3d", "ik retarget footik springbone rootmotion", "pies en el suelo, pelo, y animaciones de otro personaje"),
+            (
+                "rigging3d",
+                "ik retarget footik springbone rootmotion",
+                "pies en el suelo, pelo, y animaciones de otro personaje",
+            ),
             ("procedural_walk", "spider legs", "patas que caminan solas"),
             ("lip_sync", "visemes", "bocas que siguen la voz"),
         ],
@@ -317,14 +333,30 @@ pub const GROUPS: &[Group] = &[
     (
         "En línea",
         &[
-            ("reliable", "udp enet reliable transport netcode", "mensajes rápidos que igual llegan, y probar con mala red"),
+            (
+                "reliable",
+                "udp enet reliable transport netcode",
+                "mensajes rápidos que igual llegan, y probar con mala red",
+            ),
             ("remote_calls", "rpc remote procedure call", "llamar funciones en otro equipo"),
-            ("state_sync", "networkvariable multiplayersynchronizer replication", "que el estado de la partida se copie solo"),
+            (
+                "state_sync",
+                "networkvariable multiplayersynchronizer replication",
+                "que el estado de la partida se copie solo",
+            ),
             ("rollback", "ggpo netcode prediction", "volver atrás y repetir, para juegos de pelea"),
             ("lag_compensation", "hit rewind", "que cuente el tiro que el jugador vio"),
-            ("lobby", "matchmaking rooms lan discovery elo", "salas, rivales parejos y partidas en la misma casa"),
+            (
+                "lobby",
+                "matchmaking rooms lan discovery elo",
+                "salas, rivales parejos y partidas en la misma casa",
+            ),
             ("relay", "nat punch hole punching stun turn", "conectar jugadores detrás de sus routers"),
-            ("online", "playfab accounts leaderboards cloud chat", "el servidor propio: cuentas, récords, nube y chat"),
+            (
+                "online",
+                "playfab accounts leaderboards cloud chat",
+                "el servidor propio: cuentas, récords, nube y chat",
+            ),
         ],
     ),
     (
@@ -357,12 +389,7 @@ pub const GROUPS: &[Group] = &[
             ("video_convert", "ffmpeg webm mov", "usar videos en cualquier formato"),
         ],
     ),
-    (
-        "Números",
-        &[
-            ("simd", "vector intrinsics burst mathf", "muchas cuentas a la vez"),
-        ],
-    ),
+    ("Números", &[("simd", "vector intrinsics burst mathf", "muchas cuentas a la vez")]),
 ];
 
 /// La biblioteca que se suele llamar `common` en otros lenguajes.

@@ -6,6 +6,7 @@ mod cache;
 mod check;
 mod codegen;
 mod diag;
+mod format;
 mod lexer;
 mod live;
 mod names;
@@ -36,6 +37,7 @@ Uso:
   vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
   vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
   vampire test [archivo]          corre las pruebas del archivo
+  vampire format [archivos]       ordena espacios y sangrías; con --check solo avisa
   vampire map [archivo]           resume permisos, tipos y funciones
   vampire guide                   muestra la guía del lenguaje
   vampire libs                    muestra las bibliotecas incluidas
@@ -158,6 +160,7 @@ fn run() {
             let (sources, p) = load(only_file(args));
             print!("{}", to_c(&p, &sources, false, false).code);
         }
+        "format" => format_files(args),
         "libs" => print!("{}", names::list()),
         "guide" => print!("{}", include_str!("../docs/lenguaje.md")),
         "clean" => {
@@ -204,6 +207,64 @@ fn only_file(args: Vec<OsString>) -> PathBuf {
         fail("este comando recibe un solo archivo");
     }
     args.into_iter().next().map_or("main.vamp".into(), PathBuf::from)
+}
+
+/// Ordena archivos o carpetas enteras. Con `-` pasa la entrada a la salida.
+fn format_files(mut args: Vec<OsString>) {
+    let only_look = args.iter().position(|a| a == "--check").map(|i| args.remove(i)).is_some();
+    if args.iter().any(|a| a == "-") {
+        let mut text = String::new();
+        if let Err(e) = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+            fail(format!("no se pudo leer la entrada: {e}"));
+        }
+        print!("{}", format::format(&text));
+        return;
+    }
+    let mut todo: Vec<PathBuf> = args.into_iter().map(PathBuf::from).collect();
+    if todo.is_empty() {
+        todo.push(".".into());
+    }
+    let (mut seen, mut changed) = (0, vec![]);
+    while let Some(path) = todo.pop() {
+        if path.is_dir() {
+            let inner = std::fs::read_dir(&path).into_iter().flatten().filter_map(|e| Some(e.ok()?.path()));
+            todo.extend(inner.filter(|p| {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                !name.starts_with('.') && name != "packages" && (p.is_dir() || name.ends_with(".vamp"))
+            }));
+            continue;
+        }
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| fail(format!("no se pudo leer `{}`: {e}", path.display())));
+        let text: &'static str = text.leak();
+        // Uno con errores se deja como está: no se sabe qué quiso decir.
+        if let Err(e) = lexer::lex(text, 0).and_then(parser::parse) {
+            let sources = [Source::new(path.display().to_string(), text)];
+            report(&sources, &[e], false);
+            exit(1);
+        }
+        seen += 1;
+        let new = format::format(text);
+        if new == text {
+            continue;
+        }
+        if !only_look {
+            if let Err(e) = std::fs::write(&path, new) {
+                fail(format!("no se pudo escribir `{}`: {e}", path.display()));
+            }
+        }
+        changed.push(path);
+    }
+    changed.sort();
+    changed.iter().for_each(|p| println!("{}", p.display()));
+    match (changed.len(), only_look) {
+        (0, _) => println!("Todo en orden: {seen} archivos."),
+        (n, true) => {
+            println!("{n} de {seen} archivos por ordenar; arréglalos con `vampire format`.");
+            exit(1)
+        }
+        (n, false) => println!("Listo: {n} de {seen} archivos ordenados."),
+    }
 }
 
 fn need_molly(sources: &[Source], p: &typed::Program) {
