@@ -3,6 +3,8 @@
 apk=$(ls tests/phone/export/*/*.apk)
 adb install -r "$apk" || exit 1
 adb logcat -G 16M
+# Internet tarda un poco más que el sistema en estar listo.
+for i in $(seq 40); do adb shell ping -c 1 -W 2 pypi.org > /dev/null 2>&1 && break; sleep 2; done
 adb logcat -c
 # Recién encendido, a veces el sistema ignora el primer pedido de abrir.
 for vez in 1 2 3; do

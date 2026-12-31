@@ -1011,12 +1011,19 @@ static bool vp_file_stat(VpText *path, int64_t *size, double *modified, bool *fo
     VpStat s;
     void *p = vp_path(path);
     bool ok = vp_stat(p, &s) == 0;
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA more;
+    bool fine = ok && GetFileAttributesExW(p, GetFileExInfoStandard, &more);
+#endif
     free(p);
     if (ok) *size = s.st_size, *modified = (double)s.st_mtime, *folder = (s.st_mode & S_IFMT) == S_IFDIR;
     /* La fracción de segundo: sin ella, dos cambios seguidos parecen uno. */
 #ifdef __APPLE__
     if (ok) *modified += (double)s.st_mtimespec.tv_nsec / 1e9;
-#elif !defined(_WIN32)
+#elif defined(_WIN32)
+    /* Windows cuenta desde 1601, de a diez millonésimas. */
+    if (fine) *modified = (double)((int64_t)((uint64_t)more.ftLastWriteTime.dwHighDateTime << 32 | more.ftLastWriteTime.dwLowDateTime) - 116444736000000000LL) / 1e7;
+#else
     if (ok) *modified += (double)s.st_mtim.tv_nsec / 1e9;
 #endif
     return ok;
