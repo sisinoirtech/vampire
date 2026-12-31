@@ -1,0 +1,637 @@
+---
+use files
+import geometry, image, json, math, mesh, render3d, window
+---
+
+// Personajes y objetos hechos en Blender y otros programas, en archivos glTF:
+// `.glb` o `.gltf`. Trae sus mallas, materiales, esqueletos y animaciones.
+//
+//   let fox = try model3d.load("models/fox.glb")
+//   var motion = model3d.Animator(model: fox)
+//   motion.play("Run", 0.2)
+//   motion.update(w.dt)
+//   frame.draw_all(fox.drawings(geometry.Transform3D(), motion.pose()))
+
+extern "model.c" {
+    fn mdl_open(path: text) -> pointer?
+    fn mdl_problem() -> text
+    fn mdl_json(file: pointer) -> text
+    fn mdl_has_data(file: pointer) -> bool
+    fn mdl_data(file: pointer, path: text) -> bool
+    fn mdl_at(file: pointer, at: int, kind: int, part: bool) -> float
+    fn mdl_part(file: pointer, at: int, size: int) -> pointer?
+    fn mdl_free(file: pointer)
+}
+
+extern "image.c", "window.c" {
+    fn img_read(data: pointer, size: int) -> pointer?
+    fn img_error() -> text
+    fn img_width(image: pointer) -> int
+    fn img_height(image: pointer) -> int
+    fn img_pixels(image: pointer) -> pointer
+    fn img_free(image: pointer)
+    fn vw_image(pixels: pointer, width: int, height: int) -> int
+}
+
+// Una parte del modelo: puede ser un hueso, un grupo o algo que se ve.
+pub struct Node {
+    name: text
+    // -1 si no está dentro de otra.
+    parent: int = -1
+    children: list[int] = []
+    rest: geometry.Transform3D = geometry.Transform3D()
+    // Qué partes de `pieces` se dibujan aquí, y con qué esqueleto.
+    pieces: list[int] = []
+    skin: int = -1
+}
+
+// Una malla con su material.
+pub struct Piece {
+    model: render3d.Model
+    material: render3d.Material
+    // Para choques y rayos.
+    mesh: mesh.Mesh
+}
+
+struct Skin {
+    joints: list[int]
+    // Lleva del lugar de la malla al de cada hueso.
+    inverse: list[geometry.Matrix]
+}
+
+enum Path {
+    Move
+    Turn
+    Scale
+}
+
+struct Channel {
+    node: int
+    path: Path
+    times: list[float]
+    values: list[geometry.Quaternion]
+    // Salta de un valor a otro, sin pasar por el medio.
+    steps: bool
+
+    fn at(self, time: float) -> geometry.Quaternion {
+        let n = len(self.times)
+        if time <= self.times[0] { return self.values[0] }
+        if time >= self.times[n - 1] { return self.values[n - 1] }
+        // Busca partiendo por la mitad.
+        var low = 0
+        var high = n - 1
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if self.times[middle] <= time { low = middle } else { high = middle }
+        }
+        if self.steps { return self.values[low] }
+        let t = math.part(self.times[low], self.times[high], time)
+        let a = self.values[low]
+        let b = self.values[high]
+        if self.path == Path.Turn { return a.slerp(b, t) }
+        return geometry.Quaternion(x: math.lerp(a.x, b.x, t), y: math.lerp(a.y, b.y, t), z: math.lerp(a.z, b.z, t), w: 1)
+    }
+}
+
+pub struct Clip {
+    name: text
+    length: float
+    channels: list[Channel]
+}
+
+pub struct Model {
+    nodes: list[Node]
+    // En orden: los padres antes que sus hijos.
+    order: list[int]
+    pieces: list[Piece]
+    skins: list[Skin]
+    clips: dict[text, Clip]
+
+    fn animations(self) -> list[text] { return self.clips.keys() }
+
+    // Cómo está cada parte sin animar, respecto de su padre.
+    fn rest(self) -> list[geometry.Transform3D] { return self.nodes.map((n) => n.rest) }
+
+    // La pose de una animación en un momento.
+    fn pose_at(self, clip: text, time: float) -> list[geometry.Transform3D] {
+        var out = self.rest()
+        if let c = self.clips[clip] {
+            for k in c.channels {
+                let v = k.at(time)
+                match k.path {
+                    Move: out[k.node].position = geometry.vec3(v.x, v.y, v.z)
+                    Turn: out[k.node].rotation = v
+                    Scale: out[k.node].scale = geometry.vec3(v.x, v.y, v.z)
+                }
+            }
+        }
+        return out
+    }
+
+    // Dónde queda cada parte en el mundo. Sirve para poner una espada en la mano.
+    fn places(self, at: geometry.Transform3D, pose: list[geometry.Transform3D]) -> list[geometry.Matrix] {
+        let base = at.matrix()
+        var out = self.nodes.map((n) => base)
+        for i in self.order {
+            let p = self.nodes[i].parent
+            if p >= 0 { out[i] = out[p] * pose[i].matrix() } else { out[i] = base * pose[i].matrix() }
+        }
+        return out
+    }
+
+    fn node(self, name: text) -> int? {
+        for i in 0..len(self.nodes) { if self.nodes[i].name == name { return i } }
+        return none
+    }
+
+    // Lo que hay que dibujar, para `Frame.draw_all`.
+    fn drawings(self, at: geometry.Transform3D, pose: list[geometry.Transform3D]) -> list[render3d.Drawing] {
+        let places = self.places(at, pose)
+        var out: list[render3d.Drawing] = []
+        for i in 0..len(self.nodes) {
+            let n = self.nodes[i]
+            if len(n.pieces) == 0 { continue }
+            var where = places[i]
+            var bones: list[geometry.Matrix] = []
+            if n.skin >= 0 {
+                // Con esqueleto mandan los huesos, no el lugar de la malla.
+                let s = self.skins[n.skin]
+                for k in 0..len(s.joints) { bones.push(places[s.joints[k]] * s.inverse[k]) }
+                where = geometry.identity()
+            }
+            for p in n.pieces { out.push(render3d.Drawing(model: self.pieces[p].model, at: where, material: self.pieces[p].material, pose: bones)) }
+        }
+        return out
+    }
+
+    // La caja que lo contiene, quieto.
+    fn bounds(self) -> geometry.Box3 {
+        var out: geometry.Box3? = none
+        let places = self.places(geometry.Transform3D(), self.rest())
+        for i in 0..len(self.nodes) {
+            for p in self.nodes[i].pieces {
+                let b = self.pieces[p].mesh.bounds()
+                for k in 0..8 {
+                    var c = b.low
+                    if k % 2 == 1 { c.x = b.high.x }
+                    if k / 2 % 2 == 1 { c.y = b.high.y }
+                    if k / 4 == 1 { c.z = b.high.z }
+                    let q = places[i].point(c)
+                    if let o = out { out = o.including(q) } else { out = geometry.Box3(low: q, high: q) }
+                }
+            }
+        }
+        return out ?? geometry.Box3()
+    }
+}
+
+// Lleva el tiempo de las animaciones de un personaje, y mezcla una con otra.
+pub struct Animator {
+    model: Model
+    current: text = ""
+    time: float = 0
+    speed: float = 1
+    repeat: bool = true
+    playing: bool = false
+    // La pose desde la que se está pasando.
+    from: list[geometry.Transform3D] = []
+    fade: float = 0
+    left: float = 0
+
+    // Empieza una animación, pasando a ella en `fade` segundos.
+    fn play(var self, name: text, fade: float) {
+        if not self.model.clips.contains(name) { panic("el modelo no tiene la animación `{name}`; tiene: {self.model.animations().join(", ")}") }
+        if self.current == name and self.playing { return }
+        self.from = self.pose()
+        self.fade = fade
+        self.left = fade
+        if self.current == "" { self.left = 0 }
+        self.current = name
+        self.time = 0
+        self.repeat = true
+        self.playing = true
+    }
+
+    // Una sola vez: un salto, un golpe.
+    fn play_once(var self, name: text, fade: float) {
+        self.playing = false
+        self.play(name, fade)
+        self.repeat = false
+    }
+
+    fn update(var self, dt: float) {
+        self.left = max(self.left - dt, 0.0)
+        if not self.playing { return }
+        if let c = self.model.clips[self.current] {
+            self.time += dt * self.speed
+            if self.repeat {
+                self.time = math.wrap(self.time, 0, max(c.length, 0.0001))
+            } elif self.time >= c.length {
+                self.time = c.length
+                self.playing = false
+            }
+        }
+    }
+
+    fn is_done(self) -> bool { return not self.playing }
+
+    fn pose(self) -> list[geometry.Transform3D] {
+        let now = self.model.pose_at(self.current, self.time)
+        if self.left <= 0.0 or len(self.from) != len(now) { return now }
+        return blend(self.from, now, 1.0 - self.left / self.fade)
+    }
+}
+
+// Mezcla dos poses del mismo modelo: 0 es la primera y 1 la segunda.
+pub fn blend(a: list[geometry.Transform3D], b: list[geometry.Transform3D], t: float) -> list[geometry.Transform3D] {
+    return a.zip_with(b, (x, y) => x.lerp(y, t))
+}
+
+// ---- Leer el archivo ----
+
+struct Reader {
+    file: pointer
+    root: json.Json
+    views: list[json.Json]
+    accessors: list[json.Json]
+
+    // Los números de un dato, y cuántos van juntos.
+    fn numbers(self, index: int) -> Numbers or Error {
+        if index < 0 or index >= len(self.accessors) { return Error("usa datos que no existen") }
+        let a = self.accessors[index]
+        let count = whole(a, "count", 0)
+        let kind = whole(a, "componentType", 5126)
+        var each = 1
+        match word(a, "type") {
+            "VEC2": each = 2
+            "VEC3": each = 3
+            "VEC4": each = 4
+            "MAT4": each = 16
+            else: {}
+        }
+        if a.get("sparse") != none { return Error("usa datos dispersos, que todavía no se leen") }
+        var size = 1
+        if kind == 5122 or kind == 5123 { size = 2 }
+        if kind == 5125 or kind == 5126 { size = 4 }
+        let v = whole(a, "bufferView", -1)
+        if v < 0 or v >= len(self.views) or count < 0 or count > 50000000 { return Error("está dañado") }
+        let start = whole(self.views[v], "byteOffset", 0) + whole(a, "byteOffset", 0)
+        let step = whole(self.views[v], "byteStride", size * each)
+        var part = false
+        if let n = a.get("normalized") { part = n.bool() ?? false }
+        var out: list[float] = []
+        unsafe {
+            for i in 0..count {
+                for k in 0..each { out.push(mdl_at(self.file, start + i * step + k * size, kind, part)) }
+            }
+        }
+        return Numbers(values: out, each: each, count: count)
+    }
+
+    fn list(self, name: text) -> list[json.Json] {
+        if let l = self.root.get(name) { return l.list() }
+        return []
+    }
+}
+
+struct Numbers {
+    values: list[float]
+    each: int
+    count: int
+
+    fn v2(self, i: int) -> geometry.Vec2 { return geometry.vec2(self.values[i * self.each], self.values[i * self.each + 1]) }
+    fn v3(self, i: int) -> geometry.Vec3 { return geometry.vec3(self.values[i * self.each], self.values[i * self.each + 1], self.values[i * self.each + 2]) }
+}
+
+fn whole(j: json.Json, name: text, other: int) -> int {
+    if let v = j.get(name) { return v.int() ?? other }
+    return other
+}
+
+fn number(j: json.Json, name: text, other: float) -> float {
+    if let v = j.get(name) { return v.float() ?? other }
+    return other
+}
+
+fn word(j: json.Json, name: text) -> text {
+    if let v = j.get(name) { return v.text() ?? "" }
+    return ""
+}
+
+fn items(j: json.Json, name: text) -> list[json.Json] {
+    if let v = j.get(name) { return v.list() }
+    return []
+}
+
+fn floats(j: json.Json, name: text, other: list[float]) -> list[float] {
+    let l = items(j, name).map((x) => x.float() ?? 0.0)
+    if len(l) == len(other) { return l }
+    return other
+}
+
+fn paint(c: list[float]) -> window.Color {
+    // En el archivo los colores están en escala de luz; en pantalla, no.
+    let k = (x: float) => int(math.sqrt(math.clamp(x, 0.0, 1.0)) * 255 + 0.5) ?? 0
+    return window.Color(r: k(c[0]), g: k(c[1]), b: k(c[2]), a: int(math.clamp(c[3], 0.0, 1.0) * 255 + 0.5) ?? 255)
+}
+
+// Abre un modelo y lo deja listo para dibujar. Una ruta relativa parte de la
+// carpeta del programa.
+pub fn load(path: text) -> Model or Error {
+    unsafe {
+        if let file = mdl_open(path) {
+            let made = read(file, path)
+            mdl_free(file)
+            if let m = made { return m }
+            var why = ""
+            if let e = made.error() { why = e.message }
+            return Error("no se pudo usar `{path}`: {why}")
+        }
+        return Error(mdl_problem())
+    }
+}
+
+fn read(file: pointer, path: text) -> Model or Error {
+    var source = ""
+    unsafe { source = mdl_json(file) }
+    let root = try json.parse(source)
+    unsafe {
+        if not mdl_has_data(file) {
+            let buffers = items(root, "buffers")
+            if len(buffers) > 0 {
+                let uri = word(buffers[0], "uri")
+                if uri.starts_with("data:") { return Error("tiene sus datos escritos como texto; guárdalo como .glb") }
+                if not mdl_data(file, folder(path) + uri) { return Error(mdl_problem()) }
+            }
+        }
+    }
+    let r = Reader(file: file, root: root, views: items(root, "bufferViews"), accessors: items(root, "accessors"))
+    let images = try read_images(r, path)
+    let materials = read_materials(r, images)
+
+    // Cada malla puede tener varias partes, una por material.
+    var pieces: list[Piece] = []
+    var groups: list[list[int]] = []
+    for m in r.list("meshes") {
+        var group: list[int] = []
+        for p in items(m, "primitives") {
+            if whole(p, "mode", 4) != 4 { continue }
+            let shape = try read_mesh(r, p)
+            let k = whole(p, "material", -1)
+            var material = render3d.Material()
+            if k >= 0 and k < len(materials) { material = materials[k] }
+            group.push(len(pieces))
+            pieces.push(Piece(model: try render3d.upload(shape), material: material, mesh: shape))
+        }
+        groups.push(group)
+    }
+
+    var nodes: list[Node] = []
+    for n in r.list("nodes") {
+        let t = floats(n, "translation", [0, 0, 0])
+        let q = floats(n, "rotation", [0, 0, 0, 1])
+        let s = floats(n, "scale", [1, 1, 1])
+        var rest = geometry.Transform3D(
+            position: geometry.vec3(t[0], t[1], t[2]),
+            rotation: geometry.Quaternion(x: q[0], y: q[1], z: q[2], w: q[3]),
+            scale: geometry.vec3(s[0], s[1], s[2]),
+        )
+        let m = items(n, "matrix").map((x) => x.float() ?? 0.0)
+        if len(m) == 16 { rest = split(m) }
+        var mine: list[int] = []
+        let k = whole(n, "mesh", -1)
+        if k >= 0 and k < len(groups) { mine = groups[k] }
+        nodes.push(Node(name: word(n, "name"), rest: rest, pieces: mine, skin: whole(n, "skin", -1), children: items(n, "children").map((c) => c.int() ?? -1)))
+    }
+    for i in 0..len(nodes) {
+        for c in nodes[i].children {
+            if c < 0 or c >= len(nodes) or c == i or nodes[c].parent >= 0 { return Error("está dañado") }
+            nodes[c].parent = i
+        }
+    }
+    var order: list[int] = []
+    var todo: list[int] = []
+    for i in 0..len(nodes) { if nodes[i].parent < 0 { todo.push(i) } }
+    while len(todo) > 0 {
+        if let i = todo.pop() {
+            order.push(i)
+            todo += nodes[i].children
+        }
+    }
+    if len(order) != len(nodes) { return Error("está dañado") }
+
+    var skins: list[Skin] = []
+    for s in r.list("skins") {
+        let joints = items(s, "joints").map((j) => j.int() ?? -1)
+        if joints.any((j) => j < 0 or j >= len(nodes)) { return Error("está dañado") }
+        if len(joints) > 96 { return Error("un esqueleto puede tener hasta 96 huesos, y este tiene {len(joints)}") }
+        var inverse: list[geometry.Matrix] = []
+        let a = whole(s, "inverseBindMatrices", -1)
+        if a >= 0 {
+            let n = try r.numbers(a)
+            if n.each != 16 or n.count < len(joints) { return Error("está dañado") }
+            for i in 0..len(joints) { inverse.push(geometry.Matrix(cells: n.values.slice(i * 16, i * 16 + 16)).transposed()) }
+        } else {
+            inverse = joints.map((j) => geometry.identity())
+        }
+        skins.push(Skin(joints: joints, inverse: inverse))
+    }
+    if nodes.any((n) => n.skin >= len(skins)) { return Error("está dañado") }
+
+    var clips: dict[text, Clip] = []
+    for a in r.list("animations") {
+        var channels: list[Channel] = []
+        var length = 0.0
+        let samplers = items(a, "samplers")
+        for c in items(a, "channels") {
+            let k = whole(c, "sampler", -1)
+            if k < 0 or k >= len(samplers) { return Error("está dañado") }
+            let target = c.get("target") ?? json.null()
+            let node = whole(target, "node", -1)
+            var kind = Path.Move
+            match word(target, "path") {
+                "translation": {}
+                "rotation": kind = Path.Turn
+                "scale": kind = Path.Scale
+                else: continue
+            }
+            if node < 0 or node >= len(nodes) { continue }
+            let times = (try r.numbers(whole(samplers[k], "input", -1))).values
+            let v = try r.numbers(whole(samplers[k], "output", -1))
+            let how = word(samplers[k], "interpolation")
+            // Las curvas traen tres valores por momento; se usa el del medio.
+            var step = 1
+            var first = 0
+            if how == "CUBICSPLINE" {
+                step = 3
+                first = 1
+            }
+            if len(times) == 0 or v.count < len(times) * step or v.each < 3 { return Error("está dañado") }
+            var values: list[geometry.Quaternion] = []
+            for i in 0..len(times) {
+                let at = (i * step + first) * v.each
+                var w = 1.0
+                if v.each == 4 { w = v.values[at + 3] }
+                values.push(geometry.Quaternion(x: v.values[at], y: v.values[at + 1], z: v.values[at + 2], w: w))
+            }
+            length = max(length, times[len(times) - 1])
+            channels.push(Channel(node: node, path: kind, times: times, values: values, steps: how == "STEP"))
+        }
+        var name = word(a, "name")
+        if name == "" { name = "{len(clips)}" }
+        clips[name] = Clip(name: name, length: length, channels: channels)
+    }
+    return Model(nodes: nodes, order: order, pieces: pieces, skins: skins, clips: clips)
+}
+
+// La carpeta de un archivo, terminada en `/`.
+fn folder(path: text) -> text {
+    let parts = path.split("/")
+    if len(parts) < 2 { return "" }
+    return parts.slice(0, len(parts) - 1).join("/") + "/"
+}
+
+// Separa una matriz, escrita por columnas, en lugar, giro y tamaño.
+fn split(m: list[float]) -> geometry.Transform3D {
+    let x = geometry.vec3(m[0], m[1], m[2])
+    let y = geometry.vec3(m[4], m[5], m[6])
+    let z = geometry.vec3(m[8], m[9], m[10])
+    var k = geometry.vec3(x.length(), y.length(), z.length())
+    if x.cross(y).dot(z) < 0.0 { k.x = -k.x }
+    if k.x == 0.0 or k.y == 0.0 or k.z == 0.0 { return geometry.Transform3D(position: geometry.vec3(m[12], m[13], m[14]), scale: k) }
+    let a = x / k.x
+    let b = y / k.y
+    let c = z / k.z
+    // El giro que lleva los ejes a esos lugares.
+    var q = geometry.Quaternion()
+    let trace = a.x + b.y + c.z
+    if trace > 0.0 {
+        let s = math.sqrt(trace + 1.0) * 2
+        q = geometry.Quaternion(x: (b.z - c.y) / s, y: (c.x - a.z) / s, z: (a.y - b.x) / s, w: s / 4)
+    } elif a.x > b.y and a.x > c.z {
+        let s = math.sqrt(1.0 + a.x - b.y - c.z) * 2
+        q = geometry.Quaternion(x: s / 4, y: (b.x + a.y) / s, z: (c.x + a.z) / s, w: (b.z - c.y) / s)
+    } elif b.y > c.z {
+        let s = math.sqrt(1.0 + b.y - a.x - c.z) * 2
+        q = geometry.Quaternion(x: (b.x + a.y) / s, y: s / 4, z: (c.y + b.z) / s, w: (c.x - a.z) / s)
+    } else {
+        let s = math.sqrt(1.0 + c.z - a.x - b.y) * 2
+        q = geometry.Quaternion(x: (c.x + a.z) / s, y: (c.y + b.z) / s, z: s / 4, w: (a.y - b.x) / s)
+    }
+    return geometry.Transform3D(position: geometry.vec3(m[12], m[13], m[14]), rotation: q.normalized(), scale: k)
+}
+
+fn read_images(r: Reader, path: text) -> list[window.Image] or Error {
+    var out: list[window.Image] = []
+    for i in r.list("images") {
+        let v = whole(i, "bufferView", -1)
+        if v < 0 {
+            let uri = word(i, "uri")
+            if uri.starts_with("data:") { return Error("tiene sus dibujos escritos como texto; guárdalo como .glb") }
+            let made = try image.load(folder(path) + uri)
+            made.set_smooth(true)
+            out.push(made)
+            continue
+        }
+        if v >= len(r.views) { return Error("está dañado") }
+        let size = whole(r.views[v], "byteLength", 0)
+        unsafe {
+            if let data = mdl_part(r.file, whole(r.views[v], "byteOffset", 0), size) {
+                if let found = img_read(data, size) {
+                    let width = img_width(found)
+                    let height = img_height(found)
+                    let id = vw_image(img_pixels(found), width, height)
+                    img_free(found)
+                    if id == 0 { return Error("abre la ventana antes de cargar modelos") }
+                    let made = window.Image(id: id, width: width, height: height)
+                    made.set_smooth(true)
+                    out.push(made)
+                } else {
+                    return Error(img_error())
+                }
+            } else {
+                return Error("está dañado")
+            }
+        }
+    }
+    return out
+}
+
+fn read_materials(r: Reader, images: list[window.Image]) -> list[render3d.Material] {
+    let textures = r.list("textures")
+    var out: list[render3d.Material] = []
+    for m in r.list("materials") {
+        let p = m.get("pbrMetallicRoughness") ?? json.null()
+        var made = render3d.Material(
+            color: paint(floats(p, "baseColorFactor", [1, 1, 1, 1])),
+            roughness: number(p, "roughnessFactor", 1),
+            metallic: number(p, "metallicFactor", 1),
+            glow: paint(floats(m, "emissiveFactor", [0, 0, 0]) + [1.0]),
+        )
+        if let t = p.get("baseColorTexture") {
+            let k = whole(t, "index", -1)
+            if k >= 0 and k < len(textures) {
+                let s = whole(textures[k], "source", -1)
+                if s >= 0 and s < len(images) { made.image = images[s] }
+            }
+        }
+        // Con un mapa de metal, que no se lee, se usa un valor intermedio.
+        if p.get("metallicRoughnessTexture") != none {
+            made.metallic = min(made.metallic, 0.3)
+            made.roughness = min(made.roughness, 0.6)
+        }
+        if m.get("emissiveTexture") != none { made.glow = window.BLACK }
+        if let d = m.get("doubleSided") { made.two_sided = d.bool() ?? false }
+        match word(m, "alphaMode") {
+            "BLEND": made.transparent = true
+            "MASK": made.cutout = number(m, "alphaCutoff", 0.5)
+            else: {}
+        }
+        out.push(made)
+    }
+    return out
+}
+
+fn read_mesh(r: Reader, p: json.Json) -> mesh.Mesh or Error {
+    let a = p.get("attributes") ?? json.null()
+    let points = try r.numbers(whole(a, "POSITION", -1))
+    if points.each != 3 { return Error("está dañado") }
+    let n = points.count
+    var out = mesh.Mesh()
+    for i in 0..n { out.add_point(points.v3(i), geometry.Vec3(), geometry.Vec2()) }
+    var plain = true
+    if whole(a, "NORMAL", -1) >= 0 {
+        let v = try r.numbers(whole(a, "NORMAL", -1))
+        if v.count < n or v.each != 3 { return Error("está dañado") }
+        for i in 0..n { out.normals[i] = v.v3(i) }
+        plain = false
+    }
+    if whole(a, "TEXCOORD_0", -1) >= 0 {
+        let v = try r.numbers(whole(a, "TEXCOORD_0", -1))
+        if v.count < n or v.each != 2 { return Error("está dañado") }
+        for i in 0..n { out.uvs[i] = v.v2(i) }
+    }
+    if whole(a, "COLOR_0", -1) >= 0 {
+        let v = try r.numbers(whole(a, "COLOR_0", -1))
+        if v.count < n or v.each < 3 { return Error("está dañado") }
+        for i in 0..n {
+            let c = v.v3(i)
+            out.colors[i] = paint([c.x, c.y, c.z, 1])
+        }
+    }
+    if whole(a, "JOINTS_0", -1) >= 0 and whole(a, "WEIGHTS_0", -1) >= 0 {
+        let j = try r.numbers(whole(a, "JOINTS_0", -1))
+        let w = try r.numbers(whole(a, "WEIGHTS_0", -1))
+        if j.count < n or w.count < n or j.each != 4 or w.each != 4 { return Error("está dañado") }
+        out.joints = j.values.take(n * 4).map((x) => math.clamp(int(x) ?? 0, 0, 95))
+        out.weights = w.values.take(n * 4)
+    }
+    if whole(p, "indices", -1) >= 0 {
+        out.order = (try r.numbers(whole(p, "indices", -1))).values.map((x) => int(x) ?? 0)
+    } else {
+        for i in 0..n { out.order.push(i) }
+    }
+    if len(out.order) % 3 != 0 or out.order.any((i) => i >= n) { return Error("está dañado") }
+    if plain { return out.smooth() }
+    return out
+}

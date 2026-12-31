@@ -120,7 +120,8 @@ fn run() {
                 bytes
             });
             let start = std::time::Instant::now();
-            let (sources, checked) = analyze_with(file, text, false);
+            let (sources, checked) =
+                analyze_with(file, text, false, std::env::var_os("VAMPIRE_CHECK_ALL").is_none());
             let time = start.elapsed();
             report(&sources, &checked.diags, json);
             if checked.program.is_none() {
@@ -134,7 +135,7 @@ fn run() {
         }
         "test" => test(only_file(args)),
         "map" => {
-            let (sources, checked) = analyze_with(only_file(args), None, true);
+            let (sources, checked) = analyze_with(only_file(args), None, true, true);
             report(&sources, &checked.diags, false);
             for (s, lines) in sources.iter().zip(&checked.outline) {
                 if s.name.starts_with(LIBRARY_DIR) {
@@ -168,88 +169,10 @@ fn run() {
     }
 }
 
-/// Archivos que vienen dentro de la herramienta y se usan con `import`.
-const LIBRARY: &[(&str, &str)] = &[
-    ("animation", include_str!("../lib/animation.vamp")),
-    ("arguments", include_str!("../lib/arguments.vamp")),
-    ("audio", include_str!("../lib/audio.vamp")),
-    ("behavior", include_str!("../lib/behavior.vamp")),
-    ("bigint", include_str!("../lib/bigint.vamp")),
-    ("cache", include_str!("../lib/cache.vamp")),
-    ("camera", include_str!("../lib/camera.vamp")),
-    ("color", include_str!("../lib/color.vamp")),
-    ("complex", include_str!("../lib/complex.vamp")),
-    ("compression", include_str!("../lib/compression.vamp")),
-    ("config", include_str!("../lib/config.vamp")),
-    ("csv", include_str!("../lib/csv.vamp")),
-    ("datetime", include_str!("../lib/datetime.vamp")),
-    ("decimal", include_str!("../lib/decimal.vamp")),
-    ("deque", include_str!("../lib/deque.vamp")),
-    ("encoding", include_str!("../lib/encoding.vamp")),
-    ("filesystem", include_str!("../lib/filesystem.vamp")),
-    ("font", include_str!("../lib/font.vamp")),
-    ("format", include_str!("../lib/format.vamp")),
-    ("geometry", include_str!("../lib/geometry.vamp")),
-    ("grid", include_str!("../lib/grid.vamp")),
-    ("hashing", include_str!("../lib/hashing.vamp")),
-    ("http", include_str!("../lib/http.vamp")),
-    ("image", include_str!("../lib/image.vamp")),
-    ("input", include_str!("../lib/input.vamp")),
-    ("json", include_str!("../lib/json.vamp")),
-    ("lighting2d", include_str!("../lib/lighting2d.vamp")),
-    ("localization", include_str!("../lib/localization.vamp")),
-    ("logging", include_str!("../lib/logging.vamp")),
-    ("math", include_str!("../lib/math.vamp")),
-    ("navigation", include_str!("../lib/navigation.vamp")),
-    ("network", include_str!("../lib/network.vamp")),
-    ("noise", include_str!("../lib/noise.vamp")),
-    ("npc", include_str!("../lib/npc.vamp")),
-    ("parallel", include_str!("../lib/parallel.vamp")),
-    ("particles", include_str!("../lib/particles.vamp")),
-    ("path", include_str!("../lib/path.vamp")),
-    ("physics2d", include_str!("../lib/physics2d.vamp")),
-    ("priority_queue", include_str!("../lib/priority_queue.vamp")),
-    ("process", include_str!("../lib/process.vamp")),
-    ("random", include_str!("../lib/random.vamp")),
-    ("regex", include_str!("../lib/regex.vamp")),
-    ("savegame", include_str!("../lib/savegame.vamp")),
-    ("scene", include_str!("../lib/scene.vamp")),
-    ("secrets", include_str!("../lib/secrets.vamp")),
-    ("set", include_str!("../lib/set.vamp")),
-    ("sprite", include_str!("../lib/sprite.vamp")),
-    ("state_machine", include_str!("../lib/state_machine.vamp")),
-    ("tilemap", include_str!("../lib/tilemap.vamp")),
-    ("timer", include_str!("../lib/timer.vamp")),
-    ("tween", include_str!("../lib/tween.vamp")),
-    ("ui", include_str!("../lib/ui.vamp")),
-    ("window", include_str!("../lib/window.vamp")),
-    ("xml", include_str!("../lib/xml.vamp")),
-];
-/// Archivos de C que usan esas bibliotecas.
-const LIBRARY_C: &[(&str, &str)] = &[
-    ("asset.h", include_str!("../lib/asset.h")),
-    ("deflate.h", include_str!("../lib/deflate.h")),
-    ("font.c", include_str!("../lib/font.c")),
-    ("font.h", include_str!("../lib/font.h")),
-    ("hash.c", include_str!("../lib/hash.c")),
-    ("http.c", include_str!("../lib/http.c")),
-    ("image.c", include_str!("../lib/image.c")),
-    ("inflate.h", include_str!("../lib/inflate.h")),
-    ("lock.h", include_str!("../lib/lock.h")),
-    ("network.c", include_str!("../lib/network.c")),
-    ("process.c", include_str!("../lib/process.c")),
-    ("reader.c", include_str!("../lib/reader.c")),
-    ("sdl.h", include_str!("../lib/sdl.h")),
-    ("secret.c", include_str!("../lib/secret.c")),
-    ("sound.c", include_str!("../lib/sound.c")),
-    ("system.c", include_str!("../lib/system.c")),
-    ("window.c", include_str!("../lib/window.c")),
-    ("zip.c", include_str!("../lib/zip.c")),
-    ("third_party/stb_truetype.h", include_str!("../lib/third_party/stb_truetype.h")),
-    ("third_party/stb_vorbis.h", include_str!("../lib/third_party/stb_vorbis.h")),
-];
-const AUTO: [(&str, &str); 2] =
-    [("lists", include_str!("../lib/lists.vamp")), ("texts", include_str!("../lib/texts.vamp"))];
+// Lo que viene dentro de la herramienta. LIBRARY: nombre, código y resumen de
+// cada biblioteca. AUTO: lo mismo de las funciones de listas y de textos.
+// LIBRARY_C: los archivos en C que usan.
+include!(concat!(env!("OUT_DIR"), "/library.rs"));
 /// Carpeta que aparece en los mensajes sobre esos archivos.
 const LIBRARY_DIR: &str = "<vampire>";
 
@@ -304,12 +227,14 @@ type Pending = (PathBuf, Option<diag::Span>);
 
 type Parsed = (Source, Result<ast::Module, Diag>);
 
-/// Lee un archivo y lo convierte en un módulo.
-fn read(id: usize, file: &Pending) -> Parsed {
+/// Lee un archivo y lo convierte en un módulo. Con `trust`, de lo que viene con
+/// Vampire solo interesan los nombres y los tipos.
+fn read(id: usize, file: &Pending, trust: bool) -> Parsed {
     if let Ok(name) = file.0.strip_prefix(LIBRARY_DIR) {
         let name = name.with_extension("");
         let found = LIBRARY.iter().chain(&AUTO).find(|l| name.as_os_str() == l.0);
-        let (source, module) = parse(id, file, Ok(found.unwrap().1.into()));
+        let (_, code, short) = found.unwrap();
+        let (source, module) = parse(id, file, Ok(if trust { *short } else { *code }.into()));
         return (source, module.map(|m| ast::Module { bundled: true, ..m }));
     }
     let text = std::fs::read(&file.0).map_err(|e| match e.kind() {
@@ -347,10 +272,12 @@ fn parse(id: usize, (path, from): &Pending, text: Result<Vec<u8>, String>) -> Pa
 }
 
 /// Lee varios archivos a la vez, repartidos entre los núcleos.
-fn read_all(first: usize, files: &[Pending]) -> Vec<Parsed> {
-    let cores = if files.len() < 8 { 1 } else { cores() };
+fn read_all(first: usize, files: &[Pending], trust: bool) -> Vec<Parsed> {
+    // Las bibliotecas sin su contenido son tan chicas que repartirlas cuesta más.
+    let big = files.iter().filter(|f| !(trust && f.0.starts_with(LIBRARY_DIR))).count();
+    let cores = if big < 8 { 1 } else { cores() };
     if cores == 1 {
-        return files.iter().enumerate().map(|(i, f)| read(first + i, f)).collect();
+        return files.iter().enumerate().map(|(i, f)| read(first + i, f, trust)).collect();
     }
     let size = files.len().div_ceil(cores);
     std::thread::scope(|s| {
@@ -360,7 +287,7 @@ fn read_all(first: usize, files: &[Pending]) -> Vec<Parsed> {
             .map(|(n, part)| {
                 let job = move || {
                     let ids = first + n * size..;
-                    ids.zip(part).map(|(id, f)| read(id, f)).collect::<Vec<_>>()
+                    ids.zip(part).map(|(id, f)| read(id, f, trust)).collect::<Vec<_>>()
                 };
                 let thread = std::thread::Builder::new().stack_size(STACK);
                 thread.spawn_scoped(s, job).expect("no se pudo crear un hilo")
@@ -371,12 +298,18 @@ fn read_all(first: usize, files: &[Pending]) -> Vec<Parsed> {
 }
 
 fn analyze(file: PathBuf) -> (Vec<Source>, check::Checked) {
-    analyze_with(file, None, false)
+    analyze_with(file, None, false, false)
 }
 
 /// `text` reemplaza el contenido del archivo principal, para revisar cambios que
-/// aún no se guardan. `outline` pide además el resumen de cada archivo.
-fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec<Source>, check::Checked) {
+/// aún no se guardan. `outline` pide además el resumen de cada archivo, y `trust`
+/// confía en las bibliotecas incluidas.
+fn analyze_with(
+    file: PathBuf,
+    mut text: Option<Vec<u8>>,
+    outline: bool,
+    trust: bool,
+) -> (Vec<Source>, check::Checked) {
     let mut sources = vec![];
     let mut modules: Vec<ast::Module> = vec![];
     let mut diags = vec![];
@@ -391,7 +324,7 @@ fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec
         let first = modules.len();
         let read = match text.take() {
             Some(text) => vec![parse(0, &queue[0], Ok(text))],
-            None => read_all(first, &queue[first..]),
+            None => read_all(first, &queue[first..], trust),
         };
         for (i, (source, parsed)) in read.into_iter().enumerate() {
             sources.push(source);
@@ -430,7 +363,7 @@ fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec
         let outline = vec![vec![]; modules.len()];
         return (sources, check::Checked { program: None, diags, outline });
     }
-    let checked = check::check(&modules, auto, outline);
+    let checked = check::check(&modules, auto, outline, trust);
     std::mem::forget(modules);
     (sources, checked)
 }

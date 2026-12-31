@@ -1,0 +1,20 @@
+caja: 24 12 volumen 6.00 área 22.00 caja (-0.50, -1.00, -1.50) (0.50, 1.00, 1.50) al revés 0
+esfera: 561 960 volumen 4.12 área 12.47 caja (-1.00, -1.00, -1.00) (1.00, 1.00, 1.00) al revés 0
+cápsula: 170 256 volumen 1.26 área 6.16 caja (-0.50, -1.00, -0.50) (0.50, 1.00, 0.50) al revés 0
+cilindro: 198 256 volumen 6.24 área 18.79 caja (-1.00, -1.00, -1.00) (1.00, 1.00, 1.00) al revés 0
+cono: 198 128 volumen 3.12 área 13.04 caja (-1.00, -1.50, -1.00) (1.00, 1.50, 1.00) al revés 0
+rosquilla: 561 1024 volumen 9.56 área 39.07 caja (-2.50, -0.50, -2.50) (2.50, 0.50, 2.50) al revés 0
+piso: 9 8 volumen 0.00 área 8.00 caja (-2.00, 0.00, -1.00) (2.00, 0.00, 1.00) al revés 0
+loma: 441 800 volumen 40.40 área 100.79 caja (-5.00, 0.29, -5.00) (5.00, 1.00, 5.00) al revés 0
+jarrón: 102 128 volumen 7.14 área 20.08 caja (-1.50, 0.00, -1.50) (1.50, 2.00, 1.50) al revés 0
+ele: 36 20 volumen 3.00 área 14.00 caja (0.00, 0.00, -2.00) (2.00, 1.00, 0.00) al revés 0
+ele al revés: 36 20 volumen 3.00 área 14.00 caja (0.00, 0.00, -2.00) (2.00, 1.00, 0.00) al revés 0
+tubo: 27 32 volumen 0.31 área 4.56 caja (-0.20, -0.20, -2.20) (2.00, 0.20, 0.00) al revés 0
+dos: 69 60 volumen 10.66 área 33.09 caja (-0.50, -3.00, -1.00) (5.00, 3.00, 1.00) al revés 0
+dura: 180 60 volumen 10.66 área 33.09 caja (-0.50, -3.00, -1.00) (5.00, 3.00, 1.00) al revés 0
+suave: 69 60 volumen 10.66 área 33.09 caja (-0.50, -3.00, -1.00) (5.00, 3.00, 1.00) al revés 0
+-10.66 Color(r: 255, g: 255, b: 255, a: 255) Color(r: 0, g: 0, b: 0, a: 255)
+8.5 none
+obj: 67 60 volumen 10.66 área 33.09 caja (-0.50, -3.00, -1.00) (5.00, 3.00, 1.00) al revés 0
+2 (0.00, 1.00, 0.00)
+Error("línea 2: la cara usa un punto que no existe") Error("no tiene caras")

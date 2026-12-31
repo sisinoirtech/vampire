@@ -1,0 +1,188 @@
+---
+import format, geometry, math, mesh, physics3d
+---
+
+fn n(x: float) -> text { return format.decimals(x + 0.00001, 2) }
+fn v(p: geometry.Vec3) -> text { return "({n(p.x)}, {n(p.y)}, {n(p.z)})" }
+fn near(a: float, b: float, e: float) -> bool { return abs(a - b) < e }
+
+fn floor() -> physics3d.World {
+    var w = physics3d.World()
+    w.add(physics3d.wall(geometry.vec3(0, -0.5, 0), geometry.vec3(100, 1, 100)))
+    return w
+}
+
+fn run(world: physics3d.World, seconds: float) -> physics3d.World {
+    var w = world
+    for _ in 0..int(seconds * 60) ?? 0 { w.step(1.0 / 60) }
+    return w
+}
+
+fn body(shape: physics3d.Shape, x: float, y: float, z: float) -> physics3d.Body {
+    return physics3d.Body(position: geometry.vec3(x, y, z), shape: shape)
+}
+
+// Cuánto se inclinó, de 0 a pi.
+fn lean(b: physics3d.Body) -> float { return b.rotation.up().angle_to(geometry.vec3(0, 1, 0)) }
+
+molly {
+    // Cada forma cae y queda apoyada a la altura justa.
+    var w = floor()
+    w.add(body(physics3d.sphere(0.5), -6, 2, 0))
+    w.add(body(physics3d.box(1, 1, 1), -3, 2, 0))
+    w.add(body(physics3d.capsule(0.3, 1.6), 0, 2, 0))
+    w.bodies[3].fixed_rotation = true
+    let gem = physics3d.hull([geometry.vec3(-1, 0, -1), geometry.vec3(1, 0, -1), geometry.vec3(1, 0, 1), geometry.vec3(-1, 0, 1), geometry.vec3(0, 2, 0)])
+    w.add(body(gem, 3, 2, 0))
+    w = run(w, 3)
+    print("{near(w.bodies[1].position.y, 0.5, 0.02)} {near(w.bodies[2].position.y, 0.5, 0.02)} {near(w.bodies[3].position.y, 0.8, 0.02)} {near(w.bodies[4].position.y, 0.5, 0.02)}")
+    print("{w.is_on_ground(2)} {w.touched_by(2)} {n(w.bodies[2].velocity.length())}")
+
+    // Una torre de ocho cajas se queda en pie.
+    var tower = floor()
+    for i in 0..8 { tower.add(body(physics3d.box(1, 1, 1), 0, 0.5 + float(i), 0)) }
+    tower = run(tower, 5)
+    print("torre {near(tower.bodies[8].position.y, 7.5, 0.08)} {near(tower.bodies[8].position.x, 0, 0.05)} {lean(tower.bodies[8]) < 0.02}")
+
+    // Una caja girada cae sobre un borde y termina plana.
+    var dice = floor()
+    dice.add(body(physics3d.box(1, 1, 1), 0, 3, 0))
+    dice.bodies[1].rotation = geometry.from_euler(geometry.vec3(0.6, 0.3, 0.5))
+    dice = run(dice, 4)
+    print("dado {near(dice.bodies[1].position.y, 0.5, 0.02)} {n(dice.bodies[1].spin.length())}")
+
+    // Rebote, roce y rampa.
+    var jump = floor()
+    jump.add(body(physics3d.sphere(0.5), 0, 3, 0))
+    jump.bodies[1].bounce = 1
+    var top = 0.0
+    for i in 0..180 {
+        jump.step(1.0 / 60)
+        if i > 60 { top = max(top, jump.bodies[1].position.y) }
+    }
+    print("rebote {top > 2.7 and top < 3.1}")
+    var ice = floor()
+    for f in [0.0, 1.0] {
+        var b = body(physics3d.box(1, 1, 1), 0, 0.5, f * 4)
+        b.friction = f
+        b.velocity = geometry.vec3(5, 0, 0)
+        b.drag = 0
+        ice.add(b)
+    }
+    ice = run(ice, 2)
+    print("roce {near(ice.bodies[1].position.x, 10, 0.1)} {ice.bodies[2].position.x > 1.0 and ice.bodies[2].position.x < 2.5}")
+
+    // Una bola baja rodando por un terreno, y otra no atraviesa el piso cayendo
+    // muy rápido.
+    let hill = mesh.terrain(20, 20, 20, (x, z) => x * 0.3)
+    var land = physics3d.World()
+    land.add(physics3d.Body(shape: physics3d.triangles(hill.points, hill.order), mass: 0))
+    land.add(body(physics3d.sphere(0.5), 5, 2.2, 0))
+    land.add(body(physics3d.box(1, 1, 1), 5, 2.2, 5))
+    land.bodies[2].friction = 1
+    land.bodies[0].friction = 1
+    land = run(land, 1.5)
+    let ball = land.bodies[1]
+    print("terreno {ball.position.x < 3.0} {near(ball.position.y - ball.position.x * 0.3, 0.52, 0.04)} {ball.spin.z > 1.0} {near(ball.position.z, 0, 0.05)} {near(land.bodies[2].position.x, 5, 0.3)}")
+    var fast = floor()
+    fast.add(body(physics3d.sphere(0.1), 0, 50, 0))
+    fast.bodies[1].velocity = geometry.vec3(0, -400, 0)
+    fast = run(fast, 1)
+    print("bala {near(fast.bodies[1].position.y, 0.1, 0.02)}")
+
+    // Uniones.
+    var j = physics3d.World()
+    j.add(physics3d.wall(geometry.vec3(0, 10, 0), geometry.vec3(1, 1, 1)))
+    for i in 0..5 {
+        j.add(body(physics3d.sphere(0.2), float(i) + 1, 10, 0))
+        j.connect(i, i + 1, geometry.vec3(float(i) + 0.5, 10, 0), physics3d.Link.Ball)
+    }
+    j = run(j, 12)
+    var stretch = 0.0
+    for i in 0..5 {
+        let c = j.joints[i]
+        stretch = max(stretch, j.bodies[c.a].to_world(c.anchor_a).distance(j.bodies[c.b].to_world(c.anchor_b)))
+    }
+    print("cadena {stretch < 0.04} {j.bodies[5].position.y < 7.0}")
+
+    var door = physics3d.World(gravity: geometry.Vec3())
+    door.add(physics3d.wall(geometry.Vec3(), geometry.vec3(0.1, 2, 0.1)))
+    door.add(body(physics3d.box(1, 2, 0.1), 0.6, 0, 0))
+    door.connect(0, 1, geometry.vec3(0.1, 0, 0), physics3d.Link.Hinge(geometry.vec3(0, 1, 0)))
+    door.joints[0].low_angle = -1.5
+    door.joints[0].high_angle = 1.5
+    door.bodies[1].push(geometry.vec3(0, 0.5, -3))
+    door = run(door, 2)
+    let d = door.bodies[1]
+    print("puerta {n(d.position.y)} {near(d.position.z, -0.5, 0.06)} {lean(d) < 0.02}")
+
+    var motor = door
+    motor.joints[0].low_angle = 0
+    motor.joints[0].high_angle = 0
+    motor.joints[0].motor_speed = 3
+    motor.joints[0].motor_force = 100
+    motor = run(motor, 1)
+    print("motor {n(motor.bodies[1].spin.y)}")
+
+    var lift = physics3d.World()
+    lift.add(physics3d.wall(geometry.Vec3(), geometry.vec3(1, 1, 1)))
+    lift.add(body(physics3d.box(1, 1, 1), 3, 0, 0))
+    lift.connect(0, 1, geometry.vec3(3, 0, 0), physics3d.Link.Slider(geometry.vec3(0, 1, 0), -2, 2))
+    lift.add(body(physics3d.sphere(0.3), 0.5, -3, 5))
+    lift.connect(0, 2, geometry.vec3(0, -5, 5), physics3d.Link.Ball)
+    lift.joints[1] = physics3d.Joint(a: 0, b: 2, link: physics3d.Link.Spring(2, 50, 1), anchor_a: geometry.vec3(0, 0, 5))
+    lift = run(lift, 15)
+    print("riel {near(lift.bodies[1].position.y, -2, 0.02)} {near(lift.bodies[1].position.x, 3, 0.02)} resorte {near(lift.bodies[2].position.y, -2.196, 0.03)}")
+
+    // Preguntas.
+    var q = floor()
+    q.add(physics3d.wall(geometry.vec3(0, 1, -5), geometry.vec3(2, 2, 2)))
+    q.add(physics3d.Body(position: geometry.vec3(4, 1, -5), shape: physics3d.capsule(0.5, 2), mass: 0))
+    q.add(physics3d.Body(position: geometry.vec3(8, 1, -5), shape: physics3d.sphere(1), mass: 0))
+    for x in [0.0, 4.0, 8.0] {
+        if let h = q.ray(geometry.vec3(x, 1, 0), geometry.vec3(x, 1, -20), -1) { print("rayo {h.body} {n(h.distance)} {v(h.normal)}") }
+    }
+    print("{q.ray(geometry.vec3(2, 1, 0), geometry.vec3(2, 1, -20), -1) == none} {q.at_point(geometry.vec3(0, 1, -5))} {q.overlap(physics3d.sphere(1.6), geometry.vec3(2, 1, -5), geometry.Quaternion())}")
+    if let h = q.cast(physics3d.sphere(0.5), geometry.vec3(0, 1, 0), geometry.vec3(0, 1, -20), -1) { print("barrido {h.body} {n(h.distance)}") }
+
+    // Un personaje camina, choca, resbala y sube un escalón.
+    var me = floor()
+    me.add(physics3d.wall(geometry.vec3(3, 0.1, 0), geometry.vec3(2, 0.2, 4)))
+    me.add(physics3d.wall(geometry.vec3(8, 2, 0), geometry.vec3(1, 4, 20)))
+    let hero = me.add(physics3d.Body(position: geometry.vec3(0, 0.9, 0), shape: physics3d.capsule(0.3, 1.8), mass: 0))
+    var fall = 0.0
+    var stepped = false
+    for _ in 0..240 {
+        fall -= 9.8 / 60
+        let s = me.move_and_slide(hero, geometry.vec3(3, fall, 0.5), 0.3, 1.0 / 60)
+        if s.on_floor { fall = 0 }
+        if near(me.bodies[hero].position.y, 1.1, 0.03) { stepped = true }
+    }
+    print("personaje {near(me.bodies[hero].position.x, 7.2, 0.02)} {near(me.bodies[hero].position.y, 0.9, 0.02)} {me.bodies[hero].position.z > 1.5} {stepped}")
+
+    // Un auto acelera derecho, dobla y frena.
+    var road = physics3d.World()
+    road.add(physics3d.wall(geometry.vec3(0, -0.5, 0), geometry.vec3(1000, 1, 1000)))
+    let chassis = road.add(physics3d.Body(position: geometry.vec3(0, 1, 0), shape: physics3d.box(1.8, 0.6, 4), mass: 1000))
+    var car = physics3d.Car(body: chassis, wheels: [
+        physics3d.Wheel(at: geometry.vec3(-0.8, -0.1, -1.4), steers: true),
+        physics3d.Wheel(at: geometry.vec3(0.8, -0.1, -1.4), steers: true),
+        physics3d.Wheel(at: geometry.vec3(-0.8, -0.1, 1.4)),
+        physics3d.Wheel(at: geometry.vec3(0.8, -0.1, 1.4)),
+    ])
+    var places: list[geometry.Vec3] = []
+    for i in 0..600 {
+        var gas = 1.0
+        var turn = 0.0
+        var brake = 0.0
+        if i >= 180 { turn = 0.5 }
+        if i >= 180 { gas = 0.3 }
+        if i >= 360 { brake = 1 }
+        if i >= 360 { gas = 0 }
+        road.bodies[chassis] = car.drive(road, gas, turn, brake, 1.0 / 60)
+        road.step(1.0 / 60)
+        if i == 60 or i == 179 or i == 359 or i == 599 { places.push(road.bodies[chassis].position) }
+    }
+    let speed = road.bodies[chassis].velocity.length()
+    print("auto {car.wheels.all((w) => w.on_ground)} {places[1].z < -10.0} {near(places[1].x, 0, 0.2)} {places[2].x > 2.0} {speed < 0.2} {lean(road.bodies[chassis]) < 0.1}")
+}

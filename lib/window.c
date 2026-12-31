@@ -172,6 +172,10 @@ void vw_close(void) {
     texture_count = 0;
 }
 
+/* Con qué dibujar; NULL deja que elija SDL. El 3D necesita OpenGL. */
+static const char *driver;
+void vw_use_opengl(void) { driver = "opengl"; }
+
 /* Entrega NULL si se abrió, o el motivo por el que no. */
 const char *vw_open(const char *title, int64_t width, int64_t height) {
     if (window) return "ya hay una ventana abierta";
@@ -183,7 +187,7 @@ const char *vw_open(const char *title, int64_t width, int64_t height) {
         sdl.QuitSubSystem(INIT_VIDEO);
         return message;
     }
-    renderer = sdl.CreateRenderer(window, NULL);
+    renderer = sdl.CreateRenderer(window, driver);
     if (!renderer) {
         sdl_error("no se pudo dibujar en la ventana");
         vw_close();
@@ -481,25 +485,36 @@ static void *texture_at(int64_t id) {
     return window && id >> 32 == windows_opened && i >= 0 && i < texture_count ? textures[i] : NULL;
 }
 
-static int64_t add_texture(const void *pixels, int64_t width, int64_t height) {
-    if (!window) return 0;
+/* Guarda una imagen y entrega su número. */
+static int64_t keep(void *t) {
     if (texture_count == texture_cap) {
         int64_t cap = texture_cap ? texture_cap * 2 : 16;
         void **more = realloc(textures, (size_t)cap * sizeof *more);
         if (!more) return 0;
         textures = more, texture_cap = cap;
     }
+    sdl.SetTextureBlendMode(t, BLEND);
+    textures[texture_count++] = t;
+    return windows_opened << 32 | texture_count;
+}
+
+static int64_t add_texture(const void *pixels, int64_t width, int64_t height) {
+    if (!window) return 0;
     const uint32_t one = 1;
     uint32_t rgba = *(const uint8_t *)&one ? 0x16762004 : 0x16462004;
     void *t = sdl.CreateTexture(renderer, rgba, TEXTURE_STATIC, (int)width, (int)height);
     if (!t) return 0;
     sdl.UpdateTexture(t, NULL, pixels, (int)width * 4);
-    sdl.SetTextureBlendMode(t, BLEND);
     /* Los dibujos de puntos se agrandan sin volverse borrosos. */
     sdl.SetTextureScaleMode(t, SCALE_NEAREST);
-    textures[texture_count++] = t;
-    return windows_opened << 32 | texture_count;
+    return keep(t);
 }
+
+/* Para `render3d.c`, que dibuja con la misma ventana. */
+void *vw_renderer(void) { return renderer; }
+void *vw_texture(int64_t id) { return texture_at(id); }
+int64_t vw_generation(void) { return windows_opened; }
+int64_t vw_adopt(void *texture) { return keep(texture); }
 
 int64_t vw_image(void *pixels, int64_t width, int64_t height) { return add_texture(pixels, width, height); }
 

@@ -14,7 +14,7 @@ pub const GROUPS: &[Group] = &[
                 "display screen graphics canvas castillo",
                 "ventana, dibujo, teclado, ratón, pantalla táctil y lienzos",
             ),
-            ("image", "texture bitmap png retrato", "imágenes PNG: cargar, editar puntos y guardar"),
+            ("image", "texture bitmap png jpg retrato", "imágenes: cargar, editar puntos y guardar"),
             ("sprite", "spritesheet atlas aleteo", "láminas y animaciones por cuadros"),
             ("font", "ttf label fonts", "letras de cualquier tipografía TTF u OTF"),
             ("camera", "viewport acecho", "la cámara que sigue al personaje"),
@@ -22,6 +22,24 @@ pub const GROUPS: &[Group] = &[
             ("particles", "particle vfx cenizas", "partículas: fuego, humo y chispas"),
             ("color", "colors gradient vitral", "mezclas y degradados de color"),
             ("ui", "gui button menu grimorio", "menús, botones y barras"),
+        ],
+    ),
+    (
+        "3D",
+        &[
+            (
+                "render3d",
+                "opengl scene3d renderer camera3d",
+                "dibujar en 3D: luces, sombras, materiales y niebla",
+            ),
+            ("mesh", "meshes geometry3d obj", "figuras y terrenos en 3D"),
+            ("model3d", "gltf glb model skeleton3d", "personajes y objetos de Blender, con animaciones"),
+            ("physics3d", "rigidbody3d physicsbody3d", "física 3D: choques, uniones, personajes y autos"),
+            (
+                "shader",
+                "shaders glsl postprocess effects",
+                "efectos: brillo, desenfoque, pantalla vieja, o propios",
+            ),
         ],
     ),
     ("Sonido", &[("audio", "sound music mixer aullido", "efectos y música WAV y OGG, canales, eco y sala")]),

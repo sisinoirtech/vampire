@@ -1,0 +1,181 @@
+---
+import geometry, render3d, window
+---
+
+// Efectos sobre una imagen: brillo, desenfoque, pantalla vieja, o los que
+// escribas en GLSL. Funcionan sobre lienzos de `window`, dibujos y vistas de
+// `render3d`. La ventana se abre con `render3d.open`.
+//
+//   let blur = try shader.blur()
+//   let out = try render3d.view(640, 360)
+//   try blur.apply(canvas, out, ["amount": [2]])
+//   w.image(out.image(), geometry.Vec2())
+
+extern "render3d.c", "window.c" {
+    fn r3_problem() -> text
+    fn r3_effect(code: text) -> int
+    fn r3_apply(id: int, from: int, second: int, to: int, names: text, values: list[float]) -> bool
+}
+
+pub struct Shader {
+    id: int
+
+    // Pasa `from` por el efecto y deja el resultado en `to`, que debe ser otra.
+    // Cada valor lleva de uno a cuatro números.
+    fn apply(self, from: window.Image, to: render3d.View, values: dict[text, list[float]]) -> none or Error {
+        try self.mix(from, from, to, values)
+    }
+
+    // Con dos imágenes; en el código la segunda se llama `other`.
+    fn mix(self, from: window.Image, other: window.Image, to: render3d.View, values: dict[text, list[float]]) -> none or Error {
+        if from.id == to.image().id or other.id == to.image().id { return Error("un efecto no puede leer y escribir la misma imagen; usa otra vista") }
+        var numbers: list[float] = []
+        for name, v in values { for k in 0..4 { if k < len(v) { numbers.push(v[k]) } else { numbers.push(0) } } }
+        unsafe { if not r3_apply(self.id, from.id, other.id, to.id, values.keys().join(" "), numbers) { return Error(r3_problem()) } }
+    }
+}
+
+// El comienzo de todo efecto. `uv` es el lugar en la imagen, de 0 a 1; `size`, su
+// tamaño en puntos.
+let START = "#version 120\nvarying vec2 uv;\nuniform sampler2D image;\nuniform sampler2D other;\nuniform vec2 size;\n"
+
+// Un efecto propio. Se escribe una función `effect` en GLSL que entrega el color
+// de cada punto; los valores que recibe se declaran con `uniform`:
+//
+//   uniform float amount;
+//   vec4 effect(vec2 at) { return texture2D(image, at) * amount; }
+pub fn compile(code: text) -> Shader or Error {
+    unsafe {
+        let id = r3_effect(START + code + "\nvoid main() \{ gl_FragColor = effect(uv); \}\n")
+        if id == 0 { return Error("el efecto no se pudo usar: {r3_problem()}") }
+        return Shader(id: id)
+    }
+}
+
+// ---- Los más usados ----
+
+// Desenfoca. `amount`: cuántos puntos.
+pub fn blur() -> Shader or Error {
+    return compile([
+        "uniform float amount;",
+        "vec4 effect(vec2 at) \{",
+        "vec4 sum = vec4(0.0); float total = 0.0;",
+        "for (int x = -3; x <= 3; x++) for (int y = -3; y <= 3; y++) \{",
+        "float w = exp(-float(x * x + y * y) / 6.0);",
+        "sum += texture2D(image, at + vec2(float(x), float(y)) * amount / size / 1.5) * w; total += w;",
+        "\}",
+        "return sum / total;",
+        "\}",
+    ].join(" "))
+}
+
+// Lo muy claro brilla hacia los lados. `amount`: cuánto; `level`: desde qué
+// claridad, de 0 a 1; `spread`: hasta dónde.
+pub fn bloom() -> Shader or Error {
+    return compile([
+        "uniform float amount; uniform float level; uniform float spread;",
+        "vec4 effect(vec2 at) \{",
+        "vec4 base = texture2D(image, at); vec3 sum = vec3(0.0); float total = 0.0;",
+        "for (int i = 0; i < 40; i++) \{",
+        "float a = float(i) * 2.39996, r = sqrt(float(i) + 0.5) * spread / 6.3;",
+        "vec3 c = texture2D(image, at + vec2(cos(a), sin(a)) * r / size).rgb;",
+        "float w = 1.0 - float(i) / 44.0;",
+        "sum += c * smoothstep(level, level + 0.15, max(c.r, max(c.g, c.b))) * w; total += w;",
+        "\}",
+        "return vec4(base.rgb + sum / total * amount, base.a);",
+        "\}",
+    ].join(" "))
+}
+
+// Oscurece los bordes. `amount`, de 0 a 1.
+pub fn vignette() -> Shader or Error {
+    return compile([
+        "uniform float amount;",
+        "vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at); vec2 d = at - 0.5; return vec4(c.rgb * (1.0 - smoothstep(0.15, 0.7, dot(d, d) * 1.6) * amount), c.a); \}",
+    ].join(" "))
+}
+
+// Ajusta el color. `brightness` se suma; `contrast` y `saturation` son 1 si no
+// cambian nada.
+pub fn grading() -> Shader or Error {
+    return compile([
+        "uniform float brightness; uniform float contrast; uniform float saturation; uniform vec3 tint;",
+        "vec4 effect(vec2 at) \{",
+        "vec4 c = texture2D(image, at); vec3 x = (c.rgb - 0.5) * contrast + 0.5 + brightness;",
+        "x = mix(vec3(dot(x, vec3(0.299, 0.587, 0.114))), x, saturation);",
+        "if (dot(tint, tint) > 0.0) x *= tint;",
+        "return vec4(clamp(x, 0.0, 1.0), c.a);",
+        "\}",
+    ].join(" "))
+}
+
+// Puntos grandes. `amount`: de cuántos puntos.
+pub fn pixelate() -> Shader or Error {
+    return compile([
+        "uniform float amount;",
+        "vec4 effect(vec2 at) \{ vec2 step_ = vec2(max(amount, 1.0)) / size; return texture2D(image, (floor(at / step_) + 0.5) * step_); \}",
+    ].join(" "))
+}
+
+// Una pantalla de tubo: curva, con líneas y colores separados.
+pub fn crt() -> Shader or Error {
+    return compile([
+        "uniform float amount;",
+        "vec4 effect(vec2 at) \{",
+        "vec2 d = at * 2.0 - 1.0; d *= 1.0 + dot(d.yx, d.yx) * 0.04 * amount; vec2 p = d * 0.5 + 0.5;",
+        "if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0) return vec4(0.0, 0.0, 0.0, 1.0);",
+        "vec2 s = vec2(1.2 * amount / size.x, 0.0);",
+        "vec3 c = vec3(texture2D(image, p - s).r, texture2D(image, p).g, texture2D(image, p + s).b);",
+        "c *= 1.0 - 0.22 * amount * (0.5 + 0.5 * cos(p.y * size.y * 3.14159)); return vec4(c, 1.0);",
+        "\}",
+    ].join(" "))
+}
+
+// Separa los colores hacia los bordes. Para golpes. `amount`: cuántos puntos.
+pub fn aberration() -> Shader or Error {
+    return compile([
+        "uniform float amount;",
+        "vec4 effect(vec2 at) \{ vec2 s = (at - 0.5) * 2.0 * amount / size; return vec4(texture2D(image, at - s).r, texture2D(image, at).g, texture2D(image, at + s).b, texture2D(image, at).a); \}",
+    ].join(" "))
+}
+
+// Ondas, como bajo el agua. `amount` en puntos, y `time` en segundos.
+pub fn waves() -> Shader or Error {
+    return compile([
+        "uniform float amount; uniform float time;",
+        "vec4 effect(vec2 at) \{ return texture2D(image, at + vec2(sin(at.y * 24.0 + time * 3.0), cos(at.x * 20.0 + time * 2.4)) * amount / size); \}",
+    ].join(" "))
+}
+
+// Un borde alrededor de lo que no es transparente. `color` va de 0 a 1.
+pub fn outline() -> Shader or Error {
+    return compile([
+        "uniform float amount; uniform vec4 color;",
+        "vec4 effect(vec2 at) \{",
+        "vec4 c = texture2D(image, at); float near = 0.0;",
+        "for (int i = 0; i < 12; i++) \{ float a = float(i) * 0.5236; near = max(near, texture2D(image, at + vec2(cos(a), sin(a)) * amount / size).a); \}",
+        "vec4 edge = vec4(color.rgb, color.a * near); return mix(edge, vec4(c.rgb, 1.0), c.a);",
+        "\}",
+    ].join(" "))
+}
+
+// Se deshace de a poco. `amount`: 0 está entera y 1 ya no se ve.
+pub fn dissolve() -> Shader or Error {
+    return compile([
+        "uniform float amount; uniform vec4 color;",
+        "float grain(vec2 p) \{ return fract(sin(dot(floor(p), vec2(12.9898, 78.233))) * 43758.5453); \}",
+        "vec4 effect(vec2 at) \{",
+        "vec4 c = texture2D(image, at); float n = grain(at * size / 4.0) * 0.6 + grain(at * size / 11.0) * 0.4;",
+        "float left = n - amount * 1.02; if (left < 0.0) return vec4(0.0);",
+        "return mix(vec4(color.rgb, c.a), c, smoothstep(0.0, 0.06, left + (1.0 - step(0.001, amount))));",
+        "\}",
+    ].join(" "))
+}
+
+// Pasa de una imagen a otra. `amount`: 0 es la primera y 1, la segunda.
+pub fn crossfade() -> Shader or Error {
+    return compile([
+        "uniform float amount;",
+        "vec4 effect(vec2 at) \{ return mix(texture2D(image, at), texture2D(other, at), amount); \}",
+    ].join(" "))
+}

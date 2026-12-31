@@ -1,6 +1,6 @@
 # Guía de Vampire
 
-Todo lo que el lenguaje tiene en la versión 0.8. También se ve con `vampire guide`.
+Todo lo que el lenguaje tiene en la versión 0.9. También se ve con `vampire guide`.
 
 ## Un archivo
 
@@ -353,7 +353,7 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 |---|---|
 | **Ventana y dibujo** | |
 | `window` | Ventana, dibujo, teclado, ratón, pantalla táctil, portapapeles y lienzos |
-| `image` | PNG: `load` para dibujar; `read`, `blank` y `screenshot` entregan un `Bitmap` que se edita punto por punto |
+| `image` | PNG, JPG, BMP, TGA y GIF: `load` para dibujar; `read`, `blank` y `screenshot` entregan un `Bitmap` que se edita punto por punto |
 | `sprite` | Láminas y animaciones por cuadros |
 | `font` | `load(ruta, tamaño)`, con `.draw` `.draw_box` `.draw_outlined` `.measure` `.wrap` |
 | `camera` | `Camera`, la parte del mundo que se ve |
@@ -361,6 +361,12 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `particles` | `fire` `smoke` `sparks` `rain`, o un `Emitter` propio |
 | `color` | `hsv` `lerp` `from_hex` y `Gradient` |
 | `ui` | `Ui`, con `.button` `.toggle` `.slider` `.text_field` `.options` `.tabs` `.begin_scroll` `.tooltip` `.bar` `.bubble` |
+| **3D** | |
+| `render3d` | `open` y `view`; un `Frame` con `.draw(modelo, lugar, material)` y `.light(luz)`; `Camera` `Material` `World` `Light` |
+| `mesh` | `box` `sphere` `capsule` `cylinder` `cone` `torus` `terrain` `lathe` `extrude` `tube` `join` `parse_obj` |
+| `model3d` | `load("zorro.glb")` abre modelos glTF; `Animator` mueve su esqueleto y mezcla animaciones |
+| `physics3d` | Lo mismo que `physics2d`, en 3D: `sphere` `box` `capsule` `hull` `triangles` `wall`, y `Car` |
+| `shader` | Efectos sobre una imagen: `bloom` `blur` `vignette` `crt` `pixelate` `outline` `dissolve`, o los tuyos con `compile` |
 | **Sonido** | |
 | `audio` | WAV y OGG; `Playback` para volumen, tono y lado; `bus` con eco, sala y filtros; `Listener` para la distancia; `synth` inventa sonidos |
 | **Mundo y movimiento** | |
@@ -414,7 +420,7 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `hashing` | Huellas: `sha256` `crc32` `sign` |
 | `secrets` | Lo que nadie puede adivinar: `token(n)` `uuid()` `hash_password(t)` `check_password(t, h)` |
 
-`vampire libs` muestra la lista. [De C# a Vampire](bibliotecas.md) y [De Unity y Godot a Vampire](motores.md) dicen cuál corresponde a cada cosa.
+`vampire libs` muestra la lista. [De C# a Vampire](bibliotecas.md), [De Unity y Godot a Vampire](motores.md) y el [catálogo](catalogo.md) dicen cuál corresponde a cada cosa.
 
 ```vampire
 ---
@@ -615,6 +621,44 @@ molly {
 ```
 
 Los archivos son WAV u OGG, que pesa unas diez veces menos. Todo pasa por un mezclador propio con 16 canales: `EFFECTS`, `MUSIC` y `VOICES` ya tienen nombre, y a cada uno se le puede poner eco, sala, filtros o distorsión. `audio.tone(440, 0.2)`, `audio.synth(...)` y `audio.from_samples(valores, 44100)` crean sonidos sin archivos. Si el equipo no tiene salida de audio, el juego sigue en silencio.
+
+### 3D
+
+`render3d` pinta una escena con luces, sombras y niebla, y el resultado es una imagen de la ventana. Por eso encima se pueden poner letras, menús y figuras como siempre.
+
+```vampire
+---
+import geometry, mesh, physics3d, render3d, window
+---
+
+molly {
+    var w = try render3d.open("Cajas", 960, 540)
+    let vista = try render3d.view(960, 540)
+    let caja = try render3d.upload(mesh.box(geometry.vec3(1, 1, 1)))
+    let piso = try render3d.upload(mesh.plane(30, 30, 1))
+
+    var mundo = physics3d.World()
+    mundo.add(physics3d.wall(geometry.vec3(0, -0.5, 0), geometry.vec3(30, 1, 30)))
+    for i in 0..5 {
+        mundo.add(physics3d.Body(position: geometry.vec3(float(i) * 0.3, 1.0 + float(i) * 1.5, 0), shape: physics3d.box(1, 1, 1)))
+    }
+
+    while w.next_frame() {
+        mundo.step(w.dt)
+        var cuadro = render3d.Frame(camera: render3d.Camera(at: geometry.vec3(4, 4, 9), target: geometry.vec3(0, 1, 0)))
+        cuadro.draw(piso, geometry.Transform3D(), render3d.Material(color: window.rgb(90, 120, 80)))
+        for b in mundo.bodies.skip(1) {
+            cuadro.draw(caja, b.transform(), render3d.Material(color: window.rgb(180, 60, 70), roughness: 0.4))
+        }
+        vista.show(w, cuadro)
+        w.text(20, 20, "Cinco cajas", 18, window.WHITE)
+    }
+}
+```
+
+Las medidas son en metros, `y` crece hacia arriba y lo que está adelante tiene `z` negativo. Si `render3d.view` se pide más grande que la ventana, los bordes quedan más suaves. [`examples/cripta3d.vamp`](../examples/cripta3d.vamp) es un juego completo.
+
+El 3D usa OpenGL 2.1, que funciona en casi cualquier equipo con SDL 3.
 
 ### SDL
 

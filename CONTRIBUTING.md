@@ -22,6 +22,7 @@ Necesitas Rust y `gcc` o `clang`. Las pruebas compilan programas reales y, si el
 | `src/live.rs` | `vampire live`: cambios con el programa abierto |
 | `runtime/` | Código C que acompaña a cada programa |
 | `lib/` | Bibliotecas incluidas, escritas en Vampire; algunas se apoyan en archivos `.c` |
+| `build.rs`, `src/signatures.rs` | Meten las bibliotecas dentro de la herramienta, con un resumen para revisar rápido |
 | `src/names.rs` | El nombre de cada biblioteca y cómo se la suele buscar |
 | `src/cache.rs` | Guarda programas ya compilados |
 | `src/arena.rs` | Memoria rápida para el compilador |
@@ -63,4 +64,12 @@ Al publicar un número, indica en qué equipo se midió.
 
 ## Código de otros
 
-`lib/third_party` tiene dos archivos de [stb](https://github.com/nothings/stb), de Sean Barrett, sin cambios: `stb_truetype.h` lee tipografías y `stb_vorbis.h` lee OGG. Se pueden usar con licencia MIT o como dominio público; el texto está al final de cada uno.
+`lib/third_party` tiene tres archivos de [stb](https://github.com/nothings/stb), de Sean Barrett, sin cambios: `stb_truetype.h` lee tipografías, `stb_image.h` lee JPG y otros formatos de imagen, y `stb_vorbis.h` lee OGG. Se pueden usar con licencia MIT o como dominio público; el texto está al final de cada uno.
+
+## Probar el 3D
+
+Las pruebas corren sin pantalla, y ahí no hay OpenGL. Para dibujar de verdad y comparar el resultado, en un equipo con pantalla:
+
+```bash
+VAMPIRE_TEST_3D=1 cargo test windows_images
+```

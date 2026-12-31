@@ -94,8 +94,9 @@ pub struct Checked {
 }
 
 /// `auto` son las posiciones de los archivos con funciones de listas y de textos,
-/// si se cargaron.
-pub fn check(modules: &[ast::Module], auto: [Option<usize>; 2], with_outline: bool) -> Checked {
+/// si se cargaron. Con `trust` no se revisa por dentro lo que viene con Vampire,
+/// que ya está probado: alcanza para buscar errores, no para compilar.
+pub fn check(modules: &[ast::Module], auto: [Option<usize>; 2], with_outline: bool, trust: bool) -> Checked {
     let mut diags = vec![];
     let (decls, code) = declare(modules, auto, &mut diags);
     for i in 0..decls.consts.len() {
@@ -103,11 +104,13 @@ pub fn check(modules: &[ast::Module], auto: [Option<usize>; 2], with_outline: bo
     }
 
     // Preguntar cuántos núcleos hay cuesta más que revisar un archivo chico.
-    let threads = if code.len() > 400 { crate::cores() } else { 1 };
+    let real = code.iter().filter(|(m, _)| !(trust && modules[*m].bundled)).count();
+    let threads = if real > 400 { crate::cores() } else { 1 };
     let size = code.len().div_ceil(threads).max(1);
     let run = |start: usize, part: &[(usize, Code)]| -> Vec<Out> {
         let check = |(i, (m, c)): (usize, &(usize, Code))| match c {
             Code::Const(n) => decls.consts[*n].out.lock().unwrap().take().unwrap(),
+            _ if trust && modules[*m].bundled => Out::default(),
             _ => Body::check(&decls, *m, start + i, c, &[]),
         };
         part.iter().enumerate().map(check).collect()

@@ -6,7 +6,7 @@ use crate::ast::BinOp;
 use crate::diag::Span;
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum Ty {
     Int,
     Float,
@@ -30,6 +30,7 @@ pub enum Ty {
     /// los de la función.
     Param(usize, Bound, &'static &'static str),
     /// Ningún valor.
+    #[default]
     Unit,
     /// Algo que ya se informó como error; no genera más mensajes.
     Bad,
@@ -159,7 +160,7 @@ pub struct Enum {
 /// Un caso y sus datos, con nombre y tipo.
 pub type Case = (&'static str, Vec<(&'static str, Ty)>);
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Func {
     pub name: &'static str,
     /// El archivo donde está escrita.

@@ -47,7 +47,9 @@ Dos reglas valen para todos:
 - [x] Física: choques, gravedad, rebotes y empujes
 - [x] Física: cuerpos que giran, uniones y personajes
 - [x] Caminos por zonas, árbol de objetos, momentos clave y esqueletos
-- [ ] 3D: mallas, luces, materiales y física
+- [x] 3D: mallas, luces, sombras, materiales, física y modelos glTF
+- [x] Efectos sobre la imagen
+- [ ] Dibujar miles de objetos iguales de una vez
 - [x] Guardar y cargar partidas
 - [x] Mapas hechos con Tiled
 - [x] Menús, partículas, transiciones e idiomas

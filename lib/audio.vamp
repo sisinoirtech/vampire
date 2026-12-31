@@ -84,6 +84,24 @@ pub struct Listener {
     }
 }
 
+// Lo mismo en 3D:
+//
+//   let ear = audio.Listener3D(at: camera.at, right: camera.right())
+//   steps.play_with(audio.Playback(volume: ear.volume(place), pan: ear.pan(place)))
+pub struct Listener3D {
+    at: geometry.Vec3 = geometry.Vec3()
+    right: geometry.Vec3 = geometry.vec3(1, 0, 0)
+    near: float = 2
+    far: float = 40
+
+    fn volume(self, at: geometry.Vec3) -> float {
+        let x = 1.0 - math.clamp(math.part(self.near, self.far, self.at.distance(at)), 0.0, 1.0)
+        return x * x
+    }
+
+    fn pan(self, at: geometry.Vec3) -> float { return (at - self.at).normalized().dot(self.right) * 0.8 }
+}
+
 // Un sonido que está sonando.
 pub struct Voice {
     id: int

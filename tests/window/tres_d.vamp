@@ -1,0 +1,86 @@
+---
+use files
+import audio, format, geometry, image, mesh, model3d, render3d, shader, window
+---
+
+// El 3D necesita OpenGL. Donde no lo hay, al menos se comprueba que compila y que
+// el problema se puede atender.
+
+fn n(x: float) -> text { return format.decimals(x, 2) }
+fn v(p: geometry.Vec3) -> text { return "({n(p.x)}, {n(p.y)}, {n(p.z)})" }
+
+molly {
+    let camera = render3d.Camera(at: geometry.vec3(0, 0, 5))
+    let size = geometry.vec2(200, 100)
+    print("{camera.to_screen(geometry.Vec3(), size)} {camera.to_screen(geometry.vec3(0, 0, 9), size)}")
+    let ray = camera.ray(geometry.vec2(150, 25), size)
+    if let p = camera.to_screen(ray.at(7), size) { print("{n(p.x)} {n(p.y)}") }
+    print(v(camera.orbit(1.5707963, 0, 3).at))
+    print("{(try image.read("archivos/rojo.jpg")).get(3, 3).r > 240}")
+    let ear = audio.Listener3D()
+    print("{ear.volume(geometry.vec3(0, 0, -1))} {ear.pan(geometry.vec3(9, 0, 0)) > 0.5}")
+
+    var w = window.Window(width: 1, height: 1)
+    if let opened = render3d.open("3D", 200, 100) { w = opened } else {
+        print("sin 3D")
+        return
+    }
+    w.next_frame()
+    let view = try render3d.view(200, 100)
+    let box = try render3d.upload(mesh.box(geometry.vec3(1, 1, 1)))
+    let flat = render3d.Material(color: window.rgb(0, 200, 0), unlit: true)
+    var f = render3d.Frame(camera: camera, world: render3d.World(sky: false, fog: window.rgb(10, 20, 30), exposure: 1))
+    f.draw(box, geometry.Transform3D(position: geometry.vec3(0, 0.6, 0)), flat)
+    f.draw(box, geometry.Transform3D(position: geometry.vec3(90, 0, 0)), flat)
+    print("se ven {view.render(f)}")
+    view.show(w, f)
+    w.rect(0, 0, 10, 10, window.WHITE)
+    print("{w.pixel(100, 35)} {w.pixel(100, 70)} {w.pixel(5, 5)}")
+
+    // Lo de atrás no tapa lo de adelante, y el vidrio deja ver.
+    f.draw(box, geometry.Transform3D(position: geometry.vec3(0, 0.6, -2)), render3d.Material(color: window.WHITE, unlit: true))
+    f.draw(box, geometry.Transform3D(position: geometry.vec3(0, 0.6, 1)), render3d.Material(color: window.rgb(255, 0, 0).fade(128), unlit: true, transparent: true))
+    view.show(w, f)
+    if let c = w.pixel(100, 35) { print("{abs(c.r - 128) < 4} {abs(c.g - 100) < 4}") }
+
+    // Un modelo que se dobla: la punta va hacia la derecha.
+    let post = try model3d.load("archivos/poste.glb")
+    print("{post.animations()} {post.clips.values()[0].length} {post.nodes.map((x) => x.name)}")
+    var motion = model3d.Animator(model: post)
+    motion.play_once("doblar", 0)
+    for time in [0.0, 1.0] {
+        motion.update(time)
+        var g = render3d.Frame(camera: render3d.Camera(at: geometry.vec3(0, 1, 5), target: geometry.vec3(0, 1, 0)), world: f.world)
+        g.draw_all(post.drawings(geometry.Transform3D(), motion.pose()))
+        view.show(w, g)
+        let up = w.pixel(100, 38) ?? window.BLACK
+        let side = w.pixel(113, 50) ?? window.BLACK
+        print("arriba {up.r > 100} al lado {side.r > 100} {motion.is_done()}")
+    }
+    let hand = post.places(geometry.Transform3D(), motion.pose())[post.node("punta") ?? 0]
+    print(v(hand.point(geometry.vec3(0, 1, 0))))
+
+    // Efectos, sobre un lienzo y sobre la vista.
+    let canvas = try w.canvas(200, 100)
+    w.draw_on(canvas)
+    w.clear(window.BLACK)
+    w.rect(0, 0, 100, 100, window.rgb(200, 100, 0))
+    w.draw_on_window()
+    let out = try render3d.view(200, 100)
+    try (try shader.grading()).apply(canvas, out, ["brightness": [0.0], "contrast": [1.0], "saturation": [0.0]])
+    w.image(out.image(), geometry.Vec2())
+    print("{w.pixel(50, 50)} {w.pixel(150, 50)}")
+    let mine = try shader.compile("uniform vec4 add; vec4 effect(vec2 at) \{ return texture2D(image, vec2(at.x, 1.0 - at.y)) + add; \}")
+    w.draw_on(canvas)
+    w.rect(0, 0, 200, 20, window.rgb(0, 0, 100))
+    w.draw_on_window()
+    try mine.apply(canvas, out, ["add": [0, 0.2, 0, 0]])
+    w.image(out.image(), geometry.Vec2())
+    print("{w.pixel(150, 95)} {w.pixel(150, 5)}")
+    for e in [shader.blur(), shader.bloom(), shader.vignette(), shader.pixelate(), shader.crt(), shader.aberration(), shader.waves(), shader.outline(), shader.dissolve(), shader.crossfade()] {
+        let s = try e
+        try s.apply(canvas, out, ["amount": [0.5]])
+    }
+    print("{shader.compile("nada").error() != none} {mine.apply(out.image(), out, []).error() != none}")
+    w.close()
+}

@@ -3,6 +3,14 @@
  * quepa donde va. */
 #include "asset.h"
 #include "deflate.h"
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_BMP
+#define STBI_ONLY_TGA
+#define STBI_ONLY_GIF
+#define STBI_NO_STDIO
+#define STB_IMAGE_STATIC
+#define STB_IMAGE_IMPLEMENTATION
+#include "third_party/stb_image.h"
 #include "inflate.h"
 
 typedef struct { int width, height; uint8_t *pixels; } Image;
@@ -174,6 +182,23 @@ static const char *decode(const uint8_t *file, size_t len, Image *image) {
 
 /* ---- Lo que usa Vampire ---- */
 
+static Image *open_image(const uint8_t *file, size_t len, const char *path) {
+    Image *image = calloc(1, sizeof *image);
+    const char *why = "no queda memoria";
+    if (image && len > 4 && memcmp(file, "\x89PNG", 4) == 0) why = decode(file, len, image);
+    else if (image) {
+        /* JPG, BMP, TGA o el primer cuadro de un GIF. */
+        int width, height, channels;
+        uint8_t *p = len <= INT32_MAX ? stbi_load_from_memory(file, (int)len, &width, &height, &channels, 4) : NULL;
+        image->pixels = p, image->width = width, image->height = height;
+        why = p ? NULL : "no es un PNG, JPG, BMP, TGA o GIF que se pueda usar";
+    }
+    if (!why) return image;
+    snprintf(message, sizeof message, "no se pudo abrir `%s`: %s", path, why);
+    free(image);
+    return NULL;
+}
+
 /* Entrega NULL si no se pudo; el motivo queda en `img_error`. */
 Image *img_load(const char *path) {
     size_t len;
@@ -182,13 +207,19 @@ Image *img_load(const char *path) {
         snprintf(message, sizeof message, "no se pudo leer `%s`", path);
         return NULL;
     }
-    Image *image = calloc(1, sizeof *image);
-    const char *why = image ? decode(file, len, image) : "no queda memoria";
+    Image *image = open_image(file, len, path);
     free(file);
-    if (!why) return image;
-    snprintf(message, sizeof message, "no se pudo abrir `%s`: %s", path, why);
-    free(image);
-    return NULL;
+    return image;
+}
+
+/* Una imagen que está dentro de otro archivo. */
+Image *img_read(const void *data, int64_t len) { return open_image(data, (size_t)len, "la imagen"); }
+Image *img_bytes(const int64_t *bytes, int64_t len) {
+    uint8_t *data = malloc((size_t)len + 1);
+    for (int64_t i = 0; data && i < len; i++) data[i] = (uint8_t)bytes[i];
+    Image *image = data ? open_image(data, (size_t)len, "la imagen") : NULL;
+    free(data);
+    return image;
 }
 
 const char *img_error(void) { return message; }

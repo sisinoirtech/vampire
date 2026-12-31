@@ -1,0 +1,1590 @@
+---
+import geometry, math
+---
+
+// Física en 3D: gravedad, choques, giros, uniones, personajes y autos. Funciona
+// igual que `physics2d`.
+//
+//   var world = physics3d.World()
+//   world.add(physics3d.wall(geometry.vec3(0, -0.5, 0), geometry.vec3(40, 1, 40)))
+//   let crate = world.add(physics3d.Body(position: geometry.vec3(0, 5, 0), shape: physics3d.box(1, 1, 1)))
+//   world.step(w.dt)
+//   world.bodies[crate].transform()
+//
+// Las medidas son en metros y `y` crece hacia arriba.
+
+pub enum Shape {
+    Sphere(radius: float)
+    // Mide el doble de esto por lado.
+    Box(half: geometry.Vec3)
+    // Parada: `half` es la mitad del largo recto.
+    Capsule(half: float, radius: float)
+    // Sin entradas. Se crea con `hull`.
+    Hull(solid: Solid)
+    // Un terreno o edificio, que no se mueve. Se crea con `triangles`.
+    Triangles(ground: Ground)
+}
+
+pub fn sphere(radius: float) -> Shape { return Shape.Sphere(radius) }
+pub fn box(width: float, height: float, depth: float) -> Shape { return Shape.Box(geometry.vec3(width / 2, height / 2, depth / 2)) }
+// `height` es el alto total.
+pub fn capsule(radius: float, height: float) -> Shape { return Shape.Capsule(max(height / 2 - radius, 0.0), radius) }
+
+// Un cuerpo de caras planas: sus puntos, y los de cada cara en orden, vistos desde
+// afuera en contra del reloj.
+pub struct Solid {
+    points: list[geometry.Vec3]
+    faces: list[list[int]]
+}
+
+// La envoltura de unos puntos, hasta 64. Los corre para que su centro quede en 0.
+pub fn hull(points: list[geometry.Vec3]) -> Shape {
+    if len(points) < 4 or len(points) > 64 { panic("una envoltura usa entre 4 y 64 puntos") }
+    var faces: list[list[int]] = []
+    var normals: list[geometry.Vec3] = []
+    let n = len(points)
+    for i in 0..n {
+        for j in i + 1..n {
+            for k in j + 1..n {
+                let normal = (points[j] - points[i]).cross(points[k] - points[i])
+                if normal.length() < 0.0000001 { continue }
+                for side in [normal.normalized(), normal.normalized() * -1] {
+                    // Es una cara si ningún punto queda por delante.
+                    if points.any((p) => side.dot(p - points[i]) > 0.0001) or normals.any((m) => m.dot(side) > 0.99999) { continue }
+                    let on = points.map((p) => side.dot(p - points[i]) > -0.0001)
+                    var face: list[int] = []
+                    for q in 0..n { if on[q] { face.push(q) } }
+                    var middle = geometry.Vec3()
+                    for q in face { middle += points[q] / float(len(face)) }
+                    let x = (points[face[0]] - middle).normalized()
+                    let y = side.cross(x)
+                    let flat = face.map((q) => geometry.vec2(x.dot(points[q] - middle), y.dot(points[q] - middle)))
+                    // Solo las esquinas, sin los puntos de adentro.
+                    let edge = geometry.convex_hull(flat)
+                    var order: list[int] = []
+                    for e in edge { if let q = flat.index_of(e) { order.push(face[q]) } }
+                    if geometry.polygon_area(edge) < 0.0 { order = order.reversed() }
+                    faces.push(order)
+                    normals.push(side)
+                }
+            }
+        }
+    }
+    if len(faces) < 4 { panic("los puntos de una envoltura no pueden estar todos en un plano") }
+    var center = geometry.Vec3()
+    var total = 0.0
+    for f in faces {
+        for k in 2..len(f) {
+            let part = points[f[0]].dot(points[f[k - 1]].cross(points[f[k]]))
+            center += (points[f[0]] + points[f[k - 1]] + points[f[k]]) * (part / 4)
+            total += part
+        }
+    }
+    center = center / total
+    return Shape.Hull(Solid(points: points.map((p) => p - center), faces: faces))
+}
+
+struct Tile {
+    x: int
+    z: int
+}
+
+pub struct Ground {
+    points: list[geometry.Vec3]
+    order: list[int]
+    bounds: geometry.Box3
+    // Los triángulos de cada zona, para mirar solo los cercanos.
+    size: float
+    tiles: dict[Tile, list[int]]
+
+    fn near(self, area: geometry.Box3) -> list[int] {
+        var out: list[int] = []
+        if not self.bounds.touches(area) { return out }
+        let low = tile(area.low.max(self.bounds.low), self.size)
+        let high = tile(area.high.min(self.bounds.high), self.size)
+        for x in low.x..high.x + 1 {
+            for z in low.z..high.z + 1 {
+                for t in self.tiles[Tile(x: x, z: z)] ?? [] {
+                    if out.contains(t) { continue }
+                    let a = self.points[self.order[t * 3]]
+                    let b = self.points[self.order[t * 3 + 1]]
+                    let c = self.points[self.order[t * 3 + 2]]
+                    if geometry.Box3(low: a.min(b).min(c), high: a.max(b).max(c)).touches(area) { out.push(t) }
+                }
+            }
+        }
+        return out
+    }
+}
+
+fn tile(p: geometry.Vec3, size: float) -> Tile { return Tile(x: math.floor(p.x / size), z: math.floor(p.z / size)) }
+
+// Un terreno o edificio a partir de triángulos, como los de `mesh`:
+// `physics3d.triangles(land.points, land.order)`. Solo chocan por delante.
+pub fn triangles(points: list[geometry.Vec3], order: list[int]) -> Shape {
+    if len(order) < 3 { panic("faltan triángulos") }
+    var area = geometry.Box3(low: points[order[0]], high: points[order[0]])
+    for i in order { area = area.including(points[i]) }
+    let count = len(order) / 3
+    let wide = area.size()
+    // Unos pocos triángulos por zona.
+    let size = max(math.sqrt(max(wide.x, 0.1) * max(wide.z, 0.1) / float(count) * 4), 0.05)
+    var tiles: dict[Tile, list[int]] = []
+    for t in 0..count {
+        let a = points[order[t * 3]]
+        let b = points[order[t * 3 + 1]]
+        let c = points[order[t * 3 + 2]]
+        let low = tile(a.min(b).min(c), size)
+        let high = tile(a.max(b).max(c), size)
+        for x in low.x..high.x + 1 {
+            for z in low.z..high.z + 1 {
+                let key = Tile(x: x, z: z)
+                if not tiles.contains(key) { tiles[key] = [] }
+                tiles[key].push(t)
+            }
+        }
+    }
+    return Shape.Triangles(Ground(points: points, order: order, bounds: area, size: size, tiles: tiles))
+}
+
+pub struct Body {
+    // El centro.
+    position: geometry.Vec3 = geometry.Vec3()
+    rotation: geometry.Quaternion = geometry.Quaternion()
+    velocity: geometry.Vec3 = geometry.Vec3()
+    // Alrededor de qué eje gira; el largo son radianes por segundo.
+    spin: geometry.Vec3 = geometry.Vec3()
+    shape: Shape = Shape.Sphere(0.5)
+    // Cuánto cuesta moverlo. Con 0 nada lo mueve: sirve para muros y pisos, y
+    // para plataformas, que sí avanzan según su velocidad.
+    mass: float = 1
+    // De 0, que no rebota, a 1, que rebota entero.
+    bounce: float = 0
+    // Cuánto frena al rozar con otro.
+    friction: float = 0.6
+    // Cuánto frenan solos su avance y su giro, por segundo.
+    drag: float = 0.01
+    spin_drag: float = 0.2
+    // Cuánto le afecta la gravedad del mundo.
+    weight: float = 1
+    // Para personajes: nunca se inclina.
+    fixed_rotation: bool = false
+    // Avisa de los choques, pero lo atraviesan: monedas, puertas, zonas.
+    sensor: bool = false
+    // Con `world.ignore_layers` se elige cuáles no chocan entre sí.
+    layer: int = 0
+    active: bool = true
+
+    // Para dibujarlo.
+    fn transform(self) -> geometry.Transform3D { return geometry.Transform3D(position: self.position, rotation: self.rotation) }
+
+    // Un golpe instantáneo en el centro.
+    fn push(var self, impulse: geometry.Vec3) {
+        if self.mass > 0.0 { self.velocity += impulse / self.mass }
+    }
+
+    // Un golpe en un punto del mundo: además lo hace girar.
+    fn push_at(var self, impulse: geometry.Vec3, point: geometry.Vec3) {
+        self.push(impulse)
+        self.spin += self.turned_by((point - self.position).cross(impulse))
+    }
+
+    // Empuja de a poco: se llama en cada cuadro.
+    fn force(var self, force: geometry.Vec3, dt: float) { self.push(force * dt) }
+    fn torque(var self, torque: geometry.Vec3, dt: float) { self.spin += self.turned_by(torque * dt) }
+
+    // A qué velocidad va un punto suyo.
+    fn velocity_at(self, point: geometry.Vec3) -> geometry.Vec3 { return self.velocity + self.spin.cross(point - self.position) }
+
+    // Pasa de su espacio al del mundo, y al revés.
+    fn to_world(self, p: geometry.Vec3) -> geometry.Vec3 { return self.position + self.rotation.rotate(p) }
+    fn to_local(self, p: geometry.Vec3) -> geometry.Vec3 { return self.rotation.inverse().rotate(p - self.position) }
+
+    fn contains(self, p: geometry.Vec3) -> bool { return len(touch(Form(points: [p]), self)) > 0 }
+
+    // La caja que lo rodea.
+    fn bounds(self) -> geometry.Box3 {
+        match self.shape {
+            Sphere(r): {
+                let v = geometry.vec3(r, r, r)
+                return geometry.Box3(low: self.position - v, high: self.position + v)
+            }
+            Triangles(ground): {
+                let h = ground.bounds.size() / 2
+                let c = self.to_world(ground.bounds.center())
+                let v = spread(self.rotation, h)
+                return geometry.Box3(low: c - v, high: c + v)
+            }
+            Box(h): {
+                let v = spread(self.rotation, h)
+                return geometry.Box3(low: self.position - v, high: self.position + v)
+            }
+            else: return form(self).bounds()
+        }
+    }
+
+    // Cuánto cuesta girarlo en cada eje suyo, al revés: 0 es que no gira.
+    fn inverse_inertia(self) -> geometry.Vec3 {
+        if self.mass <= 0.0 or self.fixed_rotation { return geometry.Vec3() }
+        match self.shape {
+            Sphere(r): {
+                let i = 2.5 / (self.mass * r * r)
+                return geometry.vec3(i, i, i)
+            }
+            Box(h): return box_inertia(h, self.mass)
+            Capsule(half, r): return box_inertia(geometry.vec3(r * 0.87, half + r * 0.87, r * 0.87), self.mass)
+            Hull(solid): {
+                var h = geometry.Vec3()
+                for p in solid.points { h = h.max(p.abs()) }
+                return box_inertia(h, self.mass)
+            }
+            Triangles(_): return geometry.Vec3()
+        }
+    }
+
+    // Cuánto cambia su giro con un golpe de torsión.
+    fn turned_by(self, twist: geometry.Vec3) -> geometry.Vec3 {
+        return self.rotation.rotate(self.rotation.inverse().rotate(twist).scaled(self.inverse_inertia()))
+    }
+}
+
+fn box_inertia(h: geometry.Vec3, mass: float) -> geometry.Vec3 {
+    let k = 3.0 / mass
+    return geometry.vec3(k / (h.y * h.y + h.z * h.z), k / (h.x * h.x + h.z * h.z), k / (h.x * h.x + h.y * h.y))
+}
+
+// La mitad de la caja recta que rodea a una girada.
+fn spread(q: geometry.Quaternion, h: geometry.Vec3) -> geometry.Vec3 {
+    return q.rotate(geometry.vec3(h.x, 0, 0)).abs() + q.rotate(geometry.vec3(0, h.y, 0)).abs() + q.rotate(geometry.vec3(0, 0, h.z)).abs()
+}
+
+// Un cuerpo que no se mueve.
+pub fn wall(position: geometry.Vec3, size: geometry.Vec3) -> Body {
+    return Body(position: position, shape: Shape.Box(size / 2), mass: 0)
+}
+
+// ---- Choques entre dos formas ----
+
+// Toda forma son unos puntos con un radio alrededor y, si es sólida, sus caras.
+struct Form {
+    points: list[geometry.Vec3]
+    radius: float = 0
+    faces: list[list[int]] = []
+    normals: list[geometry.Vec3] = []
+    // Las direcciones de sus bordes, sin repetir las paralelas.
+    ways: list[geometry.Vec3] = []
+    // Un triángulo suelto: solo choca por delante.
+    open: bool = false
+
+    fn bounds(self) -> geometry.Box3 {
+        var out = geometry.Box3(low: self.points[0], high: self.points[0])
+        for p in self.points { out = out.including(p) }
+        return out.grown(self.radius)
+    }
+
+    fn center(self) -> geometry.Vec3 {
+        var out = geometry.Vec3()
+        for p in self.points { out += p }
+        return out / float(len(self.points))
+    }
+
+    fn moved(self, by: geometry.Vec3) -> Form {
+        var out = self
+        out.points = self.points.map((p) => p + by)
+        return out
+    }
+
+    // Visto desde el espacio de otro cuerpo.
+    fn inside(self, b: Body) -> Form {
+        let q = b.rotation.inverse()
+        var out = self
+        out.points = self.points.map((p) => q.rotate(p - b.position))
+        out.normals = self.normals.map((n) => q.rotate(n))
+        out.ways = self.ways.map((n) => q.rotate(n))
+        return out
+    }
+
+    fn highest(self, way: geometry.Vec3) -> float {
+        var out = -1000000000000.0
+        for p in self.points { out = max(out, way.dot(p)) }
+        return out
+    }
+    fn lowest(self, way: geometry.Vec3) -> float {
+        var out = 1000000000000.0
+        for p in self.points { out = min(out, way.dot(p)) }
+        return out
+    }
+}
+
+// Las caras de una caja, con las esquinas numeradas por sus signos.
+let BOX_FACES = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]]
+
+fn form_of(shape: Shape, at: geometry.Vec3, q: geometry.Quaternion) -> Form {
+    match shape {
+        Sphere(r): return Form(points: [at], radius: r)
+        Capsule(half, r): {
+            let y = q.rotate(geometry.vec3(0, half, 0))
+            return Form(points: [at - y, at + y], radius: r)
+        }
+        Box(h): {
+            let x = q.rotate(geometry.vec3(1, 0, 0))
+            let y = q.rotate(geometry.vec3(0, 1, 0))
+            let z = q.rotate(geometry.vec3(0, 0, 1))
+            let i = x * h.x
+            let j = y * h.y
+            let k = z * h.z
+            return Form(
+                points: [at - i - j - k, at + i - j - k, at - i + j - k, at + i + j - k, at - i - j + k, at + i - j + k, at - i + j + k, at + i + j + k],
+                faces: BOX_FACES,
+                normals: [x, x * -1, y, y * -1, z, z * -1],
+                ways: [x, y, z],
+            )
+        }
+        Hull(solid): {
+            let points = solid.points.map((p) => at + q.rotate(p))
+            var normals: list[geometry.Vec3] = []
+            var ways: list[geometry.Vec3] = []
+            for f in solid.faces {
+                normals.push((points[f[1]] - points[f[0]]).cross(points[f[2]] - points[f[0]]).normalized())
+                for k in 0..len(f) {
+                    let way = (points[f[(k + 1) % len(f)]] - points[f[k]]).normalized()
+                    if not ways.any((w) => abs(w.dot(way)) > 0.999) { ways.push(way) }
+                }
+            }
+            return Form(points: points, faces: solid.faces, normals: normals, ways: ways)
+        }
+        Triangles(_): panic("un terreno no puede moverse ni usarse para buscar")
+    }
+}
+
+fn form(b: Body) -> Form { return form_of(b.shape, b.position, b.rotation) }
+
+// Un punto donde dos formas se tocan. La normal va de la primera a la segunda.
+struct Touch {
+    point: geometry.Vec3
+    normal: geometry.Vec3
+    depth: float
+    // Si toca el borde de un triángulo, y no su cara.
+    edge: bool = false
+}
+
+fn turned(ts: list[Touch]) -> list[Touch] { return ts.map((t) => Touch(point: t.point, normal: t.normal * -1, depth: t.depth, edge: t.edge)) }
+
+// Una forma contra un cuerpo, que puede ser un terreno.
+fn touch(a: Form, b: Body) -> list[Touch] {
+    match b.shape {
+        Triangles(ground): {
+            let f = a.inside(b)
+            var found: list[Touch] = []
+            for t in ground.near(f.bounds()) { found += meet(f, triangle(ground, t)) }
+            var out: list[Touch] = []
+            for t in found { if not t.edge { out.push(t) } }
+            // El borde de un triángulo que sigue plano no es una esquina.
+            let flat = out
+            for t in found { if t.edge and not flat.any((o) => abs(o.normal.dot(t.point - o.point)) < 0.02 + t.depth + o.depth) { out.push(t) } }
+            return fewer(out).map((t) => Touch(point: b.to_world(t.point), normal: b.rotation.rotate(t.normal), depth: t.depth))
+        }
+        else: return meet(a, form(b))
+    }
+}
+
+fn triangle(g: Ground, t: int) -> Form {
+    let p = [g.points[g.order[t * 3]], g.points[g.order[t * 3 + 1]], g.points[g.order[t * 3 + 2]]]
+    return Form(
+        points: p,
+        faces: [[0, 1, 2]],
+        normals: [(p[1] - p[0]).cross(p[2] - p[0]).normalized()],
+        ways: [(p[1] - p[0]).normalized(), (p[2] - p[1]).normalized(), (p[0] - p[2]).normalized()],
+        open: true,
+    )
+}
+
+fn meet(a: Form, b: Form) -> list[Touch] {
+    if len(a.faces) > 0 and len(b.faces) > 0 { return meet_solids(a, b) }
+    if len(a.faces) > 0 { return turned(meet_round(b, a)) }
+    if len(b.faces) > 0 { return meet_round(a, b) }
+    // Dos redondas: el lugar donde más se acercan, y las puntas.
+    var out: list[Touch] = []
+    let add = (p: geometry.Vec3, q: geometry.Vec3) => round_touch(p, q, a.radius, a.radius + b.radius)
+    let a2 = a.points[len(a.points) - 1]
+    let b2 = b.points[len(b.points) - 1]
+    let near = closest_between(a.points[0], a2, b.points[0], b2)
+    if let t = add(near[0], near[1]) { out.push(t) } else { return out }
+    for p in a.points { if let t = add(p, geometry.closest_on_segment3(p, b.points[0], b2)) { out.push(t) } }
+    for p in b.points { if let t = add(geometry.closest_on_segment3(p, a.points[0], a2), p) { out.push(t) } }
+    return fewer(out)
+}
+
+// Dos puntas redondas: `reach` es la suma de sus radios.
+fn round_touch(p: geometry.Vec3, q: geometry.Vec3, radius: float, reach: float) -> Touch? {
+    let gap = q - p
+    let far = gap.length()
+    if far >= reach { return none }
+    var normal = geometry.vec3(0, 1, 0)
+    if far > 0.0 { normal = gap / far }
+    return Touch(point: p + normal * radius, normal: normal, depth: reach - far)
+}
+
+// Los puntos más cercanos de dos segmentos, uno en cada uno.
+fn closest_between(a: geometry.Vec3, b: geometry.Vec3, c: geometry.Vec3, d: geometry.Vec3) -> list[geometry.Vec3] {
+    let u = b - a
+    let v = d - c
+    let w = a - c
+    let uu = u.dot(u)
+    let vv = v.dot(v)
+    if uu < 0.0000001 { return [a, geometry.closest_on_segment3(a, c, d)] }
+    if vv < 0.0000001 { return [geometry.closest_on_segment3(c, a, b), c] }
+    let uv = u.dot(v)
+    let size = uu * vv - uv * uv
+    var s = 0.5
+    if size > 0.0000001 * uu * vv { s = math.clamp((uv * v.dot(w) - vv * u.dot(w)) / size, 0.0, 1.0) }
+    let q = geometry.closest_on_segment3(a + u * s, c, d)
+    let p = geometry.closest_on_segment3(q, a, b)
+    return [p, geometry.closest_on_segment3(p, c, d)]
+}
+
+// Si el punto cae sobre la cara, mirándola de frente.
+fn over_face(f: Form, face: int, p: geometry.Vec3) -> bool {
+    let ring = f.faces[face]
+    for k in 0..len(ring) {
+        let a = f.points[ring[k]]
+        let b = f.points[ring[(k + 1) % len(ring)]]
+        if (b - a).cross(p - a).dot(f.normals[face]) < -0.0000001 { return false }
+    }
+    return true
+}
+
+// `a` es una esfera o una cápsula, y `b` un sólido o un triángulo.
+fn meet_round(a: Form, b: Form) -> list[Touch] {
+    var out: list[Touch] = []
+    for p in a.points {
+        // La cara de la que está más afuera.
+        var face = 0
+        var gap = -1000000000000.0
+        for i in 0..len(b.faces) {
+            let d = b.normals[i].dot(p - b.points[b.faces[i][0]])
+            if d > gap {
+                gap = d
+                face = i
+            }
+        }
+        if gap >= a.radius { continue }
+        if over_face(b, face, p) {
+            // En un triángulo, si ya pasó casi entero está del otro lado.
+            if b.open and gap < -max(a.radius, 0.2) { continue }
+            let normal = b.normals[face] * -1
+            out.push(Touch(point: p + normal * gap, normal: normal, depth: a.radius - gap))
+        }
+    }
+    // Contra los bordes: de la cápsula entera, o de la esfera si no dio en una cara.
+    if len(out) < len(a.points) or len(a.points) > 1 {
+        let end = a.points[len(a.points) - 1]
+        for i in 0..len(b.faces) {
+            let ring = b.faces[i]
+            for k in 0..len(ring) {
+                let j = (k + 1) % len(ring)
+                // Cada borde está en dos caras: se mira una sola vez.
+                if not b.open and ring[k] > ring[j] { continue }
+                let near = closest_between(a.points[0], end, b.points[ring[k]], b.points[ring[j]])
+                let gap = near[1] - near[0]
+                let far = gap.length()
+                if far >= a.radius or far < 0.000001 { continue }
+                // Por dentro del sólido manda la cara.
+                if not b.open and holds(b, near[0]) { continue }
+                if b.open and b.normals[0].dot(near[0] - near[1]) < 0.0 { continue }
+                let normal = gap / far
+                if out.any((t) => t.point.distance(near[1]) < 0.01 or t.normal.dot(normal) > 0.999) { continue }
+                out.push(Touch(point: near[1], normal: normal, depth: a.radius - far, edge: b.open))
+            }
+        }
+    }
+    return fewer(out)
+}
+
+fn holds(f: Form, p: geometry.Vec3) -> bool {
+    for i in 0..len(f.faces) { if f.normals[i].dot(p - f.points[f.faces[i][0]]) > 0.0 { return false } }
+    return true
+}
+
+struct Side {
+    index: int
+    gap: float
+}
+
+// La cara de `a` que más separa a los dos.
+fn best_side(a: Form, b: Form) -> Side {
+    var best = Side(index: 0, gap: -1000000000000.0)
+    for i in 0..len(a.faces) {
+        let gap = b.lowest(a.normals[i]) - a.normals[i].dot(a.points[a.faces[i][0]])
+        if gap > best.gap {
+            best = Side(index: i, gap: gap)
+            if gap >= 0.0 { return best }
+        }
+    }
+    return best
+}
+
+fn meet_solids(a: Form, b: Form) -> list[Touch] {
+    let fa = best_side(a, b)
+    if fa.gap >= 0.0 { return [] }
+    let fb = best_side(b, a)
+    if fb.gap >= 0.0 { return [] }
+    // También pueden separarse mirando a lo largo de un borde de cada uno.
+    let toward = b.center() - a.center()
+    var gap = -1000000000000.0
+    var way = geometry.Vec3()
+    for x in a.ways {
+        for y in b.ways {
+            var n = x.cross(y)
+            let size = n.length()
+            if size < 0.05 { continue }
+            n = n / size
+            if n.dot(toward) < 0.0 { n = n * -1 }
+            let d = b.lowest(n) - a.highest(n)
+            if d >= 0.0 { return [] }
+            if d > gap {
+                gap = d
+                way = n
+            }
+        }
+    }
+    if a.open and fa.gap < -0.5 { return [] }
+    if b.open and fb.gap < -0.5 { return [] }
+    // Se prefiere una cara: da varios puntos de apoyo.
+    if gap > max(fa.gap, fb.gap) * 0.9 + 0.002 {
+        if b.open and way.dot(b.normals[0]) > -0.05 { return [] }
+        if a.open and way.dot(a.normals[0]) < 0.05 { return [] }
+        let near = edges_near(a, b, way)
+        return [Touch(point: (near[0] + near[1]) / 2, normal: way, depth: -gap, edge: a.open or b.open)]
+    }
+    // El triángulo manda sobre su normal, para no trabarse en los bordes.
+    if b.open or (not a.open and fb.gap > fa.gap * 0.95 + 0.001) { return turned(clip(b, fb.index, a)) }
+    return clip(a, fa.index, b)
+}
+
+// Dónde se cruzan los dos bordes que más se acercan en una dirección.
+fn edges_near(a: Form, b: Form, way: geometry.Vec3) -> list[geometry.Vec3] {
+    var best: list[geometry.Vec3] = []
+    var near = 1000000000000.0
+    let high = a.highest(way) - 0.02
+    let low = b.lowest(way) + 0.02
+    for f in a.faces {
+        for k in 0..len(f) {
+            let p = a.points[f[k]]
+            let q = a.points[f[(k + 1) % len(f)]]
+            if max(way.dot(p), way.dot(q)) < high { continue }
+            for g in b.faces {
+                for j in 0..len(g) {
+                    let r = b.points[g[j]]
+                    let s = b.points[g[(j + 1) % len(g)]]
+                    if min(way.dot(r), way.dot(s)) > low { continue }
+                    let c = closest_between(p, q, r, s)
+                    let d = c[0].distance(c[1])
+                    if d < near {
+                        near = d
+                        best = c
+                    }
+                }
+            }
+        }
+    }
+    if len(best) == 0 { return [a.center(), b.center()] }
+    return best
+}
+
+// La cara del otro que da de frente, recortada al ancho de esta.
+fn clip(a: Form, face: int, b: Form) -> list[Touch] {
+    let normal = a.normals[face]
+    let ring = a.faces[face]
+    var other = 0
+    var most = 2.0
+    for i in 0..len(b.faces) {
+        let d = b.normals[i].dot(normal)
+        if d < most {
+            most = d
+            other = i
+        }
+    }
+    var shape = b.faces[other].map((i) => b.points[i])
+    for k in 0..len(ring) {
+        let p = a.points[ring[k]]
+        let out = (a.points[ring[(k + 1) % len(ring)]] - p).cross(normal)
+        var next: list[geometry.Vec3] = []
+        for i in 0..len(shape) {
+            let u = shape[i]
+            let v = shape[(i + 1) % len(shape)]
+            let du = out.dot(u - p)
+            let dv = out.dot(v - p)
+            if du <= 0.0 { next.push(u) }
+            if (du < 0.0 and dv > 0.0) or (du > 0.0 and dv < 0.0) { next.push(u + (v - u) * (du / (du - dv))) }
+        }
+        shape = next
+        if len(shape) == 0 { return [] }
+    }
+    let start = a.points[ring[0]]
+    var out: list[Touch] = []
+    for p in shape {
+        let depth = -normal.dot(p - start)
+        if depth >= 0.0 { out.push(Touch(point: p + normal * (depth / 2), normal: normal, depth: depth)) }
+    }
+    return fewer(out)
+}
+
+// Cuatro puntos bastan para apoyar algo: el más hundido y los más separados.
+fn fewer(all: list[Touch]) -> list[Touch] {
+    if len(all) <= 4 { return all }
+    var out: list[Touch] = []
+    var used: list[bool] = []
+    var first = 0
+    for i in 0..len(all) {
+        used.push(false)
+        if all[i].depth > all[first].depth + 0.0001 { first = i }
+    }
+    out.push(all[first])
+    used[first] = true
+    while len(out) < 4 {
+        var best = -1
+        var far = 0.0001
+        for i in 0..len(all) {
+            if used[i] { continue }
+            var near = 1000000000000.0
+            for o in out { near = min(near, o.point.distance(all[i].point) + (1.0 - o.normal.dot(all[i].normal))) }
+            if near > far {
+                far = near
+                best = i
+            }
+        }
+        if best < 0 { break }
+        used[best] = true
+        out.push(all[best])
+    }
+    return out
+}
+
+// ---- El mundo ----
+
+pub struct Contact {
+    // Posición en `bodies` de los dos que se tocan.
+    a: int
+    b: int
+    point: geometry.Vec3
+    // Hacia dónde empuja a `b`, con largo 1.
+    normal: geometry.Vec3
+    // Cuánto se metieron uno en otro.
+    depth: float
+    // Con cuánta velocidad chocaron. Para daño y sonidos.
+    speed: float
+}
+
+pub struct Hit {
+    body: int
+    point: geometry.Vec3
+    normal: geometry.Vec3
+    distance: float
+}
+
+pub enum Link {
+    // Clavados en un punto, y giran para cualquier lado: hombros, cadenas.
+    Ball
+    // Una bisagra: puertas y ruedas. El eje es el de `a`.
+    Hinge(axis: geometry.Vec3)
+    // Clavados y sin girar uno respecto del otro.
+    Weld
+    // A cierta distancia: `low` y `high` iguales son una barra; con `low` 0, una
+    // cuerda.
+    Distance(low: float, high: float)
+    // Un resorte de largo `length`.
+    Spring(length: float, stiffness: float, damping: float)
+    // Corre por una línea, en la dirección de `a`, entre `low` y `high`:
+    // ascensores, cajones.
+    Slider(axis: geometry.Vec3, low: float, high: float)
+}
+
+pub struct Joint {
+    a: int
+    b: int
+    // Dónde se une cada uno, desde su centro.
+    anchor_a: geometry.Vec3 = geometry.Vec3()
+    anchor_b: geometry.Vec3 = geometry.Vec3()
+    link: Link = Link.Ball
+    // El giro de `b` visto desde `a` al unirlos.
+    turn: geometry.Quaternion = geometry.Quaternion()
+    // El motor de una bisagra: a qué velocidad quiere girar, y con cuánta fuerza.
+    motor_speed: float = 0
+    motor_force: float = 0
+    // Cuánto puede abrirse una bisagra. Iguales, sin límite.
+    low_angle: float = 0
+    high_angle: float = 0
+    // Con más velocidad que esto se rompe; 0 es nunca.
+    strength: float = 0
+    active: bool = true
+}
+
+// Lo que cuesta mover a dos cuerpos a lo largo de una dirección, desde un punto.
+struct Push {
+    way: geometry.Vec3
+    // Cuánto gira cada uno por unidad de golpe.
+    turn_a: geometry.Vec3
+    turn_b: geometry.Vec3
+    arm_a: geometry.Vec3
+    arm_b: geometry.Vec3
+    mass: float
+    total: float = 0
+}
+
+// Un punto de choque mientras se resuelve.
+struct Row {
+    a: int
+    b: int
+    main: Push
+    side: Push
+    other: Push
+    bounce: float
+    friction: float
+    depth: float
+    // Cuál de los puntos de este par es.
+    index: int = 0
+}
+
+struct Mark {
+    a: int
+    b: int
+    index: int
+}
+
+struct Memory {
+    point: geometry.Vec3
+    main: float
+    rub: geometry.Vec3
+}
+
+struct Pair {
+    a: int
+    b: int
+}
+
+struct Edge {
+    low: float
+    high: float
+    body: int
+}
+
+pub struct World {
+    gravity: geometry.Vec3 = geometry.vec3(0, -9.8, 0)
+    bodies: list[Body] = []
+    joints: list[Joint] = []
+    // Los que se tocaron en el último paso, cada par una sola vez.
+    contacts: list[Contact] = []
+    ignored: dict[Pair, bool] = []
+    // La fuerza de cada choque en el paso anterior. Empezar desde ahí es lo que
+    // deja quietas las torres.
+    memory: dict[Mark, Memory] = []
+
+    // Agrega un cuerpo y entrega su posición en `bodies`.
+    fn add(var self, b: Body) -> int {
+        self.bodies.push(b)
+        return len(self.bodies) - 1
+    }
+
+    // Une dos cuerpos en un punto del mundo.
+    fn connect(var self, a: int, b: int, point: geometry.Vec3, link: Link) -> int {
+        self.joints.push(Joint(
+            a: a,
+            b: b,
+            anchor_a: self.bodies[a].to_local(point),
+            anchor_b: self.bodies[b].to_local(point),
+            link: link,
+            turn: self.bodies[a].rotation.inverse() * self.bodies[b].rotation,
+        ))
+        return len(self.joints) - 1
+    }
+
+    // Agrega una unión con sus dos puntos elegidos a mano.
+    fn add_joint(var self, j: Joint) -> int {
+        self.joints.push(j)
+        return len(self.joints) - 1
+    }
+
+    // Dos capas que no chocan entre sí.
+    fn ignore_layers(var self, a: int, b: int) { self.ignored[Pair(a: min(a, b), b: max(a, b))] = true }
+
+    fn collides(self, a: Body, b: Body) -> bool {
+        if len(self.ignored) == 0 { return true }
+        return not self.ignored.contains(Pair(a: min(a.layer, b.layer), b: max(a.layer, b.layer)))
+    }
+
+    // Avanza `dt` segundos, en pasos chicos para que los choques sean firmes.
+    fn step(var self, dt: float) {
+        if dt <= 0.0 { return }
+        let parts = max(math.ceil(min(dt, 0.25) * 120 - 0.01), 1)
+        let part = min(dt, 0.25) / float(parts)
+        var seen: dict[Pair, bool] = []
+        var all: list[Contact] = []
+        for _ in 0..parts {
+            for c in self.advance(part) {
+                let pair = Pair(a: c.a, b: c.b)
+                if not seen.contains(pair) {
+                    seen[pair] = true
+                    all.push(c)
+                }
+            }
+        }
+        self.contacts = all
+    }
+
+    fn advance(var self, dt: float) -> list[Contact] {
+        for i in 0..len(self.bodies) {
+            if not self.bodies[i].active { continue }
+            if self.bodies[i].mass > 0.0 {
+                self.bodies[i].velocity += self.gravity * self.bodies[i].weight * dt
+                self.bodies[i].velocity *= 1.0 / (1.0 + self.bodies[i].drag * dt)
+                self.bodies[i].spin *= 1.0 / (1.0 + self.bodies[i].spin_drag * dt)
+            }
+        }
+        let found = self.touching()
+        var rows: list[Row] = []
+        for c in found {
+            if self.bodies[c.a].sensor or self.bodies[c.b].sensor { continue }
+            var r = self.row(c)
+            if len(rows) > 0 and rows[len(rows) - 1].a == c.a and rows[len(rows) - 1].b == c.b { r.index = rows[len(rows) - 1].index + 1 }
+            // El punto más parecido del paso anterior.
+            for k in 0..4 {
+                if let m = self.memory[Mark(a: r.a, b: r.b, index: k)] {
+                    if m.point.distance(r.main.arm_a) < 0.1 {
+                        r.main.total = m.main
+                        r.side.total = m.rub.dot(r.side.way)
+                        r.other.total = m.rub.dot(r.other.way)
+                        self.kick(r.a, r.b, r.main, m.main)
+                        self.kick(r.a, r.b, r.side, r.side.total)
+                        self.kick(r.a, r.b, r.other, r.other.total)
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+            rows.push(r)
+        }
+        for _ in 0..10 {
+            for i in 0..len(self.joints) { self.solve_joint(i, dt) }
+            for i in 0..len(rows) { rows[i] = self.solve(rows[i]) }
+        }
+        self.memory = []
+        for r in rows {
+            self.memory[Mark(a: r.a, b: r.b, index: r.index)] = Memory(
+                point: r.main.arm_a,
+                main: r.main.total,
+                rub: r.side.way * r.side.total + r.other.way * r.other.total,
+            )
+        }
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            if not b.active { continue }
+            self.bodies[i].position += self.free_way(i, b.velocity * dt)
+            let turn = b.spin.length()
+            if turn > 0.000001 { self.bodies[i].rotation = (geometry.from_axis(b.spin / turn, turn * dt) * b.rotation).normalized() }
+        }
+        for r in rows { self.separate(r) }
+        for i in 0..len(self.joints) { self.fix_joint(i) }
+        return found
+    }
+
+    // Cuánto puede avanzar un cuerpo antes de chocar. Solo hace falta mirarlo en
+    // los que van tan rápido que saltarían por encima de otro.
+    fn free_way(self, i: int, way: geometry.Vec3) -> geometry.Vec3 {
+        let far = way.length()
+        if far < 0.02 { return way }
+        let b = self.bodies[i]
+        if b.sensor or b.mass == 0.0 { return way }
+        let s = b.bounds().size()
+        let size = min(min(s.x, s.y), s.z) / 2
+        if far <= size { return way }
+        if let h = self.ray(b.position, b.position + way, i) {
+            if self.collides(b, self.bodies[h.body]) { return way * (max(h.distance - size + 0.01, 0.0) / far) }
+        }
+        return way
+    }
+
+    // Los pares que se tocan ahora.
+    fn touching(self) -> list[Contact] {
+        var edges: list[Edge] = []
+        var areas: list[geometry.Box3] = []
+        var forms: list[Form] = []
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            var f = Form(points: [])
+            match b.shape {
+                Triangles(_): {}
+                else: f = form(b)
+            }
+            forms.push(f)
+            let r = b.bounds()
+            areas.push(r)
+            if b.active { edges.push(Edge(low: r.low.x, high: r.high.x, body: i)) }
+        }
+        // De izquierda a derecha: cada uno se compara solo con los que alcanza.
+        edges = edges.sorted_by((e) => e.low)
+        var out: list[Contact] = []
+        for i in 0..len(edges) {
+            var j = i + 1
+            while j < len(edges) and edges[j].low < edges[i].high {
+                let a = min(edges[i].body, edges[j].body)
+                let b = max(edges[i].body, edges[j].body)
+                j += 1
+                if not areas[a].touches(areas[b]) { continue }
+                if self.bodies[a].mass == 0.0 and self.bodies[b].mass == 0.0 and not self.bodies[a].sensor and not self.bodies[b].sensor { continue }
+                if not self.collides(self.bodies[a], self.bodies[b]) or self.are_joined(a, b) { continue }
+                var touches: list[Touch] = []
+                if len(forms[a].points) == 0 {
+                    if len(forms[b].points) > 0 { touches = turned(touch(forms[b], self.bodies[a])) }
+                } elif len(forms[b].points) == 0 {
+                    touches = touch(forms[a], self.bodies[b])
+                } else {
+                    touches = meet(forms[a], forms[b])
+                }
+                for t in touches {
+                    let speed = max((self.bodies[a].velocity_at(t.point) - self.bodies[b].velocity_at(t.point)).dot(t.normal), 0.0)
+                    out.push(Contact(a: a, b: b, point: t.point, normal: t.normal, depth: t.depth, speed: speed))
+                }
+            }
+        }
+        return out
+    }
+
+    fn are_joined(self, a: int, b: int) -> bool {
+        for j in self.joints {
+            if j.active and ((j.a == a and j.b == b) or (j.a == b and j.b == a)) { return true }
+        }
+        return false
+    }
+
+    fn push_along(self, a: int, b: int, ra: geometry.Vec3, rb: geometry.Vec3, way: geometry.Vec3) -> Push {
+        let ca = ra.cross(way)
+        let cb = rb.cross(way)
+        let ta = self.bodies[a].turned_by(ca)
+        let tb = self.bodies[b].turned_by(cb)
+        let total = inverse(self.bodies[a].mass) + inverse(self.bodies[b].mass) + ca.dot(ta) + cb.dot(tb)
+        var mass = 0.0
+        if total > 0.0 { mass = 1.0 / total }
+        return Push(way: way, turn_a: ta, turn_b: tb, arm_a: ra, arm_b: rb, mass: mass)
+    }
+
+    fn row(self, c: Contact) -> Row {
+        let a = self.bodies[c.a]
+        let b = self.bodies[c.b]
+        let ra = c.point - a.position
+        let rb = c.point - b.position
+        // Dos direcciones a lo largo de la superficie.
+        var side = c.normal.cross(geometry.vec3(0, 1, 0))
+        if side.length() < 0.1 { side = c.normal.cross(geometry.vec3(1, 0, 0)) }
+        side = side.normalized()
+        // Los toques suaves no rebotan: así las cosas se quedan quietas.
+        var bounce = 0.0
+        if c.speed > 0.5 { bounce = c.speed * max(a.bounce, b.bounce) }
+        return Row(
+            a: c.a,
+            b: c.b,
+            main: self.push_along(c.a, c.b, ra, rb, c.normal),
+            side: self.push_along(c.a, c.b, ra, rb, side),
+            other: self.push_along(c.a, c.b, ra, rb, c.normal.cross(side)),
+            bounce: bounce,
+            friction: math.sqrt(a.friction * b.friction),
+            depth: c.depth,
+        )
+    }
+
+    fn kick(var self, a: int, b: int, p: Push, amount: float) {
+        if self.bodies[a].mass > 0.0 {
+            self.bodies[a].velocity -= p.way * (amount / self.bodies[a].mass)
+            self.bodies[a].spin -= p.turn_a * amount
+        }
+        if self.bodies[b].mass > 0.0 {
+            self.bodies[b].velocity += p.way * (amount / self.bodies[b].mass)
+            self.bodies[b].spin += p.turn_b * amount
+        }
+    }
+
+    // Con qué velocidad se separan en esa dirección.
+    fn speed(self, a: int, b: int, p: Push) -> float {
+        return p.way.dot(self.bodies[b].velocity + self.bodies[b].spin.cross(p.arm_b) - self.bodies[a].velocity - self.bodies[a].spin.cross(p.arm_a))
+    }
+
+    fn solve(var self, row: Row) -> Row {
+        var r = row
+        let main = max(r.main.total - (self.speed(r.a, r.b, r.main) - r.bounce) * r.main.mass, 0.0)
+        self.kick(r.a, r.b, r.main, main - r.main.total)
+        r.main.total = main
+        let limit = main * r.friction
+        var side = r.side.total - self.speed(r.a, r.b, r.side) * r.side.mass
+        var other = r.other.total - self.speed(r.a, r.b, r.other) * r.other.mass
+        let size = math.sqrt(side * side + other * other)
+        if size > limit {
+            side *= limit / size
+            other *= limit / size
+        }
+        self.kick(r.a, r.b, r.side, side - r.side.total)
+        self.kick(r.a, r.b, r.other, other - r.other.total)
+        r.side.total = side
+        r.other.total = other
+        return r
+    }
+
+    // Saca a uno de adentro del otro, según su masa.
+    fn separate(var self, r: Row) {
+        let x = inverse(self.bodies[r.a].mass)
+        let y = inverse(self.bodies[r.b].mass)
+        // Se deja un poco para que sigan tocándose, y se corrige de a poco.
+        let move = r.main.way * (max(r.depth - 0.004, 0.0) * 0.2 / (x + y))
+        self.bodies[r.a].position -= move * x
+        self.bodies[r.b].position += move * y
+    }
+
+    // ---- Uniones ----
+
+    fn solve_joint(var self, i: int, dt: float) {
+        let j = self.joints[i]
+        if not j.active { return }
+        let a = self.bodies[j.a]
+        let b = self.bodies[j.b]
+        let ra = a.rotation.rotate(j.anchor_a)
+        let rb = b.rotation.rotate(j.anchor_b)
+        let gap = b.position + rb - a.position - ra
+        match j.link {
+            Ball: self.hold(j.a, j.b, ra, rb)
+            Weld: {
+                for way in AXES { self.untwist(j.a, j.b, way, self.bodies[j.b].spin.dot(way) - self.bodies[j.a].spin.dot(way)) }
+                self.hold(j.a, j.b, ra, rb)
+            }
+            Hinge(axis): {
+                let way = a.rotation.rotate(axis.normalized())
+                let turning = (b.spin - a.spin).dot(way)
+                if j.motor_force > 0.0 { self.untwist_up_to(j.a, j.b, way, turning - j.motor_speed, j.motor_force * dt / 10) }
+                if j.low_angle < j.high_angle {
+                    let now = hinge_angle(a, b, j, axis)
+                    if (now <= j.low_angle and turning < 0.0) or (now >= j.high_angle and turning > 0.0) { self.untwist(j.a, j.b, way, turning) }
+                }
+                let side = any_side(way)
+                for s in [side, way.cross(side)] { self.untwist(j.a, j.b, s, (self.bodies[j.b].spin - self.bodies[j.a].spin).dot(s)) }
+                self.hold(j.a, j.b, ra, rb)
+            }
+            Distance(low, high): {
+                let far = gap.length()
+                if far == 0.0 { return }
+                let p = self.push_along(j.a, j.b, ra, rb, gap / far)
+                let speed = self.speed(j.a, j.b, p)
+                if (far >= high and speed > 0.0) or (far <= low and speed < 0.0) { self.kick(j.a, j.b, p, -speed * p.mass) }
+            }
+            Spring(length, stiffness, damping): {
+                let far = gap.length()
+                if far == 0.0 { return }
+                let p = self.push_along(j.a, j.b, ra, rb, gap / far)
+                self.kick(j.a, j.b, p, -(stiffness * (far - length) + damping * self.speed(j.a, j.b, p)) * dt / 10)
+            }
+            Slider(axis, low, high): {
+                let way = a.rotation.rotate(axis.normalized())
+                for s in AXES { self.untwist(j.a, j.b, s, (self.bodies[j.b].spin - self.bodies[j.a].spin).dot(s)) }
+                let side = any_side(way)
+                for s in [side, way.cross(side)] {
+                    let p = self.push_along(j.a, j.b, ra + gap, rb, s)
+                    self.kick(j.a, j.b, p, -self.speed(j.a, j.b, p) * p.mass)
+                }
+                let now = gap.dot(way)
+                let p = self.push_along(j.a, j.b, ra + gap, rb, way)
+                let speed = self.speed(j.a, j.b, p)
+                if (now >= high and speed > 0.0) or (now <= low and speed < 0.0) { self.kick(j.a, j.b, p, -speed * p.mass) }
+            }
+        }
+        if j.strength > 0.0 and gap.length() / dt > j.strength { self.joints[i].active = false }
+    }
+
+    // Anula la velocidad entre dos puntos unidos.
+    fn hold(var self, a: int, b: int, ra: geometry.Vec3, rb: geometry.Vec3) {
+        for way in AXES {
+            let p = self.push_along(a, b, ra, rb, way)
+            self.kick(a, b, p, -self.speed(a, b, p) * p.mass)
+        }
+    }
+
+    fn untwist(var self, a: int, b: int, way: geometry.Vec3, speed: float) { self.untwist_up_to(a, b, way, speed, 1000000000000) }
+
+    fn untwist_up_to(var self, a: int, b: int, way: geometry.Vec3, speed: float, most: float) {
+        let ta = self.bodies[a].turned_by(way)
+        let tb = self.bodies[b].turned_by(way)
+        let total = way.dot(ta) + way.dot(tb)
+        if total <= 0.0 { return }
+        let amount = math.clamp(speed / total, -most, most)
+        self.bodies[a].spin += ta * amount
+        self.bodies[b].spin -= tb * amount
+    }
+
+    // Corrige lo que las uniones se hayan corrido.
+    fn fix_joint(var self, i: int) {
+        let j = self.joints[i]
+        if not j.active { return }
+        let a = self.bodies[j.a]
+        let b = self.bodies[j.b]
+        let gap = b.to_world(j.anchor_b) - a.to_world(j.anchor_a)
+        var wrong = geometry.Vec3()
+        // Cuánto habría que girar a `b`.
+        var turn = geometry.Vec3()
+        match j.link {
+            Ball: wrong = gap
+            Weld: {
+                wrong = gap
+                turn = twist(b.rotation, a.rotation * j.turn)
+            }
+            Hinge(axis): {
+                wrong = gap
+                let here = a.rotation.rotate(axis.normalized())
+                let there = b.rotation.rotate(j.turn.inverse().rotate(axis.normalized()))
+                turn = there.cross(here)
+                if j.low_angle < j.high_angle {
+                    let now = hinge_angle(a, b, j, axis)
+                    turn += here * (math.clamp(now, j.low_angle, j.high_angle) - now)
+                }
+            }
+            Distance(low, high): {
+                let far = gap.length()
+                if far > 0.0 { wrong = gap / far * (far - math.clamp(far, low, high)) }
+            }
+            Spring(_, _, _): {}
+            Slider(axis, low, high): {
+                let way = a.rotation.rotate(axis.normalized())
+                wrong = gap - way * math.clamp(gap.dot(way), low, high)
+                turn = twist(b.rotation, a.rotation * j.turn)
+            }
+        }
+        let x = inverse(a.mass)
+        let y = inverse(b.mass)
+        if x + y > 0.0 {
+            self.bodies[j.a].position += wrong * (0.3 * x / (x + y))
+            self.bodies[j.b].position -= wrong * (0.3 * y / (x + y))
+        }
+        let size = turn.length()
+        if size > 0.00001 {
+            let way = turn / size
+            let ta = way.dot(a.turned_by(way))
+            let tb = way.dot(b.turned_by(way))
+            if ta + tb > 0.0 {
+                self.bodies[j.a].rotation = geometry.from_axis(way, -size * 0.3 * ta / (ta + tb)) * a.rotation
+                self.bodies[j.b].rotation = geometry.from_axis(way, size * 0.3 * tb / (ta + tb)) * b.rotation
+            }
+        }
+    }
+
+    // ---- Preguntar ----
+
+    // Los que tocaron a este cuerpo en el último paso.
+    fn touched_by(self, body: int) -> list[int] {
+        var out: list[int] = []
+        for c in self.contacts {
+            if c.a == body { out.push(c.b) }
+            if c.b == body { out.push(c.a) }
+        }
+        return out
+    }
+
+    // Si está apoyado en algo, según hacia dónde cae. Sirve para saltar.
+    fn is_on_ground(self, body: int) -> bool {
+        let down = self.gravity.normalized()
+        for c in self.contacts {
+            if self.bodies[c.a].sensor or self.bodies[c.b].sensor { continue }
+            if c.a == body and c.normal.dot(down) > 0.5 { return true }
+            if c.b == body and c.normal.dot(down) < -0.5 { return true }
+        }
+        return false
+    }
+
+    // Los que cubren un punto.
+    fn at_point(self, p: geometry.Vec3) -> list[int] {
+        var out: list[int] = []
+        for i in 0..len(self.bodies) {
+            if self.bodies[i].active and self.bodies[i].bounds().contains(p) and self.bodies[i].contains(p) { out.push(i) }
+        }
+        return out
+    }
+
+    // Los que toca una forma puesta en un lugar: explosiones, espadazos, zonas.
+    fn overlap(self, shape: Shape, at: geometry.Vec3, rotation: geometry.Quaternion) -> list[int] {
+        let f = form_of(shape, at, rotation)
+        let area = f.bounds()
+        var out: list[int] = []
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            if b.active and area.touches(b.bounds()) and len(touch(f, b)) > 0 { out.push(i) }
+        }
+        return out
+    }
+
+    // Lo primero que encuentra una línea recta entre dos puntos. Sirve para
+    // disparos y para saber si alguien ve a otro. `skip` es quien dispara; -1
+    // si nadie.
+    fn ray(self, from: geometry.Vec3, to: geometry.Vec3, skip: int) -> Hit? {
+        return self.ray_all(from, to).filter((h) => h.body != skip).first()
+    }
+
+    // Todo lo que encuentra, de lo más cerca a lo más lejos.
+    fn ray_all(self, from: geometry.Vec3, to: geometry.Vec3) -> list[Hit] {
+        var out: list[Hit] = []
+        let far = from.distance(to)
+        if far == 0.0 { return out }
+        let r = geometry.Ray(origin: from, direction: (to - from) / far)
+        let area = geometry.Box3(low: from.min(to), high: from.max(to)).grown(0.001)
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            if not b.active or b.sensor or not area.touches(b.bounds()) { continue }
+            if let h = cross(b, r, far) { out.push(Hit(body: i, point: h.point, normal: h.normal, distance: h.distance)) }
+        }
+        return out.sorted_by((h) => h.distance)
+    }
+
+    // Lo primero que toca una forma al moverse en línea recta.
+    fn cast(self, shape: Shape, from: geometry.Vec3, to: geometry.Vec3, skip: int) -> Hit? {
+        let start = form_of(shape, from, geometry.Quaternion())
+        let s = start.bounds().size()
+        let far = from.distance(to)
+        let step = max(min(min(s.x, s.y), s.z) / 2, 0.01)
+        let way = (to - from).normalized()
+        let count = max(math.ceil(far / step), 1)
+        var before = 0.0
+        for k in 0..count + 1 {
+            let now = min(float(k) * step, far)
+            if let first = self.touched(start.moved(way * now), skip) {
+                // El momento justo está entre los dos pasos.
+                var low = before
+                var high = now
+                var hit = first
+                for _ in 0..12 {
+                    let middle = (low + high) / 2
+                    if let h = self.touched(start.moved(way * middle), skip) {
+                        high = middle
+                        hit = h
+                    } else {
+                        low = middle
+                    }
+                }
+                return Hit(body: hit.body, point: hit.point, normal: hit.normal, distance: low)
+            }
+            before = now
+        }
+        return none
+    }
+
+    fn touched(self, f: Form, skip: int) -> Hit? {
+        let area = f.bounds()
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            if i == skip or not b.active or b.sensor or not area.touches(b.bounds()) { continue }
+            let t = touch(f, b)
+            if len(t) > 0 { return Hit(body: i, point: t[0].point, normal: t[0].normal * -1, distance: 0) }
+        }
+        return none
+    }
+
+    // Empuja todo lo que está cerca de un punto, menos lo lejano.
+    fn explode(var self, at: geometry.Vec3, radius: float, strength: float) {
+        for i in 0..len(self.bodies) {
+            let gap = self.bodies[i].position - at
+            let far = gap.length()
+            if self.bodies[i].mass <= 0.0 or far >= radius { continue }
+            var way = geometry.vec3(0, 1, 0)
+            if far > 0.0 { way = gap / far }
+            self.bodies[i].push(way * (strength * (1.0 - far / radius)))
+        }
+    }
+
+    // ---- Personajes ----
+
+    // Mueve un cuerpo a mano, resbalando por lo que encuentra. Es para personajes
+    // que se controlan directo: se les pone `mass: 0` y se usa esto en vez de
+    // empujarlos. Sube escalones de hasta `climb`.
+    fn move_and_slide(var self, body: int, velocity: geometry.Vec3, climb: float, dt: float) -> Slide {
+        let start = self.bodies[body].position
+        var out = self.slide(body, velocity, dt)
+        // Si chocó con algo bajo, prueba pasando por arriba.
+        let flat = geometry.vec3(velocity.x, 0, velocity.z)
+        if climb > 0.0 and out.on_wall and flat.length() > 0.01 and velocity.y <= 0.01 {
+            let reached = self.bodies[body].position
+            let shape = self.bodies[body].shape
+            self.bodies[body].position = start + geometry.vec3(0, climb, 0)
+            if self.touched(form(self.bodies[body]), body) == none {
+                let up = self.slide(body, flat, dt)
+                let here = self.bodies[body].position
+                if let h = self.cast(shape, here, here - geometry.vec3(0, climb + 0.02, 0), body) {
+                    let landed = here - geometry.vec3(0, h.distance, 0)
+                    if h.normal.y > 0.6 and landed.y > start.y + 0.01 and (landed - start).dot(flat) > (reached - start).dot(flat) + 0.0001 {
+                        self.bodies[body].position = landed
+                        var stepped = up
+                        stepped.on_floor = true
+                        stepped.floor = h.body
+                        return stepped
+                    }
+                }
+            }
+            self.bodies[body].position = reached
+        }
+        return out
+    }
+
+    fn slide(var self, body: int, velocity: geometry.Vec3, dt: float) -> Slide {
+        var out = Slide(velocity: velocity)
+        let s = self.bodies[body].bounds().size()
+        let count = max(math.ceil(velocity.length() * dt / max(min(min(s.x, s.y), s.z) / 3, 0.01)), 1)
+        for _ in 0..count {
+            self.bodies[body].position += out.velocity * dt / float(count)
+            for _ in 0..4 {
+                var worst: Touch? = none
+                var deep = 0.002
+                var whom = -1
+                let me = self.bodies[body]
+                let f = form(me)
+                let here = f.bounds()
+                for i in 0..len(self.bodies) {
+                    let b = self.bodies[i]
+                    if i == body or not b.active or b.sensor or not self.collides(me, b) or not here.touches(b.bounds()) { continue }
+                    for t in touch(f, b) {
+                        if t.depth > deep {
+                            deep = t.depth
+                            worst = t
+                            whom = i
+                        }
+                    }
+                }
+                if let t = worst {
+                    let normal = t.normal * -1
+                    self.bodies[body].position += normal * (t.depth - 0.001)
+                    if out.velocity.dot(normal) < 0.0 { out.velocity = out.velocity.slide(normal) }
+                    if normal.y > 0.7 {
+                        out.on_floor = true
+                        out.floor = whom
+                    } elif normal.y < -0.7 {
+                        out.on_ceiling = true
+                    } else {
+                        out.on_wall = true
+                    }
+                    out.normal = normal
+                    if not out.touched.contains(whom) { out.touched.push(whom) }
+                } else {
+                    break
+                }
+            }
+        }
+        // Una plataforma que se mueve lo lleva con ella.
+        if out.on_floor { self.bodies[body].position += self.bodies[out.floor].velocity * dt }
+        return out
+    }
+}
+
+let AXES = [geometry.vec3(1, 0, 0), geometry.vec3(0, 1, 0), geometry.vec3(0, 0, 1)]
+
+fn any_side(way: geometry.Vec3) -> geometry.Vec3 {
+    let side = way.cross(geometry.vec3(0, 1, 0))
+    if side.length() < 0.1 { return way.cross(geometry.vec3(1, 0, 0)).normalized() }
+    return side.normalized()
+}
+
+// El giro que lleva de una orientación a otra, como un eje con su ángulo.
+fn twist(from: geometry.Quaternion, to: geometry.Quaternion) -> geometry.Vec3 {
+    let d = to * from.inverse()
+    var k = 2.0
+    if d.w < 0.0 { k = -2 }
+    return geometry.vec3(d.x, d.y, d.z) * k
+}
+
+fn hinge_angle(a: Body, b: Body, j: Joint, axis: geometry.Vec3) -> float {
+    let d = a.rotation.inverse() * b.rotation * j.turn.inverse()
+    let n = axis.normalized()
+    return math.wrap(2.0 * math.atan2(geometry.vec3(d.x, d.y, d.z).dot(n), d.w), -math.PI, math.PI)
+}
+
+pub struct Slide {
+    // La velocidad que queda después de los choques.
+    velocity: geometry.Vec3
+    on_floor: bool = false
+    on_wall: bool = false
+    on_ceiling: bool = false
+    // Hacia dónde mira lo último que tocó.
+    normal: geometry.Vec3 = geometry.Vec3()
+    // El cuerpo que pisa, o -1.
+    floor: int = -1
+    touched: list[int] = []
+}
+
+fn inverse(mass: float) -> float {
+    if mass <= 0.0 { return 0 }
+    return 1.0 / mass
+}
+
+struct Mid {
+    point: geometry.Vec3
+    normal: geometry.Vec3
+    distance: float
+}
+
+// Dónde entra un rayo en un cuerpo.
+fn cross(b: Body, r: geometry.Ray, far: float) -> Mid? {
+    let q = b.rotation.inverse()
+    let l = geometry.Ray(origin: b.to_local(r.origin), direction: q.rotate(r.direction))
+    var best: float? = none
+    var normal = geometry.Vec3()
+    match b.shape {
+        Sphere(radius): {
+            best = enter(l, geometry.Vec3(), radius)
+            if let t = best { normal = l.at(t).normalized() }
+        }
+        Capsule(half, radius): {
+            for c in [geometry.vec3(0, half, 0), geometry.vec3(0, -half, 0)] {
+                if let t = enter(l, c, radius) {
+                    if t < (best ?? t + 1.0) {
+                        best = t
+                        normal = (l.at(t) - c).normalized()
+                    }
+                }
+            }
+            // La parte recta, vista desde arriba, es un círculo.
+            let o = l.origin.flat()
+            let d = l.direction.flat()
+            let k = d.dot(d)
+            if k > 0.0000001 {
+                let m = o.dot(d) / k
+                let e = m * m - (o.dot(o) - radius * radius) / k
+                if e >= 0.0 {
+                    let t = -m - math.sqrt(e)
+                    if t >= 0.0 and abs(l.at(t).y) <= half and t < (best ?? t + 1.0) {
+                        best = t
+                        let p = l.at(t)
+                        normal = geometry.vec3(p.x, 0, p.z).normalized()
+                    }
+                }
+            }
+        }
+        Triangles(g): {
+            let end = l.at(far)
+            for t in g.near(geometry.Box3(low: l.origin.min(end), high: l.origin.max(end)).grown(0.001)) {
+                let x = g.points[g.order[t * 3]]
+                let y = g.points[g.order[t * 3 + 1]]
+                let z = g.points[g.order[t * 3 + 2]]
+                if let d = l.hit_triangle(x, y, z) {
+                    if d < (best ?? d + 1.0) {
+                        best = d
+                        normal = (y - x).cross(z - x).normalized()
+                        if normal.dot(l.direction) > 0.0 { normal = normal * -1 }
+                    }
+                }
+            }
+        }
+        else: {
+            // Entra por la última cara que cruza y sale por la primera.
+            let f = form_of(b.shape, geometry.Vec3(), geometry.Quaternion())
+            var low = -1.0
+            var high = 1000000000000.0
+            for i in 0..len(f.faces) {
+                let d = f.normals[i].dot(l.origin - f.points[f.faces[i][0]])
+                let speed = f.normals[i].dot(l.direction)
+                if abs(speed) < 0.0000001 {
+                    if d > 0.0 { return none }
+                    continue
+                }
+                let t = -d / speed
+                if speed > 0.0 {
+                    high = min(high, t)
+                } elif t > low {
+                    low = t
+                    normal = f.normals[i]
+                }
+            }
+            if low >= 0.0 and low <= high { best = low }
+        }
+    }
+    if let t = best {
+        if t <= far { return Mid(point: r.at(t), normal: b.rotation.rotate(normal), distance: t) }
+    }
+    return none
+}
+
+// Como `hit_sphere`, pero un rayo que parte de adentro no la toca.
+fn enter(r: geometry.Ray, center: geometry.Vec3, radius: float) -> float? {
+    if r.origin.distance(center) < radius { return none }
+    return r.hit_sphere(center, radius)
+}
+
+// ---- Autos ----
+
+pub struct Wheel {
+    // Dónde se cuelga, desde el centro del auto.
+    at: geometry.Vec3
+    radius: float = 0.35
+    // Cuánto puede bajar y con cuánta fuerza sostiene.
+    travel: float = 0.3
+    stiffness: float = 32
+    damping: float = 3.5
+    grip: float = 2.2
+    // Si el motor la mueve, y si gira con el volante.
+    drives: bool = true
+    steers: bool = false
+    // Lo que calcula `drive`: cuánto baja, cuánto rodó y si toca el suelo.
+    drop: float = 0
+    roll: float = 0
+    on_ground: bool = false
+}
+
+// Un auto con ruedas que se sostienen con rayos: rápido y fácil de manejar. El
+// frente es `z` negativo.
+pub struct Car {
+    body: int
+    wheels: list[Wheel]
+    power: float = 9
+    brakes: float = 14
+    // El giro máximo de las ruedas.
+    max_steer: float = 0.55
+    steer: float = 0
+
+    // Va antes de `world.step`. `gas` y `wheel` van de -1 a 1, y `brake` de 0 a 1.
+    fn drive(var self, world: World, gas: float, wheel: float, brake: float, dt: float) -> Body {
+        // Todas las ruedas miran el auto como estaba: si no, la primera lo tuerce.
+        let start = world.bodies[self.body]
+        var b = start
+        self.steer = math.approach(self.steer, wheel * self.max_steer, dt * 2.5)
+        let up = b.rotation.up()
+        let share = 1.0 / float(max(len(self.wheels), 1))
+        let mass = b.mass * share
+        for i in 0..len(self.wheels) {
+            let w = self.wheels[i]
+            let top = b.to_world(w.at)
+            let reach = w.travel + w.radius
+            self.wheels[i].on_ground = false
+            self.wheels[i].drop = w.travel
+            var turn = 0.0
+            if w.steers { turn = -self.steer }
+            let forward = (b.rotation * geometry.from_axis(geometry.vec3(0, 1, 0), turn)).forward()
+            if let h = world.ray(top, top - up * reach, self.body) {
+                self.wheels[i].on_ground = true
+                self.wheels[i].drop = max(h.distance - w.radius, 0.0)
+                let v = start.velocity_at(h.point)
+                let push = max((w.stiffness * (1.0 - self.wheels[i].drop / w.travel) * 0.5 - w.damping * v.dot(up)) * mass, 0.0)
+                b.push_at(up * (push * dt), top)
+                // La goma frena lo que va de lado, hasta donde alcanza.
+                let ahead = forward.slide(h.normal).normalized()
+                let side = ahead.cross(h.normal)
+                var pull = geometry.Vec3() - side * (v.dot(side) * mass * 0.8 / dt)
+                if w.drives { pull += ahead * (gas * self.power * mass * float(len(self.wheels)) / float(max(self.wheels.count((x) => x.drives), 1))) }
+                pull -= ahead * (math.clamp(v.dot(ahead) / dt, -self.brakes, self.brakes) * brake * mass)
+                b.push_at(pull.limit(w.grip * max(push, mass * 2.0)) * dt, h.point + up * (w.radius * 0.6))
+                self.wheels[i].roll = math.wrap(w.roll + v.dot(ahead) / w.radius * dt, 0, math.TAU)
+            }
+        }
+        return b
+    }
+
+    // Dónde dibujar cada rueda. Su eje es `x`.
+    fn wheel_transform(self, world: World, i: int) -> geometry.Transform3D {
+        let b = world.bodies[self.body]
+        let w = self.wheels[i]
+        var turn = 0.0
+        if w.steers { turn = -self.steer }
+        return geometry.Transform3D(
+            position: b.to_world(w.at - geometry.vec3(0, w.drop, 0)),
+            rotation: b.rotation * geometry.from_axis(geometry.vec3(0, 1, 0), turn) * geometry.from_axis(geometry.vec3(1, 0, 0), -w.roll),
+        )
+    }
+}

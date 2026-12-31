@@ -236,16 +236,23 @@ fn reading_a_folder_is_an_error() {
 
 /// Usa SDL sin pantalla ni parlantes. Donde no está instalado no se puede
 /// probar, salvo que `VAMPIRE_TEST_SDL` diga que tendría que estar.
+///
+/// Sin pantalla no hay OpenGL, así que del 3D solo se prueba que compile y avise.
+/// Con `VAMPIRE_TEST_3D` se dibuja de verdad, y se compara con el archivo `.3d`.
 #[test]
 fn windows_images_and_sounds_work() {
     for file in files("tests/window") {
-        let expected = std::fs::read_to_string(file.with_extension("out")).unwrap();
-        let o = Command::new(env!("CARGO_BIN_EXE_vampire"))
+        let draws = std::env::var_os("VAMPIRE_TEST_3D").is_some() && file.with_extension("3d").exists();
+        let expected =
+            std::fs::read_to_string(file.with_extension(if draws { "3d" } else { "out" })).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_vampire"));
+        if !draws {
+            c.env("SDL_VIDEO_DRIVER", "dummy").env("SDL_RENDER_DRIVER", "software");
+        }
+        let o = c
             .arg("run")
             .arg(&file)
             .env("VAMPIRE_CACHE_DIR", "")
-            .env("SDL_VIDEO_DRIVER", "dummy")
-            .env("SDL_RENDER_DRIVER", "software")
             .env("SDL_AUDIO_DRIVER", "dummy")
             // Los archivos se encuentran aunque se ejecute desde otra carpeta.
             .current_dir(std::env::temp_dir())
@@ -417,4 +424,28 @@ fn internet_requests_work() {
         return;
     }
     assert_eq!(out, "200 [1,\"ñ\"] \"uno\"\nPOST 7\n404 false\n", "{}", text(&o.stderr));
+}
+
+/// Al revisar un archivo no se mira el interior de las bibliotecas incluidas; aquí
+/// sí, todas juntas.
+#[test]
+fn bundled_libraries_have_no_errors() {
+    let names = vampire(&["libs"], Path::new(""), "", "");
+    let names: Vec<String> = text(&names.stdout)
+        .lines()
+        .filter_map(|l| l.strip_prefix("  ")?.split(' ').next().map(String::from))
+        .collect();
+    assert!(names.len() > 50);
+    let file = std::env::temp_dir().join(format!("vampire-libs-{}.vamp", std::process::id()));
+    let code =
+        format!("---\nuse files, args, time, net, programs\nimport {}\n---\nmolly {{ }}\n", names.join(", "));
+    std::fs::write(&file, code).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_vampire"))
+        .arg("check")
+        .arg(&file)
+        .env("VAMPIRE_CHECK_ALL", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert!(o.status.success(), "{}", text(&o.stderr));
 }

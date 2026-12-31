@@ -2,6 +2,8 @@
 
 Qué traen los dos motores más usados, y cómo se hace lo mismo en Vampire con código. Las cantidades salen de sus fuentes oficiales: [Unity](https://github.com/Unity-Technologies/UnityCsReference), con 2.685 tipos y 6.001 funciones públicas, y [Godot](https://github.com/godotengine/godot/tree/master/doc/classes), con 1.106 clases y 10.987 funciones.
 
+El [catálogo](catalogo.md) tiene la lista completa, clase por clase.
+
 Una buena parte existe para el editor o para conectar piezas: eso le toca a **`noir`, el motor de Vampire**, que vendrá después y usará estas bibliotecas.
 
 ## Listo
@@ -31,6 +33,11 @@ Una buena parte existe para el editor o para conectar piezas: eso le toca a **`n
 | Caminos sin casillas | `NavMesh`, `OffMeshLink` | `NavigationServer2D`, `NavigationLink2D` | [`navigation`](../lib/navigation.vamp) |
 | Mapas hechos en un editor | `Tilemap` | `TileMapLayer`, `TileSet` | [`tilemap`](../lib/tilemap.vamp), que lee los de Tiled |
 | Partículas | `ParticleSystem` | `GPUParticles2D`, `CPUParticles2D` | [`particles`](../lib/particles.vamp) |
+| Dibujar en 3D | `Camera`, `Light`, `MeshRenderer`, `Material` | `Camera3D`, `Light3D`, `MeshInstance3D`, `StandardMaterial3D` | [`render3d`](../lib/render3d.vamp) |
+| Figuras y terrenos | `Mesh`, `Terrain`, `CombineInstance` | `ArrayMesh`, `BoxMesh`, `SurfaceTool` | [`mesh`](../lib/mesh.vamp) |
+| Personajes en 3D | `SkinnedMeshRenderer`, `Animator` | `Skeleton3D`, `AnimationPlayer` | [`model3d`](../lib/model3d.vamp), que lee glTF |
+| Física en 3D | `Rigidbody`, `CharacterController`, `WheelCollider` | `RigidBody3D`, `CharacterBody3D`, `VehicleBody3D` | [`physics3d`](../lib/physics3d.vamp) |
+| Efectos sobre la imagen | `Shader`, `Graphics.Blit` | `Shader`, `ShaderMaterial` | [`shader`](../lib/shader.vamp) |
 | Menús | `Button`, `Slider`, `TextField`, `ScrollView` | `Control`, `Button`, `LineEdit`, `TabBar`, `ScrollContainer` | [`ui`](../lib/ui.vamp) |
 | Esperas y repeticiones | `Invoke`, `Coroutine`, `Time` | `Timer`, `SceneTree.create_timer` | [`timer`](../lib/timer.vamp) |
 | Ruido para mundos | `Mathf.PerlinNoise` | `FastNoiseLite` | [`noise`](../lib/noise.vamp) |
@@ -51,8 +58,9 @@ En el orden en que conviene hacerlas.
 
 | Para | En Unity | En Godot |
 |---|---|---|
-| Todo lo que es 3D | `Mesh`, `Light`, `Rigidbody`, `Terrain` | `MeshInstance3D`, `Light3D`, `RigidBody3D` |
-| Efectos sobre la imagen | `Shader`, `Material` | `Shader`, `ShaderMaterial` |
+| Telas, y luz calculada de antemano | `Cloth`, `LightProbes` | `SoftBody3D`, `LightmapGI`, `VoxelGI` |
+| Miles de objetos iguales, y simplificar lo lejano | `LODGroup`, `CullingGroup` | `MultiMesh`, `OccluderInstance3D` |
+| Conexiones cifradas entre jugadores | `CertificateHandler` | `WebRTCPeerConnection`, `WebSocketPeer` |
 | Texto con colores y dibujos adentro | `TextMesh` | `RichTextLabel` |
 | Grabar con el micrófono | `Microphone` | `AudioStreamMicrophone` |
 | Video | `VideoPlayer` | `VideoStreamPlayer` |

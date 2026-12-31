@@ -1,0 +1,50 @@
+---
+import format, geometry, math, mesh, window
+---
+
+fn n(x: float) -> text { return format.decimals(x, 2) }
+fn v(p: geometry.Vec3) -> text { return "({n(p.x)}, {n(p.y)}, {n(p.z)})" }
+
+// Cerrada y hacia afuera: el volumen es positivo, y cada normal va del mismo lado
+// que su triángulo.
+fn show(name: text, m: mesh.Mesh) {
+    var wrong = 0
+    for t in 0..m.triangles() {
+        let a = m.points[m.order[t * 3]]
+        let face = (m.points[m.order[t * 3 + 1]] - a).cross(m.points[m.order[t * 3 + 2]] - a)
+        for k in 0..3 { if face.dot(m.normals[m.order[t * 3 + k]]) < -0.000001 { wrong += 1 } }
+    }
+    let b = m.bounds()
+    print("{name}: {len(m.points)} {m.triangles()} volumen {n(m.volume())} área {n(m.area())} caja {v(b.low)} {v(b.high)} al revés {wrong}")
+}
+
+molly {
+    show("caja", mesh.box(geometry.vec3(1, 2, 3)))
+    show("esfera", mesh.sphere(1, 32))
+    show("cápsula", mesh.capsule(0.5, 1, 16))
+    show("cilindro", mesh.cylinder(1, 2, 32))
+    show("cono", mesh.cone(1, 3, 32))
+    show("rosquilla", mesh.torus(2, 0.5, 32))
+    show("piso", mesh.plane(4, 2, 2))
+    show("loma", mesh.terrain(10, 10, 20, (x, z) => math.cos(x / 5) * math.cos(z / 5)))
+    show("jarrón", mesh.lathe([geometry.vec2(0, 0), geometry.vec2(1, 0), geometry.vec2(1.5, 1), geometry.vec2(0, 2)], 16))
+    let ele = [geometry.vec2(0, 0), geometry.vec2(2, 0), geometry.vec2(2, 1), geometry.vec2(1, 1), geometry.vec2(1, 2), geometry.vec2(0, 2)]
+    show("ele", mesh.extrude(ele, 1))
+    show("ele al revés", mesh.extrude(ele.reversed(), 1))
+    show("tubo", mesh.tube([geometry.vec3(0, 0, 0), geometry.vec3(0, 0, -2), geometry.vec3(2, 0, -2)], 0.2, 8))
+
+    let two = mesh.join([mesh.box(geometry.vec3(1, 1, 1)), mesh.sphere(1, 8).scaled(geometry.vec3(1, 3, 1)).moved(geometry.vec3(4, 0, 0)).painted(window.BLACK)])
+    show("dos", two)
+    show("dura", two.faceted())
+    show("suave", two.smooth())
+    print("{n(two.flipped().volume())} {two.colors[0]} {two.colors[30]}")
+
+    let r = geometry.Ray(origin: geometry.vec3(0, 0, 9), direction: geometry.vec3(0, 0, -1))
+    print("{mesh.box(geometry.vec3(1, 1, 1)).hit(r)} {mesh.box(geometry.vec3(1, 1, 1)).moved(geometry.vec3(3, 0, 0)).hit(r)}")
+
+    let back = try mesh.parse_obj(two.to_obj())
+    show("obj", back)
+    let quad = try mesh.parse_obj("# piso\nv 0 0 0\nv 1 0 0\nv 1 0 -1\nv 0 0 -1\nf -4 -3 -2 -1\n")
+    print("{quad.triangles()} {v(quad.normals[0])}")
+    print("{mesh.parse_obj("v 0 0 0\nf 1 2 3").error()} {mesh.parse_obj("nada").error()}")
+}

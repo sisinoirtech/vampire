@@ -3,10 +3,11 @@ use files
 import window
 ---
 
-// Imágenes: dibujos en archivos PNG, o hechos con código.
+// Imágenes: dibujos en PNG, JPG, BMP, TGA o GIF, o hechos con código.
 
 extern "image.c" {
     fn img_load(path: text) -> pointer?
+    fn img_bytes(bytes: list[int]) -> pointer?
     fn img_error() -> text
     fn img_width(image: pointer) -> int
     fn img_height(image: pointer) -> int
@@ -276,10 +277,15 @@ pub fn build(width: int, height: int, f: fn(int, int) -> window.Color) -> Bitmap
 // Transparente.
 pub fn blank(width: int, height: int) -> Bitmap { return build(width, height, (x, y) => window.Color(r: 0, g: 0, b: 0, a: 0)) }
 
-// Lee un PNG para trabajar con sus puntos. No necesita ventana.
-pub fn read(path: text) -> Bitmap or Error {
+// Lee un archivo para trabajar con sus puntos. No necesita ventana.
+pub fn read(path: text) -> Bitmap or Error { unsafe { return points(img_load(path)) } }
+
+// Lo mismo, con los bytes de un archivo que ya se tiene.
+pub fn from_bytes(bytes: list[int]) -> Bitmap or Error { unsafe { return points(img_bytes(bytes)) } }
+
+fn points(found: pointer?) -> Bitmap or Error {
     unsafe {
-        if let image = img_load(path) {
+        if let image = found {
             let width = img_width(image)
             let height = img_height(image)
             var pixels: list[int] = []

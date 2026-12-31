@@ -1,0 +1,432 @@
+---
+import geometry, math, window
+---
+
+// Figuras en 3D: cajas, esferas, terrenos, o las que hagas. Se pueden unir,
+// mover y calcular sin abrir una ventana. Para verlas está `render3d`.
+//
+//   let tree = mesh.join([
+//       mesh.cylinder(0.2, 1, 8),
+//       mesh.cone(0.8, 1.6, 12).moved(geometry.vec3(0, 1.2, 0)).painted(window.rgb(40, 120, 60)),
+//   ])
+
+pub struct Mesh {
+    points: list[geometry.Vec3] = []
+    normals: list[geometry.Vec3] = []
+    // El lugar de cada esquina en el dibujo, de 0 a 1.
+    uvs: list[geometry.Vec2] = []
+    colors: list[window.Color] = []
+    // De a tres, qué esquinas forman cada triángulo. De frente se ven en contra
+    // del reloj.
+    order: list[int] = []
+    // Para esqueletos: cuatro huesos por esquina, y cuánto la mueve cada uno.
+    joints: list[int] = []
+    weights: list[float] = []
+
+    fn triangles(self) -> int { return len(self.order) / 3 }
+
+    // Agrega una esquina y entrega su número.
+    fn add_point(var self, p: geometry.Vec3, normal: geometry.Vec3, uv: geometry.Vec2) -> int {
+        self.points.push(p)
+        self.normals.push(normal)
+        self.uvs.push(uv)
+        self.colors.push(window.WHITE)
+        return len(self.points) - 1
+    }
+
+    fn add_triangle(var self, a: int, b: int, c: int) { self.order += [a, b, c] }
+
+    // Un cuadrado, con las esquinas en contra del reloj.
+    fn add_quad(var self, a: geometry.Vec3, b: geometry.Vec3, c: geometry.Vec3, d: geometry.Vec3) {
+        let n = (b - a).cross(c - a).normalized()
+        let i = self.add_point(a, n, geometry.vec2(0, 1))
+        self.add_point(b, n, geometry.vec2(1, 1))
+        self.add_point(c, n, geometry.vec2(1, 0))
+        self.add_point(d, n, geometry.vec2(0, 0))
+        self.order += [i, i + 1, i + 2, i, i + 2, i + 3]
+    }
+
+    fn placed(self, t: geometry.Transform3D) -> Mesh {
+        var out = self
+        // La normal se divide por la escala: así sigue derecha si se estira.
+        let k = geometry.vec3(1.0 / safe(t.scale.x), 1.0 / safe(t.scale.y), 1.0 / safe(t.scale.z))
+        for i in 0..len(self.points) {
+            out.points[i] = t.point(self.points[i])
+            out.normals[i] = t.rotation.rotate(self.normals[i].scaled(k)).normalized()
+        }
+        return out
+    }
+
+    fn moved(self, by: geometry.Vec3) -> Mesh { return self.placed(geometry.Transform3D(position: by)) }
+    fn turned(self, axis: geometry.Vec3, angle: float) -> Mesh { return self.placed(geometry.Transform3D(rotation: geometry.from_axis(axis, angle))) }
+    fn scaled(self, k: geometry.Vec3) -> Mesh { return self.placed(geometry.Transform3D(scale: k)) }
+
+    // Todo de un color, o según el lugar de cada esquina.
+    fn painted(self, c: window.Color) -> Mesh { return self.colored((p) => c) }
+    fn colored(self, f: fn(geometry.Vec3) -> window.Color) -> Mesh {
+        var out = self
+        out.colors = self.points.map(f)
+        return out
+    }
+
+    // Cambia cada punto con una función, y vuelve a calcular las normales.
+    fn deformed(self, f: fn(geometry.Vec3) -> geometry.Vec3) -> Mesh {
+        var out = self
+        out.points = self.points.map(f)
+        return out.smooth()
+    }
+
+    // Normales suaves: las caras que se tocan parecen una sola superficie.
+    fn smooth(self) -> Mesh {
+        var out = self
+        var sums: dict[text, geometry.Vec3] = []
+        let key = (p: geometry.Vec3) => "{math.round(p.x * 10000)} {math.round(p.y * 10000)} {math.round(p.z * 10000)}"
+        let keys = self.points.map(key)
+        for t in 0..self.triangles() {
+            let a = self.order[t * 3]
+            let b = self.order[t * 3 + 1]
+            let c = self.order[t * 3 + 2]
+            // Sin normalizar: las caras grandes pesan más.
+            let n = (self.points[b] - self.points[a]).cross(self.points[c] - self.points[a])
+            for i in [a, b, c] { sums[keys[i]] = (sums[keys[i]] ?? geometry.Vec3()) + n }
+        }
+        for i in 0..len(keys) { out.normals[i] = (sums[keys[i]] ?? geometry.vec3(0, 1, 0)).normalized() }
+        return out
+    }
+
+    // Normales duras: cada triángulo se ve plano, como una piedra tallada.
+    fn faceted(self) -> Mesh {
+        var out = Mesh()
+        for t in 0..self.triangles() {
+            let p = [self.order[t * 3], self.order[t * 3 + 1], self.order[t * 3 + 2]]
+            let n = (self.points[p[1]] - self.points[p[0]]).cross(self.points[p[2]] - self.points[p[0]]).normalized()
+            for i in p {
+                let j = out.add_point(self.points[i], n, self.uvs[i])
+                out.colors[j] = self.colors[i]
+                out.order.push(j)
+            }
+        }
+        return out
+    }
+
+    // Lo de adentro hacia afuera.
+    fn flipped(self) -> Mesh {
+        var out = self
+        out.normals = self.normals.map((n) => n * -1)
+        for t in 0..self.triangles() {
+            out.order[t * 3 + 1] = self.order[t * 3 + 2]
+            out.order[t * 3 + 2] = self.order[t * 3 + 1]
+        }
+        return out
+    }
+
+    // La caja que lo contiene.
+    fn bounds(self) -> geometry.Box3 {
+        if len(self.points) == 0 { return geometry.Box3() }
+        var out = geometry.Box3(low: self.points[0], high: self.points[0])
+        for p in self.points { out = out.including(p) }
+        return out
+    }
+
+    // A qué distancia lo toca un rayo, si lo toca.
+    fn hit(self, r: geometry.Ray) -> float? {
+        var best: float? = none
+        if r.hit_box(self.bounds().grown(0.001)) == none { return none }
+        for t in 0..self.triangles() {
+            if let d = r.hit_triangle(self.points[self.order[t * 3]], self.points[self.order[t * 3 + 1]], self.points[self.order[t * 3 + 2]]) {
+                if d < (best ?? d + 1.0) { best = d }
+            }
+        }
+        return best
+    }
+
+    // Cuánto espacio encierra, si está cerrado.
+    fn volume(self) -> float {
+        var out = 0.0
+        for t in 0..self.triangles() {
+            out += self.points[self.order[t * 3]].dot(self.points[self.order[t * 3 + 1]].cross(self.points[self.order[t * 3 + 2]])) / 6
+        }
+        return out
+    }
+
+    fn area(self) -> float {
+        var out = 0.0
+        for t in 0..self.triangles() {
+            let a = self.points[self.order[t * 3]]
+            out += (self.points[self.order[t * 3 + 1]] - a).cross(self.points[self.order[t * 3 + 2]] - a).length() / 2
+        }
+        return out
+    }
+
+    // En el formato OBJ, que abren todos los programas de 3D.
+    fn to_obj(self) -> text {
+        var out = self.points.map((p) => "v {p.x} {p.y} {p.z}")
+        out += self.uvs.map((p) => "vt {p.x} {1.0 - p.y}")
+        out += self.normals.map((p) => "vn {p.x} {p.y} {p.z}")
+        for t in 0..self.triangles() {
+            out.push("f " + [0, 1, 2].map((k) => "{self.order[t * 3 + k] + 1}/{self.order[t * 3 + k] + 1}/{self.order[t * 3 + k] + 1}").join(" "))
+        }
+        return out.join("\n") + "\n"
+    }
+}
+
+fn safe(x: float) -> float {
+    if x == 0.0 { return 1 }
+    return x
+}
+
+// Varias en una sola: se dibuja mucho más rápido que por separado.
+pub fn join(meshes: list[Mesh]) -> Mesh {
+    var out = Mesh()
+    for m in meshes {
+        let first = len(out.points)
+        out.points += m.points
+        out.normals += m.normals
+        out.uvs += m.uvs
+        out.colors += m.colors
+        out.order += m.order.map((i) => i + first)
+    }
+    return out
+}
+
+// ---- Figuras, con el centro en 0 ----
+
+pub fn box(size: geometry.Vec3) -> Mesh {
+    var out = Mesh()
+    let h = size / 2
+    let p = (x: float, y: float, z: float) => geometry.vec3(h.x * x, h.y * y, h.z * z)
+    out.add_quad(p(-1, -1, 1), p(1, -1, 1), p(1, 1, 1), p(-1, 1, 1))
+    out.add_quad(p(1, -1, -1), p(-1, -1, -1), p(-1, 1, -1), p(1, 1, -1))
+    out.add_quad(p(1, -1, 1), p(1, -1, -1), p(1, 1, -1), p(1, 1, 1))
+    out.add_quad(p(-1, -1, -1), p(-1, -1, 1), p(-1, 1, 1), p(-1, 1, -1))
+    out.add_quad(p(-1, 1, 1), p(1, 1, 1), p(1, 1, -1), p(-1, 1, -1))
+    out.add_quad(p(-1, -1, -1), p(1, -1, -1), p(1, -1, 1), p(-1, -1, 1))
+    return out
+}
+
+// Un piso plano, dividido en `parts` por lado.
+pub fn plane(width: float, depth: float, parts: int) -> Mesh { return terrain(width, depth, parts, (x, z) => 0.0) }
+
+// Un terreno: `height` dice la altura de cada lugar. Con `noise` salen montañas.
+pub fn terrain(width: float, depth: float, parts: int, height: fn(float, float) -> float) -> Mesh {
+    let n = max(parts, 1)
+    var out = Mesh()
+    let at = (i: int, size: float) => (float(i) / float(n) - 0.5) * size
+    let step = width / float(n)
+    for j in 0..n + 1 {
+        for i in 0..n + 1 {
+            let x = at(i, width)
+            let z = at(j, depth)
+            // La normal sale de cuánto cambia la altura alrededor.
+            let slope = geometry.vec3(height(x - step, z) - height(x + step, z), step * 2.0, height(x, z - step) - height(x, z + step))
+            out.add_point(geometry.vec3(x, height(x, z), z), slope.normalized(), geometry.vec2(float(i) / float(n), float(j) / float(n)))
+        }
+    }
+    for j in 0..n {
+        for i in 0..n {
+            let a = j * (n + 1) + i
+            out.order += [a, a + n + 1, a + n + 2, a, a + n + 2, a + 1]
+        }
+    }
+    return out
+}
+
+pub fn sphere(radius: float, sides: int) -> Mesh { return capsule(radius, 0, sides) }
+
+// Un cilindro con las puntas redondas. `height` es el largo de la parte recta.
+pub fn capsule(radius: float, height: float, sides: int) -> Mesh {
+    let n = max(sides, 3)
+    let rings = max(n / 2, 2) / 2 * 2
+    var profile: list[Corner] = []
+    for i in 0..rings + 1 {
+        let a = math.PI * float(i) / float(rings) - math.PI / 2
+        let normal = geometry.vec2(math.cos(a), math.sin(a))
+        // La mitad se repite, separada por la parte recta.
+        if i <= rings / 2 { profile.push(Corner(at: normal * radius - geometry.vec2(0, height / 2), normal: normal)) }
+        if i >= rings / 2 and (height > 0.0 or i > rings / 2) { profile.push(Corner(at: normal * radius + geometry.vec2(0, height / 2), normal: normal)) }
+    }
+    return spin(profile, n)
+}
+
+pub fn cylinder(radius: float, height: float, sides: int) -> Mesh { return tapered(radius, radius, height, sides) }
+pub fn cone(radius: float, height: float, sides: int) -> Mesh { return tapered(radius, 0, height, sides) }
+
+// Un cilindro con un radio abajo y otro arriba.
+pub fn tapered(bottom: float, top: float, height: float, sides: int) -> Mesh {
+    let h = height / 2
+    let side = geometry.vec2(height, bottom - top).normalized()
+    let down = geometry.vec2(0, -1)
+    let up = geometry.vec2(0, 1)
+    return spin([
+        Corner(at: geometry.vec2(0, -h), normal: down), Corner(at: geometry.vec2(bottom, -h), normal: down),
+        Corner(at: geometry.vec2(bottom, -h), normal: side), Corner(at: geometry.vec2(top, h), normal: side),
+        Corner(at: geometry.vec2(top, h), normal: up), Corner(at: geometry.vec2(0, h), normal: up),
+    ], sides)
+}
+
+// Una rosquilla: `radius` hasta el centro del tubo, y `tube` el grosor.
+pub fn torus(radius: float, tube: float, sides: int) -> Mesh {
+    var profile: list[Corner] = []
+    let n = max(sides / 2, 3)
+    for i in 0..n + 1 {
+        let normal = geometry.from_angle(math.TAU * float(i) / float(n))
+        profile.push(Corner(at: normal * tube + geometry.vec2(radius, 0), normal: normal))
+    }
+    return spin(profile, sides)
+}
+
+struct Corner {
+    at: geometry.Vec2
+    normal: geometry.Vec2
+}
+
+// Gira un contorno alrededor del eje vertical: jarrones, columnas, copas. `x` es
+// la distancia al eje; los puntos van de abajo hacia arriba.
+pub fn lathe(outline: list[geometry.Vec2], sides: int) -> Mesh {
+    var corners: list[Corner] = []
+    for i in 1..len(outline) {
+        let way = (outline[i] - outline[i - 1]).normalized()
+        let normal = geometry.vec2(way.y, -way.x)
+        corners += [Corner(at: outline[i - 1], normal: normal), Corner(at: outline[i], normal: normal)]
+    }
+    return spin(corners, sides)
+}
+
+fn spin(profile: list[Corner], sides: int) -> Mesh {
+    var out = Mesh()
+    let n = max(sides, 3)
+    let rows = len(profile)
+    for i in 0..n + 1 {
+        let a = math.TAU * float(i) / float(n)
+        let c = math.cos(a)
+        let s = math.sin(a)
+        for k in 0..rows {
+            let p = profile[k]
+            out.add_point(
+                geometry.vec3(p.at.x * c, p.at.y, -p.at.x * s),
+                geometry.vec3(p.normal.x * c, p.normal.y, -p.normal.x * s),
+                geometry.vec2(float(i) / float(n), 1.0 - float(k) / float(rows - 1)),
+            )
+        }
+    }
+    for i in 0..n {
+        for k in 0..rows - 1 {
+            let a = i * rows + k
+            let b = a + rows
+            if profile[k].at.x > 0.000001 { out.order += [a, b, b + 1] }
+            if profile[k + 1].at.x > 0.000001 { out.order += [a, b + 1, a + 1] }
+        }
+    }
+    return out
+}
+
+// Le da altura a un dibujo plano: letras, muros con forma, monedas. Los puntos van
+// en contra del reloj, y quedan mirando hacia arriba.
+pub fn extrude(shape: list[geometry.Vec2], height: float) -> Mesh {
+    var out = Mesh()
+    var points = shape
+    if geometry.polygon_area(shape) < 0.0 { points = shape.reversed() }
+    let n = len(points)
+    let place = (p: geometry.Vec2, y: float) => geometry.vec3(p.x, y, -p.y)
+    for i in 0..n { out.add_quad(place(points[i], 0), place(points[(i + 1) % n], 0), place(points[(i + 1) % n], height), place(points[i], height)) }
+    let order = geometry.triangulate(points)
+    let top = len(out.points)
+    for p in points { out.add_point(place(p, height), geometry.vec3(0, 1, 0), p) }
+    for p in points { out.add_point(place(p, 0), geometry.vec3(0, -1, 0), p) }
+    for t in 0..len(order) / 3 {
+        var a = order[t * 3]
+        var b = order[t * 3 + 1]
+        let c = order[t * 3 + 2]
+        if (points[b] - points[a]).cross(points[c] - points[a]) < 0.0 {
+            a = order[t * 3 + 1]
+            b = order[t * 3]
+        }
+        out.order += [top + a, top + b, top + c, top + n + a, top + n + c, top + n + b]
+    }
+    return out
+}
+
+// Un tubo que sigue unos puntos: cables, ramas, caminos.
+pub fn tube(path: list[geometry.Vec3], radius: float, sides: int) -> Mesh {
+    var out = Mesh()
+    let n = max(sides, 3)
+    if len(path) < 2 { return out }
+    var side = geometry.vec3(0, 1, 0)
+    for i in 0..len(path) {
+        let way = (path[min(i + 1, len(path) - 1)] - path[max(i - 1, 0)]).normalized()
+        // El lado anterior, enderezado: así el tubo no se tuerce.
+        var next = side.slide(way)
+        if next.length() < 0.001 { next = geometry.vec3(1, 0, 0).slide(way) }
+        side = next.normalized()
+        let other = way.cross(side)
+        for k in 0..n + 1 {
+            let a = math.TAU * float(k) / float(n)
+            let normal = side * math.cos(a) + other * math.sin(a)
+            out.add_point(path[i] + normal * radius, normal, geometry.vec2(float(k) / float(n), float(i)))
+        }
+    }
+    for i in 0..len(path) - 1 {
+        for k in 0..n {
+            let a = i * (n + 1) + k
+            let b = a + n + 1
+            out.order += [a, a + 1, b + 1, a, b + 1, b]
+        }
+    }
+    return out
+}
+
+// ---- Archivos OBJ ----
+
+// Lee el contenido de un OBJ: `mesh.parse_obj(try files.read("roca.obj"))`. Para
+// personajes y escenas completas está `model3d`.
+pub fn parse_obj(content: text) -> Mesh or Error {
+    var points: list[geometry.Vec3] = []
+    var normals: list[geometry.Vec3] = []
+    var uvs: list[geometry.Vec2] = []
+    var out = Mesh()
+    var known: dict[text, int] = []
+    var flat = false
+    var row = 0
+    for line in content.lines() {
+        row += 1
+        let w = line.words()
+        if len(w) == 0 { continue }
+        let n = (i: int) => {
+            if i < len(w) { return float(w[i]) ?? 0.0 }
+            return 0.0
+        }
+        if w[0] == "v" { points.push(geometry.vec3(n(1), n(2), n(3))) }
+        if w[0] == "vn" { normals.push(geometry.vec3(n(1), n(2), n(3))) }
+        if w[0] == "vt" { uvs.push(geometry.vec2(n(1), 1.0 - n(2))) }
+        if w[0] != "f" { continue }
+        var corners: list[int] = []
+        for c in w.skip(1) {
+            if let old = known[c] {
+                corners.push(old)
+                continue
+            }
+            // Un número negativo cuenta desde el último.
+            let parts = c.split("/")
+            let index = (k: int, size: int) => {
+                if k >= len(parts) or parts[k] == "" { return -1 }
+                let i = int(parts[k]) ?? 0
+                if i < 0 { return size + i }
+                return i - 1
+            }
+            let p = index(0, len(points))
+            if p < 0 or p >= len(points) { return Error("línea {row}: la cara usa un punto que no existe") }
+            let u = index(1, len(uvs))
+            let m = index(2, len(normals))
+            var normal = geometry.Vec3()
+            var uv = geometry.Vec2()
+            if m >= 0 and m < len(normals) { normal = normals[m] } else { flat = true }
+            if u >= 0 and u < len(uvs) { uv = uvs[u] }
+            known[c] = out.add_point(points[p], normal, uv)
+            corners.push(len(out.points) - 1)
+        }
+        for i in 2..len(corners) { out.add_triangle(corners[0], corners[i - 1], corners[i]) }
+    }
+    if len(out.order) == 0 { return Error("no tiene caras") }
+    if flat { return out.smooth() }
+    return out
+}

@@ -12,6 +12,7 @@ fn has_hole(t: &Ty) -> bool {
 }
 
 /// Lo que queda de revisar una función.
+#[derive(Default)]
 pub struct Out {
     pub func: Func,
     pub diags: Vec<Diag>,

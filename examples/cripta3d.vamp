@@ -1,0 +1,213 @@
+---
+use files
+import geometry, image, math, mesh, noise, physics3d, random, render3d, window
+---
+
+// Una cripta en 3D. Junta las almas antes de que amanezca.
+//
+//   WASD o flechas: caminar     ratón: mirar     espacio: saltar
+
+let TIEMPO = 60.0
+let ALMAS = 6
+let ANTORCHAS = [geometry.vec3(-5, 2.6, -14.2), geometry.vec3(5, 2.6, -14.2), geometry.vec3(-14.2, 2.6, 6), geometry.vec3(14.2, 2.6, 6)]
+
+struct Juego {
+    mundo: physics3d.World
+    luna: int
+    cajas: list[int]
+    almas: list[geometry.Vec3]
+    // Hacia dónde mira la cámara, y Luna.
+    giro: float = 0
+    altura: float = 0.4
+    frente: float = 0
+    caida: float = 0
+    en_piso: bool = false
+    quedan: float = TIEMPO
+    pasos: float = 0
+
+    fn terminado(self) -> bool { return len(self.almas) == 0 or self.quedan <= 0.0 }
+
+    // `mando`: `x` hacia los lados y `y` hacia adelante, de -1 a 1.
+    fn avanzar(var self, mando: geometry.Vec2, saltar: bool, dt: float) {
+        self.quedan = max(self.quedan - dt, 0.0)
+        let paso = mando.limit(1) * 5
+        let adelante = geometry.vec3(-math.sin(self.giro), 0, -math.cos(self.giro))
+        let lado = geometry.vec3(-adelante.z, 0, adelante.x)
+        let v = adelante * paso.y + lado * paso.x
+        self.caida -= 20.0 * dt
+        if saltar and self.en_piso { self.caida = 7.5 }
+        let s = self.mundo.move_and_slide(self.luna, geometry.vec3(v.x, self.caida, v.z), 0.35, dt)
+        self.en_piso = s.on_floor
+        if s.on_floor or s.on_ceiling { self.caida = 0 }
+        // Empuja las cajas que toca.
+        for i in s.touched { if self.mundo.bodies[i].mass > 0.0 { self.mundo.bodies[i].push(v * dt * 14) } }
+        if v.length() > 0.1 {
+            self.frente = math.lerp_angle(self.frente, math.atan2(-v.x, -v.z), min(dt * 12, 1.0))
+            self.pasos += dt * 11
+        }
+        self.mundo.step(dt)
+        let aqui = self.lugar()
+        self.almas = self.almas.filter((a) => a.distance(aqui) > 1.1)
+    }
+
+    fn lugar(self) -> geometry.Vec3 { return self.mundo.bodies[self.luna].position }
+}
+
+fn crear(semilla: int) -> Juego {
+    var dado = random.from_seed(semilla)
+    var mundo = physics3d.World()
+    mundo.add(physics3d.wall(geometry.vec3(0, -0.5, 0), geometry.vec3(40, 1, 40)))
+    for lado in [-1.0, 1.0] {
+        mundo.add(physics3d.wall(geometry.vec3(lado * 15, 2, 0), geometry.vec3(1, 5, 31)))
+        mundo.add(physics3d.wall(geometry.vec3(0, 2, lado * 15), geometry.vec3(31, 5, 1)))
+    }
+    // Una tarima con escalones.
+    for i in 0..4 { mundo.add(physics3d.wall(geometry.vec3(-9, 0.15 + float(i) * 0.3, -9.0 - float(i) * 0.6), geometry.vec3(6, 0.3, 6.0 - float(i) * 1.2))) }
+    let luna = mundo.add(physics3d.Body(position: geometry.vec3(0, 0.85, 6), shape: physics3d.capsule(0.35, 1.7), mass: 0))
+    var cajas: list[int] = []
+    for i in 0..9 {
+        let lugar = geometry.vec3(5.0 + float(i % 3) * 1.02, 0.5 + float(i / 3), -4)
+        cajas.push(mundo.add(physics3d.Body(position: lugar, shape: physics3d.box(1, 1, 1), mass: 2)))
+    }
+    var almas = [geometry.vec3(-9, 2, -10)]
+    while len(almas) < ALMAS {
+        let p = geometry.vec3(dado.float() * 26 - 13, 1, dado.float() * 26 - 13)
+        if len(mundo.overlap(physics3d.sphere(0.8), p, geometry.Quaternion())) == 0 and almas.all((a) => a.distance(p) > 4.0) { almas.push(p) }
+    }
+    return Juego(mundo: mundo, luna: luna, cajas: cajas, almas: almas)
+}
+
+// Luna: capa, cabeza, pelo y ojos.
+fn figura() -> mesh.Mesh {
+    let capa = mesh.lathe([geometry.vec2(0.42, -0.8), geometry.vec2(0.28, 0), geometry.vec2(0.16, 0.45), geometry.vec2(0, 0.5)], 14).painted(window.rgb(120, 20, 45))
+    let cabeza = mesh.sphere(0.25, 18).moved(geometry.vec3(0, 0.66, 0)).painted(window.rgb(236, 214, 220))
+    let pelo = mesh.sphere(0.27, 18).moved(geometry.vec3(0, 0.71, 0.05)).painted(window.rgb(38, 24, 48))
+    var todo = [capa, cabeza, pelo]
+    for lado in [-1.0, 1.0] {
+        todo.push(mesh.sphere(0.04, 8).moved(geometry.vec3(lado * 0.09, 0.66, -0.23)).painted(window.rgb(200, 20, 40)))
+        todo.push(mesh.cone(0.07, 0.2, 6).moved(geometry.vec3(lado * 0.17, 0.98, 0.03)).painted(window.rgb(38, 24, 48)))
+    }
+    return mesh.join(todo)
+}
+
+// Todo lo que no se mueve, en una sola malla: así se dibuja de una vez.
+fn escenario(mundo: physics3d.World) -> mesh.Mesh {
+    let ruido = noise.from_seed(3)
+    let piedra = (p: geometry.Vec3) => window.rgb(120, 112, 130).shade(0.8 + ruido.layers(p.x * 0.6, p.z * 0.6 + p.y, 2) * 0.35)
+    var partes = [mesh.plane(40, 40, 60).colored(piedra)]
+    for b in mundo.bodies.skip(1) {
+        match b.shape {
+            Box(mitad): { if b.mass == 0.0 { partes.push(mesh.box(mitad * 2).moved(b.position).colored(piedra)) } }
+            else: {}
+        }
+    }
+    for x in [-1.0, 1.0] {
+        for z in 0..4 {
+            let lugar = geometry.vec3(x * 12, 0, float(z) * 7 - 10)
+            partes.push(mesh.cylinder(0.45, 4, 12).moved(lugar + geometry.vec3(0, 2, 0)).colored(piedra))
+            partes.push(mesh.box(geometry.vec3(1.2, 0.3, 1.2)).moved(lugar + geometry.vec3(0, 0.15, 0)).colored(piedra))
+        }
+    }
+    return mesh.join(partes)
+}
+
+test "se camina, se choca y se sube la tarima" {
+    var j = crear(1)
+    // Hacia adelante, hasta el muro del fondo.
+    for _ in 0..400 { j.avanzar(geometry.vec2(0, 1), false, 1.0 / 60) }
+    assert abs(j.lugar().z + 14.15) < 0.1
+    // Los escalones están a la izquierda.
+    j = crear(1)
+    j.mundo.bodies[j.luna].position = geometry.vec3(-9, 0.85, -4)
+    for _ in 0..90 { j.avanzar(geometry.vec2(0, 1), false, 1.0 / 60) }
+    assert j.lugar().y > 1.7
+}
+
+test "las almas se juntan" {
+    var j = crear(2)
+    let antes = len(j.almas)
+    j.mundo.bodies[j.luna].position = j.almas[3]
+    j.avanzar(geometry.Vec2(), false, 1.0 / 60)
+    assert len(j.almas) == antes - 1
+    assert not j.terminado()
+}
+
+test "las cajas no atraviesan el piso" {
+    var j = crear(3)
+    for _ in 0..200 { j.avanzar(geometry.vec2(0.6, 0.8), true, 1.0 / 60) }
+    assert j.cajas.all((c) => j.mundo.bodies[c].position.y > 0.45)
+}
+
+molly {
+    var w = try render3d.open("La cripta", 960, 540)
+    let vista = try render3d.view(1440, 810)
+    var juego = crear(7)
+    let luna = try render3d.upload(figura())
+    let cripta = try render3d.upload(escenario(juego.mundo))
+    let caja = try render3d.upload(mesh.box(geometry.vec3(1, 1, 1)))
+    let alma = try render3d.upload(mesh.sphere(0.22, 16))
+    let cuadrado = try render3d.quad()
+    // Un brillo redondo, para las antorchas y las almas.
+    let brillo = try image.build(64, 64, (x, y) => {
+        let lejos = geometry.vec2(float(x) - 31.5, float(y) - 31.5).length() / 32
+        return window.WHITE.fade(int(max(1.0 - lejos, 0.0) * max(1.0 - lejos, 0.0) * 255) ?? 0)
+    }).to_image()
+    brillo.set_smooth(true)
+    w.capture_mouse(true)
+
+    while w.next_frame() {
+        if w.was_pressed("escape") { break }
+        if juego.terminado() {
+            if w.was_pressed("return") { juego = crear(int(w.time * 10) ?? 1) }
+        } else {
+            let raton = w.mouse_motion()
+            juego.giro -= raton.x * 0.004
+            juego.altura = math.clamp(juego.altura + raton.y * 0.003, 0.1, 1.2)
+            var mando = geometry.Vec2()
+            if w.is_down("w") or w.is_down("up") { mando.y += 1 }
+            if w.is_down("s") or w.is_down("down") { mando.y -= 1 }
+            if w.is_down("d") or w.is_down("right") { mando.x += 1 }
+            if w.is_down("a") or w.is_down("left") { mando.x -= 1 }
+            juego.avanzar(mando, w.was_pressed("space"), w.dt)
+        }
+
+        // La cámara va detrás de Luna, sin meterse en los muros.
+        let ojos = juego.lugar() + geometry.vec3(0, 0.9, 0)
+        var camara = render3d.Camera(target: ojos).orbit(juego.giro, juego.altura, 5.5)
+        if let choque = juego.mundo.cast(physics3d.sphere(0.25), ojos, camara.at, juego.luna) { camara.at = ojos.lerp(camara.at, choque.distance / 5.5) }
+
+        var cuadro = render3d.Frame(camera: camara, world: render3d.night())
+        cuadro.draw(cripta, geometry.Transform3D(), render3d.Material(roughness: 0.9))
+        let salto = abs(math.sin(juego.pasos)) * 0.06
+        cuadro.draw(luna, geometry.Transform3D(
+            position: juego.lugar() + geometry.vec3(0, salto, 0),
+            rotation: geometry.from_axis(geometry.vec3(0, 1, 0), juego.frente),
+        ), render3d.Material(roughness: 0.6))
+        for c in juego.cajas { cuadro.draw(caja, juego.mundo.bodies[c].transform(), render3d.Material(color: window.rgb(150, 100, 60), roughness: 0.8)) }
+        for i in 0..len(juego.almas) {
+            let lugar = juego.almas[i] + geometry.vec3(0, math.sin(w.time * 2 + float(i)) * 0.15, 0)
+            let color = window.rgb(120, 230, 255)
+            cuadro.draw(alma, geometry.Transform3D(position: lugar), render3d.Material(color: color, glow: color, casts_shadow: false))
+            cuadro.billboard(cuadrado, lugar, geometry.vec2(1.6, 1.6), render3d.Material(color: color.fade(150), image: brillo, unlit: true, transparent: true))
+            cuadro.light(render3d.Light(at: lugar, color: color, power: 2.5, radius: 5))
+        }
+        for i in 0..4 {
+            let lugar = ANTORCHAS[i]
+            let fuego = 1.0 + math.sin(w.time * 9 + float(i) * 2) * 0.12
+            let color = window.rgb(255, 150, 70)
+            cuadro.billboard(cuadrado, lugar, geometry.vec2(1.4, 2) * fuego, render3d.Material(color: color, image: brillo, unlit: true, transparent: true))
+            cuadro.light(render3d.Light(at: lugar + geometry.vec3(0, 0, 0.3), color: color, power: 7.0 * fuego, radius: 13))
+        }
+        vista.show(w, cuadro)
+
+        w.text(20, 20, "Almas {ALMAS - len(juego.almas)} de {ALMAS}", 18, window.WHITE)
+        w.text(20, 46, "Amanece en {math.ceil(juego.quedan)}", 14, window.rgb(200, 190, 220))
+        if juego.terminado() {
+            var titulo = "Amaneció"
+            if len(juego.almas) == 0 { titulo = "¡Las tienes todas!" }
+            w.rect(0, 220, 960, 100, window.BLACK.fade(170))
+            w.text(480 - float(len(titulo)) * 15, 240, titulo, 30, window.WHITE)
+            w.text(370, 290, "Enter para volver", 13, window.rgb(200, 190, 220))
+        }
+    }
+}
