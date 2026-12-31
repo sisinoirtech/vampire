@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="166 166 1600 1600">
+<title>Vampire</title>
+<path fill="#d6132c" stroke="#d6132c" stroke-width="2" stroke-linejoin="round" d="M391,192 250,483 966,1740 487,428z"/>
+<path fill="#a40f23" stroke="#a40f23" stroke-width="2" stroke-linejoin="round" d="M487,428 966,1366 966,1740z"/>
+<path fill="#d6132c" stroke="#d6132c" stroke-width="2" stroke-linejoin="round" d="M391,192 790,192 708,377 817,660 652,428z"/>
+<path fill="#9f0e21" stroke="#9f0e21" stroke-width="2" stroke-linejoin="round" d="M391,192 652,428 487,428z"/>
+<path fill="#a40f23" stroke="#a40f23" stroke-width="2" stroke-linejoin="round" d="M790,192 858,294 792,427 708,377z"/>
+<path fill="#d4ae35" stroke="#d4ae35" stroke-width="2" stroke-linejoin="round" d="M708,377 792,427 817,660z"/>
+<path fill="#d4ae35" stroke="#d4ae35" stroke-width="2" stroke-linejoin="round" d="M487,428 652,428 691,483 541,483 966,1223 966,1366z"/>
+<path fill="#a60f23" stroke="#a60f23" stroke-width="2" stroke-linejoin="round" d="M1541,192 1681,483 1035,1230 1444,428z"/>
+<path fill="#bc1028" stroke="#bc1028" stroke-width="2" stroke-linejoin="round" d="M1681,483 966,1740 966,1366 1035,1230z"/>
+<path fill="#c21128" stroke="#c21128" stroke-width="2" stroke-linejoin="round" d="M1541,192 1142,192 1224,377 1115,660 1280,428z"/>
+<path fill="#960d21" stroke="#960d21" stroke-width="2" stroke-linejoin="round" d="M1541,192 1280,428 1445,428z"/>
+<path fill="#a40f23" stroke="#a40f23" stroke-width="2" stroke-linejoin="round" d="M1142,192 1074,294 1140,427 1224,377z"/>
+<path fill="#d4ae35" stroke="#d4ae35" stroke-width="2" stroke-linejoin="round" d="M1224,377 1140,427 1115,660z"/>
+<path fill="#d4ae35" stroke="#d4ae35" stroke-width="2" stroke-linejoin="round" d="M1445,428 1280,428 1241,483 1391,483 966,1223 966,1366z"/>
+</svg>

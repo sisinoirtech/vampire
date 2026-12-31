@@ -19,7 +19,9 @@ mod packages;
 mod parser;
 mod parts;
 mod project;
+mod target;
 mod typed;
+mod zip;
 
 use diag::{Diag, Source};
 use std::ffi::OsString;
@@ -40,7 +42,8 @@ Uso:
   vampire run [archivo] [...]     ejecuta un programa; el resto son sus argumentos
   vampire live [archivo] [...]    lo ejecuta y aplica tus cambios sin cerrarlo
   vampire build [archivo] [-o x]  crea un ejecutable optimizado; con --with carpeta lleva
-                                  adentro los dibujos y sonidos
+                                  adentro los dibujos y sonidos, y con --target windows
+                                  lo crea para otro sistema
   vampire check [archivo]         revisa el código sin ejecutarlo
   vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
   vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
@@ -54,6 +57,7 @@ Uso:
   vampire install                 baja las que faltan; también hay update y remove
   vampire doc [archivo] [-o x]    crea páginas con la documentación del código
   vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
+  vampire setup                   trae el compilador de C, si tu equipo no tiene
   vampire guide                   muestra la guía del lenguaje
   vampire libs                    muestra las bibliotecas incluidas
   vampire emit-c [archivo]        muestra el código C generado
@@ -84,8 +88,17 @@ fn run() {
         return;
     }
     let command = args.remove(0).to_string_lossy().into_owned();
+    if ["build", "check", "emit-c"].contains(&command.as_str()) {
+        if let Some(i) = args.iter().position(|a| a == "--target") {
+            if i + 1 >= args.len() {
+                fail("falta el sistema después de `--target`");
+            }
+            target::choose(&args.remove(i + 1).to_string_lossy());
+            args.remove(i);
+        }
+    }
     let _ = parser::TARGET.set(parser::Target {
-        os: std::env::consts::OS,
+        os: target::aim().os,
         release: command == "build" || command == "emit-c",
         test: command == "test",
     });
@@ -188,6 +201,7 @@ fn run() {
             print!("{}", to_c(&p, &sources, false, false).code);
         }
         "format" => format_files(args),
+        "setup" => target::setup(),
         "debug" => debug::debug(args),
         "profile" => measure::measure(false, args),
         "memory" => measure::measure(true, args),
@@ -319,7 +333,7 @@ fn default_output(file: &Path) -> PathBuf {
             name = dir.to_os_string();
         }
     }
-    name.push(std::env::consts::EXE_SUFFIX);
+    name.push(target::suffix());
     PathBuf::from(name)
 }
 
@@ -632,17 +646,17 @@ fn compile_with(program: &codegen::Output, sources: &[Source], how: &[&str]) -> 
     // bastante más rápido.
     let mut build = Build::new(&[how, &["-ffunction-sections", "-fdata-sections"]].concat());
     let mut link: Vec<OsString> = vec![];
-    if cfg!(target_os = "linux") {
+    if target::aim().os == "linux" {
         link.extend(["-s".into(), "-Wl,--gc-sections".into()]);
     }
     link.extend(build.libraries(&program.links, &program.bridge, sources));
     let mut key = build.key(program.code.as_bytes());
     link.iter().for_each(|f| key.add(f));
-    let name = format!("{}{}", key.finish(), std::env::consts::EXE_SUFFIX);
+    let name = format!("{}{}", key.finish(), target::suffix());
     build.once(&name, |b, out| {
         let source = b.temp().join("program.c");
         b.write(&source, program.code.as_bytes());
-        let mut c = Command::new(&b.cc);
+        let mut c = b.cc.command();
         c.args(&b.flags).arg("-o").arg(out).arg(&source).args(&link);
         if let Err(e) = run_cc(&mut c) {
             b.link_failed(&e, program.links.is_empty());
@@ -686,10 +700,10 @@ fn compile_units(
     let mut key = build.key(b"");
     names.iter().for_each(|n| key.add(n));
     link.iter().for_each(|f| key.add(f));
-    let name = format!("{}{}", key.finish(), std::env::consts::EXE_SUFFIX);
+    let name = format!("{}{}", key.finish(), target::suffix());
     build.once(&name, |b, out| {
         let objects = b.objects(&names, &codes);
-        let mut c = Command::new(&b.cc);
+        let mut c = b.cc.command();
         c.arg("-o").arg(out).args(objects).args(&link).args(&b.extra);
         if cfg!(windows) {
             let place = b.store.clone().unwrap_or_else(|| b.temp()).join(&name);
@@ -713,7 +727,7 @@ fn compile_library(code: &str, exe: &Path, before: &[PathBuf], out: &Path) {
     let mut build = Build::quick();
     let source = out.with_extension("c");
     build.write(&source, code.as_bytes());
-    let mut c = Command::new(&build.cc);
+    let mut c = build.cc.command();
     // Aquí manda el tiempo de compilar.
     c.args(&build.flags).args(["-O0", "-shared", "-o"]).arg(out).arg(&source);
     if cfg!(target_os = "macos") {
@@ -731,7 +745,7 @@ fn compile_library(code: &str, exe: &Path, before: &[PathBuf], out: &Path) {
 
 /// Las opciones de una compilación y dónde quedan sus resultados.
 struct Build {
-    cc: OsString,
+    cc: target::Compiler,
     flags: Vec<String>,
     /// Las que pide quien usa Vampire; también sirven para unir.
     extra: Vec<String>,
@@ -748,7 +762,13 @@ impl Build {
         // Sin juntar cuentas: cada procesador las redondearía distinto.
         let basic = ["-std=gnu11", "-w", "-fno-strict-aliasing", "-ffp-contract=off"];
         let flags = basic.iter().chain(flags).map(|f| f.to_string()).chain(extra.iter().cloned()).collect();
-        Build { cc: c_compiler(), flags, extra, store: cache::dir().filter(|d| cache::prepare(d)), dir: None }
+        Build {
+            cc: target::compiler(),
+            flags,
+            extra,
+            store: cache::dir().filter(|d| cache::prepare(d)),
+            dir: None,
+        }
     }
 
     /// Para probar: compilar y correr rápido a la vez. El programa tiene que
@@ -759,7 +779,7 @@ impl Build {
             flags.push("-fPIC");
         }
         // Las funciones, en el orden en que se escriben; clang siempre lo hace.
-        if !is_clang(&c_compiler()) {
+        if !target::compiler().is_clang() {
             flags.push("-fno-toplevel-reorder");
         }
         Build::new(&flags)
@@ -768,10 +788,10 @@ impl Build {
     /// Lo que se une al programa: las bibliotecas y el código en C que usa.
     fn libraries(&mut self, links: &[(String, u32)], bridge: &str, sources: &[Source]) -> Vec<OsString> {
         let mut link: Vec<OsString> = vec![];
-        if cfg!(windows) {
+        if target::aim().os == "windows" {
             // Sin bibliotecas aparte que copiar, y con la misma pila que en Linux.
             link.push("-static".into());
-            if !is_clang(&self.cc) {
+            if !self.cc.is_clang() {
                 link.push("-Wl,--stack,8388608".into());
             }
         }
@@ -784,7 +804,7 @@ impl Build {
         for (name, file) in links {
             let from = &sources[*file as usize].name;
             if !name.ends_with(".c") {
-                if cfg!(windows) {
+                if target::aim().os == "windows" {
                     // Las bibliotecas de otros sí pueden venir como `.dll`.
                     libraries.extend([
                         "-Wl,-Bdynamic".into(),
@@ -810,11 +830,11 @@ impl Build {
         objects.dedup();
         link.extend(objects.into_iter().map(OsString::from));
         link.extend(libraries);
-        if cfg!(target_os = "linux") {
+        if target::aim().os == "linux" {
             link.push("-ldl".into());
         }
         link.push("-lm".into());
-        if !cfg!(windows) {
+        if target::aim().os != "windows" {
             link.push("-pthread".into());
         }
         link
@@ -845,7 +865,7 @@ impl Build {
             while let Some(&i) = missing.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
                 let source = temp.join(format!("{}.c", names[i]));
                 let built = out[i].with_extension(format!("{}.tmp", std::process::id()));
-                let mut c = Command::new(&self.cc);
+                let mut c = self.cc.command();
                 c.args(&self.flags).arg("-c").arg(&source).arg("-o").arg(&built);
                 let result = std::fs::write(&source, codes[i])
                     .map_err(|e| e.to_string())
@@ -875,7 +895,8 @@ impl Build {
     fn key(&self, code: &[u8]) -> cache::Key {
         let mut key = cache::Key::default();
         key.add_bytes(code);
-        key.add_file(&find_program(&self.cc));
+        key.add_file(&find_program(&self.cc.program));
+        self.cc.lead.iter().for_each(|f| key.add(f));
         self.flags.iter().for_each(|f| key.add(f));
         for name in ["CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX"] {
             key.add(std::env::var_os(name).unwrap_or_default());
@@ -950,7 +971,7 @@ impl Build {
                 let _ = std::fs::create_dir_all(path.parent().unwrap());
                 b.write(&path, code.as_bytes());
             }
-            let mut c = Command::new(&b.cc);
+            let mut c = b.cc.command();
             c.args(&b.flags).arg("-c").arg("-o").arg(out);
             if let (Some(p), Some(dir)) = (path, &dir) {
                 c.arg("-I").arg(dir).arg(dir.join(p.file_name().unwrap()));
@@ -1009,19 +1030,7 @@ fn run_cc(c: &mut Command) -> Result<(), String> {
     }
 }
 
-/// El compilador de C que indica la variable CC o el primero que haya.
-fn c_compiler() -> OsString {
-    if let Some(cc) = std::env::var_os("CC").filter(|c| !c.is_empty()) {
-        return cc;
-    }
-    let names = ["cc", "gcc", "clang"];
-    names.into_iter().find(|n| in_path(n.as_ref()).is_some()).unwrap_or("cc").into()
-}
-
-fn is_clang(cc: &std::ffi::OsStr) -> bool {
-    cfg!(target_os = "macos") || cc.to_string_lossy().contains("clang")
-}
-
+/// Ruta completa de un programa del sistema, si se encuentra.
 fn in_path(name: &std::ffi::OsStr) -> Option<PathBuf> {
     let mut file = name.to_os_string();
     if Path::new(name).extension().is_none() {
@@ -1031,7 +1040,6 @@ fn in_path(name: &std::ffi::OsStr) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(&file)).find(|p| p.is_file())
 }
 
-/// Ruta completa de un programa del sistema, si se encuentra.
 fn find_program(name: &std::ffi::OsStr) -> PathBuf {
     let direct = PathBuf::from(name);
     if direct.components().count() > 1 {
