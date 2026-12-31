@@ -75,7 +75,7 @@ pub fn screens() -> list[Screen] {
     var out: list[Screen] = []
     unsafe {
         for i in 0..dk_screens() {
-            let v = (k: int) => { unsafe { return dk_screen(i, k) } }
+            let v = (k: int) => dk_screen(i, k)
             out.push(Screen(
                 index: i, name: dk_screen_name(i),
                 area: geometry.Rect(x: v(0), y: v(1), width: v(2), height: v(3)),

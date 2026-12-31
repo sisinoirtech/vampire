@@ -354,8 +354,16 @@ impl Parts {
             code.push_str(&t.text[from..]);
             code.push('\n');
         };
-        for b in base {
-            code += &runtime(self.tasks).items[b].1;
+        // Primero los tipos, después lo que se declara y al final lo que ya trae su
+        // contenido, que puede llamar a cualquiera de esas funciones.
+        let order = |t: &str| match t.starts_with("static") {
+            true => 2,
+            false => i32::from(t.starts_with("extern") && t.contains('(')),
+        };
+        let mut base: Vec<&String> = base.iter().map(|b| &runtime(self.tasks).items[*b].1).collect();
+        base.sort_by_key(|t| order(t));
+        for t in base {
+            code += t;
             code.push('\n');
         }
         // Las que leen valores llaman a funciones del programa: van después de
