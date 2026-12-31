@@ -269,6 +269,8 @@ molly {
     let cual = [3, 1, 2].map((x) => if x > 1 { x * 10 } else { x })
     print(cual)
     pares_de_pares()
+    let nada: list[float] = []
+    print("{nada.sum()} {[1, 2, 3].sum()} {[0.5, 1].sum()}")
 }
 
 fn pares_de_pares() {

@@ -820,14 +820,27 @@ pub fn triangulate(points: list[Vec2]) -> list[int] {
             var empty = true
             for k in 0..n {
                 let q = points[left[k]]
-                if k != i and k != (i + 1) % n and k != (i + n - 1) % n and point_in_triangle(q, a, b, c) { empty = false }
+                // Una figura con agujeros pasa dos veces por el mismo punto.
+                if q != a and q != b and q != c and point_in_triangle(q, a, b, c) { empty = false }
             }
             if empty {
                 cut = i
                 break
             }
         }
-        if cut < 0 { return [] }
+        if cut < 0 {
+            // Un punto en medio de una línea recta no forma triángulo: sobra.
+            for i in 0..n {
+                let b = points[left[i]]
+                if abs((b - points[left[(i + n - 1) % n]]).cross(points[left[(i + 1) % n]] - b)) < 0.0000000001 {
+                    cut = i
+                    break
+                }
+            }
+            if cut < 0 { return [] }
+            left.remove(cut)
+            continue
+        }
         out += [left[(cut + n - 1) % n], left[cut], left[(cut + 1) % n]]
         left.remove(cut)
     }

@@ -1,0 +1,177 @@
+---
+import geometry, lsystem, math, mesh, random, render3d, window
+---
+
+// Árboles hechos por código y pasto que se mueve y se aplasta al pisarlo.
+//
+//   let oak = foliage.tree(foliage.Kind(), 3)
+//   let trunk = try render3d.upload(oak.wood)
+//   let leaves = try render3d.upload(oak.leaves)
+
+pub struct Kind {
+    height: float = 6
+    // Qué parte del alto es tronco sin ramas.
+    bare: float = 0.35
+    thick: float = 0.28
+    // Cuántas veces se divide, y en cuántas ramas cada vez.
+    levels: int = 4
+    splits: int = 3
+    // Qué tan abiertas salen, en radianes, y cuánto más cortas son.
+    spread: float = 0.65
+    shorter: float = 0.72
+    // Cuánto se tuercen al crecer.
+    crooked: float = 0.18
+    // Las ramas se levantan (positivo) o caen, como en un sauce.
+    lift: float = 0.1
+    // Hojas en cada punta, y su tamaño.
+    leaves: int = 7
+    leaf_size: float = 0.55
+    bark: window.Color = window.rgb(96, 72, 52)
+    leaf: window.Color = window.rgb(82, 138, 58)
+    // Cómo de distintas entre sí son las hojas.
+    variety: float = 0.18
+}
+
+pub struct Tree {
+    wood: mesh.Mesh
+    leaves: mesh.Mesh
+}
+
+pub fn pine() -> Kind { return Kind(height: 9, bare: 0.12, thick: 0.26, levels: 1, splits: 38, spread: 1.7, shorter: 0.32, crooked: 0.03, lift: -0.15, leaves: 5, leaf_size: 0.6, bark: window.rgb(84, 62, 46), leaf: window.rgb(38, 84, 54)) }
+pub fn willow() -> Kind { return Kind(height: 6, levels: 4, splits: 4, spread: 0.8, lift: -0.55, leaves: 9, leaf_size: 0.4, leaf: window.rgb(130, 165, 80)) }
+pub fn birch() -> Kind { return Kind(height: 8, thick: 0.16, spread: 0.45, bark: window.rgb(220, 216, 205), leaf: window.rgb(150, 175, 70)) }
+pub fn dead_tree() -> Kind { return Kind(leaves: 0, crooked: 0.4, bark: window.rgb(80, 74, 70)) }
+pub fn bush() -> Kind { return Kind(height: 1.4, bare: 0, thick: 0.07, levels: 3, splits: 4, spread: 0.9, leaves: 9, leaf_size: 0.35) }
+
+pub fn tree(kind: Kind, seed: int) -> Tree {
+    var dice = random.from_seed(seed)
+    var out = Tree(wood: mesh.Mesh(), leaves: mesh.Mesh())
+    let up = geometry.vec3(0, 1, 0)
+    // Cada una crece desde un punto hacia un lado: el largo, el grosor y cuántas quedan.
+    var growing = [(geometry.Vec3(), up, kind.height * if kind.levels > 1 { 0.45 } else { 1.0 }, kind.thick, kind.levels)]
+    var parts: list[mesh.Mesh] = []
+    var tips: list[(geometry.Vec3, geometry.Vec3)] = []
+    while let (from, way, long, thick, left) = growing.last() {
+        growing.remove(len(growing) - 1)
+        let steps = if left == kind.levels { 6 } else { 4 }
+        var path = [from]
+        var at = from
+        var now = way
+        for _ in 0..steps {
+            now = (now + dice.in_sphere(1) * kind.crooked + up * (kind.lift * if left == kind.levels { 0.3 } else { 1 } / float(steps) * 2)).normalized()
+            at += now * (long / float(steps))
+            path.push(at)
+        }
+        let end = if left <= 1 { thick * 0.25 } else { thick * 0.62 }
+        parts.push(limb(path, thick, end, if left == kind.levels { 9 } elif left > 1 { 6 } else { 4 }))
+        if left <= 0 or (left == 1 and kind.levels > 1) {
+            tips.push((at, now))
+            tips.push((path[len(path) / 2], now))
+            continue
+        }
+        for i in 0..kind.splits {
+            // Un pino pone ramas a lo largo; los demás, en la punta.
+            let along = if kind.levels == 1 { kind.bare + (1 - kind.bare) * (float(i) + dice.float()) / float(kind.splits) } else { 1.0 - 0.35 * dice.float() * if i == 0 { 0 } else { 1 } }
+            let spot = along * float(steps)
+            let k = min(math.floor(spot), steps - 1)
+            let p = path[k].lerp(path[k + 1], spot - float(k))
+            let around = math.TAU * float(i) * 0.381966 + dice.float() * 0.6
+            let side = (if abs(now.y) < 0.95 { up } else { geometry.vec3(1, 0, 0) }).slide(now).normalized()
+            let out_way = geometry.from_axis(now, around).rotate(side)
+            let open = kind.spread * (0.75 + dice.float() * 0.5)
+            let next = now * math.cos(open) + out_way * math.sin(open)
+            let size = long * kind.shorter * (0.8 + dice.float() * 0.4) * if kind.levels == 1 { 1.15 - along } else { 1 }
+            growing.push((p, next.normalized(), size, if kind.levels == 1 { thick * 0.22 * (1.2 - along) } else { end * 0.8 }, if kind.levels == 1 { 0 } else { left - 1 }))
+        }
+    }
+    out.wood = mesh.join(parts).painted(kind.bark)
+    // Las hojas miran hacia afuera del árbol, así la luz se reparte como en una copa.
+    let middle = geometry.vec3(0, kind.height * 0.6, 0)
+    for (p, way) in tips {
+        for _ in 0..kind.leaves {
+            let c = p + dice.in_sphere(kind.leaf_size * 1.1)
+            let x = dice.on_sphere(1)
+            let y = (if abs(x.y) < 0.9 { up } else { geometry.vec3(1, 0, 0) }).slide(x).normalized()
+            let half = kind.leaf_size * (0.35 + dice.float() * 0.25)
+            let first = len(out.leaves.points)
+            let normal = ((c - middle).normalized() + up * 0.4).normalized()
+            let shade = 1 + (dice.float() * 2 - 1) * kind.variety + (c.y / max(kind.height, 0.1) - 0.6) * 0.25
+            for (a, b, u, v) in [(-1.0, -1.0, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (1.0, 1.0, 1.0, 0.0), (-1.0, 1.0, 0.0, 0.0)] {
+                let i = out.leaves.add_point(c + x * (a * half) + y * (b * half), normal, geometry.vec2(u, v))
+                out.leaves.colors[i] = kind.leaf.shade(shade)
+            }
+            out.leaves.order += [first, first + 1, first + 2, first, first + 2, first + 3]
+        }
+    }
+    return out
+}
+// Una rama que se afina.
+fn limb(path: list[geometry.Vec3], thick: float, end: float, sides: int) -> mesh.Mesh {
+    var out = mesh.tube(path, 1, sides)
+    let row = sides + 1
+    for i in 0..len(out.points) {
+        let k = i / row
+        out.points[i] = path[k] + out.normals[i] * math.lerp(thick, end, float(k) / float(len(path) - 1))
+    }
+    return out
+}
+// Un árbol hecho con reglas de `lsystem`.
+pub fn from_branches(all: list[lsystem.Branch], sides: int = 5) -> mesh.Mesh { return mesh.join(all.map((b) => limb([b.from, b.to], b.thick, b.end, sides))) }
+
+// Lo que gastan las hojas al dibujarlas: por los dos lados y con luz que las atraviesa.
+pub fn leaf_material(image: window.Image? = none) -> render3d.Material {
+    return render3d.Material(image: image, two_sided: true, cutout: if image == none { 0 } else { 0.4 }, roughness: 0.8, subsurface: 0.5, subsurface_color: window.rgb(170, 210, 90), sway: 0.02)
+}
+
+// ---- Pasto ----
+
+let MOVE_GRASS = """
+    uniform vec4 feet0, feet1, feet2, feet3; uniform vec2 wind; uniform float reach;
+    void press(vec4 f, vec3 root, float top, inout vec3 bend) \{ if (f.w <= 0.0) return; vec3 d = root - f.xyz; float l = length(d.xz), k = clamp(1.0 - l / f.w, 0.0, 1.0) * step(abs(d.y), 2.0); bend.xz += (l > 0.001 ? d.xz / l : vec2(1.0, 0.0)) * k * top * 0.9; bend.y -= k * top * 0.6; \}
+    void move(inout vec3 p, inout vec3 n, inout vec2 at, inout vec4 dye, mat4 full) \{
+        vec3 root = (full * vec4(0.0, 0.0, 0.0, 1.0)).xyz; float gone = length(root - eye), top = p.y * p.y;
+        p *= clamp((reach - gone) / (reach * 0.25), 0.0, 1.0);
+        float q = time * 1.8 + root.x * 0.25 + root.z * 0.3; vec3 bend = vec3(wind.x, 0.0, wind.y) * top * (0.6 + sin(q) * 0.5 + sin(q * 2.7) * 0.2);
+        press(feet0, root, top, bend); press(feet1, root, top, bend); press(feet2, root, top, bend); press(feet3, root, top, bend);
+        p += bend * mat3(full) / max(dot(full[0].xyz, full[0].xyz), 0.0001); dye.rgb *= 0.55 + 0.45 * at.y; n = normalize(n + vec3(0.0, 2.0, 0.0));
+    \}
+"""
+pub struct Grass {
+    batch: render3d.Batch
+    // Hasta dónde se dibuja.
+    reach: float = 45
+    wind: geometry.Vec2 = geometry.Vec2(x: 0.35, y: 0.1)
+    color: window.Color = window.rgb(120, 165, 70)
+    // Quienes lo pisan: dónde están, y a qué distancia lo doblan. Hasta cuatro.
+    feet: list[(geometry.Vec3, float)] = []
+    private model: render3d.Model
+    private look: render3d.Look
+
+    fn draw(self, f: render3d.Frame) -> render3d.Frame {
+        var out = f
+        var values: dict[text, list[float]] = ["wind": [self.wind.x, self.wind.y], "reach": [self.reach]]
+        for i in 0..4 { values["feet{i}"] = if i < len(self.feet) { [self.feet[i].0.x, self.feet[i].0.y, self.feet[i].0.z, self.feet[i].1] } else { [0.0, 0.0, 0.0, 0.0] } }
+        out.draw_batch(self.model, self.batch, render3d.Material(color: self.color, two_sided: true, casts_shadow: false, roughness: 0.9, subsurface: 0.4, subsurface_color: window.rgb(180, 220, 90), look: self.look, values: values))
+        return out
+    }
+}
+// Pasto en esos lugares, que pueden venir de `terrain`: `foliage.grass(land.scatter(rule))`.
+// `height` es el alto de cada mata.
+pub fn grass(places: list[geometry.Transform3D], height: float = 0.5) -> Grass or Error {
+    // Cada mata son varias hojas de tres puntas.
+    var tuft = mesh.Mesh()
+    var dice = random.from_seed(9)
+    for i in 0..9 {
+        let a = math.TAU * float(i) * 0.381966
+        let way = geometry.vec3(math.cos(a), 0, math.sin(a))
+        let root = way * (0.05 + dice.float() * 0.16)
+        let side = geometry.vec3(-way.z, 0, way.x) * 0.022
+        let top = height * (0.6 + dice.float() * 0.5)
+        let mid = root + geometry.vec3(0, top * 0.55, 0) + way * (top * 0.08)
+        let tip = root + geometry.vec3(0, top, 0) + way * (top * 0.3)
+        let first = len(tuft.points)
+        for (p, v) in [(root - side, 0.0), (root + side, 0.0), (mid - side * 0.7, 0.55), (mid + side * 0.7, 0.55), (tip, 1.0)] { tuft.add_point(p, way, geometry.vec2(0, v)) }
+        tuft.order += [first, first + 1, first + 3, first, first + 3, first + 2, first + 2, first + 3, first + 4]
+    }
+    return Grass(batch: render3d.batch(places.map((t) => render3d.Copy(at: t))), model: try render3d.upload(tuft), look: try render3d.look("", MOVE_GRASS, ["feet0", "feet1", "feet2", "feet3", "wind", "reach"]))
+}

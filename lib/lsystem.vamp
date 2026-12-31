@@ -1,0 +1,115 @@
+---
+import geometry, math, random
+---
+
+// Plantas y dibujos que crecen con reglas, y textos hechos con una gramática.
+//
+//   let plant = lsystem.grow("X", ["X": ["F[+X][-X]FX"], "F": ["FF"]], 5)
+//   let branches = lsystem.walk(plant, 1, 0.45)
+//   let name = lsystem.write("#title# de #place#", ["title": ["La sombra", "El eco"], "place": ["Valdor", "Mirna"]], dice)
+
+// Cambia cada letra por lo que dice su regla, varias veces. Con más de una opción elige al
+// azar.
+pub fn grow(start: text, rules: dict[text, list[text]], times: int, seed: int = 1) -> text {
+    var dice = random.from_seed(seed)
+    var now = start.chars()
+    for _ in 0..times {
+        var next: list[text] = []
+        for c in now {
+            if let all = rules[c] { next += (if len(all) == 1 { all[0] } else { all[dice.int(0, len(all) - 1)] }).chars() } else { next.push(c) }
+        }
+        now = next
+        if len(now) > 2000000 { panic("la planta creció demasiado: usa menos vueltas") }
+    }
+    return now.join("")
+}
+
+// Un pedazo de rama, y su grosor en cada punta.
+pub struct Branch {
+    from: geometry.Vec3
+    to: geometry.Vec3
+    thick: float
+    end: float
+    depth: int
+    // Si nada crece de su punta: ahí van las hojas.
+    tip: bool = false
+}
+
+// Camina según las letras: `F` avanza, `+` `-` doblan, `&` `^` bajan y suben, `/` `\` giran,
+// `[` empieza una rama y `]` vuelve, `!` afina.
+pub fn walk(steps: text, length: float, angle: float, thick: float = 0.2, thinner: float = 0.7, seed: int = 0) -> list[Branch] {
+    var out: list[Branch] = []
+    var dice = random.from_seed(seed)
+    var at = geometry.Vec3()
+    var turn = geometry.Quaternion()
+    var width = thick
+    var depth = 0
+    var last = -1
+    var saved: list[(geometry.Vec3, geometry.Quaternion, float, int, int)] = []
+    let x = geometry.vec3(1, 0, 0)
+    let y = geometry.vec3(0, 1, 0)
+    let z = geometry.vec3(0, 0, 1)
+    for c in steps.chars() {
+        let a = if seed == 0 { angle } else { angle * (0.75 + dice.float() * 0.5) }
+        match c {
+            "F": {
+                let to = at + turn.rotate(y) * length
+                if last >= 0 { out[last].tip = false }
+                last = len(out)
+                out.push(Branch(from: at, to: to, thick: width, end: width * 0.92, depth: depth, tip: true))
+                at = to
+                width *= 0.92
+            }
+            "f": at += turn.rotate(y) * length
+            "+": turn = turn * geometry.from_axis(z, a)
+            "-": turn = turn * geometry.from_axis(z, -a)
+            "&": turn = turn * geometry.from_axis(x, a)
+            "^": turn = turn * geometry.from_axis(x, -a)
+            "/": turn = turn * geometry.from_axis(y, a)
+            "\\": turn = turn * geometry.from_axis(y, -a)
+            "!": width *= thinner
+            "[": {
+                saved.push((at, turn, width, depth, last))
+                depth += 1
+                width *= thinner
+            }
+            "]": if let s = saved.last() {
+                saved.remove(len(saved) - 1)
+                at = s.0
+                turn = s.1
+                width = s.2
+                depth = s.3
+                last = s.4
+            }
+            else: {}
+        }
+    }
+    return out
+}
+
+// Escribe con reglas: cada `#nombre#` se cambia por una de sus opciones, que pueden tener
+// otras adentro. Nombres, misiones, descripciones.
+pub fn write(start: text, rules: dict[text, list[text]], dice: random.Random) -> (text, random.Random) {
+    var d = dice
+    let out = expand(start, rules, d, 0)
+    return out
+}
+fn expand(t: text, rules: dict[text, list[text]], dice: random.Random, deep: int) -> (text, random.Random) {
+    if deep > 40 { panic("la regla `{t}` se llama a sí misma sin parar") }
+    var d = dice
+    var out = ""
+    for i, part in t.split("#") {
+        if i % 2 == 0 {
+            out += part
+            continue
+        }
+        // `#nombre.capital#` pone la primera letra en mayúscula.
+        let name = part.before(".")
+        let all = rules[name] ?? panic("no hay ninguna regla que se llame `{name}`")
+        if len(all) == 0 { continue }
+        let (word, next) = expand(all[d.int(0, len(all) - 1)], rules, d, deep + 1)
+        d = next
+        out += if part.after(".") == "capital" { word.capitalized() } else { word }
+    }
+    return (out, d)
+}

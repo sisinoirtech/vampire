@@ -81,9 +81,8 @@ pub fn reversed[T](xs: list[T]) -> list[T] {
 }
 
 pub fn sum[T: number](xs: list[T]) -> T {
-    if len(xs) == 0 { panic("`sum` necesita al menos un número") }
-    var out = xs[0]
-    for i in 1..len(xs) { out += xs[i] }
+    var out: T = 0
+    for x in xs { out += x }
     return out
 }
 

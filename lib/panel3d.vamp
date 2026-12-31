@@ -1,0 +1,62 @@
+---
+import geometry, math, mesh, render3d, window
+---
+
+// Un menú o una pantalla dentro del mundo: carteles, computadores, barras de vida sobre un
+// enemigo. Se dibuja igual que en la ventana, y el ratón funciona aunque esté inclinado.
+//
+//   var screen = try panel3d.new(w, 512, 320, 1.6)
+//   screen.at.position = wall
+//   screen.draw_on(w, () => menu.button("Abrir"))
+//   frame = screen.show(frame)
+
+pub struct Panel {
+    canvas: window.Image
+    // Cuánto mide de ancho en el mundo.
+    width: float
+    at: geometry.Transform3D = geometry.Transform3D()
+    // Siempre mira a la cámara, como el nombre de un personaje.
+    faces_camera: bool = false
+    // Brilla solo, o recibe luz como un cartel de papel.
+    lit: bool = false
+    private quad: render3d.Model
+
+    fn height(self) -> float { return self.width * float(self.canvas.height) / float(self.canvas.width) }
+    // Todo lo que dibuje `what` queda en el panel.
+    fn draw_on(self, w: window.Window, what: fn(), back: window.Color = window.BLACK.fade(0)) {
+        w.draw_on(self.canvas)
+        w.clear_with(back)
+        what()
+        w.draw_on_window()
+    }
+    fn show(self, f: render3d.Frame) -> render3d.Frame {
+        var out = f
+        let m = render3d.Material(image: self.canvas, unlit: not self.lit, transparent: true, two_sided: true, casts_shadow: false)
+        out.draw(self.quad, self.placed(f.camera), m)
+        return out
+    }
+    fn placed(self, camera: render3d.Camera) -> geometry.Transform3D {
+        var t = self.at
+        if self.faces_camera { t.rotation = geometry.look_rotation(camera.forward(), camera.up) }
+        t.scale = geometry.vec3(self.width * t.scale.x, self.height() * t.scale.y, 1)
+        return t
+    }
+    // Qué punto del panel toca un rayo, en puntos del lienzo: `camera.ray(w.mouse(), size)`.
+    // `none` si no lo toca.
+    fn point(self, r: geometry.Ray, camera: render3d.Camera) -> geometry.Vec2? {
+        let t = self.placed(camera)
+        let a = t.local(r.origin)
+        let b = t.local(r.origin + r.direction)
+        let way = b - a
+        if abs(way.z) < 0.0000001 { return none }
+        let far = -a.z / way.z
+        if far < 0 { return none }
+        let p = a + way * far
+        if abs(p.x) > 0.5 or abs(p.y) > 0.5 { return none }
+        return geometry.vec2((p.x + 0.5) * float(self.canvas.width), (0.5 - p.y) * float(self.canvas.height))
+    }
+}
+
+pub fn new(w: window.Window, width: int, height: int, size: float) -> Panel or Error {
+    return Panel(canvas: try w.canvas(width, height), width: size, quad: try render3d.quad())
+}

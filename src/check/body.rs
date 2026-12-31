@@ -1220,6 +1220,11 @@ impl<'d> Body<'d> {
                 Kind::Int(0..=255) => Ok(Expr { ty: Ty::Byte, ..v }),
                 _ => Err(v),
             },
+            // En una función para cualquier número, `0` y los demás escritos sirven.
+            Ty::Param(_, Bound::Number, _) => match v.kind {
+                Kind::Int(n) if n.unsigned_abs() <= 1 << 24 => Ok(Expr { ty: ty.clone(), ..v }),
+                _ => Err(v),
+            },
             Ty::Interface(i) if self.lacks(&v.ty, *i).is_none() => Ok(wrap(Kind::Object, v)),
             Ty::Opt(t) => self.fits(v, t).map(|v| wrap(Kind::Some, v)),
             Ty::Result(_) if v.ty == Ty::Error => Ok(wrap(Kind::Fail, v)),

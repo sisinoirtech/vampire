@@ -1,0 +1,53 @@
+---
+use files
+import text3d, terrain, foliage, lsystem, geometry, math, noise, random, window, water, portal, panel3d
+---
+fn p(x: float, y: float) -> geometry.Vec2 { return geometry.vec2(x, y) }
+fn cerca(a: float, b: float, e: float) -> bool { return abs(a - b) < e }
+fn cuadro(r: float) -> list[geometry.Vec2] { return [p(-r, -r), p(r, -r), p(r, r), p(-r, r)] }
+
+molly {
+    // Un marco: figura con un agujero, con y sin bordes cortados.
+    let marco = text3d.block(cuadro(2), [cuadro(1).reversed()], 1)
+    print("{cerca(marco.volume(), 12, 0.001)} {cerca(marco.area(), 48, 0.001)}")
+    let corto = text3d.block(cuadro(2), [cuadro(1).reversed()], 1, 0.1)
+    print("{corto.volume() < 12} {corto.volume() > 11}")
+    let dos = text3d.block(cuadro(5), [cuadro(1).map((q) => q + p(-2, 0)).reversed(), cuadro(1).map((q) => q + p(2, 0)).reversed()], 1)
+    print(cerca(dos.volume(), 92, 0.001))
+
+    // Un terreno al que le llueve, con un camino y un agujero.
+    let ruido = noise.from_seed(2)
+    var tierra = terrain.new(64, 64)
+    tierra.shape((x, z) => ruido.layers(x / 20, z / 20, 4) * 10)
+    let antes = tierra.heights
+    tierra.rain(4000)
+    var cambio = 0.0
+    for i, h in tierra.heights { cambio = max(cambio, abs(h - antes[i])) }
+    print("{cambio > 0.1} {cambio < 6} {tierra.heights.all((h) => h > -30 and h < 30)}")
+    let polvo = tierra.add_paint(window.rgb(150, 110, 80))
+    let linea = tierra.road([geometry.vec3(-25, 0, 0), geometry.vec3(0, 0, 3), geometry.vec3(25, 0, 0)], 4, 3, polvo)
+    print("{cerca(tierra.height(-10, 1.8), tierra.height(-10, 0.8), 0.3)} {tierra.paint_at(0, 3)} {tierra.paint_at(0, 25)} {len(linea)}")
+    let llena = tierra.to_mesh(1).triangles()
+    tierra.dig_hole(p(10, 10), 3)
+    print("{tierra.to_mesh(1).triangles() < llena} {tierra.is_hole(10, 10)} {tierra.is_hole(-10, 10)}")
+
+    // Menos detalle a lo lejos, y sin dejar lugares vacíos.
+    let trozos = tierra.levels(geometry.vec3(-30, 5, -30), 10, 8)
+    var area = 0
+    for t in trozos { area += t.size * t.size }
+    print("{area == 64 * 64} {trozos.any((t) => t.skip == 1)} {trozos.any((t) => t.skip > 1)} {tierra.chunk_mesh(trozos[0]).triangles() > 128}")
+
+    // Árboles: iguales con la misma semilla.
+    let roble = foliage.tree(foliage.Kind(), 5)
+    print("{roble.wood.points == foliage.tree(foliage.Kind(), 5).wood.points} {roble.wood.points == foliage.tree(foliage.Kind(), 6).wood.points} {roble.wood.bounds().high.y > 3} {foliage.tree(foliage.dead_tree(), 1).leaves.triangles()}")
+
+    // Reglas que crecen.
+    print(lsystem.grow("A", ["A": ["AB"], "B": ["A"]], 5))
+    let ramas = lsystem.walk("F[+F]F", 1, math.PI / 2)
+    print("{len(ramas)} {ramas[0].tip} {ramas[2].tip} {cerca(ramas[1].to.x, -1, 0.001)} {foliage.from_branches(ramas).triangles() > 0}")
+    let (frase, _) = lsystem.write("#cosa.capital# de #lugar#", ["cosa": ["el eco"], "lugar": ["Valdor"]], random.from_seed(1))
+    print(frase)
+
+    // Olas: la altura calza con el nivel cuando no hay viento.
+    print(water.Wave(angle: 0, length: 10, height: 1).steep)
+}

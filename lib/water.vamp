@@ -1,0 +1,146 @@
+---
+import curves, geometry, math, mesh, mesh_tools, render3d, window
+---
+
+// Agua: lagos, mares con olas y ríos que corren.
+//
+//   var sea = try water.ocean(400, 128)
+//   frame = sea.draw(frame)
+//   let y = sea.height(boat.x, boat.z, time)      // la misma ola que se ve
+
+pub struct Wave {
+    // Hacia dónde va, en radianes; de cresta a cresta, y alto, en metros.
+    angle: float
+    length: float
+    height: float
+    // Qué tan puntiaguda, de 0 a 1.
+    steep: float = 0.5
+}
+
+pub struct Water {
+    // A qué altura está cuando no hay olas.
+    level: float = 0
+    waves: list[Wave] = []
+    // Dónde está más hondo se ve de `deep`; en la orilla, de `shallow`.
+    shallow: window.Color = window.rgb(70, 160, 165)
+    deep: window.Color = window.rgb(8, 42, 66)
+    // Cuántos metros se ve hacia abajo.
+    clearness: float = 4
+    foam: float = 0.6
+    // Qué tan rápido corren las ondas chicas, y su tamaño.
+    ripple: float = 0.6
+    ripple_size: float = 1.2
+    // Lo que refleja: una vista pintada con `Camera.mirrored(water.plane())`.
+    mirror: window.Image? = none
+    // Dónde va, y su medida.
+    center: geometry.Vec3 = geometry.Vec3()
+    private model: render3d.Model
+    private look: render3d.Look
+
+    fn plane(self) -> geometry.Plane { return geometry.Plane(normal: geometry.vec3(0, 1, 0), distance: self.level) }
+
+    // A qué altura está la superficie en un lugar: para lo que flota y para saber si algo
+    // está bajo el agua.
+    fn height(self, x: float, z: float, time: float) -> float {
+        // Las olas corren los puntos para los lados: se busca cuál quedó aquí.
+        var p = geometry.vec2(x, z)
+        for _ in 0..3 {
+            let d = self.shift(p, time)
+            p = geometry.vec2(x - d.x, z - d.z)
+        }
+        return self.level + self.shift(p, time).y
+    }
+    fn normal(self, x: float, z: float, time: float) -> geometry.Vec3 {
+        let e = 0.2
+        return geometry.vec3(self.height(x - e, z, time) - self.height(x + e, z, time), e * 2, self.height(x, z - e, time) - self.height(x, z + e, time)).normalized()
+    }
+    private fn shift(self, p: geometry.Vec2, time: float) -> geometry.Vec3 {
+        var out = geometry.Vec3()
+        for w in self.waves {
+            let k = math.TAU / w.length
+            let way = geometry.from_angle(w.angle)
+            let a = k * way.dot(p) - math.sqrt(9.8 * k) * time
+            let side = w.steep * w.height * 0.5
+            out += geometry.vec3(way.x * side * math.cos(a), w.height * 0.5 * math.sin(a), way.y * side * math.cos(a))
+        }
+        return out
+    }
+
+    fn draw(self, f: render3d.Frame) -> render3d.Frame {
+        var out = f
+        let c = (x: window.Color) => [float(x.r) / 255, float(x.g) / 255, float(x.b) / 255]
+        var values: dict[text, list[float]] = [
+            "shallow": c(self.shallow), "deep": c(self.deep), "clearness": [self.clearness], "foam": [self.foam], "ripple": [self.ripple, self.ripple_size],
+        ]
+        for i in 0..4 { values["wave{i}"] = if i < len(self.waves) {
+            let w = self.waves[i]
+            [w.angle, w.length, w.height, w.steep]
+        } else { [0.0, 1.0, 0.0, 0.0] } }
+        out.draw(self.model, geometry.Transform3D(position: self.center + geometry.vec3(0, self.level, 0)), render3d.Material(
+            color: window.WHITE.fade(250), transparent: true, roughness: 0.08, refraction: 0.25, mirror: self.mirror, ripple: 1.5, look: self.look, values: values, two_sided: true, casts_shadow: false,
+        ))
+        return out
+    }
+}
+
+let MOVE = """
+    uniform vec4 wave0, wave1, wave2, wave3;
+    void roll(vec4 w, vec2 at, inout vec3 p, inout vec3 x, inout vec3 z) \{
+        if (w.z <= 0.0) return;
+        float k = 6.2831853 / w.y; vec2 d = vec2(cos(w.x), sin(w.x)); float a = k * dot(d, at) - sqrt(9.8 * k) * time, h = w.z * 0.5, s = w.w * h;
+        p += vec3(d.x * s * cos(a), h * sin(a), d.y * s * cos(a));
+        x += vec3(-d.x * d.x * s * k * sin(a), d.x * h * k * cos(a), -d.x * d.y * s * k * sin(a));
+        z += vec3(-d.x * d.y * s * k * sin(a), d.y * h * k * cos(a), -d.y * d.y * s * k * sin(a));
+    \}
+    void move(inout vec3 p, inout vec3 n, inout vec2 at, inout vec4 dye, mat4 full) \{
+        vec2 spot = (full * vec4(p, 1.0)).xz; vec3 x = vec3(1.0, 0.0, 0.0), z = vec3(0.0, 0.0, 1.0), q = vec3(0.0);
+        roll(wave0, spot, q, x, z); roll(wave1, spot, q, x, z); roll(wave2, spot, q, x, z); roll(wave3, spot, q, x, z);
+        float most = (wave0.z + wave1.z + wave2.z + wave3.z) * 0.5; dye.a = most > 0.0 ? q.y / most : 0.0;
+        p += q; n = normalize(cross(z, x));
+    \}
+"""
+let LOOKS = """
+    uniform vec3 shallow, deep; uniform float clearness, foam; uniform vec2 ripple;
+    float bumps(vec2 p) \{ return noise(p + time * ripple.x) + noise(p * 1.9 - time * ripple.x * vec2(0.7, 1.1) + 7.0) * 0.5; \}
+    void surface(inout Surface s) \{
+        vec2 p = WHERE * 2.2 / ripple.y; float e = 0.15, h = bumps(p), calm = 1.0 / (1.0 + far * 0.03); vec2 g = vec2(bumps(p + vec2(e, 0.0)) - h, bumps(p + vec2(0.0, e)) - h) / e;
+        s.normal = normalize(s.normal + vec3(-g.x, 0.0, -g.y) * 0.12 * calm);
+        float gap = max(gap_behind(gl_FragCoord.xy / screen), 0.0), thick = 1.0 - exp(-gap / clearness);
+        s.color = mix(linear(shallow), linear(deep), thick); s.alpha = clamp(0.12 + thick * 0.88, 0.0, 0.97);
+        float edge = smoothstep(0.5, 0.0, gap) * step(0.35, noise(p * 3.0 + time * 0.4) + 0.5 * (1.0 - gap)), crest = smoothstep(0.62, 0.95, paint.a) * smoothstep(0.45, 0.7, fbm(p * 1.5)), white = clamp(max(edge, crest) * foam, 0.0, 1.0);
+        s.color = mix(s.color, vec3(0.9), white); s.alpha = max(s.alpha, white); s.rough = mix(0.08, 0.8, white); s.occlusion = 1.0;
+    \}
+"""
+let NAMES = ["shallow", "deep", "clearness", "foam", "ripple", "wave0", "wave1", "wave2", "wave3"]
+
+// Un rectángulo de agua quieta, con ondas chicas.
+pub fn lake(width: float, depth: float) -> Water or Error { return make(mesh.plane(width, depth, 1), [], "place.xz") }
+// Un mar con olas. `parts` es en cuántos cuadros se divide: más, olas más redondas.
+pub fn ocean(size: float, parts: int, wind: float = 0.6, angle: float = 0.4) -> Water or Error {
+    let waves = [
+        Wave(angle: angle, length: 24 * (0.5 + wind), height: 1.4 * wind, steep: 0.7), Wave(angle: angle + 0.6, length: 13, height: 0.6 * wind, steep: 0.6),
+        Wave(angle: angle - 0.9, length: 7, height: 0.3 * wind, steep: 0.5), Wave(angle: angle + 1.7, length: 4.1, height: 0.14 * wind, steep: 0.4),
+    ]
+    return make(mesh.plane(size, size, parts), waves, "place.xz")
+}
+// Un río que sigue una curva. El agua corre hacia el final.
+pub fn river(path: curves.Curve3D, width: float, step: float = 1) -> Water or Error {
+    let w = width / 2
+    let m = mesh_tools.sweep([geometry.vec2(-w, 0), geometry.vec2(-w / 3, 0), geometry.vec2(w / 3, 0), geometry.vec2(w, 0)], path, step, false)
+    var out = try make(m, [], "vec2(image_at.x, image_at.y - time * 1.5)")
+    out.ripple = 0.3
+    return out
+}
+fn make(m: mesh.Mesh, waves: list[Wave], spot: text) -> Water or Error {
+    return Water(waves: waves, model: try render3d.upload(m), look: try render3d.look(LOOKS.replace("WHERE", spot), MOVE, NAMES))
+}
+
+// Lo que se ve con la cámara bajo el agua: más niebla y del color del agua.
+pub fn underwater(world: render3d.World, w: Water) -> render3d.World {
+    var out = world
+    out.fog = w.shallow.shade(0.6)
+    out.fog_density = 0.35 / max(w.clearness, 0.5)
+    out.sky = false
+    out.sun_power *= 0.5
+    return out
+}

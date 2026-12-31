@@ -1,0 +1,138 @@
+---
+use files
+import font, geometry, math, mesh, window
+---
+
+// Letras de verdad en 3D: títulos, carteles y monedas. Se ven desde cualquier lado.
+//
+//   let title = text3d.solid(gothic, "VAMPIRE", 1, 0.2)
+//   let model = try render3d.upload(title)
+
+// `size` es el alto de las letras en metros, y `depth`, su grosor. Queda centrado, mirando
+// hacia `z` positivo.
+pub fn solid(f: font.Font, content: text, size: float, depth: float, bevel: float = 0, detail: int = 6) -> mesh.Mesh {
+    var out = mesh.Mesh()
+    let k = size / f.size
+    let lines = content.split("\n")
+    for row, line in lines {
+        var x = -f.width(line) * k / 2
+        let y = (float(len(lines)) / 2 - float(row) - 0.75) * f.line_height * k
+        for c in line.chars() {
+            for part in letter(f, c, detail) { out = mesh.join([out, block(part.0.map((p) => p * k), part.1.map((h) => h.map((p) => p * k)), depth, bevel).moved(geometry.vec3(x, y, 0))]) }
+            x += f.width(c) * k
+        }
+    }
+    return out
+}
+// Cada pieza de una letra con sus agujeros, con `y` hacia arriba.
+fn letter(f: font.Font, c: text, detail: int) -> list[(list[geometry.Vec2], list[list[geometry.Vec2]])] {
+    let lines = f.outline(c, detail).map((o) => clean(o.map((p) => geometry.vec2(p.x, -p.y))))
+    var out: list[(list[geometry.Vec2], list[list[geometry.Vec2]])] = []
+    // Lo que está dentro de un número impar de contornos es un agujero.
+    let deep = lines.map((o) => lines.count((q) => q != o and geometry.point_in_polygon(o[0], q)))
+    for i, o in lines {
+        if deep[i] % 2 == 1 { continue }
+        var holes: list[list[geometry.Vec2]] = []
+        for j, h in lines { if deep[j] == deep[i] + 1 and geometry.point_in_polygon(h[0], o) { holes.push(if geometry.polygon_area(h) > 0 { h.reversed() } else { h }) } }
+        out.push((if geometry.polygon_area(o) < 0 { o.reversed() } else { o }, holes))
+    }
+    return out
+}
+fn clean(points: list[geometry.Vec2]) -> list[geometry.Vec2] {
+    var out: list[geometry.Vec2] = []
+    for p in points { if len(out) == 0 or out[len(out) - 1].distance(p) > 0.0001 { out.push(p) } }
+    if len(out) > 1 and out[0].distance(out[len(out) - 1]) < 0.0001 { out.remove(len(out) - 1) }
+    return out
+}
+// Une cada agujero al borde de afuera con un corte, para poder partirlo en triángulos.
+pub fn bridged(outer: list[geometry.Vec2], holes: list[list[geometry.Vec2]]) -> list[geometry.Vec2] {
+    var out = outer
+    // Primero el que está más a la derecha.
+    for h in holes.sorted_by((h) => -(h.map((p) => p.x).max_by((x) => x) ?? 0)) {
+        var best = (0, 0)
+        var least = 1000000000000.0
+        for i, a in out {
+            for j, b in h {
+                let d = a.distance(b)
+                if d >= least { continue }
+                // El corte no puede pasar por encima de otra línea.
+                var free = true
+                for line in [out, h] {
+                    for k in 0..len(line) {
+                        let p = line[k]
+                        let q = line[(k + 1) % len(line)]
+                        if p == a or q == a or p == b or q == b { continue }
+                        if geometry.segments_cross(a, b, p, q) != none {
+                            free = false
+                            break
+                        }
+                    }
+                    if not free { break }
+                }
+                if free {
+                    least = d
+                    best = (i, j)
+                }
+            }
+        }
+        let (i, j) = best
+        out = out.slice(0, i + 1) + h.slice(j, len(h)) + h.slice(0, j + 1) + out.slice(i, len(out))
+    }
+    return out
+}
+// El contorno corrido hacia adentro.
+fn shrunk(line: list[geometry.Vec2], cut: float) -> list[geometry.Vec2] {
+    if cut <= 0 { return line }
+    var next: list[geometry.Vec2] = []
+    let n = len(line)
+    for i in 0..n {
+        let a = (line[i] - line[(i + n - 1) % n]).normalized()
+        let b = (line[(i + 1) % n] - line[i]).normalized()
+        // Hacia adentro: a la izquierda, porque va en contra del reloj.
+        let x = geometry.vec2(-a.y, a.x)
+        let y = geometry.vec2(-b.y, b.x)
+        next.push(line[i] + (x + y) * (cut / max(1 + x.dot(y), 0.4)))
+    }
+    return next
+}
+// Una figura con agujeros y grosor. `bevel` corta los bordes del frente y de atrás.
+pub fn block(outer: list[geometry.Vec2], holes: list[list[geometry.Vec2]], depth: float, bevel: float = 0) -> mesh.Mesh {
+    var out = mesh.Mesh()
+    let half = depth / 2
+    var cut = min(bevel, half * 0.9)
+    // Si la figura es muy fina para ese corte, se corta menos.
+    while cut > 0 {
+        let inner = bridged(shrunk(outer, cut), holes.map((h) => shrunk(h, cut)))
+        let area = geometry.polygon_area(outer) + holes.map((h) => geometry.polygon_area(h)).sum()
+        var covered = 0.0
+        for t in geometry.triangulate(inner).chunks(3) { covered += abs((inner[t[1]] - inner[t[0]]).cross(inner[t[2]] - inner[t[0]])) / 2 }
+        if covered > area * 0.2 and covered < area { break }
+        cut = if cut < bevel * 0.1 { 0 } else { cut * 0.5 }
+    }
+    let small = (line: list[geometry.Vec2]) => shrunk(line, cut)
+    let face = bridged(small(outer), holes.map((h) => small(h)))
+    let order = geometry.triangulate(face)
+    for side in [1.0, -1.0] {
+        let first = len(out.points)
+        for p in face { out.add_point(geometry.vec3(p.x, p.y, half * side), geometry.vec3(0, 0, side), geometry.vec2(p.x, -p.y)) }
+        for t in order.chunks(3) {
+            let turned = (face[t[1]] - face[t[0]]).cross(face[t[2]] - face[t[0]]) > 0
+            out.order += if turned == (side > 0) { [first + t[0], first + t[1], first + t[2]] } else { [first + t[0], first + t[2], first + t[1]] }
+        }
+    }
+    for line in [outer] + holes {
+        let inner = small(line)
+        let n = len(line)
+        for i in 0..n {
+            let j = (i + 1) % n
+            let at = (p: geometry.Vec2, z: float) => geometry.vec3(p.x, p.y, z)
+            let a = if cut > 0 { half - cut } else { half }
+            out.add_quad(at(line[i], -a), at(line[j], -a), at(line[j], a), at(line[i], a))
+            if cut > 0 {
+                out.add_quad(at(line[i], a), at(line[j], a), at(inner[j], half), at(inner[i], half))
+                out.add_quad(at(inner[i], -half), at(inner[j], -half), at(line[j], -a), at(line[i], -a))
+            }
+        }
+    }
+    return out
+}

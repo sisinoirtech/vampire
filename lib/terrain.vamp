@@ -1,6 +1,6 @@
 ---
 use files
-import geometry, image, math, mesh, random, window
+import geometry, image, math, mesh, random, render3d, window
 ---
 
 // Un terreno que se esculpe y se pinta: subir, bajar, aplanar, alisar, y repartir
@@ -20,6 +20,8 @@ pub struct Terrain {
     // Cuánto hay de cada material en cada esquina, y su color.
     paints: list[list[float]] = []
     colors: list[window.Color] = [window.rgb(110, 150, 80)]
+    // Los cuadros que no se dibujan ni sostienen a nadie: entradas de cuevas.
+    holes: dict[int, bool] = []
 
     fn step(self) -> float { return self.size / float(self.parts) }
     fn index(self, x: int, z: int) -> int { return math.clamp(z, 0, self.parts) * (self.parts + 1) + math.clamp(x, 0, self.parts) }
@@ -142,6 +144,101 @@ pub struct Terrain {
         }
     }
 
+    // La lluvia arrastra la tierra: hace quebradas, valles y playas. `drops` son cuántas
+    // gotas caen; con 40 por cada cuadro del terreno se nota bien.
+    fn rain(var self, drops: int, strength: float = 1, seed: int = 1) {
+        var dice = random.from_seed(seed)
+        let w = self.parts + 1
+        let n = float(self.parts)
+        for _ in 0..drops {
+            var p = geometry.vec2(dice.float() * n, dice.float() * n)
+            var way = geometry.Vec2()
+            var speed = 1.0
+            var water = 1.0
+            var mud = 0.0
+            for _ in 0..40 {
+                let x = math.floor(p.x)
+                let z = math.floor(p.y)
+                if x < 0 or z < 0 or x >= self.parts or z >= self.parts { break }
+                let u = p.x - float(x)
+                let v = p.y - float(z)
+                let i = z * w + x
+                let (a, b, c, d) = (self.heights[i], self.heights[i + 1], self.heights[i + w], self.heights[i + w + 1])
+                let slope = geometry.vec2((b - a) * (1 - v) + (d - c) * v, (c - a) * (1 - u) + (d - b) * u)
+                let before = a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v
+                // Sigue un poco como venía, y otro poco cuesta abajo.
+                way = way * 0.1 - slope * 0.9
+                if way.length() < 0.000001 { break }
+                way = way.normalized()
+                p += way
+                if p.x < 0 or p.y < 0 or p.x >= n or p.y >= n { break }
+                let place = (q: geometry.Vec2) => geometry.vec2(q.x * self.step() - self.size / 2, q.y * self.step() - self.size / 2)
+                let now = self.height(place(p).x, place(p).y)
+                let drop = before - now
+                // Rápida y con agua se lleva tierra; lenta, la deja.
+                let most = max(drop, 0.005) * speed * water * 6
+                let give = (amount: float) => [(i, (1 - u) * (1 - v)), (i + 1, u * (1 - v)), (i + w, (1 - u) * v), (i + w + 1, u * v)].map((k) => (k.0, k.1 * amount))
+                var amount = 0.0
+                if mud > most or drop < 0 { amount = if drop < 0 { min(mud, -drop) } else { (mud - most) * 0.3 } } else { amount = -min((most - mud) * 0.3 * strength, drop * 0.45) }
+                mud -= amount
+                for (k, h) in give(amount) { self.heights[k] += h }
+                speed = math.clamp(math.sqrt(max(speed * speed * 0.9 + drop, 0.01)), 0.1, 2)
+                water *= 0.97
+            }
+        }
+    }
+
+    // Un camino: aplana el terreno a lo largo de una curva y lo une con lo de los lados.
+    // Entrega los puntos del camino, ya a la altura del suelo.
+    fn road(var self, path: list[geometry.Vec3], width: float, shoulder: float = 4, layer: int = -1) -> list[geometry.Vec3] {
+        if len(path) < 2 { return path }
+        // Primero, una altura pareja a lo largo.
+        var line = path.map((p) => geometry.vec3(p.x, self.height(p.x, p.z), p.z))
+        for _ in 0..12 {
+            let old = line
+            for i in 1..len(line) - 1 { line[i].y = old[i].y * 0.5 + (old[i - 1].y + old[i + 1].y) * 0.25 }
+        }
+        let reach = width / 2 + shoulder
+        // Cada esquina se queda con el pedazo de camino que tenga más cerca.
+        var near: dict[int, (float, float)] = []
+        for i in 1..len(line) {
+            let a = line[i - 1]
+            let b = line[i]
+            let cell = (v: float) => math.round((v + self.size / 2) / self.step())
+            for z in max(cell(min(a.z, b.z) - reach), 0)..=min(cell(max(a.z, b.z) + reach), self.parts) {
+                for x in max(cell(min(a.x, b.x) - reach), 0)..=min(cell(max(a.x, b.x) + reach), self.parts) {
+                    let p = self.place(x, z)
+                    let q = geometry.closest_on_segment(p, geometry.vec2(a.x, a.z), geometry.vec2(b.x, b.z))
+                    let far = p.distance(q)
+                    if far > reach { continue }
+                    let whole = geometry.vec2(b.x - a.x, b.z - a.z).length()
+                    let t = if whole > 0 { q.distance(geometry.vec2(a.x, a.z)) / whole } else { 0 }
+                    let k = self.index(x, z)
+                    if far < (near[k] ?? (reach + 1, 0.0)).0 { near[k] = (far, math.lerp(a.y, b.y, t)) }
+                }
+            }
+        }
+        for k, (far, h) in near {
+            let t = math.smooth(0, 1, 1 - math.clamp((far - width / 2) / max(shoulder, 0.01), 0, 1))
+            self.heights[k] = math.lerp(self.heights[k], h, t)
+            if layer > 0 and layer < len(self.colors) { self.paints[layer - 1][k] = max(self.paints[layer - 1][k], math.clamp((width / 2 + 0.5 - far) / 0.8, 0, 1)) }
+        }
+        return line
+    }
+
+    // Abre un agujero redondo.
+    fn dig_hole(var self, at: geometry.Vec2, radius: float) {
+        for z in 0..self.parts { for x in 0..self.parts {
+            if (self.place(x, z) + geometry.vec2(self.step() / 2, self.step() / 2)).distance(at) < radius { self.holes[z * self.parts + x] = true }
+        } }
+    }
+    fn is_hole(self, x: float, z: float) -> bool {
+        if len(self.holes) == 0 { return false }
+        let i = math.floor((x + self.size / 2) / self.step())
+        let j = math.floor((z + self.size / 2) / self.step())
+        return self.holes.contains(j * self.parts + i)
+    }
+
     // ---- Pintar ----
 
     // Agrega un material y entrega su número. El 0 cubre todo al comienzo.
@@ -222,9 +319,58 @@ pub struct Terrain {
         for j in 0..n {
             for i in 0..n {
                 let a = j * (n + 1) + i
+                if len(self.holes) > 0 and self.holes.contains((first_z + j * skip) * self.parts + first_x + i * skip) { continue }
                 out.order += [a, a + n + 1, a + n + 2, a, a + n + 2, a + 1]
             }
         }
+        return out
+    }
+
+    // Los pedazos para dibujar desde `eye`, con menos detalle a lo lejos: cada uno trae su
+    // lugar y cada cuántos puntos va. `near` es hasta dónde va el detalle máximo. Se hace
+    // la malla con `chunk_mesh` y se guarda: solo cambia al moverse bastante.
+    fn levels(self, eye: geometry.Vec3, near: float, smallest: int = 16) -> list[Chunk] {
+        var out: list[Chunk] = []
+        var pending = [Chunk(x: 0, z: 0, size: self.parts, skip: max(self.parts / smallest, 1))]
+        while let c = pending.last() {
+            pending.remove(len(pending) - 1)
+            let a = self.place(c.x, c.z)
+            let b = self.place(c.x + c.size, c.z + c.size)
+            let gap = geometry.vec2(max(max(a.x - eye.x, eye.x - b.x), 0.0), max(max(a.y - eye.z, eye.z - b.y), 0.0)).length()
+            if c.skip > 1 and gap < near * float(c.skip) / 2 {
+                let h = c.size / 2
+                for (x, z) in [(0, 0), (h, 0), (0, h), (h, h)] { pending.push(Chunk(x: c.x + x, z: c.z + z, size: h, skip: c.skip / 2)) }
+            } else { out.push(c) }
+        }
+        return out
+    }
+    // Con una falda alrededor, que tapa las rendijas entre pedazos de distinto detalle.
+    fn chunk_mesh(self, c: Chunk) -> mesh.Mesh {
+        var out = self.piece(c.x, c.z, c.size, c.skip)
+        let n = c.size / c.skip
+        let row = n + 1
+        let deep = self.step() * float(c.skip) * 1.5
+        for (from, step, turned) in [(0, 1, false), (n * row, 1, true), (0, row, true), (n, row, false)] {
+            for k in 0..=n {
+                let i = from + k * step
+                let j = out.add_point(out.points[i] - geometry.vec3(0, deep, 0), out.normals[i], out.uvs[i])
+                out.colors[j] = out.colors[i]
+                if k > 0 { out.order += if turned { [i - step, j - 1, j, i - step, j, i] } else { [i - step, j, j - 1, i - step, i, j] } }
+            }
+        }
+        return out
+    }
+
+    // Cuánto hay de cada material, para `terrain_material`: rojo, verde y azul son los
+    // materiales 1, 2 y 3.
+    fn paint_map(self) -> image.Bitmap {
+        let n = self.parts + 1
+        var out = image.blank(n, n)
+        let part = (k: int, i: int) => if k < len(self.paints) { math.round(self.paints[k][i] * 255) } else { 0 }
+        for z in 0..n { for x in 0..n {
+            let i = z * n + x
+            out.set(x, z, window.rgb(part(0, i), part(1, i), part(2, i)))
+        } }
         return out
     }
 
@@ -253,6 +399,29 @@ pub struct Terrain {
         }
         return out
     }
+}
+
+// Un pedazo del terreno: desde qué punto, cuántos cuadros de lado, y cada cuántos puntos.
+pub struct Chunk {
+    x: int
+    z: int
+    size: int
+    skip: int
+}
+
+let SPLAT = """
+    uniform vec3 tiles; void surface(inout Surface s) \{ vec4 w = texture2D(extra, image_at); vec2 p = place.xz; float big = 0.85 + 0.3 * noise(p * 0.07); vec3 c = texture2D(extra1, p / tiles.x).rgb; float d = length(c); c = mix(c, texture2D(extra2, p / tiles.y).rgb, smoothstep(0.3, 0.7, w.r + (noise(p * 2.0) - 0.5) * 0.35 * step(0.02, w.r))); c = mix(c, texture2D(extra3, p / tiles.z).rgb, smoothstep(0.3, 0.7, w.g + (noise(p * 2.3) - 0.5) * 0.35 * step(0.02, w.g)));
+    vec3 a = pow(abs(s.normal), vec3(6.0)); a /= a.x + a.y + a.z; vec3 r = texture2D(extra4, place.zy / tiles.z).rgb * a.x + texture2D(extra4, place.xz / tiles.z).rgb * a.y + texture2D(extra4, place.xy / tiles.z).rgb * a.z; c = mix(c, r, max(smoothstep(0.75, 0.6, s.normal.y), smoothstep(0.3, 0.7, w.b))); s.color = linear(c) * big; s.rough = 0.95; \}
+"""
+
+// El suelo con dibujos de verdad que se mezclan según lo pintado: `images` son el pasto de
+// base, los materiales 1 y 2, y la roca, que además aparece sola en lo empinado. `sizes` es
+// cuántos metros cubre cada dibujo.
+//   let ground = try terrain.material(try land.paint_map().to_image(), [grass, dirt, sand, rock])
+pub fn material(paints: window.Image, images: list[window.Image], sizes: list[float] = [3, 3, 5]) -> render3d.Material or Error {
+    if len(images) != 4 or len(sizes) != 3 { return Error("se necesitan cuatro dibujos y tres tamaños") }
+    paints.set_smooth(true)
+    return render3d.Material(look: try render3d.look(SPLAT, "", ["tiles"]), values: ["tiles": sizes], textures: [paints] + images)
 }
 
 // Dónde puede crecer algo.

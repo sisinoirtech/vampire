@@ -1,0 +1,74 @@
+---
+import geometry, math, mesh, render3d, window
+---
+
+// Puertas que llevan a otro lugar y dejan verlo. Van de a dos: `a` y `b`.
+//
+//   var gate = try portal.new(960, 540, 1.4, 2.4)
+//   gate.a = geometry.Transform3D(position: here)
+//   gate.b = geometry.Transform3D(position: there, rotation: turned)
+//   gate.render(world)              // `world` es el cuadro con todo, sin las puertas
+//   frame = gate.draw(frame)
+//   if let t = gate.cross(before, now) { player = t.point(player) }
+
+pub struct Portal {
+    // Dónde está cada puerta. Se mira por su lado `z` positivo.
+    a: geometry.Transform3D = geometry.Transform3D()
+    b: geometry.Transform3D = geometry.Transform3D()
+    width: float
+    height: float
+    border: window.Color = window.rgb(120, 200, 255)
+    private views: list[render3d.View]
+    private quad: render3d.Model
+    private look: render3d.Look
+
+    // De un lado al otro: entra por el frente de una y sale por el frente de la otra.
+    private fn jump(self, from: geometry.Transform3D, to: geometry.Transform3D) -> geometry.Transform3D {
+        let half = geometry.from_axis(geometry.vec3(0, 1, 0), math.PI)
+        let turn = to.rotation * half * from.rotation.inverse()
+        return geometry.Transform3D(position: to.position - turn.rotate(from.position), rotation: turn)
+    }
+    // Pinta lo que se ve por cada puerta. Va antes de dibujarlas.
+    fn render(self, f: render3d.Frame) {
+        for i, (from, to) in [(self.a, self.b), (self.b, self.a)] {
+            let t = self.jump(from, to)
+            var g = f
+            g.camera.at = t.point(f.camera.at)
+            g.camera.target = t.point(f.camera.target)
+            g.camera.up = t.rotation.rotate(f.camera.up)
+            // Lo que está entre la cámara y la puerta de salida no se ve.
+            let normal = to.rotation.rotate(geometry.vec3(0, 0, 1))
+            g.camera.clip = geometry.Plane(normal: normal, distance: normal.dot(to.position) + 0.01)
+            self.views[i].render(g)
+        }
+    }
+    fn draw(self, f: render3d.Frame) -> render3d.Frame {
+        var out = f
+        let c = self.border
+        for i, t in [self.a, self.b] {
+            var place = t
+            place.scale = geometry.vec3(self.width, self.height, 1)
+            out.draw(self.quad, place, render3d.Material(look: self.look, textures: [self.views[i].image()], values: ["edge": [float(c.r) / 255, float(c.g) / 255, float(c.b) / 255, self.width / self.height]], unlit: true, casts_shadow: false))
+        }
+        return out
+    }
+    // Si algo cruzó una puerta al moverse: cómo hay que llevarlo al otro lado. Sirve para su
+    // lugar (`point`), su velocidad y hacia dónde mira (`rotation.rotate`).
+    fn cross(self, before: geometry.Vec3, now: geometry.Vec3) -> geometry.Transform3D? {
+        for (from, to) in [(self.a, self.b), (self.b, self.a)] {
+            let p = from.local(before)
+            let q = from.local(now)
+            if p.z <= 0 or q.z > 0 { continue }
+            let hit = p.lerp(q, p.z / (p.z - q.z))
+            if abs(hit.x) <= self.width / 2 and abs(hit.y) <= self.height / 2 { return self.jump(from, to) }
+        }
+        return none
+    }
+}
+
+let SEE = "uniform vec4 edge; void surface(inout Surface s) \{ vec2 p = image_at * 2.0 - 1.0; float d = length(p), wave = noise(p * 6.0 + time) * 0.06; if (d > 0.97 + wave * 0.5) discard; s.color = texture2D(extra, gl_FragCoord.xy / screen).rgb; s.color *= s.color; s.glow = edge.rgb * edge.rgb * smoothstep(0.82, 0.97, d + wave) * 3.0; \}"
+
+// El ancho y alto de la vista son los de la ventana; los de la puerta, en metros.
+pub fn new(view_width: int, view_height: int, width: float, height: float) -> Portal or Error {
+    return Portal(width: width, height: height, views: [try render3d.view(view_width, view_height), try render3d.view(view_width, view_height)], quad: try render3d.quad(), look: try render3d.look(SEE, "", ["edge"]))
+}
