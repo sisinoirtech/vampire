@@ -15,7 +15,12 @@ use std::fmt::Write;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-const LIVE: &str = include_str!("../runtime/live.c");
+const LIVE: &str = concat!(
+    include_str!("../runtime/live.c"),
+    "#ifdef VP_MEASURE\n",
+    include_str!("../runtime/measure.c"),
+    "#endif\n"
+);
 
 /// Lo que las partes usan de C, sin leer sus encabezados completos.
 const PRELUDE: &str = "\

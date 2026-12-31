@@ -78,6 +78,9 @@ static void vp_write(const char *data, size_t len) {
 /* Las partes que se compilan por separado; ver `live.c`. */
 static void *vp_stack_top;
 static void vp_live_start(void);
+#ifdef VP_MEASURE
+static void vp_measure_start(void);
+#endif
 extern const char *vp_where(const char *at);
 #else
 #define vp_where(at) (at)
@@ -156,7 +159,17 @@ __attribute__((noinline)) static void *vp_refill(size_t class) {
     return block;
 }
 
+#ifdef VP_MEMORY
+/* Con cuentas, para `vampire memory`; ver `measure.c`. */
+extern void *vp_mem_get(size_t bytes);
+extern void vp_mem_give(void *p);
+extern void *vp_mem_resize(void *p, size_t bytes);
+#endif
+
 static inline void *vp_get(size_t bytes) {
+#ifdef VP_MEMORY
+    return vp_mem_get(bytes);
+#endif
     if (bytes > VP_POOL) return vp_malloc(bytes);
     size_t class = (bytes + 15) / 16;
     void **p = vp_pool[class];
@@ -167,6 +180,10 @@ static inline void *vp_get(size_t bytes) {
 
 static inline void vp_give(void *p, size_t bytes) {
     if (!p) return;
+#ifdef VP_MEMORY
+    vp_mem_give(p);
+    return;
+#endif
     if (bytes > VP_POOL) {
         free(p);
         return;
@@ -178,6 +195,9 @@ static inline void vp_give(void *p, size_t bytes) {
 
 /* Cambia el tamaño de un trozo, conservando lo que cabe. */
 static void *vp_resize(void *p, size_t old, size_t bytes) {
+#ifdef VP_MEMORY
+    return vp_mem_resize(p, bytes);
+#endif
     if (old > VP_POOL && bytes > VP_POOL) {
         p = realloc(p, bytes);
         if (!p) vp_no_memory();
@@ -1247,6 +1267,9 @@ static void vp_start(int argc, char **argv) {
 #ifdef VP_PARTS
     vp_stack_top = __builtin_frame_address(0);
     vp_live_start();
+#ifdef VP_MEASURE
+    vp_measure_start();
+#endif
 #endif
     vp_out_line = isatty(1);
     /* La dirección de la pila ya es distinta en cada ejecución. */

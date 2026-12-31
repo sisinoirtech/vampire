@@ -11,6 +11,7 @@ mod format;
 mod ide;
 mod lexer;
 mod live;
+mod measure;
 mod names;
 mod pack;
 mod packages;
@@ -44,6 +45,8 @@ Uso:
   vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
   vampire test [archivo]          corre las pruebas del archivo
   vampire format [archivos]       ordena espacios y sangrías; con --check solo avisa
+  vampire profile [archivo] [...] ejecuta y muestra qué función tarda más
+  vampire memory [archivo] [...]  ejecuta y muestra quién usa la memoria
   vampire map [archivo]           resume permisos, tipos y funciones
   vampire add <autor/nombre>      trae una biblioteca de otra persona, desde GitHub
   vampire install                 baja las que faltan; también hay update y remove
@@ -183,6 +186,8 @@ fn run() {
             print!("{}", to_c(&p, &sources, false, false).code);
         }
         "format" => format_files(args),
+        "profile" => measure::measure(false, args),
+        "memory" => measure::measure(true, args),
         "add" => packages::add(args),
         "install" => packages::install(),
         "remove" => packages::remove(args),
@@ -645,11 +650,19 @@ fn split_quick(program: &codegen::Output, sources: &[Source]) -> (Vec<(String, u
 }
 
 fn compile_parts(parts: &parts::Parts, links: &[(String, u32)], sources: &[Source]) -> Exe {
-    compile_units(&parts.units(), &parts.bridge, links, sources)
+    compile_units(&parts.units(), &parts.bridge, links, sources, &[])
 }
 
-fn compile_units(units: &[parts::Unit], bridge: &str, links: &[(String, u32)], sources: &[Source]) -> Exe {
+/// `more` son opciones para medir el programa.
+fn compile_units(
+    units: &[parts::Unit],
+    bridge: &str,
+    links: &[(String, u32)],
+    sources: &[Source],
+    more: &[&str],
+) -> Exe {
     let mut build = Build::quick();
+    build.flags.extend(more.iter().map(|f| f.to_string()));
     let mut link: Vec<OsString> = vec![];
     // Lo que está en el programa queda a la vista de los cambios que se le
     // agreguen mientras está abierto.

@@ -188,7 +188,7 @@ impl Live {
 
     fn open(&mut self, parts: Parts, links: Vec<(String, u32)>, sources: &[Source]) -> Running {
         let units = parts.units();
-        let exe = compile_units(&units, &parts.bridge, &links, sources);
+        let exe = compile_units(&units, &parts.bridge, &links, sources, &[]);
         for f in ["cambio", "respuesta"] {
             let _ = std::fs::remove_file(self.dir.0.join(f));
         }
