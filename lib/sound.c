@@ -11,10 +11,15 @@
 #undef L
 #undef C
 #undef R
+#define DR_MP3_IMPLEMENTATION
+#define DR_MP3_NO_STDIO
+#define DRMP3_API static
+#define DRMP3_PRIVATE static
+#include "third_party/dr_mp3.h"
 
 typedef struct { uint32_t format; int channels, rate; } Spec;
 
-enum { INIT_AUDIO = 0x10, FORMAT_F32 = 0x8120, FORMAT_S16 = 0x8010, RATE = 44100, VOICES = 128, BUSES = 16, BLOCK = 512, CHUNK = 4096 };
+enum { INIT_AUDIO = 0x10, FORMAT_F32 = 0x8120, FORMAT_S16 = 0x8010, RATE = 44100, VOICES = 128, BUSES = 16, BLOCK = 512, CHUNK = 4096, BANDS = 10, SHORT_MAX = RATE / 5 };
 
 #define SDL_FUNCTIONS(F) \
     F(bool, InitSubSystem, (uint32_t)) \
@@ -22,6 +27,8 @@ enum { INIT_AUDIO = 0x10, FORMAT_F32 = 0x8120, FORMAT_S16 = 0x8010, RATE = 44100
     F(void *, OpenAudioDeviceStream, (uint32_t, const Spec *, void (*)(void *, void *, int, int), void *)) \
     F(bool, ResumeAudioStreamDevice, (void *)) \
     F(bool, PutAudioStreamData, (void *, const void *, int)) \
+    F(int, GetAudioStreamData, (void *, void *, int)) \
+    F(void, DestroyAudioStream, (void *)) \
     F(bool, LockAudioStream, (void *)) \
     F(bool, UnlockAudioStream, (void *)) \
     F(void *, IOFromConstMem, (const void *, size_t)) \
@@ -30,13 +37,15 @@ enum { INIT_AUDIO = 0x10, FORMAT_F32 = 0x8120, FORMAT_S16 = 0x8010, RATE = 44100
     F(void, free, (void *))
 #include "sdl.h"
 
-/* Los cortos se guardan listos para sonar. Los OGG largos se leen de a poco. */
+/* Los cortos se guardan listos para sonar. Los OGG y MP3 largos se leen de a
+ * poco. */
 typedef struct Sound {
     int channels, rate;
     int64_t frames;
     int16_t *data;
     uint8_t *file;
     size_t file_len;
+    bool mp3;
     struct Sound *next;
 } Sound;
 
@@ -48,11 +57,15 @@ typedef struct {
     float fade, fade_step; /* sube o baja de a poco */
     bool loop, paused, stop_after;
     int bus;
-    stb_vorbis *stream;
+    stb_vorbis *ogg;
+    drmp3 *mp3;
     int16_t *chunk; /* el trozo leído, y desde qué cuadro es */
     int64_t chunk_at;
     int chunk_len;
 } Voice;
+
+/* Un filtro sobre una zona de frecuencias, con lo último que pasó por él. */
+typedef struct { float b0, b1, b2, a1, a2, x[2][2], y[2][2]; bool on; } Band;
 
 typedef struct {
     float volume, now;
@@ -65,6 +78,13 @@ typedef struct {
     float *combs[8];
     int comb_pos[8];
     float drive;
+    Band bands[BANDS];
+    float *back; /* lo reciente, para coro, fase y tono */
+    int back_pos;
+    float chorus, chorus_rate, chorus_turn;
+    float phase, phase_rate, phase_turn, phase_x[2][6];
+    float pitch, pitch_at;
+    float press_from, press_by, press_now, ceiling, width;
     float level;
     float mix[BLOCK * 2];
 } Bus;
@@ -82,8 +102,75 @@ const char *snd_error(void) { return message; }
 static const int comb_sizes[8] = {1557, 1617, 1491, 1422, 1277, 1356, 1188, 1116};
 enum { ECHO_MAX = RATE * 2 };
 
+/* Lo que sonó hace `ago` muestras. */
+static float recent(const Bus *b, int c, float ago) {
+    float at = (float)b->back_pos - ago;
+    while (at < 0) at += SHORT_MAX;
+    int i = (int)at % SHORT_MAX, j = (i + 1) % SHORT_MAX;
+    float t = at - floorf(at);
+    return b->back[i * 2 + c] * (1 - t) + b->back[j * 2 + c] * t;
+}
+
+static void more_effects(Bus *b, int n) {
+    float *m = b->mix;
+    for (int k = 0; k < BANDS; k++) {
+        Band *f = &b->bands[k];
+        for (int i = 0; f->on && i < n * 2; i++) {
+            int c = i & 1;
+            float x = m[i], y = f->b0 * x + f->b1 * f->x[c][0] + f->b2 * f->x[c][1] - f->a1 * f->y[c][0] - f->a2 * f->y[c][1];
+            f->x[c][1] = f->x[c][0], f->x[c][0] = x, f->y[c][1] = f->y[c][0], f->y[c][0] = y;
+            m[i] = y;
+        }
+    }
+    bool shift = b->pitch > 0 && b->pitch != 1;
+    for (int i = 0; b->back && (shift || b->chorus > 0) && i < n; i++) {
+        b->back[b->back_pos * 2] = m[i * 2], b->back[b->back_pos * 2 + 1] = m[i * 2 + 1];
+        if (shift) {
+            /* Dos lecturas que se alejan a otra velocidad y se turnan. */
+            enum { WINDOW = 2048 };
+            b->pitch_at = fmodf(b->pitch_at + 1 - b->pitch + WINDOW, WINDOW);
+            float a = b->pitch_at, z = fmodf(a + WINDOW / 2, WINDOW), k = 1 - fabsf(a / WINDOW * 2 - 1);
+            for (int c = 0; c < 2; c++) m[i * 2 + c] = recent(b, c, a + 1) * k + recent(b, c, z + 1) * (1 - k);
+        }
+        if (b->chorus > 0) {
+            b->chorus_turn = fmodf(b->chorus_turn + b->chorus_rate / RATE, 1);
+            for (int c = 0; c < 2; c++) {
+                float w = sinf(6.2831853f * (b->chorus_turn + (float)c * 0.25f));
+                m[i * 2 + c] = m[i * 2 + c] * (1 - b->chorus * 0.35f) + recent(b, c, (0.018f + 0.006f * w) * RATE) * b->chorus * 0.7f;
+            }
+        }
+        b->back_pos = (b->back_pos + 1) % SHORT_MAX;
+    }
+    for (int i = 0; b->phase > 0 && i < n; i++) {
+        b->phase_turn = fmodf(b->phase_turn + b->phase_rate / RATE, 1);
+        float d = 0.35f + 0.3f * sinf(6.2831853f * b->phase_turn);
+        for (int c = 0; c < 2; c++) {
+            float x = m[i * 2 + c];
+            for (int k = 0; k < 6; k++) {
+                float y = b->phase_x[c][k] - d * x;
+                b->phase_x[c][k] = x + d * y, x = y;
+            }
+            m[i * 2 + c] += x * b->phase;
+        }
+    }
+    for (int i = 0; b->press_by > 1 && i < n; i++) {
+        float loud = fmaxf(fabsf(m[i * 2]), fabsf(m[i * 2 + 1]));
+        b->press_now += (loud - b->press_now) * (loud > b->press_now ? 0.01f : 0.0002f);
+        if (b->press_now > b->press_from) {
+            float k = powf(b->press_now / b->press_from, 1 / b->press_by - 1);
+            m[i * 2] *= k, m[i * 2 + 1] *= k;
+        }
+    }
+    for (int i = 0; b->width > 0 && i < n; i++) {
+        float middle = (m[i * 2] + m[i * 2 + 1]) / 2, side = (m[i * 2] - m[i * 2 + 1]) / 2 * b->width;
+        m[i * 2] = middle + side, m[i * 2 + 1] = middle - side;
+    }
+    for (int i = 0; b->ceiling > 0 && i < n * 2; i++) m[i] = m[i] > b->ceiling ? b->ceiling : m[i] < -b->ceiling ? -b->ceiling : m[i];
+}
+
 static void effects(Bus *b, int n) {
     float *m = b->mix;
+    more_effects(b, n);
     if (b->drive > 0)
         for (int i = 0; i < n * 2; i++) m[i] = tanhf(m[i] * (1 + b->drive * 10)) / tanhf(1 + b->drive * 3);
     for (int i = 0; i < n && b->low > 0; i++) {
@@ -126,16 +213,23 @@ static const int16_t *frame_at(Voice *v, int64_t i) {
     Sound *s = v->sound;
     if (s->data) return s->data + i * s->channels;
     if (i < v->chunk_at || i >= v->chunk_at + v->chunk_len) {
-        if (i != v->chunk_at + v->chunk_len) stb_vorbis_seek(v->stream, (unsigned)i);
+        bool jump = i != v->chunk_at + v->chunk_len;
         v->chunk_at = i;
-        v->chunk_len = stb_vorbis_get_samples_short_interleaved(v->stream, s->channels, v->chunk, CHUNK * s->channels);
+        if (v->mp3) {
+            if (jump) drmp3_seek_to_pcm_frame(v->mp3, (drmp3_uint64)i);
+            v->chunk_len = (int)drmp3_read_pcm_frames_s16(v->mp3, CHUNK, v->chunk);
+        } else {
+            if (jump) stb_vorbis_seek(v->ogg, (unsigned)i);
+            v->chunk_len = stb_vorbis_get_samples_short_interleaved(v->ogg, s->channels, v->chunk, CHUNK * s->channels);
+        }
         if (v->chunk_len <= 0) return NULL;
     }
     return v->chunk + (i - v->chunk_at) * s->channels;
 }
 
 static void end(Voice *v) {
-    if (v->stream) stb_vorbis_close(v->stream);
+    if (v->ogg) stb_vorbis_close(v->ogg);
+    if (v->mp3) drmp3_uninit(v->mp3), free(v->mp3);
     free(v->chunk);
     memset(v, 0, sizeof *v);
 }
@@ -174,6 +268,11 @@ static void mix_voice(Voice *v, int n) {
     }
 }
 
+/* Lo que se está grabando de la mezcla: hasta diez minutos. */
+enum { TAPE_MAX = RATE * 600 };
+static int16_t *tape;
+static int tape_len;
+
 static void mix(float *out, int n) {
     for (int b = 0; b < BUSES; b++) memset(buses[b].mix, 0, (size_t)n * 2 * sizeof(float));
     for (int i = 0; i < VOICES; i++)
@@ -190,6 +289,10 @@ static void mix(float *out, int n) {
             to[i] = b ? to[i] + x : x > 1 ? 1 : x < -1 ? -1 : x;
         }
         u->level = fmaxf(level, u->level * 0.9f);
+    }
+    if (tape && tape_len + n <= TAPE_MAX) {
+        for (int i = 0; i < n * 2; i++) tape[tape_len * 2 + i] = (int16_t)(out[i] * 32767);
+        tape_len += n;
     }
     for (int i = 0; i < n; i++) heard[heard_at] = (out[i * 2] + out[i * 2 + 1]) / 2, heard_at = (heard_at + 1) % 2048;
 }
@@ -251,6 +354,26 @@ static Sound *load_vorbis(uint8_t *file, size_t len, const char *path) {
     return s;
 }
 
+static Sound *load_mp3(uint8_t *file, size_t len, const char *path) {
+    drmp3 d;
+    if (!drmp3_init_memory(&d, file, len, NULL)) {
+        snprintf(message, sizeof message, "no se pudo abrir `%s`: el MP3 está dañado", path);
+        free(file);
+        return NULL;
+    }
+    int64_t frames = (int64_t)drmp3_get_pcm_frame_count(&d);
+    Sound *s = frames > 0 && d.channels <= 2 ? add((int)d.channels, (int)d.sampleRate, frames) : NULL;
+    if (!s) snprintf(message, sizeof message, "no se pudo abrir `%s`: está vacío", path);
+    if (s && frames > (int64_t)d.sampleRate * 12) {
+        s->file = file, s->file_len = len, s->mp3 = true;
+    } else {
+        if (s && (s->data = calloc((size_t)frames, (size_t)d.channels * 2))) drmp3_read_pcm_frames_s16(&d, (drmp3_uint64)frames, s->data);
+        free(file);
+    }
+    drmp3_uninit(&d);
+    return s;
+}
+
 /* Entrega NULL si no se pudo; el motivo queda en `snd_error`. */
 Sound *snd_load(const char *path) {
     size_t len;
@@ -260,6 +383,7 @@ Sound *snd_load(const char *path) {
         return NULL;
     }
     if (len > 4 && memcmp(file, "OggS", 4) == 0) return load_vorbis(file, len, path);
+    if (len > 4 && (memcmp(file, "ID3", 3) == 0 || (file[0] == 0xFF && (file[1] & 0xE6) == 0xE2))) return load_mp3(file, len, path);
     if (!sdl_load()) return free(file), NULL;
     Spec spec;
     uint32_t size;
@@ -294,6 +418,14 @@ Sound *snd_from(const double *samples, int64_t count, int64_t rate) {
     return s;
 }
 
+/* Para el sonido de los videos. */
+void *snd_stereo(const float *samples, int64_t frames, int64_t rate) {
+    Sound *s = add(2, (int)rate, frames);
+    if (!s || !(s->data = malloc((size_t)frames * 4))) return NULL;
+    for (int64_t i = 0; i < frames * 2; i++) s->data[i] = (int16_t)(fminf(fmaxf(samples[i], -1), 1) * 32767);
+    return s;
+}
+
 double snd_seconds(Sound *s) { return (double)s->frames / s->rate; }
 
 /* Entrega el número de la voz, o 0 si no suena. */
@@ -315,9 +447,14 @@ int64_t snd_play(Sound *s, double volume, double pitch, double pan, int64_t bus,
         float angle = (v->pan + 1) * 0.785398163f;
         v->left = cosf(angle) * 1.41421356f * v->volume, v->right = sinf(angle) * 1.41421356f * v->volume;
         if (!s->data) {
-            v->stream = stb_vorbis_open_memory(s->file, (int)s->file_len, NULL, NULL);
+            if (s->mp3) {
+                v->mp3 = calloc(1, sizeof *v->mp3);
+                if (v->mp3 && !drmp3_init_memory(v->mp3, s->file, s->file_len, NULL)) free(v->mp3), v->mp3 = NULL;
+            } else {
+                v->ogg = stb_vorbis_open_memory(s->file, (int)s->file_len, NULL, NULL);
+            }
             v->chunk = malloc(CHUNK * 2 * sizeof *v->chunk);
-            if (!v->stream || !v->chunk) end(v);
+            if ((!v->ogg && !v->mp3) || !v->chunk) end(v);
         }
     }
     int64_t number = v->sound ? v->number : 0;
@@ -397,8 +534,121 @@ void snd_bus(int64_t bus, int64_t what, double value) {
     }
     if (what == 8) b->room_mix = (float)value;
     if (what == 9) b->drive = (float)value;
+    if (what >= 11 && what <= 15 && !b->back) b->back = calloc(SHORT_MAX * 2, sizeof(float));
+    if (what == 11) b->chorus = (float)value;
+    if (what == 12) b->chorus_rate = (float)value;
+    if (what == 13) b->phase = (float)value;
+    if (what == 14) b->phase_rate = (float)value;
+    if (what == 15) b->pitch = (float)fmin(fmax(value, 0.25), 4);
+    if (what == 16) b->press_from = (float)fmax(value, 0.001);
+    if (what == 17) b->press_by = (float)value;
+    if (what == 18) b->ceiling = (float)value;
+    if (what == 19) b->width = (float)value;
+    if (what == 10) memset(b->bands, 0, sizeof b->bands), b->chorus = b->phase = b->pitch = b->press_by = b->ceiling = b->width = 0;
     if (what == 10) b->low = b->high = b->echo_mix = b->room_mix = b->drive = 0;
     let_go();
+}
+
+/* Un filtro de los diez de cada canal. `kind`: 0 lo quita, 1 sube o baja una
+ * zona, 2 los graves, 3 los agudos, 4 deja solo una zona y 5 la quita. Son las
+ * fórmulas de Robert Bristow-Johnson. */
+void snd_band(int64_t bus, int64_t i, int64_t kind, double hertz, double gain, double q) {
+    if (bus < 0 || bus >= BUSES || i < 0 || i >= BANDS) return;
+    double w = 6.283185307 * fmin(fmax(hertz, 10), RATE * 0.49) / RATE, a = pow(10, gain / 40), al = sin(w) / (2 * fmax(q, 0.05)), c = cos(w);
+    double b0 = 1, b1 = 0, b2 = 0, a0 = 1, a1 = 0, a2 = 0, r = 2 * sqrt(a) * al;
+    if (kind == 1) b0 = 1 + al * a, b1 = -2 * c, b2 = 1 - al * a, a0 = 1 + al / a, a1 = -2 * c, a2 = 1 - al / a;
+    if (kind == 2) b0 = a * (a + 1 - (a - 1) * c + r), b1 = 2 * a * (a - 1 - (a + 1) * c), b2 = a * (a + 1 - (a - 1) * c - r),
+        a0 = a + 1 + (a - 1) * c + r, a1 = -2 * (a - 1 + (a + 1) * c), a2 = a + 1 + (a - 1) * c - r;
+    if (kind == 3) b0 = a * (a + 1 + (a - 1) * c + r), b1 = -2 * a * (a - 1 + (a + 1) * c), b2 = a * (a + 1 + (a - 1) * c - r),
+        a0 = a + 1 - (a - 1) * c + r, a1 = 2 * (a - 1 - (a + 1) * c), a2 = a + 1 - (a - 1) * c - r;
+    if (kind == 4) b0 = al, b1 = 0, b2 = -al, a0 = 1 + al, a1 = -2 * c, a2 = 1 - al;
+    if (kind == 5) b0 = 1, b1 = -2 * c, b2 = 1, a0 = 1 + al, a1 = -2 * c, a2 = 1 - al;
+    hold();
+    Band *f = &buses[bus].bands[i];
+    f->b0 = (float)(b0 / a0), f->b1 = (float)(b1 / a0), f->b2 = (float)(b2 / a0), f->a1 = (float)(a1 / a0), f->a2 = (float)(a2 / a0);
+    f->on = kind != 0;
+    let_go();
+}
+
+/* Deja varias voces en el mismo instante. */
+void snd_sync(const int64_t *ids, int64_t count) {
+    hold();
+    Voice *first = count > 0 ? find(ids[0]) : NULL;
+    for (int64_t i = 0; first && i < count; i++) {
+        Voice *v = find(ids[i]);
+        if (v) v->at = first->at / first->sound->rate * v->sound->rate, v->paused = false;
+    }
+    let_go();
+}
+
+/* ---- Grabar ---- */
+
+/* Graba lo que suena, hasta `snd_tape_end`. */
+bool snd_tape(void) {
+    int16_t *more = malloc((size_t)TAPE_MAX * 4);
+    if (!more) return false;
+    hold();
+    free(tape);
+    tape = more, tape_len = 0;
+    let_go();
+    return true;
+}
+Sound *snd_tape_end(void) {
+    hold();
+    int16_t *data = tape;
+    int n = tape_len;
+    tape = NULL, tape_len = 0;
+    let_go();
+    if (!data || !n) return free(data), snprintf(message, sizeof message, "no se grabó nada"), NULL;
+    Sound *s = add(2, RATE, n);
+    int16_t *fit = realloc(data, (size_t)n * 4);
+    if (s) s->data = fit ? fit : data;
+    return s;
+}
+
+static void *mic;
+static float *mic_data;
+static int mic_len;
+bool snd_mic(bool on) {
+    if (mic) sdl.DestroyAudioStream(mic), mic = NULL;
+    if (!on) return true;
+    start();
+    if (!sdl_load() || !sdl.InitSubSystem(INIT_AUDIO)) return false;
+    Spec spec = {FORMAT_F32, 1, RATE};
+    mic = sdl.OpenAudioDeviceStream(0xFFFFFFFEu, &spec, NULL, NULL);
+    if (!mic) return snprintf(message, sizeof message, "no se pudo usar el micrófono: %s", sdl.GetError()), false;
+    sdl.ResumeAudioStreamDevice(mic);
+    return true;
+}
+/* Cuánto llegó desde la última vez; se lee con `snd_mic_at`. */
+int64_t snd_mic_read(void) {
+    if (!mic_data) mic_data = malloc(RATE * sizeof *mic_data);
+    int n = mic && mic_data ? sdl.GetAudioStreamData(mic, mic_data, RATE * (int)sizeof *mic_data) : 0;
+    return mic_len = n > 0 ? n / (int)sizeof *mic_data : 0;
+}
+double snd_mic_at(int64_t i) { return i >= 0 && i < mic_len ? mic_data[i] : 0; }
+
+int64_t snd_frames(Sound *s) { return s->data ? s->frames : 0; }
+int64_t snd_rate(Sound *s) { return s->rate; }
+double snd_sample(Sound *s, int64_t i, bool right) { return s->data && i >= 0 && i < s->frames ? s->data[i * s->channels + (right ? s->channels - 1 : 0)] / 32768.0 : 0; }
+
+static void little(uint8_t *p, uint32_t n) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(n >> i * 8); }
+bool snd_save(Sound *s, const char *path) {
+    if (!s->data) return false;
+    uint32_t bytes = (uint32_t)(s->frames * s->channels * 2);
+    uint8_t h[44] = "RIFF    WAVEfmt     \1\0";
+    little(h + 4, bytes + 36), little(h + 16, 16), h[22] = (uint8_t)s->channels, little(h + 24, (uint32_t)s->rate);
+    little(h + 28, (uint32_t)(s->rate * s->channels * 2)), h[32] = (uint8_t)(s->channels * 2), h[34] = 16;
+    memcpy(h + 36, "data", 4), little(h + 40, bytes);
+#ifdef _WIN32
+    static wchar_t wide[ASSET_PATH];
+    FILE *f = MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, ASSET_PATH) ? _wfopen(wide, L"wb") : NULL;
+#else
+    FILE *f = fopen(path, "wb");
+#endif
+    bool ok = f && fwrite(h, 1, 44, f) == 44 && fwrite(s->data, 1, bytes, f) == bytes;
+    if (f && fclose(f)) ok = false;
+    return ok;
 }
 
 double snd_level(int64_t bus) { return bus >= 0 && bus < BUSES ? buses[bus].level : 0; }

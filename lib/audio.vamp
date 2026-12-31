@@ -3,7 +3,7 @@ use files
 import geometry, math
 ---
 
-// Efectos y música: archivos WAV y OGG, o sonidos hechos con código. Con
+// Efectos y música: archivos WAV, OGG y MP3, o sonidos hechos con código. Con
 // volumen, tono, lado, canales con efectos y sonido según la distancia.
 //
 //   let coin = try audio.load("sounds/coin.wav")
@@ -24,6 +24,17 @@ extern "sound.c" {
     fn snd_level(bus: int) -> float
     fn snd_spectrum(frequency: float) -> float
     fn snd_probe(seconds: float) -> int
+    fn snd_band(bus: int, i: int, kind: int, hertz: float, gain: float, q: float)
+    fn snd_sync(voices: list[int])
+    fn snd_tape() -> bool
+    fn snd_tape_end() -> pointer?
+    fn snd_mic(on: bool) -> bool
+    fn snd_mic_read() -> int
+    fn snd_mic_at(i: int) -> float
+    fn snd_frames(sound: pointer) -> int
+    fn snd_rate(sound: pointer) -> int
+    fn snd_sample(sound: pointer, i: int, right: bool) -> float
+    fn snd_save(sound: pointer, path: text) -> bool
 }
 
 // Cómo empieza a sonar algo.
@@ -56,6 +67,19 @@ pub struct Sound {
 
     // Se repite sin parar, como la música.
     fn loop(self, volume: float) -> Voice { return self.play_with(Playback(volume: volume, repeat: true, bus: MUSIC)) }
+
+    // Sus valores, de -1 a 1. Vacío si es largo y se lee de a poco.
+    fn samples(self) -> list[float] {
+        var out: list[float] = []
+        unsafe { for i in 0..snd_frames(self.data) { out.push((snd_sample(self.data, i, false) + snd_sample(self.data, i, true)) / 2) } }
+        return out
+    }
+    fn rate(self) -> int { unsafe { return snd_rate(self.data) } }
+
+    // Lo guarda como WAV.
+    fn save_wav(self, path: text) -> none or Error {
+        unsafe { if not snd_save(self.data, path) { return Error("no se pudo guardar `{path}`") } }
+    }
 
     // En un lugar del mundo: más lejos suena más bajo, y de su lado.
     fn play_at(self, listener: Listener, at: geometry.Vec2) -> Voice {
@@ -159,6 +183,35 @@ pub struct Bus {
     }
 
     fn distortion(self, amount: float) { self.put(9, amount) }
+    // Como si fueran varios a la vez. `mix` de 0 a 1.
+    fn chorus(self, mix: float, speed: float) {
+        self.put(12, speed)
+        self.put(11, mix)
+    }
+    // Un barrido, como de nave espacial.
+    fn phaser(self, mix: float, speed: float) {
+        self.put(14, speed)
+        self.put(13, mix)
+    }
+    // Cambia el tono sin cambiar la velocidad: 2 es una octava más agudo.
+    fn pitch(self, times: float) { self.put(15, times) }
+    // Baja lo que pasa de `level`, dividido por `ratio`: todo queda más parejo.
+    fn compressor(self, level: float, ratio: float) {
+        self.put(16, level)
+        self.put(17, ratio)
+    }
+    // Nada suena más fuerte que esto.
+    fn limiter(self, level: float) { self.put(18, level) }
+    // 0.01 junta los dos lados, 1 los deja igual y 2 los separa.
+    fn stereo(self, width: float) { self.put(19, width) }
+
+    // Ecualizador: hasta diez zonas, de 0 a 9. `gain` en decibeles.
+    fn equalize(self, band: int, hertz: float, gain: float) { unsafe { snd_band(self.id, band, 1, hertz, gain, 1) } }
+    fn bass(self, gain: float) { unsafe { snd_band(self.id, 8, 2, 200, gain, 0.7) } }
+    fn treble(self, gain: float) { unsafe { snd_band(self.id, 9, 3, 4000, gain, 0.7) } }
+    // Deja solo lo que está cerca de una frecuencia, o la quita. Usan la zona 7.
+    fn band_pass(self, hertz: float) { unsafe { snd_band(self.id, 7, 4, hertz, 0, 1) } }
+    fn notch(self, hertz: float) { unsafe { snd_band(self.id, 7, 5, hertz, 0, 1) } }
     fn clear_effects(self) { self.put(10, 0) }
 
     // Qué tan fuerte suena ahora, de 0 a 1. Para barras y luces que laten.
@@ -182,7 +235,7 @@ fn ready(data: pointer?) -> Sound or Error {
     }
 }
 
-// Un WAV u OGG. Una ruta relativa parte de la carpeta del programa.
+// Un WAV, OGG o MP3. Una ruta relativa parte de la carpeta del programa.
 pub fn load(path: text) -> Sound or Error { unsafe { return ready(snd_load(path)) } }
 
 // Un sonido a partir de sus valores, de -1 a 1, y cuántos van por segundo.
@@ -259,5 +312,44 @@ pub fn measure(seconds: float) -> geometry.Vec2 {
     unsafe {
         let n = snd_probe(seconds)
         return geometry.vec2(float(n / 1000) / 999, float(n % 1000) / 999)
+    }
+}
+
+// Deja varias voces en el mismo instante, para capas de una misma canción.
+pub fn align(voices: list[Voice]) { unsafe { snd_sync(voices.map((v) => v.id)) } }
+
+// ---- Grabar ----
+
+// Graba todo lo que suena, hasta diez minutos. Termina con `end_recording`.
+pub fn start_recording() -> bool { unsafe { return snd_tape() } }
+pub fn end_recording() -> Sound or Error { unsafe { return ready(snd_tape_end()) } }
+
+// Lo que oye el micrófono, a 44100 valores por segundo. El sistema puede pedirle
+// permiso al jugador.
+pub struct Microphone {
+    // Qué tan fuerte es lo último que oyó, de 0 a 1.
+    level: float = 0
+
+    // Lo que llegó desde la última vez, de -1 a 1. Va una vez por cuadro.
+    fn read(var self) -> list[float] {
+        var out: list[float] = []
+        self.level = 0
+        unsafe {
+            for i in 0..snd_mic_read() {
+                let x = snd_mic_at(i)
+                out.push(x)
+                self.level = max(self.level, abs(x))
+            }
+        }
+        return out
+    }
+
+    fn close(self) { unsafe { snd_mic(false) } }
+}
+
+pub fn microphone() -> Microphone or Error {
+    unsafe {
+        if not snd_mic(true) { return Error(snd_error()) }
+        return Microphone()
     }
 }

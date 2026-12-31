@@ -3,4 +3,6 @@ Vec2(x: 100.0, y: 50.0) none
 (3.00, 0.00, 0.00)
 true
 1.0 true
+true false false
+1 true true
 sin 3D

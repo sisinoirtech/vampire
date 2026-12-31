@@ -1,0 +1,103 @@
+---
+use net, time
+import encoding, http, network
+---
+
+// Pedirle al router que deje entrar a otros jugadores, sin que nadie toque su
+// configuración. Se llama UPnP; algunos routers lo tienen apagado.
+//
+//   let router = try port_mapping.find(2)
+//   try router.open(7777, "Mi juego", 3600)
+//   print("Invita a tus amigos a {try router.address()}")
+//
+// Espera las respuestas, así que conviene usarlo en una tarea de `parallel`.
+
+pub struct Router {
+    // Dónde recibe órdenes, y cuáles entiende.
+    control: text
+    service: text
+
+    // Abre un puerto por `seconds`; 0 es hasta apagar el router. Sirve para los
+    // mensajes de `network`; `open_udp`, para los sueltos.
+    fn open(self, port: int, name: text, seconds: int) -> none or Error { try self.map(port, "TCP", name, seconds) }
+    fn open_udp(self, port: int, name: text, seconds: int) -> none or Error { try self.map(port, "UDP", name, seconds) }
+
+    fn map(self, port: int, kind: text, name: text, seconds: int) -> none or Error {
+        let mine = try self.local_address()
+        try self.order("AddPortMapping", [
+            ["NewRemoteHost", ""], ["NewExternalPort", "{port}"], ["NewProtocol", kind], ["NewInternalPort", "{port}"],
+            ["NewInternalClient", mine], ["NewEnabled", "1"], ["NewPortMappingDescription", name], ["NewLeaseDuration", "{seconds}"],
+        ])
+    }
+
+    fn close(self, port: int) -> none or Error {
+        try self.order("DeletePortMapping", [["NewRemoteHost", ""], ["NewExternalPort", "{port}"], ["NewProtocol", "TCP"]])
+    }
+
+    // La dirección con que se ve este equipo desde internet.
+    fn address(self) -> text or Error { return (try self.order("GetExternalIPAddress", [])).after("<NewExternalIPAddress>").before("</") }
+
+    fn local_address(self) -> text or Error { return network.local_address(self.control.after("://").before("/").before(":")) }
+
+    fn order(self, name: text, values: list[list[text]]) -> text or Error {
+        let inside = values.map((v) => "<{v[0]}>{encoding.html(v[1])}</{v[0]}>").join("")
+        let r = try http.Request(
+            url: self.control,
+            method: "POST",
+            headers: ["Content-Type": "text/xml; charset=\"utf-8\"", "SOAPAction": "\"{self.service}#{name}\""],
+            body: "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{name} xmlns:u=\"{self.service}\">{inside}</u:{name}></s:Body></s:Envelope>".bytes(),
+            patience: 5,
+        ).send()
+        if not r.is_ok() { return Error("el router no aceptó: {r.text.after("<errorDescription>").before("</")}") }
+        return r.text
+    }
+}
+
+// Busca el router de esta red, esperando hasta `seconds`.
+pub fn find(seconds: float) -> Router or Error { return find_at("239.255.255.250", 1900, seconds) }
+
+// Le pregunta a una dirección en particular.
+pub fn find_at(host: text, port: int, seconds: float) -> Router or Error {
+    let u = try network.udp(0)
+    let ask = "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n\r\n"
+    let start = time.now()
+    var asked = 0.0
+    var seen: list[text] = []
+    while time.now() - start < seconds {
+        if asked == 0.0 or time.now() - asked > 0.7 {
+            u.send(host, port, ask)
+            asked = time.now()
+        }
+        for p in u.receive() {
+            for line in p.text().lines() {
+                if not line.lower().starts_with("location:") { continue }
+                let place = line.after(":").trim()
+                if seen.contains(place) { continue }
+                seen.push(place)
+                if let r = read(place) {
+                    u.close()
+                    return r
+                }
+            }
+        }
+        time.wait(0.01)
+    }
+    u.close()
+    return Error("ningún router contestó; quizás tiene apagado UPnP")
+}
+
+// La descripción del router dice a dónde se le mandan las órdenes.
+fn read(place: text) -> Router or Error {
+    let r = try http.Request(url: place, patience: 5).send()
+    if not r.is_ok() { return Error("el router no contestó") }
+    for part in r.text.split("<service>").skip(1) {
+        let service = part.after("<serviceType>").before("</").trim()
+        if not (service.contains("WANIPConnection") or service.contains("WANPPPConnection")) { continue }
+        let path = part.after("<controlURL>").before("</").trim()
+        if path.starts_with("http://") { return Router(control: path, service: service) }
+        var slash = "/"
+        if path.starts_with("/") { slash = "" }
+        return Router(control: "http://{place.after("://").before("/")}{slash}{path}", service: service)
+    }
+    return Error("no es un router")
+}

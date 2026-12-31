@@ -22,7 +22,7 @@ No son copias. Cada una se pensó de nuevo para Vampire: hace lo que se usa casi
 | 10 | `System.Numerics.Vectors`, `Microsoft.Bcl.Numerics` | [`geometry`](../lib/geometry.vamp) |
 | 11 | `Random` | [`random`](../lib/random.vamp) |
 | 12 | `decimal` | [`decimal`](../lib/decimal.vamp) |
-| 13 | `System.Security.Cryptography`, `System.Security.Cryptography.Cng`, `System.Security.Cryptography.Csp`, `System.Security.Cryptography.OpenSsl`, `Microsoft.Bcl.Cryptography` | [`hashing`](../lib/hashing.vamp) y [`secrets`](../lib/secrets.vamp). Falta cifrar |
+| 13 | `System.Security.Cryptography`, `System.Security.Cryptography.Cng`, `System.Security.Cryptography.Csp`, `System.Security.Cryptography.OpenSsl`, `Microsoft.Bcl.Cryptography` | [`hashing`](../lib/hashing.vamp), [`secrets`](../lib/secrets.vamp) y [`encryption`](../lib/encryption.vamp) |
 | 14 | `System.IO.Compression`, `System.IO.Compression.ZipFile` | [`compression`](../lib/compression.vamp) |
 | 15 | `System.Diagnostics.Process` | [`process`](../lib/process.vamp) |
 | 16 | `Microsoft.Extensions.Logging` y sus partes: `.Abstractions`, `.Configuration`, `.Console`, `.Debug`, `.EventLog`, `.EventSource`, `.TraceSource` | [`logging`](../lib/logging.vamp) |
@@ -45,6 +45,7 @@ No son copias. Cada una se pensó de nuevo para Vampire: hace lo que se usa casi
 | 33 | `System.Threading`, `System.Threading.Thread`, `System.Threading.ThreadPool`, `System.Threading.Tasks.Parallel`, `System.Linq.Parallel`, `System.Collections.Concurrent` | [`parallel`](../lib/parallel.vamp) |
 | 34 | `System.Threading.Channels`, `System.Threading.Tasks.Dataflow` | `parallel.Channel` |
 | 35 | `System.Net.Sockets`, `System.Net.Primitives`, `System.Net.NameResolution` | [`network`](../lib/network.vamp) |
+| 36 | `System.Net.WebSockets`, `System.Net.WebSockets.Client` | [`websocket`](../lib/websocket.vamp) |
 
 Para juegos, C# no trae nada: por eso existe Unity. [Aquí](motores.md) está la comparación con los motores. Las bibliotecas de Vampire para juegos están ahí.
 
@@ -54,22 +55,22 @@ En el orden en que conviene hacerlas.
 
 | | En C# | Qué falta |
 |---|---|---|
-| 36 | `System.Net.Ping`, `System.Net.NetworkInformation`, `System.Net.WebSockets`, `System.Net.WebSockets.Client`, `System.Net.ServerSentEvents`, `System.Net.Quic` | Se apoyan en `network` |
-| 37 | `System.Net.HttpListener` | Un servidor: módulo 7, Web |
-| 38 | `System.Data.Common`, `System.Data.Odbc`, `System.Data.OleDb`, `System.Transactions.Local` | Bases de datos; la primera será SQLite |
-| 39 | `System.Net.Security`, `System.Security.Cryptography.Pkcs`, `System.Security.Cryptography.Cose`, `System.Security.Cryptography.Xml`, `System.Security.Cryptography.ProtectedData` | Cifrar y firmar. Conviene apoyarse en una biblioteca ya revisada por expertos |
-| 40 | `System.IO.FileSystem.Watcher` | Avisar cuando cambia un archivo |
-| 41 | `System.Net.Mail` | Enviar correos |
-| 42 | `System.Formats.Tar`, `System.IO.Compression.Brotli`, `System.Formats.Cbor`, `System.Formats.Asn1` | Otros formatos |
-| 43 | `System.Numerics.Tensors`, `System.Runtime.Intrinsics` | Cálculo con muchos números a la vez |
-| 44 | `System.Diagnostics.DiagnosticSource`, `System.Diagnostics.Tracing`, `System.Diagnostics.TraceSource`, `System.Diagnostics.TextWriterTraceListener`, `Microsoft.Extensions.Diagnostics`, `Microsoft.Extensions.Diagnostics.Abstractions` | Medir qué parte del programa es lenta |
-| 45 | `System.Xml.XPath`, `System.Xml.XPath.XDocument`, `System.ServiceModel.Syndication` | Buscar dentro de un XML, y leer RSS |
-| 46 | `System.IO.Ports` | Hablar con aparatos como Arduino |
-| 47 | `System.IO.MemoryMappedFiles`, `System.IO.Pipes`, `System.IO.IsolatedStorage` | Compartir datos entre programas |
-| 48 | `System.Resources.Extensions`, `System.Resources.Writer` | Guardar dibujos y sonidos dentro del ejecutable |
-| 49 | `Microsoft.Extensions.Configuration.EnvironmentVariables` | Leer las variables del sistema |
-| 50 | `System.Speech` | Voz |
-| 51 | `System.Text.Encoding.CodePages` | Archivos antiguos que no están en UTF-8 |
+| 37 | `System.Net.Ping`, `System.Net.NetworkInformation`, `System.Net.ServerSentEvents`, `System.Net.Quic` | Se apoyan en `network` |
+| 38 | `System.Net.HttpListener` | Un servidor: módulo 7, Web |
+| 39 | `System.Data.Common`, `System.Data.Odbc`, `System.Data.OleDb`, `System.Transactions.Local` | Bases de datos; la primera será SQLite |
+| 40 | `System.Net.Security`, `System.Security.Cryptography.Pkcs`, `System.Security.Cryptography.Cose`, `System.Security.Cryptography.Xml`, `System.Security.Cryptography.ProtectedData` | Certificados propios y sus formatos. Cifrar y firmar ya está en `encryption` |
+| 41 | `System.IO.FileSystem.Watcher` | Avisar cuando cambia un archivo |
+| 42 | `System.Net.Mail` | Enviar correos |
+| 43 | `System.Formats.Tar`, `System.IO.Compression.Brotli`, `System.Formats.Cbor`, `System.Formats.Asn1` | Otros formatos |
+| 44 | `System.Numerics.Tensors`, `System.Runtime.Intrinsics` | Cálculo con muchos números a la vez |
+| 45 | `System.Diagnostics.DiagnosticSource`, `System.Diagnostics.Tracing`, `System.Diagnostics.TraceSource`, `System.Diagnostics.TextWriterTraceListener`, `Microsoft.Extensions.Diagnostics`, `Microsoft.Extensions.Diagnostics.Abstractions` | Medir qué parte del programa es lenta |
+| 46 | `System.Xml.XPath`, `System.Xml.XPath.XDocument`, `System.ServiceModel.Syndication` | Buscar dentro de un XML, y leer RSS |
+| 47 | `System.IO.Ports` | Hablar con aparatos como Arduino |
+| 48 | `System.IO.MemoryMappedFiles`, `System.IO.Pipes`, `System.IO.IsolatedStorage` | Compartir datos entre programas |
+| 49 | `System.Resources.Extensions`, `System.Resources.Writer` | Guardar dibujos y sonidos dentro del ejecutable |
+| 50 | `Microsoft.Extensions.Configuration.EnvironmentVariables` | Leer las variables del sistema |
+| 51 | `System.Speech` | Voz |
+| 52 | `System.Text.Encoding.CodePages` | Archivos antiguos que no están en UTF-8 |
 
 ## No corresponden
 
@@ -77,10 +78,10 @@ Existen por la forma en que está hecho C#, o son de un solo sistema. Vampire no
 
 | | En C# | Por qué |
 |---|---|---|
-| 52 | `System.Reflection.Context`, `System.Reflection.DispatchProxy`, `System.Reflection.Emit`, `System.Reflection.Emit.ILGeneration`, `System.Reflection.Emit.Lightweight`, `System.Reflection.Extensions`, `System.Reflection.Metadata`, `System.Reflection.MetadataLoadContext`, `System.Reflection.Primitives`, `System.Reflection.TypeExtensions`, `System.Linq.Expressions`, `System.Linq.Queryable`, `System.CodeDom`, `Microsoft.CSharp`, `System.Runtime.Loader` | Crean o examinan código mientras el programa corre. Vampire lo decide todo al compilar |
-| 53 | `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Abstractions`, `Microsoft.Extensions.DependencyModel`, `Microsoft.Extensions.Hosting`, `Microsoft.Extensions.Hosting.Abstractions`, `Microsoft.Extensions.Hosting.Systemd`, `Microsoft.Extensions.Hosting.WindowsServices`, `Microsoft.Extensions.HostFactoryResolver`, `Microsoft.Extensions.Http`, `Microsoft.Extensions.Options.DataAnnotations`, `System.Composition`, `System.Composition.AttributedModel`, `System.Composition.Convention`, `System.Composition.Hosting`, `System.Composition.Runtime`, `System.Composition.TypedParts`, `System.ComponentModel.Composition`, `System.ComponentModel.Composition.Registration`, `System.ComponentModel.Annotations` | Conectan las partes de programas muy grandes. En Vampire basta con pasar valores y funciones |
-| 54 | `System.Runtime.Serialization.Formatters`, `System.Runtime.Serialization.Primitives`, `System.Runtime.Serialization.Schema`, `System.Private.DataContractSerialization`, `System.Formats.Nrbf`, `Microsoft.XmlSerializer.Generator` | Formatos antiguos; algunos son inseguros |
-| 55 | `Microsoft.Win32.Primitives`, `Microsoft.Win32.Registry`, `Microsoft.Win32.Registry.AccessControl`, `Microsoft.Win32.SystemEvents`, `System.Management`, `System.Diagnostics.EventLog`, `System.Diagnostics.PerformanceCounter`, `System.Diagnostics.FileVersionInfo`, `System.ServiceProcess.ServiceController`, `System.Windows.Extensions`, `System.DirectoryServices`, `System.DirectoryServices.AccountManagement`, `System.DirectoryServices.Protocols`, `System.IO.Packaging` | Son de Windows o de redes de oficina. Se pueden usar con `extern` |
-| 56 | `System.Security.AccessControl`, `System.Security.Claims`, `System.Security.Permissions`, `System.Security.Principal.Windows`, `System.IO.FileSystem.AccessControl`, `System.IO.Pipes.AccessControl`, `System.Threading.AccessControl` | Permisos de Windows. Los de Vampire están en la cabecera de cada archivo |
-| 57 | `System.Threading.Overlapped`, `System.Threading.RateLimiting`, `System.Linq.AsyncEnumerable`, `Microsoft.Bcl.AsyncInterfaces`, `System.IO.Pipelines`, `System.ComponentModel.EventBasedAsync` | Otras formas de esperar. `parallel` cubre los usos comunes con una sola |
-| 58 | `Microsoft.VisualBasic.Core`, `Microsoft.NETCore.Platforms`, `System.Runtime.CompilerServices.VisualC`, `System.Runtime.InteropServices.JavaScript`, `System.Net.WebProxy` | Son piezas internas de .NET o para otros lenguajes. `http` ya usa el proxy del sistema |
+| 53 | `System.Reflection.Context`, `System.Reflection.DispatchProxy`, `System.Reflection.Emit`, `System.Reflection.Emit.ILGeneration`, `System.Reflection.Emit.Lightweight`, `System.Reflection.Extensions`, `System.Reflection.Metadata`, `System.Reflection.MetadataLoadContext`, `System.Reflection.Primitives`, `System.Reflection.TypeExtensions`, `System.Linq.Expressions`, `System.Linq.Queryable`, `System.CodeDom`, `Microsoft.CSharp`, `System.Runtime.Loader` | Crean o examinan código mientras el programa corre. Vampire lo decide todo al compilar |
+| 54 | `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Abstractions`, `Microsoft.Extensions.DependencyModel`, `Microsoft.Extensions.Hosting`, `Microsoft.Extensions.Hosting.Abstractions`, `Microsoft.Extensions.Hosting.Systemd`, `Microsoft.Extensions.Hosting.WindowsServices`, `Microsoft.Extensions.HostFactoryResolver`, `Microsoft.Extensions.Http`, `Microsoft.Extensions.Options.DataAnnotations`, `System.Composition`, `System.Composition.AttributedModel`, `System.Composition.Convention`, `System.Composition.Hosting`, `System.Composition.Runtime`, `System.Composition.TypedParts`, `System.ComponentModel.Composition`, `System.ComponentModel.Composition.Registration`, `System.ComponentModel.Annotations` | Conectan las partes de programas muy grandes. En Vampire basta con pasar valores y funciones |
+| 55 | `System.Runtime.Serialization.Formatters`, `System.Runtime.Serialization.Primitives`, `System.Runtime.Serialization.Schema`, `System.Private.DataContractSerialization`, `System.Formats.Nrbf`, `Microsoft.XmlSerializer.Generator` | Formatos antiguos; algunos son inseguros |
+| 56 | `Microsoft.Win32.Primitives`, `Microsoft.Win32.Registry`, `Microsoft.Win32.Registry.AccessControl`, `Microsoft.Win32.SystemEvents`, `System.Management`, `System.Diagnostics.EventLog`, `System.Diagnostics.PerformanceCounter`, `System.Diagnostics.FileVersionInfo`, `System.ServiceProcess.ServiceController`, `System.Windows.Extensions`, `System.DirectoryServices`, `System.DirectoryServices.AccountManagement`, `System.DirectoryServices.Protocols`, `System.IO.Packaging` | Son de Windows o de redes de oficina. Se pueden usar con `extern` |
+| 57 | `System.Security.AccessControl`, `System.Security.Claims`, `System.Security.Permissions`, `System.Security.Principal.Windows`, `System.IO.FileSystem.AccessControl`, `System.IO.Pipes.AccessControl`, `System.Threading.AccessControl` | Permisos de Windows. Los de Vampire están en la cabecera de cada archivo |
+| 58 | `System.Threading.Overlapped`, `System.Threading.RateLimiting`, `System.Linq.AsyncEnumerable`, `Microsoft.Bcl.AsyncInterfaces`, `System.IO.Pipelines`, `System.ComponentModel.EventBasedAsync` | Otras formas de esperar. `parallel` cubre los usos comunes con una sola |
+| 59 | `Microsoft.VisualBasic.Core`, `Microsoft.NETCore.Platforms`, `System.Runtime.CompilerServices.VisualC`, `System.Runtime.InteropServices.JavaScript`, `System.Net.WebProxy` | Son piezas internas de .NET o para otros lenguajes. `http` ya usa el proxy del sistema |

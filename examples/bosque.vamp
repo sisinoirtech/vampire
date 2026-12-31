@@ -1,0 +1,103 @@
+---
+use files
+import csg, geometry, image, input, math, mesh, noise, particles3d, render3d, softbody, terrain, window
+---
+
+// Un bosque con viento, para pasear. Muestra terrenos, copias por miles, reflejos,
+// telas, muros tallados y partículas.
+//
+//   WASD o flechas: caminar     ratón: mirar     escape: salir
+
+molly {
+    var w = try render3d.open("El bosque", 960, 540)
+    let view = try render3d.view(1440, 810)
+    let hills = noise.from_seed(5)
+    var land = terrain.new(120, 120)
+    land.shape((x, z) => hills.layers(x / 30, z / 30, 4) * 7)
+    land.flatten(geometry.vec2(0, 0), 14, 0)
+    let rock = land.add_paint(window.rgb(120, 112, 118))
+    let path = land.add_paint(window.rgb(150, 120, 85))
+    let copy = land
+    land.paint_where(rock, (x, z) => math.clamp((copy.slope(x, z) - 0.45) * 5, 0.0, 1.0))
+    land.paint(path, geometry.vec2(0, 0), 6, 1.5)
+    var pieces: list[render3d.Model] = []
+    for m in land.chunks(6, 1) { pieces.push(try render3d.upload(m)) }
+    let tree = try render3d.upload(mesh.join([
+        mesh.cylinder(0.15, 1.2, 7).moved(geometry.vec3(0, 0.6, 0)).painted(window.rgb(100, 70, 50)),
+        mesh.cone(1.1, 1.7, 9).moved(geometry.vec3(0, 1.8, 0)).painted(window.rgb(40, 110, 60)),
+        mesh.cone(0.8, 1.5, 9).moved(geometry.vec3(0, 2.7, 0)).painted(window.rgb(50, 130, 70)),
+    ]))
+    let blade = try render3d.upload(mesh.tapered(0.03, 0, 0.5, 3).moved(geometry.vec3(0, 0.25, 0)))
+    let trees = render3d.batch(land.scatter(terrain.Rule(spacing: 4.5, max_slope: 0.45, paint: 0, chance: 0.8))
+        .filter((t) => t.position.length() > 9.0).map((t) => render3d.Copy(at: t)))
+    let grass = render3d.batch(land.scatter(terrain.Rule(spacing: 0.45, max_slope: 0.6, paint: 0, seed: 4, small: 0.6, big: 1.4))
+        .map((t) => render3d.Copy(at: t, color: window.rgb(130, 190, 90))))
+    // Una casa de piedra con puerta y ventana.
+    var house = csg.subtract(mesh.box(geometry.vec3(4, 3, 4)), mesh.box(geometry.vec3(3.4, 2.6, 3.4)))
+    house = csg.subtract(house, mesh.box(geometry.vec3(1.1, 2, 2)).moved(geometry.vec3(0, -0.4, 2)))
+    house = csg.subtract(house, mesh.cylinder(0.5, 9, 16).turned(geometry.vec3(0, 0, 1), math.PI / 2).moved(geometry.vec3(0, 0.3, 0)))
+    let stone = try render3d.upload(house.painted(window.rgb(170, 160, 165)))
+    let ball = try render3d.upload(mesh.sphere(0.9, 40))
+    var flag = softbody.cloth(1.6, 1, 10)
+    for i in 0..11 { flag.release(i) }
+    for j in 0..7 { flag.pin(j * 11) }
+    flag.wind = geometry.vec3(9, 0, 5)
+    for _ in 0..120 { flag.update(1.0 / 60) }
+    let banner = try render3d.upload(flag.to_mesh())
+    let pole = try render3d.upload(mesh.cylinder(0.05, 4, 10))
+    let glow = try image.build(64, 64, (x, y) => {
+        let far = max(1.0 - geometry.vec2(float(x) - 31.5, float(y) - 31.5).length() / 32, 0.0)
+        return window.WHITE.fade(int(far * far * 255) ?? 0)
+    }).to_image()
+    glow.set_smooth(true)
+    let quad = try render3d.quad()
+    var fire = particles3d.fire()
+    fire.at = geometry.vec3(-2.6, 0.2, 3.4)
+    var smoke = particles3d.smoke()
+    smoke.at = geometry.vec3(-2.6, 0.9, 3.4)
+    for _ in 0..180 {
+        fire.update(1.0 / 60)
+        smoke.update(1.0 / 60)
+    }
+    let probe = try render3d.probe(256)
+    let controles = input.movement()
+    var lugar = geometry.vec3(3.5, 0, 10.5)
+    var giro = 0.32
+    var altura = -0.1
+    var pintado = false
+    w.capture_mouse(true)
+
+    while w.next_frame() {
+        if w.was_pressed("escape") { break }
+        giro -= w.mouse_motion().x * 0.003
+        altura = math.clamp(altura - w.mouse_motion().y * 0.003, -1.2, 1.2)
+        let mando = controles.direction(w, "left", "right", "up", "down") * w.dt * 6
+        let adelante = geometry.vec3(-math.sin(giro), 0, -math.cos(giro))
+        lugar += adelante * -mando.y + geometry.vec3(-adelante.z, 0, adelante.x) * mando.x
+        lugar.y = land.height(lugar.x, lugar.z) + 1.7
+        flag.update(w.dt)
+        try banner.update(flag.to_mesh())
+        fire.update(w.dt)
+        smoke.update(w.dt)
+
+        var f = render3d.Frame(camera: render3d.Camera().look(lugar, giro, altura), time: w.time)
+        f.world.fog_density = 0.02
+        f.world.fog_height = 1.5
+        f.world.sun = geometry.vec3(-0.7, -0.6, -0.5)
+        for p in pieces { f.draw(p, geometry.Transform3D(), render3d.Material(roughness: 1)) }
+        f.draw_batch(tree, trees, render3d.Material(roughness: 0.9, sway: 0.03))
+        f.draw_batch(blade, grass, render3d.Material(roughness: 0.9, sway: 0.25, two_sided: true, casts_shadow: false))
+        f.draw(stone, geometry.Transform3D(position: geometry.vec3(0, 1.5, 0)), render3d.Material(roughness: 0.9))
+        f.draw(pole, geometry.Transform3D(position: geometry.vec3(3, 2, 2.5)), render3d.Material(color: window.rgb(90, 70, 60)))
+        f.draw(banner, geometry.Transform3D(position: geometry.vec3(3.8, 3.9, 2.5)), render3d.Material(color: window.rgb(170, 30, 55), two_sided: true, roughness: 0.9))
+        f.light(render3d.Light(at: geometry.vec3(-2.6, 0.9, 3.4), color: window.rgb(255, 150, 70), power: 8, radius: 9))
+        // Lo que refleja la bola se pinta una sola vez.
+        if not pintado { probe.capture(f, geometry.vec3(2.2, 1, 4.6)) }
+        pintado = true
+        f.probe = probe
+        f.draw(ball, geometry.Transform3D(position: geometry.vec3(2.2, 0.9, 4.6)), render3d.Material(metallic: 1, roughness: 0.08))
+        f.draw_many(quad, smoke.copies(f.camera), particles3d.material(glow))
+        f.draw_many(quad, fire.copies(f.camera), particles3d.material(glow))
+        view.show(w, f)
+    }
+}

@@ -1,0 +1,79 @@
+---
+import format, geometry, math, mesh, particles3d, softbody
+---
+
+fn near(a: float, b: float, e: float) -> bool { return abs(a - b) < e }
+
+fn run(s: softbody.SoftBody, seconds: float) -> softbody.SoftBody {
+    var out = s
+    for _ in 0..int(seconds * 60) ?? 0 { out.update(1.0 / 60) }
+    return out
+}
+
+molly {
+    // Una tela colgada no se estira.
+    var flag = softbody.cloth(2, 1, 8)
+    for i in 0..9 { flag.pin(i) }
+    flag = run(flag, 3)
+    let low = flag.points().map((p) => p.y).sorted()[0]
+    print("tela {near(low, -1, 0.03)} {len(flag.to_mesh().points)} {flag.to_mesh().triangles()}")
+    // Con viento se levanta.
+    flag.wind = geometry.vec3(0, 0, 14)
+    flag = run(flag, 2)
+    print("viento {flag.points().any((p) => p.z > 0.3)} {flag.points().all((p) => p.distance(geometry.Vec3()) < 2.0)}")
+    let before = len(flag.ties)
+    flag.cut(flag.at(40), 0.2)
+    print("corte {len(flag.ties) < before} {flag.to_mesh().triangles() < 64}")
+
+    // Suelta sobre una esfera, queda encima sin meterse.
+    var sheet = softbody.cloth(2, 2, 10)
+    for i in 0..len(sheet.dots) {
+        let p = sheet.at(i)
+        sheet.dots[i].at = geometry.vec3(p.x, 1.5, p.y + 1.0)
+    }
+    sheet.colliders = [softbody.Collider.Ball(geometry.vec3(0, 0.5, 0), 0.5), softbody.Collider.Floor(0)]
+    sheet = run(sheet, 2)
+    print("esfera {sheet.points().all((p) => p.distance(geometry.vec3(0, 0.5, 0)) > 0.51 and p.y > 0.015)} {sheet.points().any((p) => p.y > 0.95)}")
+
+    var rope = softbody.rope(geometry.vec3(0, 3, 0), geometry.vec3(2, 3, 0), 10)
+    rope = run(rope, 8)
+    print("cuerda {near(rope.at(10).y, 1, 0.05)} {near(rope.at(10).x, 0, 0.1)}")
+    rope.strength = 1.5
+    rope.move(0, geometry.vec3(0, 60, 0))
+    rope = run(rope, 0.1)
+    print("se rompe {len(rope.ties) < 10}")
+
+    // La gelatina cae, se aplasta, y vuelve a su forma.
+    var cube = softbody.jelly(mesh.box(geometry.vec3(1, 1, 1)).moved(geometry.vec3(0, 2, 0)).turned(geometry.vec3(1, 0, 0), 0.3), 0.3)
+    cube.colliders = [softbody.Collider.Floor(0)]
+    print("{len(cube.dots)} puntos")
+    var flattest = 9.0
+    for _ in 0..240 {
+        cube.update(1.0 / 60)
+        flattest = min(flattest, cube.to_mesh().bounds().size().y)
+    }
+    let size = cube.to_mesh().bounds().size()
+    print("gelatina {near(cube.to_mesh().volume(), 1, 0.05)} {near(size.y, 1, 0.05)} {cube.points().all((p) => p.y > 0.01)}")
+
+    // Partículas en 3D.
+    var e = particles3d.Emitter(speed: 3, life: 5, variety: 0, spread: 0.5, gravity: geometry.vec3(0, -10, 0), obstacles: [particles3d.Obstacle.Floor(0), particles3d.Obstacle.Box(geometry.Box3(low: geometry.vec3(-9, -2, 1), high: geometry.vec3(9, 9, 2)))])
+    e.burst(200)
+    print("{e.count()} {e.specks.all((s) => near(s.velocity.length(), 3, 0.0001) and s.velocity.y >= 3.0 * math.cos(0.5) - 0.0001)}")
+    var hits = 0
+    for _ in 0..120 {
+        e.update(1.0 / 60)
+        hits += len(e.hits)
+    }
+    print("{hits > 200} {e.specks.all((s) => s.at.y >= -0.0001 and not (s.at.z > 1.0001 and s.at.z < 1.9999))}")
+    for _ in 0..200 { e.update(1.0 / 60) }
+    print("{e.count()}")
+    var pull = particles3d.Emitter(speed: 0, life: 9, source: particles3d.Source.Ball(2), forces: [particles3d.Force.Attract(geometry.vec3(0, 5, 0), 20, 8)], drag: 1)
+    pull.burst(50)
+    let far = pull.places().map((p) => p.distance(geometry.vec3(0, 5, 0))).sum()
+    for _ in 0..60 { pull.update(1.0 / 60) }
+    print("{pull.places().map((p) => p.distance(geometry.vec3(0, 5, 0))).sum() < far}")
+    var spin = particles3d.Emitter(speed: 0, life: 9, forces: [particles3d.Force.Vortex(geometry.Vec3(), geometry.vec3(0, 1, 0), 9, 4)])
+    spin.burst_at(geometry.vec3(1, 0, 0), 1)
+    spin.update(0.1)
+    print("{spin.specks[0].velocity.z < 0.0} {particles3d.fire().rate > 0.0}")
+}

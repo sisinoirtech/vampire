@@ -25,7 +25,10 @@ extern "render3d.c", "window.c" {
     fn r3_world(values: list[float])
     fn r3_light(values: list[float])
     fn r3_draw(model: int, image: int, values: list[float], pose: list[float], flags: int)
+    fn r3_draw_many(model: int, image: int, values: list[float], copies: list[float], flags: int)
     fn r3_render(view: int) -> int
+    fn r3_probe(size: int) -> int
+    fn r3_face(probe: int, face: int)
     fn vw_use_opengl()
 }
 
@@ -165,6 +168,8 @@ pub struct Material {
     two_sided: bool = false
     casts_shadow: bool = true
     receives_shadow: bool = true
+    // Cuánto lo mueve el viento, más mientras más alto: pasto, árboles, banderas.
+    sway: float = 0
     // Solo las líneas de los triángulos.
     wireframe: bool = false
 }
@@ -186,6 +191,10 @@ pub struct Light {
     // Un foco: hacia dónde apunta, y cuánto abarca. 0 alumbra a todos lados.
     direction: geometry.Vec3 = geometry.vec3(0, -1, 0)
     cone: float = 0
+    // Una luz con tamaño, como un tubo o una ventana: la otra punta, y su grosor.
+    // Su reflejo tiene esa forma.
+    to: geometry.Vec3? = none
+    size: float = 0
 }
 
 // La luz del día, el cielo y la niebla.
@@ -204,6 +213,11 @@ pub struct World {
     fog: window.Color = window.rgb(190, 215, 240)
     // 0 es sin niebla; 0.02 ya se nota.
     fog_density: float = 0
+    // La niebla queda abajo de esta altura, como en un pantano. Sin límite por
+    // defecto.
+    fog_height: float = 10000
+    // Una foto de todo alrededor, el doble de ancha que de alta.
+    panorama: window.Image? = none
     // Hasta dónde hay sombras alrededor de la cámara; menos es más nítido.
     shadow_distance: float = 25
     // 0 quita las sombras.
@@ -231,7 +245,79 @@ struct Part {
     image: int
     values: list[float]
     pose: list[float]
+    copies: list[float] = []
     flags: int
+}
+
+// Un mismo modelo con menos detalle a lo lejos. Van de cerca a lejos: hasta qué
+// distancia se usa cada uno. Más allá del último no se dibuja.
+pub struct Detail {
+    models: list[Model]
+    distances: list[float]
+
+    fn pick(self, distance: float) -> Model? {
+        for i in 0..len(self.models) { if distance <= self.distances[i] { return self.models[i] } }
+        return none
+    }
+}
+
+// Una copia de `draw_many`.
+pub struct Copy {
+    at: geometry.Transform3D
+    color: window.Color = window.WHITE
+}
+
+// Copias listas para la tarjeta de video.
+pub struct Batch {
+    rows: list[float]
+}
+
+// Prepara un lote. Se hace una vez, al cargar, y se usa en todos los cuadros.
+pub fn batch(copies: list[Copy]) -> Batch {
+    var rows: list[float] = []
+    for c in copies {
+        let x = c.at.rotation.rotate(geometry.vec3(c.at.scale.x, 0, 0))
+        let y = c.at.rotation.rotate(geometry.vec3(0, c.at.scale.y, 0))
+        let z = c.at.rotation.rotate(geometry.vec3(0, 0, c.at.scale.z))
+        let p = c.at.position
+        rows += [
+            x.x, y.x, z.x, p.x, x.y, y.y, z.y, p.y, x.z, y.z, z.z, p.z,
+            float(c.color.r) / 255, float(c.color.g) / 255, float(c.color.b) / 255, float(c.color.a) / 255,
+        ]
+    }
+    return Batch(rows: rows)
+}
+
+// Lo que rodea a un lugar, para que lo brillante lo refleje. Se crea con
+// `render3d.probe` y se pinta con `capture`: una vez, o de vez en cuando.
+pub struct Probe {
+    id: int
+
+    fn capture(self, f: Frame, at: geometry.Vec3) {
+        // Las seis caras, con las direcciones que espera la tarjeta de video.
+        let ways = [
+            geometry.vec3(1, 0, 0), geometry.vec3(-1, 0, 0), geometry.vec3(0, 1, 0),
+            geometry.vec3(0, -1, 0), geometry.vec3(0, 0, 1), geometry.vec3(0, 0, -1),
+        ]
+        let ups = [
+            geometry.vec3(0, -1, 0), geometry.vec3(0, -1, 0), geometry.vec3(0, 0, 1),
+            geometry.vec3(0, 0, -1), geometry.vec3(0, -1, 0), geometry.vec3(0, -1, 0),
+        ]
+        for i in 0..6 {
+            var g = f
+            g.camera = Camera(at: at, target: at + ways[i], up: ups[i], angle: math.PI / 2, near: f.camera.near, far: f.camera.far)
+            submit(g, 1)
+            unsafe { r3_face(self.id, i) }
+        }
+    }
+}
+
+pub fn probe(size: int) -> Probe or Error {
+    unsafe {
+        let id = r3_probe(size)
+        if id == 0 { return Error(r3_problem()) }
+        return Probe(id: id)
+    }
 }
 
 // Lo que se ve en un cuadro.
@@ -240,11 +326,37 @@ pub struct Frame {
     world: World = World()
     lights: list[Light] = []
     parts: list[Part] = []
+    // Lo que reflejan las cosas brillantes.
+    probe: Probe? = none
+    // Cajas grandes que tapan, como edificios: lo que queda detrás no se dibuja.
+    walls: list[geometry.Box3] = []
+    // Segundos, para el viento.
+    time: float = 0
 
     // Hasta 8 luces; si hay más, se usan las más cercanas a la cámara.
     fn light(var self, l: Light) { self.lights.push(l) }
 
     fn draw(var self, m: Model, t: geometry.Transform3D, material: Material) { self.draw_posed(m, t.matrix(), material, []) }
+
+    // Miles de copias del mismo modelo: chispas, piedras, monedas. Es mucho más
+    // rápido que dibujarlas de a una.
+    fn draw_many(var self, m: Model, copies: list[Copy], material: Material) { self.draw_batch(m, batch(copies), material) }
+
+    // Lo mismo con un lote preparado antes, para lo que no se mueve: pasto, árboles.
+    fn draw_batch(var self, m: Model, b: Batch, material: Material) {
+        self.parts.push(Part(model: m.id, image: image_id(material), values: geometry.identity().cells + values_of(material), pose: [], copies: b.rows, flags: flags_of(material)))
+    }
+
+    // Elige el detalle según la distancia.
+    fn draw_detail(var self, d: Detail, t: geometry.Transform3D, material: Material) {
+        if let m = d.pick(self.camera.at.distance(t.position)) { self.draw(m, t, material) }
+    }
+
+    // Si algo queda entero detrás de una de las `walls`.
+    fn is_hidden(self, bounds: geometry.Box3) -> bool {
+        for w in self.walls { if hides(w, self.camera.at, bounds) { return true } }
+        return false
+    }
 
     fn draw_all(var self, all: list[Drawing]) { for d in all { self.draw_posed(d.model, d.at, d.material, d.pose) } }
 
@@ -264,31 +376,91 @@ pub struct Frame {
 
     // Con un esqueleto: `pose` trae la matriz de cada hueso, hasta 96.
     fn draw_posed(var self, m: Model, at: geometry.Matrix, material: Material, pose: list[geometry.Matrix]) {
-        let c = material.color
-        let g = material.glow
-        var flags = 0
-        if material.unlit { flags += 1 }
-        if material.transparent { flags += 2 }
-        if material.two_sided { flags += 4 }
-        if material.casts_shadow and not material.transparent { flags += 8 }
-        if material.receives_shadow { flags += 16 }
-        if material.wireframe { flags += 32 }
-        var image = 0
-        if let i = material.image { image = i.id }
+        if len(self.walls) > 0 and len(pose) == 0 and self.is_hidden(moved_box(m.bounds, at)) { return }
         var bones: list[float] = []
         for p in pose { bones += p.cells.take(12) }
-        self.parts.push(Part(
-            model: m.id,
-            image: image,
-            values: at.cells + [
-                float(c.r) / 255, float(c.g) / 255, float(c.b) / 255, float(c.a) / 255,
-                float(g.r) / 255, float(g.g) / 255, float(g.b) / 255,
-                math.clamp(material.roughness, 0.05, 1.0), math.clamp(material.metallic, 0.0, 1.0), material.cutout,
-                material.tile.x, material.tile.y,
-            ],
-            pose: bones,
-            flags: flags,
-        ))
+        self.parts.push(Part(model: m.id, image: image_id(material), values: at.cells + values_of(material), pose: bones, flags: flags_of(material)))
+    }
+}
+
+fn image_id(m: Material) -> int {
+    if let i = m.image { return i.id }
+    return 0
+}
+
+fn values_of(m: Material) -> list[float] {
+    let c = m.color
+    let g = m.glow
+    return [
+        float(c.r) / 255, float(c.g) / 255, float(c.b) / 255, float(c.a) / 255,
+        float(g.r) / 255, float(g.g) / 255, float(g.b) / 255,
+        math.clamp(m.roughness, 0.05, 1.0), math.clamp(m.metallic, 0.0, 1.0), m.cutout, m.tile.x, m.tile.y, m.sway,
+    ]
+}
+
+fn flags_of(m: Material) -> int {
+    var out = 0
+    if m.unlit { out += 1 }
+    if m.transparent { out += 2 }
+    if m.two_sided { out += 4 }
+    if m.casts_shadow and not m.transparent { out += 8 }
+    if m.receives_shadow { out += 16 }
+    if m.wireframe { out += 32 }
+    return out
+}
+
+fn corner(b: geometry.Box3, k: int) -> geometry.Vec3 {
+    var p = b.low
+    if k % 2 == 1 { p.x = b.high.x }
+    if k / 2 % 2 == 1 { p.y = b.high.y }
+    if k / 4 == 1 { p.z = b.high.z }
+    return p
+}
+
+fn moved_box(b: geometry.Box3, m: geometry.Matrix) -> geometry.Box3 {
+    let first = m.point(b.low)
+    var out = geometry.Box3(low: first, high: first)
+    for k in 1..8 { out = out.including(m.point(corner(b, k))) }
+    return out
+}
+
+// La sombra de una caja no tiene entradas: si tapa las ocho esquinas, tapa todo.
+fn hides(wall: geometry.Box3, eye: geometry.Vec3, b: geometry.Box3) -> bool {
+    if wall.contains(eye) { return false }
+    for k in 0..8 {
+        let p = corner(b, k)
+        let far = eye.distance(p)
+        if let d = geometry.Ray(origin: eye, direction: (p - eye) / far).hit_box(wall) { if d >= far { return false } } else { return false }
+    }
+    return true
+}
+
+// Entrega un cuadro a la tarjeta de video.
+fn submit(f: Frame, aspect: float) {
+    let c = f.camera
+    let w = f.world
+    unsafe {
+        r3_camera(c.view().cells + c.projection(aspect).cells + [c.at.x, c.at.y, c.at.z])
+        let s = w.sun.normalized() * -1
+        var sky_image = 0
+        if let i = w.panorama { sky_image = i.id }
+        var probe = 0
+        if let p = f.probe { probe = p.id }
+        r3_world([s.x, s.y, s.z] + rgb(w.sun_color, w.sun_power) + rgb(w.ambient, 1) + rgb(w.ground, 1) + rgb(w.fog, 1) + rgb(w.sky_top, 1) + rgb(w.sky_low, 1) + [
+            w.fog_density, w.shadow_distance, w.shadows, w.exposure, yes(w.sky), w.fog_height, f.time, float(sky_image), float(probe),
+        ])
+        var lights = f.lights
+        if len(lights) > 8 { lights = lights.sorted_by((l) => l.at.distance(c.at) - l.radius) }
+        for l in lights.take(8) {
+            let d = l.direction.normalized()
+            var edge = -1.0
+            if l.cone > 0.0 { edge = math.cos(l.cone / 2) }
+            let e = l.to ?? l.at
+            r3_light([l.at.x, l.at.y, l.at.z, l.radius] + rgb(l.color, 1) + [l.power, d.x, d.y, d.z, edge, e.x, e.y, e.z, l.size])
+        }
+        for p in f.parts {
+            if len(p.copies) > 0 { r3_draw_many(p.model, p.image, p.values, p.copies, p.flags) } else { r3_draw(p.model, p.image, p.values, p.pose, p.flags) }
+        }
     }
 }
 
@@ -303,25 +475,8 @@ pub struct View {
 
     // Pinta un cuadro. Entrega cuántas mallas quedaron a la vista.
     fn render(self, f: Frame) -> int {
-        let c = f.camera
-        let w = f.world
-        unsafe {
-            r3_camera(c.view().cells + c.projection(float(self.width) / float(self.height)).cells + [c.at.x, c.at.y, c.at.z])
-            let s = w.sun.normalized() * -1
-            r3_world([s.x, s.y, s.z] + rgb(w.sun_color, w.sun_power) + rgb(w.ambient, 1) + rgb(w.ground, 1) + rgb(w.fog, 1) + rgb(w.sky_top, 1) + rgb(w.sky_low, 1) + [
-                w.fog_density, w.shadow_distance, w.shadows, w.exposure, yes(w.sky),
-            ])
-            var lights = f.lights
-            if len(lights) > 8 { lights = lights.sorted_by((l) => l.at.distance(c.at) - l.radius) }
-            for l in lights.take(8) {
-                let d = l.direction.normalized()
-                var edge = -1.0
-                if l.cone > 0.0 { edge = math.cos(l.cone / 2) }
-                r3_light([l.at.x, l.at.y, l.at.z, l.radius] + rgb(l.color, 1) + [l.power, d.x, d.y, d.z, edge])
-            }
-            for p in f.parts { r3_draw(p.model, p.image, p.values, p.pose, p.flags) }
-            return max(r3_render(self.id), 0)
-        }
+        submit(f, float(self.width) / float(self.height))
+        unsafe { return max(r3_render(self.id), 0) }
     }
 
     // La pinta y la muestra en toda la ventana.
@@ -348,5 +503,25 @@ pub fn view(width: int, height: int) -> View or Error {
         let v = View(id: id, width: width, height: height)
         v.image().set_smooth(true)
         return v
+    }
+}
+
+// Destellos de una luz fuerte en el lente. `visible` dice si nada la tapa: se
+// puede saber con un rayo de `physics3d`.
+pub fn lens_flare(w: window.Window, camera: Camera, light: geometry.Vec3, color: window.Color, visible: bool) {
+    if not visible { return }
+    let size = geometry.vec2(float(w.width), float(w.height))
+    if let p = camera.to_screen(light, size) {
+        let center = size / 2
+        let edge = 1.0 - math.clamp(p.distance(center) / size.length() * 1.6, 0.0, 1.0)
+        if edge <= 0.0 { return }
+        w.set_blend(window.Blend.Add)
+        for k in 0..7 {
+            let at = p.lerp(center, [0.0, 0.0, 0.6, 1.2, 1.5, 2.0, 2.3][k])
+            let radius = [0.16, 0.05, 0.025, 0.05, 0.02, 0.09, 0.035][k] * size.y
+            // Se apaga hacia afuera, en varias capas.
+            for i in 0..5 { w.circle(at, radius * (1.0 - float(i) * 0.18), color.shade([0.05, 0.12, 0.05, 0.03, 0.06, 0.02, 0.05][k] * edge)) }
+        }
+        w.set_blend(window.Blend.Over)
     }
 }

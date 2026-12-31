@@ -1,0 +1,215 @@
+---
+import geometry, mesh, window
+---
+
+// Restar, unir y cruzar cuerpos en 3D: abrir una puerta en un muro, vaciar una
+// caja, tallar una piedra.
+//
+//   let wall = csg.subtract(mesh.box(geometry.vec3(4, 3, 0.3)), door)
+//
+// Las mallas deben estar cerradas. Cada corte agrega triángulos, así que conviene
+// hacerlos al cargar y no en cada cuadro.
+
+struct Point {
+    at: geometry.Vec3
+    normal: geometry.Vec3
+    uv: geometry.Vec2
+    color: window.Color
+}
+
+struct Face {
+    points: list[Point]
+    normal: geometry.Vec3
+    distance: float
+
+    fn flipped(self) -> Face {
+        return Face(
+            points: self.points.reversed().map((p) => Point(at: p.at, normal: p.normal * -1, uv: p.uv, color: p.color)),
+            normal: self.normal * -1,
+            distance: -self.distance,
+        )
+    }
+}
+
+// Lo que cae a cada lado de un plano, y lo que está justo en él.
+struct Cut {
+    front: list[Face] = []
+    back: list[Face] = []
+    same: list[Face] = []
+    opposite: list[Face] = []
+}
+
+fn cut(f: Face, normal: geometry.Vec3, distance: float, start: Cut) -> Cut {
+    var out = start
+    let thin = 0.00001
+    var sides: list[float] = []
+    var ahead = false
+    var behind = false
+    for p in f.points {
+        let d = normal.dot(p.at) - distance
+        sides.push(d)
+        if d > thin { ahead = true }
+        if d < -thin { behind = true }
+    }
+    if not ahead and not behind {
+        if normal.dot(f.normal) > 0.0 { out.same.push(f) } else { out.opposite.push(f) }
+        return out
+    }
+    if not behind {
+        out.front.push(f)
+        return out
+    }
+    if not ahead {
+        out.back.push(f)
+        return out
+    }
+    var x: list[Point] = []
+    var y: list[Point] = []
+    for i in 0..len(f.points) {
+        let j = (i + 1) % len(f.points)
+        let a = f.points[i]
+        let b = f.points[j]
+        if sides[i] >= -thin { x.push(a) }
+        if sides[i] <= thin { y.push(a) }
+        if (sides[i] > thin and sides[j] < -thin) or (sides[i] < -thin and sides[j] > thin) {
+            let t = sides[i] / (sides[i] - sides[j])
+            let m = Point(at: a.at.lerp(b.at, t), normal: a.normal.lerp(b.normal, t).normalized(), uv: a.uv.lerp(b.uv, t), color: a.color)
+            x.push(m)
+            y.push(m)
+        }
+    }
+    if len(x) >= 3 { out.front.push(Face(points: x, normal: f.normal, distance: f.distance)) }
+    if len(y) >= 3 { out.back.push(Face(points: y, normal: f.normal, distance: f.distance)) }
+    return out
+}
+
+struct Node {
+    normal: geometry.Vec3
+    distance: float
+    faces: list[Face] = []
+    // Lo que está delante y detrás, o -1.
+    front: int = -1
+    back: int = -1
+}
+
+// Un cuerpo partido por los planos de sus caras: dice qué está adentro y afuera.
+struct Tree {
+    nodes: list[Node] = []
+
+    fn build(var self, faces: list[Face]) {
+        var todo = [Work(node: -1, front: true, faces: faces)]
+        while len(todo) > 0 {
+            if let w = todo.pop() {
+                if len(w.faces) == 0 { continue }
+                // Una cara del medio parte más parejo que la primera.
+                let p = w.faces[len(w.faces) / 2]
+                let me = len(self.nodes)
+                self.nodes.push(Node(normal: p.normal, distance: p.distance))
+                if w.node >= 0 { if w.front { self.nodes[w.node].front = me } else { self.nodes[w.node].back = me } }
+                var c = Cut()
+                for f in w.faces { c = cut(f, p.normal, p.distance, c) }
+                self.nodes[me].faces = c.same + c.opposite
+                todo.push(Work(node: me, front: true, faces: c.front))
+                todo.push(Work(node: me, front: false, faces: c.back))
+            }
+        }
+    }
+
+    // Lo de adentro pasa a ser lo de afuera.
+    fn inverted(self) -> Tree {
+        return Tree(nodes: self.nodes.map((n) => Node(normal: n.normal * -1, distance: -n.distance, faces: n.faces.map((f) => f.flipped()), front: n.back, back: n.front)))
+    }
+
+    // Quita lo que queda dentro de este cuerpo.
+    fn clip(self, faces: list[Face]) -> list[Face] {
+        if len(self.nodes) == 0 { return faces }
+        var out: list[Face] = []
+        var todo = [Work(node: 0, front: true, faces: faces)]
+        while len(todo) > 0 {
+            if let w = todo.pop() {
+                let n = self.nodes[w.node]
+                var c = Cut()
+                for f in w.faces { c = cut(f, n.normal, n.distance, c) }
+                let front = c.front + c.same
+                let back = c.back + c.opposite
+                if n.front >= 0 { if len(front) > 0 { todo.push(Work(node: n.front, front: true, faces: front)) } } else { out += front }
+                if n.back >= 0 and len(back) > 0 { todo.push(Work(node: n.back, front: false, faces: back)) }
+            }
+        }
+        return out
+    }
+
+    fn clipped_by(self, o: Tree) -> Tree {
+        var out = self
+        for i in 0..len(out.nodes) { out.nodes[i].faces = o.clip(self.nodes[i].faces) }
+        return out
+    }
+
+    fn faces(self) -> list[Face] { return self.nodes.flat_map((n) => n.faces) }
+}
+
+struct Work {
+    node: int
+    front: bool
+    faces: list[Face]
+}
+
+fn faces_of(m: mesh.Mesh) -> list[Face] {
+    var out: list[Face] = []
+    for t in 0..m.triangles() {
+        let p = [m.order[t * 3], m.order[t * 3 + 1], m.order[t * 3 + 2]].map((i) => Point(at: m.points[i], normal: m.normals[i], uv: m.uvs[i], color: m.colors[i]))
+        let n = (p[1].at - p[0].at).cross(p[2].at - p[0].at)
+        if n.length() < 0.0000000001 { continue }
+        out.push(Face(points: p, normal: n.normalized(), distance: n.normalized().dot(p[0].at)))
+    }
+    return out
+}
+
+fn mesh_of(faces: list[Face]) -> mesh.Mesh {
+    var out = mesh.Mesh()
+    for f in faces {
+        let first = len(out.points)
+        for p in f.points {
+            let i = out.add_point(p.at, p.normal, p.uv)
+            out.colors[i] = p.color
+        }
+        for k in 2..len(f.points) { out.add_triangle(first, first + k - 1, first + k) }
+    }
+    return out
+}
+
+fn tree_of(faces: list[Face]) -> Tree {
+    var out = Tree()
+    out.build(faces)
+    return out
+}
+
+// Los dos en un solo cuerpo, sin nada por dentro.
+pub fn union(a: mesh.Mesh, b: mesh.Mesh) -> mesh.Mesh { return mesh_of(join(tree_of(faces_of(a)), tree_of(faces_of(b)))) }
+
+fn join(a: Tree, b: Tree) -> list[Face] {
+    let x = a.clipped_by(b)
+    // Las caras que comparten quedan una sola vez.
+    let y = b.clipped_by(x).inverted().clipped_by(x).inverted()
+    return x.faces() + y.faces()
+}
+
+// Lo que queda de `a` al quitarle `b`.
+pub fn subtract(a: mesh.Mesh, b: mesh.Mesh) -> mesh.Mesh {
+    return mesh_of(join(tree_of(faces_of(a)).inverted(), tree_of(faces_of(b))).map((f) => f.flipped()))
+}
+
+// Solo lo que comparten.
+pub fn intersect(a: mesh.Mesh, b: mesh.Mesh) -> mesh.Mesh {
+    return mesh_of(join(tree_of(faces_of(a)).inverted(), tree_of(faces_of(b)).inverted()).map((f) => f.flipped()))
+}
+
+// Parte un cuerpo en dos por un plano, y tapa el corte: para romper cosas. Primero
+// va lo que queda hacia donde mira el plano.
+pub fn split(m: mesh.Mesh, p: geometry.Plane) -> list[mesh.Mesh] {
+    let b = m.bounds()
+    let size = b.size().length() * 2 + 1.0
+    let turn = geometry.rotation_between(geometry.vec3(0, 1, 0), p.normal)
+    let half = mesh.box(geometry.vec3(size, size, size)).placed(geometry.Transform3D(position: p.closest(b.center()) + p.normal * (size / 2), rotation: turn))
+    return [intersect(m, half), subtract(m, half)]
+}

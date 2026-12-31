@@ -1,0 +1,136 @@
+---
+use net, time
+import encoding, encryption, math, network, replication, websocket
+---
+
+fn hex(t: text) -> list[int] { return encoding.from_hex(t) ?? [] }
+
+fn say(e: websocket.Event) -> text {
+    match e {
+        Joined(id, path): return "entra {id} {path}"
+        Message(id, content): return "{id} dice {content.slice(0, min(10, len(content)))} ({len(content)})"
+        Left(id): return "sale {id}"
+    }
+}
+
+molly {
+    // Valores publicados: RFC 7748 (X25519) y RFC 8032 (Ed25519 usa otro resumen,
+    // así que las firmas se prueban solo entre sí).
+    let key = encryption.new_key()
+    let sealed = encryption.seal(key, "ñandú".bytes())
+    print("{encoding.utf8(try encryption.open(key, sealed)) ?? ""} {len(sealed)} {encryption.open(encryption.new_key(), sealed).error() != none}")
+    var bad = sealed
+    bad[30] = (bad[30] + 1) % 256
+    print("{encryption.open(key, bad).error() != none} {encryption.open(key, [1, 2]).error() != none} {encryption.seal(key, [1]) == encryption.seal(key, [1])}")
+    let locked = encryption.seal_with_password("murciélago", [1, 2, 3])
+    print("{encryption.open_with_password("murciélago", locked) ?? []} {encryption.open_with_password("otra", locked).error() != none}")
+    let a = encryption.key_pair()
+    let b = encryption.key_pair()
+    print("{(try a.shared_with(b.public)) == (try b.shared_with(a.public))} {(try a.shared_with(a.public)) == (try b.shared_with(a.public))}")
+    print("{a.shared_with([0].flat_map((x) => hex("00".repeat(32)))).error() != none}")
+    let me = encryption.signer()
+    let sign = me.sign([5, 6])
+    print("{encryption.check(me.public, [5, 6], sign)} {encryption.check(me.public, [5, 7], sign)} {encryption.check(a.public, [5, 6], sign)}")
+
+    // Una partida cifrada, con el servidor correcto y con uno que se hace pasar.
+    let secret = encryption.new_key()
+    let who = network.public_identity(secret)
+    var server = try network.serve_secure(0, secret)
+    var good = try network.connect_secure("127.0.0.1", server.port(), who)
+    var fooled = try network.connect_secure("127.0.0.1", server.port(), encryption.new_key())
+    var plain = try network.connect("127.0.0.1", server.port())
+    good.send("secreto")
+    fooled.send("no debería llegar")
+    plain.send("sin cifrar")
+    var got: list[text] = []
+    var back: list[text] = []
+    for _ in 0..2000 {
+        for e in server.poll() {
+            match e {
+                Message(id, content): {
+                    got.push(content)
+                    server.send(id, "recibido")
+                }
+                else: {}
+            }
+        }
+        back += good.poll()
+        fooled.poll()
+        plain.poll()
+        if len(back) > 0 and not fooled.is_open() and not plain.is_open() { break }
+        time.wait(0.001)
+    }
+    print("{got} {back} {good.is_open()} {fooled.is_open()} {plain.is_open()} {good.connection.identity == who}")
+    good.close()
+    server.close()
+
+    // WebSocket, ida y vuelta.
+    var web = try websocket.serve_local(0)
+    var c = try websocket.connect("ws://127.0.0.1:{web.port()}/sala/3")
+    c.send("hola ñ")
+    c.send("x".repeat(100_000))
+    c.send("")
+    var log: list[text] = []
+    var heard: list[text] = []
+    for _ in 0..5000 {
+        for e in web.poll() {
+            log.push(say(e))
+            match e {
+                Message(id, content): { if content != "" { web.send(id, content.upper()) } }
+                else: {}
+            }
+        }
+        heard += c.poll()
+        if len(log) >= 4 and len(heard) >= 2 { break }
+        time.wait(0.001)
+    }
+    print(log)
+    print("{heard.map((m) => len(m))} {heard[0]} {c.is_ready()}")
+    c.close()
+    for _ in 0..3000 {
+        let events = web.poll()
+        if len(events) > 0 {
+            print(events.map(say))
+            break
+        }
+        time.wait(0.001)
+    }
+    // Quien no habla WebSocket no entra.
+    var other = try network.connect("127.0.0.1", web.port())
+    other.send("GET / HTTP/1.1\r\n\r\n")
+    for _ in 0..3000 {
+        if len(web.poll()) > 0 { print("mal") }
+        other.poll()
+        if not other.is_open() { break }
+        time.wait(0.001)
+    }
+    print("{other.is_open()} {len(web.clients)}")
+    web.close()
+    var lost = try websocket.connect("ws://127.0.0.1:1/")
+    for _ in 0..5000 {
+        if not lost.is_open() { break }
+        time.wait(0.001)
+    }
+    print("{lost.is_open()} {lost.problem != ""} {websocket.connect("http://x").error() != none}")
+    lost.close()
+
+    // Mostrar suave lo que llega a saltos.
+    var seen: replication.Snapshots[float] = replication.Snapshots(delay: 0.1)
+    seen.push(1, 10)
+    seen.push(1.2, 30)
+    seen.push(1.1, 20)
+    let mix = (x: float, y: float, t: float) => math.lerp(x, y, t)
+    print("{seen.at(1.25, mix) ?? 0} {seen.at(0, mix) ?? 0} {seen.at(9, mix) ?? 0}")
+    var p: replication.Prediction[int, int] = replication.Prediction(state: 0)
+    let step = (s: int, a: int) => s + a
+    p.act(5, step)
+    let second = p.act(7, step)
+    p.act(1, step)
+    print(p.state)
+    // El servidor vio las dos primeras, y la segunda la frenó un muro.
+    p.correct(6, second, step)
+    print("{p.state} {len(p.pending)}")
+    var clock = replication.Clock()
+    for i in 0..20 { clock.answer(float(i), float(i) + 100.05, float(i) + 0.1) }
+    print("{math.round(clock.time(0) * 100)} {math.round(clock.ping * 100)}")
+}

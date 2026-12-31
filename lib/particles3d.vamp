@@ -1,0 +1,311 @@
+---
+import color, geometry, math, random, render3d, window
+---
+
+// Partículas en 3D que chocan, giran en remolinos y dejan otras al morir.
+//
+//   var fire = particles3d.fire()
+//   fire.at = torch
+//   fire.update(w.dt)
+//   frame.draw_many(quad, fire.copies(frame.camera), particles3d.material(glow))
+//
+// `quad` es `render3d.quad()` y `glow`, una imagen con un punto difuso.
+
+struct Speck {
+    at: geometry.Vec3
+    velocity: geometry.Vec3
+    age: float
+    life: float
+    turn: float
+}
+
+pub enum Source {
+    // Desde un punto, una esfera, una caja (el doble de esto por lado) o un disco
+    // acostado.
+    Point
+    Ball(radius: float)
+    Box(half: geometry.Vec3)
+    Disc(radius: float)
+}
+
+// Lo que empuja a las partículas. `strength` negativa aleja.
+pub enum Force {
+    Attract(at: geometry.Vec3, radius: float, strength: float)
+    // Un remolino alrededor de un eje.
+    Vortex(at: geometry.Vec3, axis: geometry.Vec3, radius: float, strength: float)
+    Wind(velocity: geometry.Vec3, strength: float)
+    // Se agitan al azar; `size` es qué tan grandes son las vueltas.
+    Swirl(size: float, strength: float)
+}
+
+// Con qué chocan.
+pub enum Obstacle {
+    // Todo lo que está bajo esta altura.
+    Floor(height: float)
+    Ball(at: geometry.Vec3, radius: float)
+    Box(box: geometry.Box3)
+    // Un terreno: la altura en cada lugar.
+    Ground(height: fn(float, float) -> float)
+}
+
+pub struct Emitter {
+    at: geometry.Vec3 = geometry.Vec3()
+    source: Source = Source.Point
+    // Cuántas por segundo. Con 0 solo salen las de `burst`.
+    rate: float = 0
+    life: float = 1
+    speed: float = 2
+    // Cuánto varían la vida y la velocidad, de 0 a 1.
+    variety: float = 0.3
+    // Hacia dónde salen, y qué tan abierto en radianes: PI es para todos lados.
+    direction: geometry.Vec3 = geometry.vec3(0, 1, 0)
+    spread: float = 3.141592653589793
+    gravity: geometry.Vec3 = geometry.Vec3()
+    drag: float = 0
+    size: float = 0.2
+    end_size: float = 0
+    // Vueltas por segundo.
+    spin: float = 0
+    // Las rápidas se estiran hacia donde van: chispas y lluvia.
+    stretch: float = 0
+    colors: color.Gradient = color.Gradient(colors: [window.WHITE])
+    forces: list[Force] = []
+    obstacles: list[Obstacle] = []
+    // Cuánto rebotan, de 0 a 1; con -1 desaparecen al chocar.
+    bounce: float = 0.4
+    most: int = 4000
+    specks: list[Speck] = []
+    // Dónde murieron o chocaron en el último `update`: para lanzar otras ahí, o
+    // dejar una mancha.
+    ended: list[geometry.Vec3] = []
+    hits: list[geometry.Vec3] = []
+    pending: float = 0
+    time: float = 0
+    dice: random.Random = random.from_seed(1)
+
+    fn count(self) -> int { return len(self.specks) }
+
+    fn burst(var self, count: int) { self.burst_at(self.at, count) }
+
+    fn burst_at(var self, at: geometry.Vec3, count: int) {
+        let axis = self.direction.normalized()
+        var side = axis.cross(geometry.vec3(0, 1, 0))
+        if side.length() < 0.1 { side = axis.cross(geometry.vec3(1, 0, 0)) }
+        side = side.normalized()
+        let other = axis.cross(side)
+        for _ in 0..count {
+            if len(self.specks) >= self.most { return }
+            // Parejo dentro de un cono.
+            let c = math.lerp(math.cos(min(self.spread, math.PI)), 1.0, self.dice.float())
+            let s = math.sqrt(max(1.0 - c * c, 0.0))
+            let a = self.dice.float() * math.TAU
+            let way = axis * c + side * (math.cos(a) * s) + other * (math.sin(a) * s)
+            var place = at
+            match self.source {
+                Point: {}
+                Ball(r): place += self.any_way() * (r * math.pow(self.dice.float(), 0.3333))
+                Box(h): place += geometry.vec3(self.any(h.x), self.any(h.y), self.any(h.z))
+                Disc(r): {
+                    let far = r * math.sqrt(self.dice.float())
+                    let b = self.dice.float() * math.TAU
+                    place += geometry.vec3(math.cos(b) * far, 0, math.sin(b) * far)
+                }
+            }
+            self.specks.push(Speck(at: place, velocity: way * (self.speed * self.change()), age: 0, life: max(self.life * self.change(), 0.01), turn: self.dice.float() * math.TAU))
+        }
+    }
+
+    fn any(var self, size: float) -> float { return (self.dice.float() * 2 - 1) * size }
+    fn any_way(var self) -> geometry.Vec3 {
+        let y = self.any(1)
+        let a = self.dice.float() * math.TAU
+        let r = math.sqrt(1.0 - y * y)
+        return geometry.vec3(math.cos(a) * r, y, math.sin(a) * r)
+    }
+    fn change(var self) -> float { return 1.0 + self.any(self.variety) }
+
+    fn update(var self, dt: float) {
+        self.time += dt
+        self.ended = []
+        self.hits = []
+        var alive: list[Speck] = []
+        let slow = 1.0 / (1.0 + self.drag * dt)
+        for s in self.specks {
+            if s.age + dt >= s.life {
+                self.ended.push(s.at)
+                continue
+            }
+            var v = s.velocity + self.gravity * dt
+            for f in self.forces { v += push(f, s, self.time) * dt }
+            v *= slow
+            var p = s.at + v * dt
+            var gone = false
+            for o in self.obstacles {
+                if let h = inside(o, p) {
+                    self.hits.push(p)
+                    if self.bounce < 0.0 {
+                        gone = true
+                        break
+                    }
+                    p += h.normal * h.depth
+                    let into = v.dot(h.normal)
+                    if into < 0.0 { v = (v - h.normal * into) * 0.85 - h.normal * (into * self.bounce) }
+                }
+            }
+            if gone { continue }
+            alive.push(Speck(at: p, velocity: v, age: s.age + dt, life: s.life, turn: s.turn + self.spin * math.TAU * dt))
+        }
+        self.specks = alive
+        self.pending += self.rate * dt
+        let now = min(math.floor(self.pending), self.most)
+        self.pending -= float(math.floor(self.pending))
+        self.burst(now)
+    }
+
+    // Para `Frame.draw_many`, con `render3d.quad()`. Miran a la cámara, y van de
+    // atrás hacia adelante.
+    fn copies(self, camera: render3d.Camera) -> list[render3d.Copy] {
+        let look = camera.forward()
+        var out: list[render3d.Copy] = []
+        for s in self.specks.sorted_by((s) => -look.dot(s.at)) {
+            let t = s.age / s.life
+            let size = math.lerp(self.size, self.end_size, t)
+            var up = camera.up
+            var tall = size
+            if self.stretch > 0.0 and s.velocity.length() > 0.01 {
+                up = s.velocity
+                tall = size + s.velocity.length() * self.stretch
+            }
+            var q = geometry.look_rotation(look, up)
+            if self.stretch <= 0.0 and s.turn != 0.0 { q = q * geometry.from_axis(geometry.vec3(0, 0, 1), s.turn) }
+            out.push(render3d.Copy(at: geometry.Transform3D(position: s.at, rotation: q, scale: geometry.vec3(size, tall, size)), color: self.colors.at(t)))
+        }
+        return out
+    }
+
+    // Copias de una malla, para escombros: giran por su cuenta.
+    fn chunks(self) -> list[render3d.Copy] {
+        return self.specks.map((s) => {
+            let size = math.lerp(self.size, self.end_size, s.age / s.life)
+            return render3d.Copy(
+                at: geometry.Transform3D(position: s.at, rotation: geometry.from_axis(geometry.vec3(math.sin(s.life * 91), math.cos(s.life * 57), 0.4).normalized(), s.turn), scale: geometry.vec3(size, size, size)),
+                color: self.colors.at(s.age / s.life),
+            )
+        })
+    }
+
+    // Una estela por donde pasó algo: los lugares, del más viejo al más nuevo.
+    fn places(self) -> list[geometry.Vec3] { return self.specks.map((s) => s.at) }
+}
+
+// Un material que brilla por sí solo, con un dibujo suave.
+pub fn material(image: window.Image) -> render3d.Material {
+    return render3d.Material(image: image, unlit: true, transparent: true, two_sided: true, casts_shadow: false)
+}
+
+fn push(f: Force, s: Speck, time: float) -> geometry.Vec3 {
+    match f {
+        Attract(at, radius, strength): {
+            let gap = at - s.at
+            let far = gap.length()
+            if far >= radius or far < 0.001 { return geometry.Vec3() }
+            return gap / far * (strength * (1.0 - far / radius))
+        }
+        Vortex(at, axis, radius, strength): {
+            let gap = (s.at - at).slide(axis.normalized())
+            let far = gap.length()
+            if far >= radius or far < 0.001 { return geometry.Vec3() }
+            // Hacia el lado, y un poco hacia adentro para que no se escapen.
+            return axis.normalized().cross(gap / far) * strength - gap / far * (strength * 0.5)
+        }
+        Wind(velocity, strength): return (velocity - s.velocity) * strength
+        Swirl(size, strength): {
+            let p = s.at / size
+            return geometry.vec3(
+                math.sin(p.y * 2.1 + time) + math.cos(p.z * 1.7 - time * 0.7),
+                math.sin(p.z * 2.3 + time * 0.9) + math.cos(p.x * 1.9 + time * 0.5),
+                math.sin(p.x * 2.0 - time * 1.1) + math.cos(p.y * 1.8 + time * 0.8),
+            ) * (strength / 2)
+        }
+    }
+}
+
+struct Touch {
+    normal: geometry.Vec3
+    depth: float
+}
+
+fn inside(o: Obstacle, p: geometry.Vec3) -> Touch? {
+    match o {
+        Floor(height): {
+            if p.y >= height { return none }
+            return Touch(normal: geometry.vec3(0, 1, 0), depth: height - p.y)
+        }
+        Ball(at, radius): {
+            let far = p.distance(at)
+            if far >= radius or far == 0.0 { return none }
+            return Touch(normal: (p - at) / far, depth: radius - far)
+        }
+        Box(b): {
+            if not b.contains(p) { return none }
+            var best = Touch(normal: geometry.vec3(0, 1, 0), depth: b.high.y - p.y)
+            for t in [
+                Touch(normal: geometry.vec3(0, -1, 0), depth: p.y - b.low.y),
+                Touch(normal: geometry.vec3(1, 0, 0), depth: b.high.x - p.x),
+                Touch(normal: geometry.vec3(-1, 0, 0), depth: p.x - b.low.x),
+                Touch(normal: geometry.vec3(0, 0, 1), depth: b.high.z - p.z),
+                Touch(normal: geometry.vec3(0, 0, -1), depth: p.z - b.low.z),
+            ] { if t.depth < best.depth { best = t } }
+            return best
+        }
+        Ground(height): {
+            let h = height(p.x, p.z)
+            if p.y >= h { return none }
+            let e = 0.05
+            let n = geometry.vec3(height(p.x - e, p.z) - height(p.x + e, p.z), e * 2, height(p.x, p.z - e) - height(p.x, p.z + e)).normalized()
+            return Touch(normal: n, depth: h - p.y)
+        }
+    }
+}
+
+fn tint(r: int, g: int, b: int, a: int) -> window.Color { return window.rgb(r, g, b).fade(a) }
+
+pub fn fire() -> Emitter {
+    return Emitter(
+        source: Source.Disc(0.15), rate: 60, life: 0.7, speed: 1.2, spread: 0.3, size: 0.5, end_size: 0.1, gravity: geometry.vec3(0, 1.5, 0),
+        colors: color.Gradient(colors: [tint(255, 230, 140, 200), tint(255, 130, 40, 160), tint(120, 30, 20, 0)]),
+        forces: [Force.Swirl(0.5, 3)],
+    )
+}
+
+pub fn smoke() -> Emitter {
+    return Emitter(
+        source: Source.Disc(0.2), rate: 14, life: 3, speed: 0.6, spread: 0.3, size: 0.4, end_size: 1.8, gravity: geometry.vec3(0, 0.3, 0), spin: 0.05,
+        colors: color.Gradient(colors: [tint(120, 115, 125, 0), tint(110, 105, 115, 110), tint(90, 90, 100, 0)]),
+        forces: [Force.Swirl(1.5, 0.6)],
+    )
+}
+
+pub fn sparks() -> Emitter {
+    return Emitter(
+        life: 1, speed: 5, spread: 1, size: 0.04, gravity: geometry.vec3(0, -9.8, 0), stretch: 0.03, obstacles: [Obstacle.Floor(0)],
+        colors: color.Gradient(colors: [tint(255, 250, 200, 255), tint(255, 160, 60, 255), tint(200, 60, 20, 0)]),
+    )
+}
+
+// Alrededor de la cámara: se mueve `at` con ella.
+pub fn rain(size: float) -> Emitter {
+    return Emitter(
+        source: Source.Box(geometry.vec3(size, 0.5, size)), rate: size * size * 12, life: 1.5, speed: 14, variety: 0.1,
+        direction: geometry.vec3(0, -1, 0), spread: 0.02, size: 0.02, end_size: 0.02, stretch: 0.04, bounce: -1, obstacles: [Obstacle.Floor(0)],
+        colors: color.Gradient(colors: [tint(190, 210, 240, 150)]),
+    )
+}
+
+pub fn snow(size: float) -> Emitter {
+    return Emitter(
+        source: Source.Box(geometry.vec3(size, 0.5, size)), rate: size * size * 2, life: 8, speed: 1.2, direction: geometry.vec3(0, -1, 0), spread: 0.3,
+        size: 0.06, end_size: 0.06, bounce: -1, obstacles: [Obstacle.Floor(0)], forces: [Force.Swirl(2, 0.8)],
+        colors: color.Gradient(colors: [tint(255, 255, 255, 230)]),
+    )
+}

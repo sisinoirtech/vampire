@@ -1,0 +1,112 @@
+---
+use files
+import audio, geometry, math, music, video, window
+---
+
+fn loud(seconds: float) -> float { return audio.measure(seconds).x }
+
+// Cuánto suena un tono puro al pasar por los efectos de un canal.
+fn through(hertz: float, prepare: fn(audio.Bus)) -> float {
+    let b = audio.bus(5)
+    b.clear_effects()
+    prepare(b)
+    var wave: list[float] = []
+    for i in 0..22050 { wave.push(math.sin(float(i) * hertz / 44100 * math.TAU) * 0.3) }
+    if let s = audio.from_samples(wave, 44100) { s.play_with(audio.Playback(bus: 5, repeat: true)) }
+    audio.measure(0.3)
+    let out = loud(0.1)
+    audio.stop_all()
+    b.clear_effects()
+    audio.measure(0.05)
+    return out
+}
+
+molly {
+    var w = window.Window(width: 1, height: 1)
+    if let opened = window.open("Cine", 64, 48) { w = opened } else {
+        print("sin SDL")
+        return
+    }
+    w.next_frame()
+    var v = try video.load("archivos/corto.mpg")
+    print("{v.width}x{v.height} {v.rate} {abs(v.seconds - 2.0) < 0.1} {v.sound != none}")
+    let whole = geometry.Rect(x: 0, y: 0, width: 64, height: 48)
+    v.sound = none
+    v.play()
+    v.update(0.1)
+    v.draw(w, whole)
+    let a = w.pixel(30, 20) ?? window.BLACK
+    v.update(1.2)
+    v.draw(w, whole)
+    let b = w.pixel(30, 20) ?? window.BLACK
+    print("{a.r > 200} {a.b < 60} {b.r < 60} {b.b > 200} {v.is_done()}")
+    v.update(1)
+    print("{v.is_done()}")
+    v.play()
+    v.update(0.1)
+    v.draw(w, whole)
+    print("{(w.pixel(30, 20) ?? window.BLACK).r > 200} {video.load("archivos/mapa.json").error() != none}")
+    v.close()
+    print("{video.webcams()} {video.webcam(3).error() != none}")
+
+    let mp3 = try audio.load("archivos/tono.mp3")
+    print("mp3 {abs(mp3.seconds - 1.0) < 0.1} {mp3.samples().any((x) => x > 0.1)}")
+    if mp3.play().id == 0 {
+        print("sin sonido")
+        return
+    }
+    print("{loud(0.3) > 0.1}")
+    audio.stop_all()
+
+    let plain = through(440, (b) => {})
+    let ratio = (hertz: float, f: fn(audio.Bus)) => through(hertz, f) / plain
+    print("igual {abs(plain - 0.3) < 0.02}")
+    print("ecualizador {ratio(440, (b) => b.equalize(0, 440, 6)) > 1.8}")
+    print("{ratio(440, (b) => b.notch(440)) < 0.1} {ratio(4000, (b) => b.band_pass(300)) < 0.3}")
+    print("{ratio(100, (b) => b.bass(6)) > 1.6} {ratio(100, (b) => b.treble(6)) < 1.1}")
+    print("compresor {ratio(440, (b) => b.compressor(0.05, 4)) < 0.6} tope {ratio(440, (b) => b.limiter(0.1)) < 0.4}")
+    let _wet = ratio(440, (b) => {
+        b.chorus(0.5, 1)
+        b.phaser(0.5, 1)
+        b.stereo(2)
+    })
+
+    // Cambiar el tono: suena a 880 lo que era de 440.
+    let high = audio.bus(5)
+    high.pitch(2)
+    (try audio.tone(440, 3)).play_with(audio.Playback(bus: 5))
+    audio.measure(0.4)
+    print("tono {audio.spectrum(880) > audio.spectrum(440) * 2}")
+    audio.stop_all()
+    high.clear_effects()
+
+    print(audio.start_recording())
+    (try audio.tone(300, 0.5)).play()
+    audio.measure(0.5)
+    let tape = try audio.end_recording()
+    print("grabado {tape.seconds >= 0.5} {tape.samples().any((x) => x > 0.2)}")
+    try tape.save_wav("prueba-grabacion.wav")
+    print("{(try audio.load("prueba-grabacion.wav")).seconds == tape.seconds} {audio.end_recording().error() != none}")
+    try files.delete("prueba-grabacion.wav")
+
+    var song = music.layers([try audio.tone(200, 5), try audio.tone(300, 5)], 0.5)
+    song.intensity(1)
+    for _ in 0..70 { song.update(1.0 / 60) }
+    print("capas {song.now} {abs(song.voices[0].position() - song.voices[1].position()) < 0.001}")
+    song.stop(0)
+    var list = music.Playlist(songs: [try audio.tone(200, 1), try audio.tone(300, 1)], crossfade: 0.1)
+    list.next()
+    audio.measure(0.95)
+    list.update()
+    print("lista {list.playing}")
+    list.stop()
+    var beat = music.Beat(tempo: 120)
+    print("{beat.ticked(0.01)} {beat.ticked(0.3)} {beat.ticked(0.51)} {beat.until_bar(0.5)} {beat.miss(0.75)}")
+    if let m = audio.microphone() {
+        var mic = m
+        mic.read()
+        mic.close()
+    }
+    print("listo")
+    w.close()
+}

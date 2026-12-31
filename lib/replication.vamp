@@ -1,0 +1,96 @@
+---
+import math
+---
+
+// Que los demás jugadores se vean moverse suave, aunque sus datos lleguen a saltos.
+//
+//   var others: replication.Snapshots[geometry.Vec2] = replication.Snapshots(delay: 0.1)
+//   others.push(message_time, place)                       // al llegar un mensaje
+//   let seen = others.at(now, (a, b, t) => a.lerp(b, t))   // al dibujar
+
+pub struct Snapshot[T] {
+    time: float
+    value: T
+}
+
+pub struct Snapshots[T] {
+    // Cuánto se muestra atrasado: el doble de lo que pasa entre dos mensajes.
+    delay: float = 0.1
+    saved: list[Snapshot[T]] = []
+
+    // El que llega tarde se pone en su lugar.
+    fn push(var self, time: float, value: T) {
+        var at = len(self.saved)
+        while at > 0 and self.saved[at - 1].time > time { at -= 1 }
+        self.saved.insert(at, Snapshot(time: time, value: value))
+        if len(self.saved) > 64 { self.saved.remove(0) }
+    }
+
+    // El valor en un momento, mezclando los dos más cercanos. `none` si no hay.
+    fn at(self, now: float, mix: fn(T, T, float) -> T) -> T? {
+        let time = now - self.delay
+        let n = len(self.saved)
+        if n == 0 { return none }
+        if time <= self.saved[0].time { return self.saved[0].value }
+        for i in 1..n {
+            let b = self.saved[i]
+            if time < b.time {
+                let a = self.saved[i - 1]
+                return mix(a.value, b.value, math.part(a.time, b.time, time))
+            }
+        }
+        return self.saved[n - 1].value
+    }
+}
+
+struct Order[A] {
+    number: int
+    action: A
+}
+
+// Para el jugador propio: se mueve al instante, y cuando el servidor contesta se
+// corrige sin que se note.
+pub struct Prediction[S, A] {
+    // Cómo quedó según el servidor, y cómo se ve aquí.
+    state: S
+    pending: list[Order[A]] = []
+    count: int = 0
+
+    // Hace algo ahora. Entrega el número que va en el mensaje al servidor.
+    fn act(var self, action: A, step: fn(S, A) -> S) -> int {
+        self.count += 1
+        self.pending.push(Order(number: self.count, action: action))
+        self.state = step(self.state, action)
+        return self.count
+    }
+
+    // El servidor dice cómo quedó después de la acción `number`: se parte de ahí y
+    // se repiten las que todavía no vio.
+    fn correct(var self, real: S, number: int, step: fn(S, A) -> S) {
+        self.pending = self.pending.filter((o) => o.number > number)
+        self.state = real
+        for o in self.pending { self.state = step(self.state, o.action) }
+    }
+}
+
+// Un reloj que calza con el del servidor.
+pub struct Clock {
+    // Cuánto hay que sumarle al reloj propio.
+    offset: float = 0
+    // Cuánto tarda un mensaje en ir y volver.
+    ping: float = 0
+    samples: int = 0
+
+    // `sent` y `received` son del reloj propio; `server`, la hora que contestó.
+    fn answer(var self, sent: float, server: float, received: float) {
+        let ping = received - sent
+        let offset = server + ping / 2 - received
+        self.samples += 1
+        // Los primeros pesan más; después cambia de a poco.
+        let k = max(1.0 / float(self.samples), 0.1)
+        self.offset = math.lerp(self.offset, offset, k)
+        self.ping = math.lerp(self.ping, ping, k)
+    }
+
+    fn time(self, now: float) -> float { return now + self.offset }
+}

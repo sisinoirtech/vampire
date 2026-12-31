@@ -120,6 +120,71 @@ pub struct Mesh {
         return out
     }
 
+    // Con menos triángulos, para verlo de lejos: junta las esquinas que caen en el
+    // mismo cubo de lado `size`.
+    fn simplified(self, size: float) -> Mesh {
+        var sums: dict[text, geometry.Vec3] = []
+        var counts: dict[text, int] = []
+        var first: dict[text, int] = []
+        let key = (p: geometry.Vec3) => "{math.floor(p.x / size)} {math.floor(p.y / size)} {math.floor(p.z / size)}"
+        let keys = self.points.map(key)
+        for i in 0..len(keys) {
+            sums[keys[i]] = (sums[keys[i]] ?? geometry.Vec3()) + self.points[i]
+            counts[keys[i]] = (counts[keys[i]] ?? 0) + 1
+        }
+        var out = Mesh()
+        for i in 0..len(keys) {
+            if first.contains(keys[i]) { continue }
+            let n = out.add_point((sums[keys[i]] ?? geometry.Vec3()) / float(counts[keys[i]] ?? 1), self.normals[i], self.uvs[i])
+            out.colors[n] = self.colors[i]
+            first[keys[i]] = n
+        }
+        var seen: dict[text, bool] = []
+        for t in 0..self.triangles() {
+            let a = first[keys[self.order[t * 3]]] ?? 0
+            let b = first[keys[self.order[t * 3 + 1]]] ?? 0
+            let c = first[keys[self.order[t * 3 + 2]]] ?? 0
+            let name = "{a} {b} {c}"
+            if a == b or b == c or a == c or seen.contains(name) { continue }
+            seen[name] = true
+            out.order += [a, b, c]
+        }
+        return out.smooth()
+    }
+
+    // Una calcomanía: lo que cae dentro de una caja, un poco por encima y con el
+    // dibujo mirando por su eje `z`. Para huellas, manchas, carteles y agujeros.
+    fn decal(self, box: geometry.Transform3D) -> Mesh {
+        var out = Mesh()
+        let toward = box.rotation.rotate(geometry.vec3(0, 0, 1))
+        for t in 0..self.triangles() {
+            let p = [self.points[self.order[t * 3]], self.points[self.order[t * 3 + 1]], self.points[self.order[t * 3 + 2]]]
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalized()
+            if n.dot(toward) < 0.15 { continue }
+            // En el espacio de la caja va de -0.5 a 0.5: se recorta contra sus caras.
+            var shape = p.map((q) => box.local(q))
+            for side in [geometry.vec3(1, 0, 0), geometry.vec3(0, 1, 0), geometry.vec3(0, 0, 1)] {
+                for sign in [1.0, -1.0] {
+                    var next: list[geometry.Vec3] = []
+                    for i in 0..len(shape) {
+                        let a = shape[i]
+                        let b = shape[(i + 1) % len(shape)]
+                        let da = a.dot(side) * sign - 0.5
+                        let db = b.dot(side) * sign - 0.5
+                        if da <= 0.0 { next.push(a) }
+                        if (da < 0.0 and db > 0.0) or (da > 0.0 and db < 0.0) { next.push(a + (b - a) * (da / (da - db))) }
+                    }
+                    shape = next
+                }
+            }
+            if len(shape) < 3 { continue }
+            let start = len(out.points)
+            for q in shape { out.add_point(box.point(q) + n * 0.01, n, geometry.vec2(q.x + 0.5, 0.5 - q.y)) }
+            for i in 2..len(shape) { out.order += [start, start + i - 1, start + i] }
+        }
+        return out
+    }
+
     // La caja que lo contiene.
     fn bounds(self) -> geometry.Box3 {
         if len(self.points) == 0 { return geometry.Box3() }

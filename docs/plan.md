@@ -49,7 +49,9 @@ Dos reglas valen para todos:
 - [x] Caminos por zonas, árbol de objetos, momentos clave y esqueletos
 - [x] 3D: mallas, luces, sombras, materiales, física y modelos glTF
 - [x] Efectos sobre la imagen
-- [ ] Dibujar miles de objetos iguales de una vez
+- [x] Miles de objetos iguales, reflejos, terrenos, telas y luz calculada de antemano
+- [x] Video, micrófono, MP3 y música que cambia con el juego
+- [x] Texto con formato, tablas, árboles y ventanas del sistema
 - [x] Guardar y cargar partidas
 - [x] Mapas hechos con Tiled
 - [x] Menús, partículas, transiciones e idiomas
@@ -73,7 +75,7 @@ Dos reglas valen para todos:
 
 - [x] Permiso `net` y peticiones a internet
 - [x] JSON y fechas
-- [x] Conexiones directas, para partidas en línea
+- [x] Conexiones directas, cifradas, y con navegadores
 - [x] Tareas en paralelo
 
 ## 9. `noir`, el motor

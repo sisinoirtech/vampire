@@ -64,7 +64,14 @@ Al publicar un número, indica en qué equipo se midió.
 
 ## Código de otros
 
-`lib/third_party` tiene tres archivos de [stb](https://github.com/nothings/stb), de Sean Barrett, sin cambios: `stb_truetype.h` lee tipografías, `stb_image.h` lee JPG y otros formatos de imagen, y `stb_vorbis.h` lee OGG. Se pueden usar con licencia MIT o como dominio público; el texto está al final de cada uno.
+`lib/third_party` tiene bibliotecas de otros autores, sin cambios salvo el nombre de algún archivo. El texto de cada licencia está en el mismo archivo o a su lado.
+
+| Archivo | Para qué | De quién | Licencia |
+|---|---|---|---|
+| `stb_truetype.h`, `stb_image.h`, `stb_vorbis.h` | Tipografías, JPG y OGG | [Sean Barrett](https://github.com/nothings/stb) | MIT o dominio público |
+| `dr_mp3.h` | MP3 | [David Reid](https://github.com/mackron/dr_libs) | MIT-0 o dominio público |
+| `pl_mpeg.h` | Video MPEG-1 | [Dominic Szablewski](https://github.com/phoboslab/pl_mpeg) | MIT |
+| `monocypher.h`, `monocypher_code.h` | Cifrado | [Loup Vaillant](https://github.com/LoupVaillant/Monocypher) | BSD de 2 cláusulas o CC0 |
 
 ## Probar el 3D
 

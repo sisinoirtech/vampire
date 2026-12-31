@@ -1,0 +1,163 @@
+---
+use net
+import encoding
+---
+
+// Hablar con páginas y servidores web en vivo. Con `serve`, un juego hecho en
+// Vampire recibe a jugadores que entran desde un navegador.
+//
+//   var chat = try websocket.connect("wss://ejemplo.com/chat")
+//   for m in chat.poll() { print(m) }
+//   chat.send("hola")
+//
+// `wss://` va cifrado y comprueba con quién habla; `ws://` no.
+
+extern "websocket.c", "network.c" {
+    fn ws_problem() -> text
+    fn ws_connect(url: text) -> pointer?
+    fn ws_accept(port: int) -> pointer?
+    fn ws_state(w: pointer) -> int
+    fn ws_send(w: pointer, bytes: list[int], is_text: bool)
+    fn ws_receive(w: pointer) -> int
+    fn ws_at(i: int) -> int
+    fn ws_is_text() -> bool
+    fn ws_path(w: pointer) -> text
+    fn ws_close(w: pointer)
+    fn sock_open(port: int, udp: bool, everyone: bool) -> int
+    fn sock_port(id: int) -> int
+    fn sock_problem() -> text
+    fn sock_close(id: int)
+}
+
+pub struct Socket {
+    data: pointer
+    waiting: list[text] = []
+    closed: bool = false
+    // Por qué se cerró.
+    problem: text = ""
+
+    fn is_ready(var self) -> bool { return self.state() == 1 }
+
+    // Espera a que termine de conectarse para enviar.
+    fn send(var self, content: text) {
+        if self.state() == 0 { self.waiting.push(content) } elif not self.closed { unsafe { ws_send(self.data, content.bytes(), true) } }
+    }
+    fn send_bytes(var self, bytes: list[int]) { if self.state() == 1 { unsafe { ws_send(self.data, bytes, false) } } }
+
+    // Lo que llegó. Va una vez por cuadro.
+    fn poll(var self) -> list[text] { return self.poll_bytes().map((b) => encoding.utf8(b) ?? "") }
+    fn poll_bytes(var self) -> list[list[int]] {
+        var out: list[list[int]] = []
+        self.state()
+        if self.closed { return out }
+        unsafe {
+            while true {
+                let n = ws_receive(self.data)
+                if n < 0 { break }
+                var bytes: list[int] = []
+                for i in 0..n { bytes.push(ws_at(i)) }
+                out.push(bytes)
+            }
+        }
+        return out
+    }
+
+    fn state(var self) -> int {
+        if self.closed { return -1 }
+        unsafe {
+            let s = ws_state(self.data)
+            if s < 0 { self.problem = ws_problem() }
+            if s == 1 and len(self.waiting) > 0 {
+                for m in self.waiting { ws_send(self.data, m.bytes(), true) }
+                self.waiting = []
+            }
+            return s
+        }
+    }
+
+    fn is_open(var self) -> bool { return self.state() >= 0 }
+
+    fn close(var self) {
+        if self.closed { return }
+        self.closed = true
+        unsafe { ws_close(self.data) }
+    }
+}
+
+pub fn connect(url: text) -> Socket or Error {
+    unsafe {
+        if let w = ws_connect(url) { return Socket(data: w) }
+        return Error("`{url}`: {ws_problem()}")
+    }
+}
+
+pub enum Event {
+    // Alguien entró; `path` es la ruta que pidió, como "/sala/3".
+    Joined(id: int, path: text)
+    Message(id: int, content: text)
+    Left(id: int)
+}
+
+pub struct Server {
+    port_id: int
+    clients: dict[int, Socket] = []
+    // Los que todavía están saludando.
+    arriving: list[int] = []
+    count: int = 0
+
+    fn port(self) -> int { unsafe { return sock_port(self.port_id) } }
+
+    fn poll(var self) -> list[Event] {
+        var out: list[Event] = []
+        unsafe {
+            while true {
+                if let w = ws_accept(self.port_id) {
+                    self.count += 1
+                    self.clients[self.count] = Socket(data: w)
+                    self.arriving.push(self.count)
+                } else {
+                    break
+                }
+            }
+        }
+        for id in self.clients.keys() {
+            let state = self.clients[id].state()
+            if state == 1 and self.arriving.contains(id) {
+                self.arriving = self.arriving.filter((x) => x != id)
+                if let c = self.clients[id] { unsafe { out.push(Event.Joined(id, ws_path(c.data))) } }
+            }
+            for m in self.clients[id].poll() { out.push(Event.Message(id, m)) }
+            if state < 0 {
+                if not self.arriving.contains(id) { out.push(Event.Left(id)) }
+                self.kick(id)
+            }
+        }
+        return out
+    }
+
+    fn send(var self, id: int, content: text) { if self.clients.contains(id) { self.clients[id].send(content) } }
+    fn send_all(var self, content: text) { for id in self.clients.keys() { self.clients[id].send(content) } }
+    fn kick(var self, id: int) {
+        if self.clients.contains(id) { self.clients[id].close() }
+        self.clients.remove(id)
+        self.arriving = self.arriving.filter((x) => x != id)
+    }
+
+    fn close(var self) {
+        for id in self.clients.keys() { self.clients[id].close() }
+        self.clients = []
+        unsafe { sock_close(self.port_id) }
+    }
+}
+
+pub fn serve(port: int) -> Server or Error { return open(port, true) }
+// Solo para este mismo equipo.
+pub fn serve_local(port: int) -> Server or Error { return open(port, false) }
+
+fn open(port: int, everyone: bool) -> Server or Error {
+    unsafe {
+        let s = sock_open(port, false, everyone)
+        if s < 0 { return Error(sock_problem()) }
+        return Server(port_id: s)
+    }
+}

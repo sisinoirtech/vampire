@@ -1,0 +1,98 @@
+---
+use files
+import geometry, math, model3d, physics2d, physics3d
+---
+
+fn near(a: float, b: float, e: float) -> bool { return abs(a - b) < e }
+
+fn run(world: physics3d.World, seconds: float) -> physics3d.World {
+    var w = world
+    for _ in 0..int(seconds * 60) ?? 0 { w.step(1.0 / 60) }
+    return w
+}
+
+fn floor() -> physics3d.World {
+    var w = physics3d.World()
+    w.add(physics3d.wall(geometry.vec3(0, -0.5, 0), geometry.vec3(100, 1, 100)))
+    return w
+}
+
+molly {
+    // En 2D: flota, el viento empuja, la cinta lleva.
+    var p = physics2d.World(gravity: geometry.vec2(0, 900))
+    p.add(physics2d.Body(position: geometry.vec2(100, 0), shape: physics2d.box(20, 20), mass: 200))
+    p.add(physics2d.Body(position: geometry.vec2(200, 0), shape: physics2d.box(20, 20), mass: 800))
+    p.zones.push(physics2d.Zone(area: geometry.Rect(x: 0, y: -100, width: 300, height: 400), pull: physics2d.Pull.Water(100, 1, 3)))
+    let belt = p.add(physics2d.wall(geometry.vec2(1000, 100), 600, 20))
+    p.bodies[belt].surface = geometry.vec2(50, 0)
+    let crate = p.add(physics2d.Body(position: geometry.vec2(800, 79), shape: physics2d.box(20, 20)))
+    p.add(physics2d.Body(position: geometry.vec2(-500, 0), shape: physics2d.circle(5), weight: 0))
+    p.zones.push(physics2d.Zone(area: geometry.Rect(x: -900, y: -100, width: 500, height: 200), pull: physics2d.Pull.Flow(geometry.vec2(-60, 0), 2)))
+    for _ in 0..300 { p.step(1.0 / 60) }
+    print("2D flota {near(p.bodies[0].position.y, 100, 2)} hundido {p.bodies[1].position.y > 150.0} cinta {near(p.bodies[crate].velocity.x, 50, 2)} viento {p.bodies[4].velocity.x < -50.0 or p.bodies[4].position.x < -900.0}")
+
+    var w = floor()
+    w.zones.push(physics3d.Zone(area: geometry.Box3(low: geometry.vec3(-5, 0, -5), high: geometry.vec3(5, 9, 5)), pull: physics3d.Pull.Water(3, 1000, 2)))
+    w.add(physics3d.Body(position: geometry.vec3(0, 5, 0), shape: physics3d.box(1, 1, 1), mass: 500))
+    w.add(physics3d.Body(position: geometry.vec3(3, 5, 0), shape: physics3d.sphere(0.5), mass: 2000))
+    let road = w.add(physics3d.wall(geometry.vec3(20, 0.5, 0), geometry.vec3(20, 1, 2)))
+    w.bodies[road].surface = geometry.vec3(2, 0, 0)
+    w.add(physics3d.Body(position: geometry.vec3(12, 1.5, 0), shape: physics3d.box(0.8, 1, 0.8)))
+    w = run(w, 6)
+    print("3D flota {near(w.bodies[1].position.y, 3, 0.05)} hundido {near(w.bodies[2].position.y, 0.5, 0.03)} cinta {near(w.bodies[4].velocity.x, 2, 0.05)} {near(w.bodies[4].position.y, 1.5, 0.02)}")
+
+    // Un brazo de robot llega a un ángulo y se queda, aunque pese.
+    var robot = floor()
+    robot.add(physics3d.wall(geometry.vec3(0, 3, 0), geometry.vec3(0.2, 0.2, 0.2)))
+    robot.add(physics3d.Body(position: geometry.vec3(0.6, 3, 0), shape: physics3d.box(1, 0.1, 0.1)))
+    robot.connect(1, 2, geometry.vec3(0.1, 3, 0), physics3d.Link.Hinge(geometry.vec3(0, 0, 1)))
+    robot.joints[0].motor_speed = 3
+    robot.joints[0].motor_force = 200
+    robot.joints[0].aim = 1.0
+    robot = run(robot, 3)
+    let arm = robot.bodies[2].rotation.right()
+    print("brazo {near(math.atan2(arm.y, arm.x), 1, 0.06)} {robot.bodies[2].spin.length() < 0.1}")
+
+    // Un muñeco cae y queda en el suelo, entero.
+    let limbs = [
+        physics3d.Limb(name: "torso", from: geometry.vec3(0, 2, 0), to: geometry.vec3(0, 2.6, 0), radius: 0.16),
+        physics3d.Limb(name: "head", from: geometry.vec3(0, 2.65, 0), to: geometry.vec3(0, 2.95, 0), radius: 0.12, parent: "torso", swing: 0.6),
+        physics3d.Limb(name: "arm_l", from: geometry.vec3(0.2, 2.55, 0), to: geometry.vec3(0.75, 2.55, 0), radius: 0.06, parent: "torso", swing: 1.4),
+        physics3d.Limb(name: "arm_r", from: geometry.vec3(-0.2, 2.55, 0), to: geometry.vec3(-0.75, 2.55, 0), radius: 0.06, parent: "torso", swing: 1.4),
+        physics3d.Limb(name: "leg_l", from: geometry.vec3(0.1, 1.95, 0), to: geometry.vec3(0.1, 1.2, 0), radius: 0.09, parent: "torso", swing: 1),
+        physics3d.Limb(name: "leg_r", from: geometry.vec3(-0.1, 1.95, 0), to: geometry.vec3(-0.1, 1.2, 0), radius: 0.09, parent: "torso", swing: 1),
+    ]
+    let fall = physics3d.add_ragdoll(floor(), limbs, 70, 3)
+    var doll = fall.world
+    doll.bodies[1].push(geometry.vec3(60, 0, 40))
+    doll = run(doll, 6)
+    var loose = 0.0
+    var bent = true
+    for j in doll.joints {
+        loose = max(loose, doll.bodies[j.a].to_world(j.anchor_a).distance(doll.bodies[j.b].to_world(j.anchor_b)))
+        match j.link {
+            Cone(axis, swing): {
+                let there = doll.bodies[j.b].rotation.rotate(j.turn.inverse().rotate(axis))
+                if doll.bodies[j.a].rotation.rotate(axis).angle_to(there) > swing + 0.12 { bent = false }
+            }
+            else: {}
+        }
+    }
+    print("muñeco {loose < 0.05} {bent} {doll.bodies.skip(1).all((b) => b.position.y > 0.02 and b.position.y < 0.6)} {fall.ragdoll.turn(doll, "torso").angle_to(geometry.Quaternion()) > 0.5}")
+
+    // Un esqueleto que alcanza un punto y mira hacia otro.
+    let part = (name: text, parent: int, x: float, y: float) => model3d.Node(name: name, parent: parent, rest: geometry.Transform3D(position: geometry.vec3(x, y, 0)))
+    var body = model3d.Model(nodes: [part("hip", -1, 0, 1), part("shoulder", 0, 0.2, 0.5), part("elbow", 1, 0.3, 0), part("hand", 2, 0.3, 0), part("head", 0, 0, 0.7)], order: [0, 1, 2, 3, 4], pieces: [], skins: [], clips: [])
+    body.nodes[0].rest.rotation = geometry.from_axis(geometry.vec3(0, 1, 0), 0.7)
+    let at = geometry.Transform3D(position: geometry.vec3(3, 0, 1), rotation: geometry.from_axis(geometry.vec3(0, 1, 0), 0.4))
+    let goal = geometry.vec3(3.2, 1.8, 1.2)
+    let pose = body.reach(at, body.rest(), [1, 2, 3], goal, geometry.vec3(0, -1, 0))
+    let spots = body.places(at, pose).map((m) => m.point(geometry.Vec3()))
+    print("alcanza {spots[3].distance(goal) < 0.002} {near(spots[1].distance(spots[2]), 0.3, 0.0001)} {near(spots[2].distance(spots[3]), 0.3, 0.0001)}")
+    let far = body.places(at, body.reach(at, body.rest(), [1, 2, 3], geometry.vec3(90, 0, 0), geometry.vec3(0, -1, 0)))
+    print("lejos {near(far[3].point(geometry.Vec3()).distance(far[1].point(geometry.Vec3())), 0.6, 0.001)}")
+    let look = body.look_at(at, body.rest(), 4, geometry.vec3(0, 5, 0), geometry.vec3(0, 0, -1), 1)
+    let m = body.places(at, look)[4]
+    let eye = m.point(geometry.Vec3())
+    print("mira {(m.point(geometry.vec3(0, 0, -1)) - eye).normalized().distance((geometry.vec3(0, 5, 0) - eye).normalized()) < 0.0001}")
+}

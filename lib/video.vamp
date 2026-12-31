@@ -1,0 +1,160 @@
+---
+use files
+import audio, geometry, window
+---
+
+// Películas dentro del juego, y la cámara web.
+//
+//   var intro = try video.load("videos/intro.mpg")
+//   intro.play()
+//   while w.next_frame() and not intro.is_done() {
+//       intro.update(w.dt)
+//       intro.draw(w, geometry.Rect(x: 0, y: 0, width: 640, height: 360))
+//   }
+//
+// Lee MPEG-1, que no paga licencias y se decodifica muy rápido. Cualquier video se
+// convierte con: ffmpeg -i entrada.mp4 -c:v mpeg1video -q:v 4 -c:a mp2 salida.mpg
+
+extern "video.c", "window.c", "sound.c" {
+    fn vid_problem() -> text
+    fn vid_open(path: text) -> pointer?
+    fn vid_info(movie: pointer, what: int) -> int
+    fn vid_seconds(movie: pointer) -> float
+    fn vid_rate(movie: pointer) -> float
+    fn vid_sound(movie: pointer) -> pointer?
+    fn vid_show(movie: pointer, time: float) -> bool
+    fn vid_image(movie: pointer) -> int
+    fn vid_close(movie: pointer)
+    fn cam_count() -> int
+    fn cam_name(i: int) -> text
+    fn cam_open(i: int) -> pointer?
+    fn cam_allowed(camera: pointer) -> int
+    fn cam_show(camera: pointer) -> bool
+    fn cam_info(camera: pointer, what: int) -> int
+    fn cam_close(camera: pointer)
+    fn snd_seconds(sound: pointer) -> float
+}
+
+pub struct Video {
+    data: pointer
+    width: int
+    height: int
+    seconds: float
+    // Cuadros por segundo.
+    rate: float
+    sound: audio.Sound?
+    voice: audio.Voice = audio.Voice(id: 0)
+    volume: float = 1
+    time: float = 0
+    playing: bool = false
+    repeat: bool = false
+    ended: bool = false
+
+    fn play(var self) {
+        if self.playing { return }
+        if self.ended { self.seek(0) }
+        self.playing = true
+        self.ended = false
+        if self.voice.is_playing() {
+            self.voice.resume()
+        } elif let s = self.sound {
+            self.voice = s.play_with(audio.Playback(volume: self.volume, bus: audio.VOICES, start: self.time))
+        }
+    }
+
+    fn pause(var self) {
+        self.playing = false
+        self.voice.pause()
+    }
+
+    fn seek(var self, seconds: float) {
+        self.time = max(seconds, 0.0)
+        self.voice.seek(self.time)
+    }
+
+    // Va una vez por cuadro. La imagen sigue al sonido.
+    fn update(var self, dt: float) {
+        if self.playing {
+            self.time += dt
+            if self.voice.is_playing() {
+                let heard = self.voice.position()
+                if abs(heard - self.time) > 0.1 { self.time = heard }
+            }
+        }
+        unsafe { vid_show(self.data, self.time) }
+        if self.playing and self.time >= self.seconds {
+            self.voice.stop()
+            self.playing = false
+            self.ended = true
+            if self.repeat { self.play() }
+        }
+    }
+
+    fn is_done(self) -> bool { return self.ended }
+
+    // El cuadro actual, para dibujarlo donde sea, también en 3D.
+    fn image(self) -> window.Image { unsafe { return window.Image(id: vid_image(self.data), width: self.width, height: self.height) } }
+
+    // Entero dentro de un rectángulo, sin deformarse.
+    fn draw(self, w: window.Window, r: geometry.Rect) { fit(w, self.image(), r) }
+
+    fn close(var self) {
+        self.voice.stop()
+        unsafe { vid_close(self.data) }
+    }
+}
+
+fn fit(w: window.Window, image: window.Image, r: geometry.Rect) {
+    let size = image.size()
+    if size.x < 1.0 or size.y < 1.0 { return }
+    let scale = min(r.width / size.x, r.height / size.y)
+    let at = geometry.vec2(r.x + (r.width - size.x * scale) / 2, r.y + (r.height - size.y * scale) / 2)
+    w.image_part(image, window.Part(x: 0, y: 0, width: size.x, height: size.y), at, window.Look(scale: scale))
+}
+
+pub fn load(path: text) -> Video or Error {
+    unsafe {
+        if let m = vid_open(path) {
+            var sound: audio.Sound? = none
+            if let s = vid_sound(m) { sound = audio.Sound(data: s, seconds: snd_seconds(s)) }
+            return Video(data: m, width: vid_info(m, 0), height: vid_info(m, 1), seconds: vid_seconds(m), rate: vid_rate(m), sound: sound)
+        }
+        return Error(vid_problem())
+    }
+}
+
+// ---- Cámara web ----
+
+pub struct Webcam {
+    data: pointer
+
+    // Si el jugador dio permiso. `none` mientras no responde.
+    fn allowed(self) -> bool? {
+        unsafe {
+            let state = cam_allowed(self.data)
+            if state == 0 { return none }
+            return state > 0
+        }
+    }
+
+    // Busca lo último que vio. `true` si hay algo nuevo.
+    fn update(self) -> bool { unsafe { return cam_show(self.data) } }
+    fn image(self) -> window.Image { unsafe { return window.Image(id: cam_info(self.data, 0), width: cam_info(self.data, 1), height: cam_info(self.data, 2)) } }
+    fn draw(self, w: window.Window, r: geometry.Rect) { fit(w, self.image(), r) }
+    // Después de cerrarla no se puede usar.
+    fn close(self) { unsafe { cam_close(self.data) } }
+}
+
+// Los nombres de las cámaras conectadas.
+pub fn webcams() -> list[text] {
+    var out: list[text] = []
+    unsafe { for i in 0..cam_count() { out.push(cam_name(i)) } }
+    return out
+}
+
+pub fn webcam(number: int) -> Webcam or Error {
+    unsafe {
+        if let c = cam_open(number) { return Webcam(data: c) }
+        return Error(vid_problem())
+    }
+}

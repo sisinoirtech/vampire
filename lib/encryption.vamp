@@ -1,0 +1,144 @@
+---
+import secrets
+---
+
+// Cifrar, firmar y acordar claves. Por dentro usa Monocypher, una biblioteca chica
+// revisada por expertos.
+//
+//   let key = encryption.new_key()
+//   let hidden = encryption.seal(key, "la llave está bajo la lápida".bytes())
+//   let clear = try encryption.open(key, hidden)
+//
+// Una clave escrita dentro del juego la puede encontrar cualquiera que lo examine.
+
+extern "crypto.c" {
+    fn cry_at(i: int) -> int
+    fn cry_lock(key: list[int], nonce: list[int], data: list[int], extra: list[int]) -> int
+    fn cry_unlock(key: list[int], nonce: list[int], data: list[int], extra: list[int]) -> int
+    fn cry_public(secret: list[int], kind: int) -> int
+    fn cry_shared(secret: list[int], other: list[int]) -> int
+    fn cry_sign(secret: list[int], data: list[int]) -> int
+    fn cry_check(who: list[int], data: list[int], sign: list[int]) -> bool
+    fn cry_password(password: text, salt: list[int]) -> int
+}
+
+fn result(size: int) -> list[int] {
+    var out: list[int] = []
+    unsafe { for i in 0..size { out.push(cry_at(i)) } }
+    return out
+}
+
+fn must(key: list[int]) { if len(key) != 32 { panic("una clave tiene 32 bytes, y esta {len(key)}") } }
+
+// Una clave nueva, imposible de adivinar.
+pub fn new_key() -> list[int] { return secrets.bytes(32) }
+
+// La misma contraseña y la misma sal dan siempre la misma clave. Tarda un poco a
+// propósito: así probar muchas es lento. La sal se guarda junto a lo cifrado.
+pub fn key_from_password(password: text, salt: list[int]) -> list[int] {
+    if len(salt) != 16 { panic("la sal tiene 16 bytes; créala con `secrets.bytes(16)`") }
+    unsafe { return result(cry_password(password, salt)) }
+}
+
+// Cifra: quien no tiene la clave no puede leerlo ni cambiarlo.
+pub fn seal(key: list[int], data: list[int]) -> list[int] {
+    must(key)
+    let nonce = secrets.bytes(24)
+    unsafe { return nonce + result(cry_lock(key, nonce, data, [])) }
+}
+
+// Lo contrario. Falla si la clave es otra o si alguien tocó un solo byte.
+pub fn open(key: list[int], sealed: list[int]) -> list[int] or Error {
+    must(key)
+    if len(sealed) < 40 { return Error("no se pudo abrir: está incompleto") }
+    unsafe {
+        let n = cry_unlock(key, sealed.slice(0, 24), sealed.slice(24, len(sealed)), [])
+        if n < 0 { return Error("no se pudo abrir: la clave es otra, o alguien lo cambió") }
+        return result(n)
+    }
+}
+
+// Con una contraseña, para partidas guardadas y archivos.
+pub fn seal_with_password(password: text, data: list[int]) -> list[int] {
+    let salt = secrets.bytes(16)
+    return salt + seal(key_from_password(password, salt), data)
+}
+
+pub fn open_with_password(password: text, sealed: list[int]) -> list[int] or Error {
+    if len(sealed) < 56 { return Error("no se pudo abrir: está incompleto") }
+    return open(key_from_password(password, sealed.slice(0, 16)), sealed.slice(16, len(sealed)))
+}
+
+// Dos claves que van juntas: la pública se reparte y la secreta no se muestra.
+pub struct KeyPair {
+    secret: list[int]
+    public: list[int]
+
+    // La clave que solo conocen los dos. El otro llega a la misma con su par.
+    fn shared_with(self, other: list[int]) -> list[int] or Error {
+        must(other)
+        unsafe {
+            let n = cry_shared(self.secret, other)
+            if n < 0 { return Error("esa clave pública no es válida") }
+            return result(n)
+        }
+    }
+}
+
+// Para acordar una clave con alguien por un canal que otros pueden mirar.
+pub fn key_pair() -> KeyPair {
+    let secret = new_key()
+    unsafe { return KeyPair(secret: secret, public: result(cry_public(secret, 0))) }
+}
+
+// Firmas: prueban quién escribió algo, y que nadie lo cambió.
+pub struct Signer {
+    secret: list[int]
+    public: list[int]
+
+    fn sign(self, data: list[int]) -> list[int] { unsafe { return result(cry_sign(self.secret, data)) } }
+}
+
+pub fn signer() -> Signer { return signer_from(new_key()) }
+
+pub fn signer_from(secret: list[int]) -> Signer {
+    must(secret)
+    unsafe { return Signer(secret: secret, public: result(cry_public(secret, 1))) }
+}
+
+pub fn check(public: list[int], data: list[int], sign: list[int]) -> bool { unsafe { return cry_check(public, data, sign) } }
+
+// Una conversación cifrada: cada mensaje lleva su número, así nadie puede repetir
+// uno viejo. La usa `network.secure`.
+pub struct Channel {
+    key: list[int]
+    // Quien empezó la conversación numera distinto que el otro.
+    first: bool
+    sent: int = 0
+    received: int = 0
+
+    fn seal(var self, data: list[int]) -> list[int] {
+        self.sent += 1
+        unsafe { return result(cry_lock(self.key, nonce(self.first, self.sent), data, [])) }
+    }
+
+    fn open(var self, data: list[int]) -> list[int] or Error {
+        self.received += 1
+        unsafe {
+            let n = cry_unlock(self.key, nonce(not self.first, self.received), data, [])
+            if n < 0 { return Error("llegó un mensaje que no se pudo abrir") }
+            return result(n)
+        }
+    }
+}
+
+fn nonce(first: bool, number: int) -> list[int] {
+    var out: list[int] = []
+    var n = number
+    for i in 0..23 {
+        out.push(n % 256)
+        n /= 256
+    }
+    if first { return out + [1] }
+    return out + [2]
+}

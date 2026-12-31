@@ -1,0 +1,92 @@
+---
+use files
+import csg, format, geometry, light_baker, math, mesh, terrain, window
+---
+
+fn n(x: float) -> text { return format.decimals(x + 0.000001, 2) }
+fn near(a: float, b: float, e: float) -> bool { return abs(a - b) < e }
+fn cube(x: float, y: float, z: float) -> mesh.Mesh { return mesh.box(geometry.vec3(x, y, z)) }
+
+// Si cada borde lo comparten dos triángulos en sentido contrario, no hay agujeros:
+// la suma de las áreas con dirección da cero.
+fn is_closed(m: mesh.Mesh) -> bool {
+    var sum = geometry.Vec3()
+    for t in 0..m.triangles() {
+        let a = m.points[m.order[t * 3]]
+        sum += (m.points[m.order[t * 3 + 1]] - a).cross(m.points[m.order[t * 3 + 2]] - a)
+    }
+    return sum.length() < 0.0001
+}
+
+molly {
+    let a = cube(2, 2, 2)
+    let b = cube(1, 1, 4)
+    print("{n(csg.subtract(a, b).volume())} {n(csg.union(a, b).volume())} {n(csg.intersect(a, b).volume())}")
+    print("{is_closed(csg.subtract(a, b))} {is_closed(csg.union(a, b))} {is_closed(csg.intersect(a, b))}")
+    // Pegados por una cara, y sin tocarse.
+    print("{n(csg.union(a, cube(2, 2, 2).moved(geometry.vec3(2, 0, 0))).volume())} {n(csg.subtract(a, cube(1, 1, 1).moved(geometry.vec3(9, 0, 0))).volume())}")
+    let ball = mesh.sphere(1.3, 24)
+    let round = csg.intersect(a, ball)
+    let rest = csg.subtract(a, ball)
+    print("{near(round.volume() + rest.volume(), 8, 0.001)} {is_closed(round)} {is_closed(rest)}")
+    let parts = csg.split(a, geometry.Plane(normal: geometry.vec3(0, 1, 0), distance: 0.5))
+    print("{n(parts[0].volume())} {n(parts[1].volume())} {n(parts[0].bounds().low.y)}")
+
+    // Simplificar y calcomanías.
+    let smooth = mesh.sphere(1, 40)
+    let simple = smooth.simplified(0.4)
+    print("{simple.triangles() < smooth.triangles() / 5} {simple.volume() > 3.0}")
+    let mark = a.decal(geometry.Transform3D(position: geometry.vec3(0, 0, 1), scale: geometry.vec3(1, 0.5, 0.4)))
+    print("{n(mark.area())} {n(mark.points[0].z)} {mark.uvs.all((u) => u.x > -0.001 and u.x < 1.001 and u.y > -0.001 and u.y < 1.001)}")
+    let corner = a.decal(geometry.Transform3D(position: geometry.vec3(1, 0, 1), scale: geometry.vec3(1, 1, 3), rotation: geometry.from_axis(geometry.vec3(0, 1, 0), math.PI / 4)))
+    print("{n(corner.area())}")
+
+    // Terreno.
+    var land = terrain.new(40, 40)
+    land.shape((x, z) => x * 0.5)
+    print("{n(land.height(3.3, 7.1))} {n(land.slope(0, 0))} {n(land.height(500, 0))}")
+    land.flatten(geometry.vec2(10, 0), 6, 2)
+    land.raise(geometry.vec2(-10, 0), 4, 3)
+    print("{n(land.height(10, 0))} {n(land.height(-10, 0))} {n(land.height(-10, 12))}")
+    let snow = land.add_paint(window.WHITE)
+    land.paint_where(snow, (x, z) => {
+        if x > 12.0 { return 1.0 }
+        return 0.0
+    })
+    print("{land.paint_at(15, 3)} {land.paint_at(0, 3)}")
+    let whole = land.to_mesh(1)
+    var together = 0
+    for c in land.chunks(4, 1) { together += c.triangles() }
+    print("{whole.triangles()} {together} {land.to_mesh(2).triangles()} {whole.colors.contains(window.WHITE)}")
+    // La malla y la altura coinciden en cualquier parte.
+    var wrong = 0
+    for i in 0..60 {
+        let x = math.sin(float(i) * 3.7) * 19
+        let z = math.cos(float(i) * 2.3) * 19
+        if let d = whole.hit(geometry.Ray(origin: geometry.vec3(x, 100, z), direction: geometry.vec3(0, -1, 0))) { if not near(100.0 - d, land.height(x, z), 0.0001) { wrong += 1 } } else { wrong += 1 }
+    }
+    print("diferencias {wrong}")
+    if let p = land.hit(geometry.Ray(origin: geometry.vec3(-4, 20, 8), direction: geometry.vec3(0, -1, 0)), 50) { print(n(p.y)) }
+    let trees = land.scatter(terrain.Rule(spacing: 3, low: 0, paint: 0, max_slope: 0.7))
+    print("{len(trees) > 20} {trees.all((t) => t.position.y >= 0.0 and near(t.position.y, land.height(t.position.x, t.position.z), 0.0001) and land.paint_at(t.position.x, t.position.z) == 0)}")
+    var cliff = terrain.new(20, 20)
+    cliff.shape((x, z) => {
+        if x > 0.0 { return 8.0 }
+        return 0.0
+    })
+    let steep = cliff.slope(0.5, 0)
+    cliff.erode(60, 0.6)
+    print("{cliff.slope(0.5, 0) < steep} {cliff.heights.all((h) => h >= -0.001 and h <= 8.001)}")
+
+    // Luz de antemano: bajo un techo es más oscuro, y la lámpara no pasa el muro.
+    var room = mesh.plane(8, 8, 8)
+    let roof = cube(3, 0.2, 3).moved(geometry.vec3(-2, 1, -2))
+    let wall = cube(0.2, 3, 8).moved(geometry.vec3(1, 1.5, 0))
+    let baker = light_baker.from_mesh(mesh.join([room, roof, wall]))
+    let lamp = light_baker.Lamp(at: geometry.vec3(3, 1.5, 0), color: window.rgb(255, 0, 0), power: 4, radius: 10)
+    let lit = baker.bake(room, light_baker.Settings(lights: [lamp], sky: window.rgb(0, 0, 200), rays: 64, bounce: 0))
+    let at = (x: int, z: int) => lit.colors[(z + 4) * 9 + x + 4]
+    print("techo {at(-2, -2).b < at(-2, 3).b / 2} lámpara {at(3, 0).r > 150} tras el muro {at(-1, 0).r}")
+    if let h = baker.hit(geometry.Ray(origin: geometry.vec3(-2, 5, -2), direction: geometry.vec3(0, -1, 0)), 100) { print(n(h.distance)) }
+    print("{baker.sees(geometry.vec3(0, 1, 0), geometry.vec3(3, 1, 0))} {baker.sees(geometry.vec3(2, 1, 0), geometry.vec3(3, 1, 0))}")
+}

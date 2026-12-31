@@ -4,12 +4,12 @@ Dónde está en Vampire lo que hace cada clase pública de los dos motores. Es l
 
 | | Unity | Godot |
 |---|---|---|
-| Tienen una biblioteca o son parte del lenguaje | 631 | 513 |
-| Faltan | 146 | 127 |
-| Le tocan a `noir`, el motor | 62 | 19 |
+| Tienen una biblioteca o son parte del lenguaje | 750 | 618 |
+| Faltan | 27 | 18 |
+| Le tocan a `noir`, el motor | 62 | 23 |
 | Son piezas internas o del editor de cada motor | 990 | 378 |
 
-De lo que sirve para programar un juego, tiene un lugar en Vampire el 81 % de las clases de Unity y el 80 % de las de Godot. Es una cuenta por clase, no por función.
+De lo que sirve para programar un juego, tiene un lugar en Vampire el 97 % de las clases de Unity y el 97 % de las de Godot. Es una cuenta por clase. Por función es bastante menos: de 120 elegidas al azar, 54 tenían un equivalente directo. Una buena parte del resto son conexiones internas de cada motor, pero también hay opciones que faltan.
 
 Cómo leerlo:
 
@@ -23,8 +23,8 @@ Cómo leerlo:
 
 Ventana, dibujo, teclado, ratón, pantalla táctil y lienzos.
 
-- **Unity:** `Application`, `Display`, `DisplayInfo`, `GL`, `Graphics`, `LineRenderer`, `RefreshRate`, `RenderTexture`, `RenderTextureDescriptor`, `Resolution`, `Screen`, `SleepTimeout`, `SystemInfo`, `TrailRenderer`
-- **Godot:** `Line2D`, `OS`, `Performance`, `SubViewport`, `Viewport`, `ViewportTexture`, `VisibleOnScreenEnabler2D`, `VisibleOnScreenNotifier2D`, `Window`
+- **Unity:** `AccelerationEvent`, `Application`, `Display`, `DisplayInfo`, `GL`, `Graphics`, `Gyroscope`, `LineRenderer`, `RefreshRate`, `RenderTexture`, `RenderTextureDescriptor`, `Resolution`, `Screen`, `SleepTimeout`, `SystemInfo`, `TrailRenderer`
+- **Godot:** `FileDialog`, `Line2D`, `NativeMenu`, `OS`, `Performance`, `SubViewport`, `Viewport`, `ViewportTexture`, `VisibleOnScreenEnabler2D`, `VisibleOnScreenNotifier2D`, `Window`
 
 ### [`image`](../lib/image.vamp)
 
@@ -59,14 +59,14 @@ La cámara que sigue al personaje.
 Luces y sombras en 2D.
 
 - **Unity:** `Light2DBase`
-- **Godot:** `CanvasModulate`, `DirectionalLight2D`, `Light2D`, `LightOccluder2D`, `PointLight2D`
+- **Godot:** `CanvasModulate`, `DirectionalLight2D`, `Light2D`, `LightOccluder2D`, `OccluderPolygon2D`, `PointLight2D`
 
 ### [`particles`](../lib/particles.vamp)
 
 Partículas: fuego, humo y chispas.
 
-- **Unity:** `ParticleSystem`, `ParticleSystem.Burst`, `ParticleSystem.ColorBySpeedModule`, `ParticleSystem.ColorOverLifetimeModule`, `ParticleSystem.CustomDataModule`, `ParticleSystem.EmissionModule`, `ParticleSystem.EmitParams`, `ParticleSystem.ForceOverLifetimeModule`, `ParticleSystem.InheritVelocityModule`, `ParticleSystem.LifetimeByEmitterSpeedModule`, `ParticleSystem.LimitVelocityOverLifetimeModule`, `ParticleSystem.MainModule`, `ParticleSystem.MinMaxCurve`, `ParticleSystem.MinMaxGradient`, `ParticleSystem.NoiseModule`, `ParticleSystem.Particle`, `ParticleSystem.PlaybackState`, `ParticleSystem.RotationBySpeedModule`, `ParticleSystem.RotationOverLifetimeModule`, `ParticleSystem.ShapeModule`, `ParticleSystem.SizeBySpeedModule`, `ParticleSystem.SizeOverLifetimeModule`, `ParticleSystem.TextureSheetAnimationModule`, `ParticleSystem.TrailModule`, `ParticleSystem.Trails`, `ParticleSystem.VelocityOverLifetimeModule`, `ParticleSystemJobData`, `ParticleSystemNativeArray3`, `ParticleSystemNativeArray4`, `ParticleSystemRenderer`
-- **Godot:** `CPUParticles2D`, `CPUParticles3D`, `GPUParticles2D`, `GPUParticles3D`, `ParticleProcessMaterial`
+- **Unity:** `ParticleSystem`, `ParticleSystem.Burst`, `ParticleSystem.ColorBySpeedModule`, `ParticleSystem.ColorOverLifetimeModule`, `ParticleSystem.CustomDataModule`, `ParticleSystem.EmissionModule`, `ParticleSystem.EmitParams`, `ParticleSystem.ForceOverLifetimeModule`, `ParticleSystem.InheritVelocityModule`, `ParticleSystem.LifetimeByEmitterSpeedModule`, `ParticleSystem.LimitVelocityOverLifetimeModule`, `ParticleSystem.MainModule`, `ParticleSystem.MinMaxCurve`, `ParticleSystem.MinMaxGradient`, `ParticleSystem.NoiseModule`, `ParticleSystem.Particle`, `ParticleSystem.PlaybackState`, `ParticleSystem.RotationBySpeedModule`, `ParticleSystem.RotationOverLifetimeModule`, `ParticleSystem.ShapeModule`, `ParticleSystem.SizeBySpeedModule`, `ParticleSystem.SizeOverLifetimeModule`, `ParticleSystem.TextureSheetAnimationModule`, `ParticleSystem.TrailModule`, `ParticleSystem.Trails`, `ParticleSystem.VelocityOverLifetimeModule`, `ParticleSystemJobData`, `ParticleSystemNativeArray3`, `ParticleSystemNativeArray4`
+- **Godot:** `CPUParticles2D`, `GPUParticles2D`, `ParticleProcessMaterial`
 
 ### [`color`](../lib/color.vamp)
 
@@ -77,10 +77,30 @@ Mezclas y degradados de color.
 
 ### [`ui`](../lib/ui.vamp)
 
-Menús, botones y barras.
+Menús, tablas, árboles, diálogos y barras.
 
-- **Unity:** `AbstractBaseField`, `AbstractGenericMenu`, `AbstractProgressBar`, `AlignmentUtils`, `Background`, `BackgroundGradient`, `BackgroundGradientStop`, `BackgroundPosition`, `BackgroundPropertyHelper`, `BackgroundRepeat`, `BackgroundRepeatInstance`, `BackgroundSize`, `BackgroundThreadAwaitable`, `BaseBoolField`, `BaseCompositeField`, `BaseField`, `BaseField.IgnoreValidationScope`, `BaseFieldMouseDragger`, `BaseListView`, `BaseListViewController`, `BaseMask64Field`, `BaseMaskField`, `BasePopupField`, `BaseSlider`, `BaseVerticalCollectionView`, `BindableElement`, `BorderParams`, `Box`, `BoxShadow`, `CallbackEventHandler`, `Canvas`, `CanvasRenderer`, `ChangeDirection`, `ChangeEvent`, `CollectionPool`, `CollectionViewController`, `CommandEventBase`, `ContextClickEvent`, `ContextualMenuManager`, `ContextualMenuManipulator`, `ContextualMenuPopulateEvent`, `CustomStyleProperty`, `CustomStyleResolvedEvent`, `CustomYieldInstruction`, `DoubleField`, `DropdownField`, `DropdownMenu`, `DropdownMenuAction`, `DropdownMenuEventInfo`, `DropdownMenuItem`, `DropdownMenuSeparator`, `EnumField`, `EventBase`, `EventCallback`, `EventCallbackDefinition`, `EventCallbackGroup`, `EventCommandNames`, `EventDispatcher`, `EventDispatcherGate`, `ExecuteCommandEvent`, `FieldMouseDragger`, `FloatField`, `Foldout`, `GUI`, `GUI.ClipScope`, `GUI.GroupScope`, `GUI.Scope`, `GUI.ScrollViewScope`, `GUIContent`, `GUIDField`, `GUIElement`, `GUILayer`, `GUILayout`, `GUILayout.AreaScope`, `GUILayout.HorizontalScope`, `GUILayout.ScrollViewScope`, `GUILayout.VerticalScope`, `GUILayoutOption`, `GUILayoutUtility`, `GUISettings`, `GUISkin`, `GUIStyle`, `GUIStyleState`, `GUIUtility`, `GenericDropdownMenu`, `GridLine`, `GridTrackSize`, `Hash128Field`, `HelpBox`, `IMGUIContainer`, `IMGUIEvent`, `IgnoreUIChangesScope`, `ImmediateModeElement`, `IntegerField`, `Label`, `Length`, `ListPool`, `ListView`, `ListViewController`, `LongField`, `Mask64Field`, `MaskField`, `MinMaxSlider`, `Painter2D`, `PickResult`, `PopupField`, `PopupWindow`, `ProgressBar`, `RadioButton`, `RadioButtonGroup`, `Range`, `RepeatButton`, `Row`, `RuntimePanelUtils`, `ScrollView`, `Scroller`, `Slider`, `SliderInt`, `Tab`, `TabView`, `TextField`, `TextInputBaseField`, `TextValueField`, `TimingData`, `Toggle`, `ToggleButtonGroup`, `ToggleButtonGroupState`, `TooltipEvent`, `TwoPaneSplitView`, `UIToolkitInputConfiguration`, `UIVertex`, `UnsignedIntegerField`, `UnsignedLongField`, `ValidateCommandEvent`, `VisualElementStyleSheetSet`
-- **Godot:** `AcceptDialog`, `AspectRatioContainer`, `BaseButton`, `BoxContainer`, `Button`, `ButtonGroup`, `CenterContainer`, `CheckBox`, `CheckButton`, `ConfirmationDialog`, `Container`, `Control`, `FlowContainer`, `FoldableContainer`, `FoldableGroup`, `GridContainer`, `HBoxContainer`, `HFlowContainer`, `HScrollBar`, `HSeparator`, `HSlider`, `HSplitContainer`, `ItemList`, `Label`, `LineEdit`, `LinkButton`, `MarginContainer`, `MenuButton`, `NinePatchRect`, `OptionButton`, `Panel`, `PanelContainer`, `Popup`, `PopupMenu`, `PopupPanel`, `ProgressBar`, `Range`, `ReferenceRect`, `ScrollBar`, `ScrollContainer`, `Separator`, `Slider`, `SpinBox`, `SplitContainer`, `SubViewportContainer`, `TabBar`, `TabContainer`, `TextureButton`, `TextureProgressBar`, `TextureRect`, `VBoxContainer`, `VFlowContainer`, `VScrollBar`, `VSeparator`, `VSlider`, `VSplitContainer`
+- **Unity:** `AbstractBaseField`, `AbstractGenericMenu`, `AbstractProgressBar`, `AlignmentUtils`, `Background`, `BackgroundGradient`, `BackgroundGradientStop`, `BackgroundPosition`, `BackgroundPropertyHelper`, `BackgroundRepeat`, `BackgroundRepeatInstance`, `BackgroundSize`, `BackgroundThreadAwaitable`, `BaseBoolField`, `BaseCompositeField`, `BaseField`, `BaseField.IgnoreValidationScope`, `BaseFieldMouseDragger`, `BaseListView`, `BaseListViewController`, `BaseMask64Field`, `BaseMaskField`, `BasePopupField`, `BaseSlider`, `BaseTreeView`, `BaseTreeViewController`, `BaseVerticalCollectionView`, `BindableElement`, `BorderParams`, `Box`, `BoxShadow`, `CallbackEventHandler`, `CanStartDragArgs`, `Canvas`, `CanvasRenderer`, `ChangeDirection`, `ChangeEvent`, `CollectionPool`, `CollectionViewController`, `Column`, `Columns`, `CommandEventBase`, `ContextClickEvent`, `ContextualMenuManager`, `ContextualMenuManipulator`, `ContextualMenuPopulateEvent`, `CustomStyleProperty`, `CustomStyleResolvedEvent`, `CustomYieldInstruction`, `DefaultMultiColumnTreeViewController`, `DefaultTreeViewController`, `DoubleField`, `DragAndDropData`, `DragAndDropEventBase`, `DragEnterEvent`, `DragExitedEvent`, `DragLeaveEvent`, `DragPerformEvent`, `DragUpdatedEvent`, `DropdownField`, `DropdownMenu`, `DropdownMenuAction`, `DropdownMenuEventInfo`, `DropdownMenuItem`, `DropdownMenuSeparator`, `EnumField`, `EventBase`, `EventCallback`, `EventCallbackDefinition`, `EventCallbackGroup`, `EventCommandNames`, `EventDispatcher`, `EventDispatcherGate`, `ExecuteCommandEvent`, `FieldMouseDragger`, `FloatField`, `Foldout`, `GUI`, `GUI.ClipScope`, `GUI.GroupScope`, `GUI.Scope`, `GUI.ScrollViewScope`, `GUIContent`, `GUIDField`, `GUIElement`, `GUILayer`, `GUILayout`, `GUILayout.AreaScope`, `GUILayout.HorizontalScope`, `GUILayout.ScrollViewScope`, `GUILayout.VerticalScope`, `GUILayoutOption`, `GUILayoutUtility`, `GUISettings`, `GUISkin`, `GUIStyle`, `GUIStyleState`, `GUIUtility`, `GenericDropdownMenu`, `GridLine`, `GridTrackSize`, `HandleDragAndDropArgs`, `Hash128Field`, `HelpBox`, `IMGUIContainer`, `IMGUIEvent`, `IgnoreUIChangesScope`, `ImmediateModeElement`, `IntegerField`, `Label`, `Length`, `ListPool`, `ListView`, `ListViewController`, `LongField`, `Mask64Field`, `MaskField`, `MinMaxSlider`, `MultiColumnController`, `MultiColumnListView`, `MultiColumnListViewController`, `MultiColumnTreeView`, `MultiColumnTreeViewController`, `Painter2D`, `PickResult`, `PopupField`, `PopupWindow`, `ProgressBar`, `RadioButton`, `RadioButtonGroup`, `Range`, `RepeatButton`, `Row`, `RuntimePanelUtils`, `ScrollView`, `Scroller`, `SetupDragAndDropArgs`, `Slider`, `SliderInt`, `SortColumnDescription`, `SortColumnDescriptions`, `StartDragArgs`, `Tab`, `TabView`, `TextField`, `TextInputBaseField`, `TextValueField`, `TimingData`, `Toggle`, `ToggleButtonGroup`, `ToggleButtonGroupState`, `TooltipEvent`, `Tree`, `TreeView`, `TreeViewController`, `TreeViewExpansionChangedArgs`, `TreeViewItemData`, `TwoPaneSplitView`, `UIToolkitInputConfiguration`, `UIVertex`, `UnsignedIntegerField`, `UnsignedLongField`, `ValidateCommandEvent`, `VisualElementStyleSheetSet`
+- **Godot:** `AcceptDialog`, `AspectRatioContainer`, `BaseButton`, `BoxContainer`, `Button`, `ButtonGroup`, `CenterContainer`, `CheckBox`, `CheckButton`, `ColorPicker`, `ColorPickerButton`, `ConfirmationDialog`, `Container`, `Control`, `FlowContainer`, `FoldableContainer`, `FoldableGroup`, `GridContainer`, `HBoxContainer`, `HFlowContainer`, `HScrollBar`, `HSeparator`, `HSlider`, `HSplitContainer`, `ItemList`, `Label`, `LineEdit`, `LinkButton`, `MarginContainer`, `MenuBar`, `MenuButton`, `NinePatchRect`, `OptionButton`, `Panel`, `PanelContainer`, `Popup`, `PopupMenu`, `PopupPanel`, `ProgressBar`, `Range`, `ReferenceRect`, `ScrollBar`, `ScrollContainer`, `Separator`, `Slider`, `SpinBox`, `SplitContainer`, `SubViewportContainer`, `TabBar`, `TabContainer`, `TextureButton`, `TextureProgressBar`, `TextureRect`, `Tree`, `TreeItem`, `VBoxContainer`, `VFlowContainer`, `VScrollBar`, `VSeparator`, `VSlider`, `VSplitContainer`
+
+### [`richtext`](../lib/richtext.vamp)
+
+Texto con colores, dibujos y letras que se mueven.
+
+- **Unity:** `PointerDownLinkTagEvent`, `PointerMoveLinkTagEvent`, `PointerOutLinkTagEvent`, `PointerOverLinkTagEvent`, `PointerUpLinkTagEvent`, `SpriteAsset`, `SpriteCharacter`, `SpriteGlyph`, `TextColorGradient`, `TextStyle`, `TextStyleSheet`
+- **Godot:** `CharFXTransform`, `RichTextEffect`, `RichTextLabel`
+
+### [`text_editor`](../lib/text_editor.vamp)
+
+Campo de texto grande, con selección y colores.
+
+- **Godot:** `CodeEdit`, `TextEdit`
+
+### [`video`](../lib/video.vamp)
+
+Películas y cámara web.
+
+- **Unity:** `VideoClip`, `VideoPlayer`, `WebCamDevice`, `WebCamTexture`
+- **Godot:** `CameraFeed`, `CameraTexture`, `VideoStream`, `VideoStreamPlayback`, `VideoStreamPlayer`, `VideoStreamTheora`
 
 ## 3D
 
@@ -88,15 +108,15 @@ Menús, botones y barras.
 
 Dibujar en 3D: luces, sombras, materiales y niebla.
 
-- **Unity:** `DirectionalLight`, `FrustumPlanes`, `Light`, `Material`, `MaterialDefinition`, `PointLight`, `QualitySettings`, `Renderer`, `RenderingLayerMask`, `Skybox`, `SpotLight`, `SpotLightBoxShape`, `SpotLightPyramidShape`
-- **Godot:** `AnimatedSprite3D`, `BaseMaterial3D`, `Camera3D`, `DirectionalLight3D`, `Environment`, `GeometryInstance3D`, `Label3D`, `Light3D`, `Marker3D`, `Material`, `Node3D`, `ORMMaterial3D`, `OmniLight3D`, `ProceduralSkyMaterial`, `RemoteTransform3D`, `Sky`, `SpotLight3D`, `Sprite3D`, `SpriteBase3D`, `StandardMaterial3D`, `VisualInstance3D`, `WorldEnvironment`
+- **Unity:** `BillboardAsset`, `BillboardRenderer`, `BoundingSphere`, `Cubemap`, `CubemapArray`, `CullingGroup`, `CullingGroupEvent`, `DirectionalLight`, `DiscLight`, `Flare`, `FlareLayer`, `FrustumPlanes`, `LOD`, `LODGroup`, `LensFlare`, `Light`, `Material`, `MaterialDefinition`, `Mesh.LodSelectionCurve`, `MeshLodRange`, `OcclusionArea`, `OcclusionPortal`, `PointLight`, `QualitySettings`, `RectangleLight`, `ReflectionProbe`, `ReflectionProbeBlendInfo`, `Renderer`, `RenderingLayerMask`, `Skybox`, `SpeedTreeWindAsset`, `SpotLight`, `SpotLightBoxShape`, `SpotLightPyramidShape`
+- **Godot:** `AnimatedSprite3D`, `AreaLight3D`, `ArrayOccluder3D`, `BaseMaterial3D`, `BoxOccluder3D`, `Camera3D`, `CompressedCubemap`, `CompressedCubemapArray`, `Cubemap`, `CubemapArray`, `DirectionalLight3D`, `Environment`, `GeometryInstance3D`, `Label3D`, `Light3D`, `Marker3D`, `Material`, `MultiMesh`, `MultiMeshInstance2D`, `MultiMeshInstance3D`, `Node3D`, `ORMMaterial3D`, `Occluder3D`, `OccluderInstance3D`, `OmniLight3D`, `PanoramaSkyMaterial`, `PolygonOccluder3D`, `ProceduralSkyMaterial`, `QuadOccluder3D`, `ReflectionProbe`, `RemoteTransform3D`, `Sky`, `SphereOccluder3D`, `SpotLight3D`, `Sprite3D`, `SpriteBase3D`, `StandardMaterial3D`, `VisibleOnScreenEnabler3D`, `VisibleOnScreenNotifier3D`, `VisualInstance3D`, `WorldEnvironment`
 
 ### [`mesh`](../lib/mesh.vamp)
 
 Figuras y terrenos en 3D.
 
-- **Unity:** `CombineInstance`, `Mesh`, `Mesh.MeshData`, `Mesh.MeshDataArray`, `MeshFilter`, `MeshGenerationContext`, `MeshInstance`, `MeshRenderer`, `MeshWriteData`, `SubMeshDescriptor`, `SubMeshInstance`, `Terrain`, `TerrainCallbacks`, `TerrainData`, `TerrainLayer`, `TerrainMap`, `TerrainTileCoord`, `TerrainUtility`, `TextMesh`
-- **Godot:** `ArrayMesh`, `BoxMesh`, `CapsuleMesh`, `Curve3D`, `CylinderMesh`, `ImmediateMesh`, `LineBase3D`, `Mesh`, `MeshDataTool`, `MeshInstance2D`, `MeshInstance3D`, `MeshTexture`, `Path3D`, `PathFollow3D`, `PlaneMesh`, `PointMesh`, `PrimitiveMesh`, `PrismMesh`, `QuadMesh`, `RibbonTrailMesh`, `SphereMesh`, `SurfaceTool`, `TextMesh`, `TorusMesh`, `Trail3D`, `TriangleMesh`, `TubeTrailMesh`
+- **Unity:** `CombineInstance`, `Mesh`, `Mesh.MeshData`, `Mesh.MeshDataArray`, `MeshFilter`, `MeshGenerationContext`, `MeshInstance`, `MeshRenderer`, `MeshWriteData`, `Projector`, `SubMeshDescriptor`, `SubMeshInstance`, `Terrain`, `TerrainCallbacks`, `TerrainData`, `TerrainLayer`, `TerrainMap`, `TerrainTileCoord`, `TerrainUtility`, `TextMesh`
+- **Godot:** `ArrayMesh`, `BoxMesh`, `CapsuleMesh`, `Curve3D`, `CylinderMesh`, `Decal`, `ImmediateMesh`, `LineBase3D`, `Mesh`, `MeshDataTool`, `MeshInstance2D`, `MeshInstance3D`, `MeshTexture`, `Path3D`, `PathFollow3D`, `PlaneMesh`, `PointMesh`, `PrimitiveMesh`, `PrismMesh`, `QuadMesh`, `RibbonTrailMesh`, `SphereMesh`, `SurfaceTool`, `TextMesh`, `TorusMesh`, `Trail3D`, `TriangleMesh`, `TubeTrailMesh`
 
 ### [`model3d`](../lib/model3d.vamp)
 
@@ -109,8 +129,41 @@ Personajes y objetos de Blender, con animaciones.
 
 Física 3D: choques, uniones, personajes y autos.
 
-- **Unity:** `BoxCollider`, `BoxGeometry`, `BoxcastCommand`, `CapsuleCollider`, `CapsuleGeometry`, `CapsulecastCommand`, `CharacterController`, `CharacterJoint`, `ClosestPointCommand`, `Collider`, `ColliderHit`, `Collision`, `ConfigurableJoint`, `ContactPoint`, `ConvexMeshGeometry`, `FixedJoint`, `HingeJoint`, `Joint`, `JointDrive`, `JointLimits`, `JointMotor`, `JointSpring`, `LayerMask`, `MeshCollider`, `OverlapBoxCommand`, `OverlapCapsuleCommand`, `OverlapSphereCommand`, `PhysicMaterial`, `Physics`, `PhysicsMaterial`, `PhysicsScene`, `QueryParameters`, `RaycastCommand`, `RaycastHit`, `Rigidbody`, `SphereCollider`, `SphereGeometry`, `SpherecastCommand`, `SpringJoint`, `TerrainCollider`, `TerrainGeometry`, `TriangleMeshGeometry`, `WheelCollider`, `WheelFrictionCurve`, `WheelHit`
+- **Unity:** `ArticulationBody`, `ArticulationDrive`, `BoxCollider`, `BoxGeometry`, `BoxcastCommand`, `CapsuleCollider`, `CapsuleGeometry`, `CapsulecastCommand`, `CharacterController`, `CharacterJoint`, `ClosestPointCommand`, `Collider`, `ColliderHit`, `Collision`, `ConfigurableJoint`, `ConstantForce`, `ContactPoint`, `ConvexMeshGeometry`, `FixedJoint`, `HingeJoint`, `Joint`, `JointDrive`, `JointLimits`, `JointMotor`, `JointSpring`, `LayerMask`, `MeshCollider`, `OverlapBoxCommand`, `OverlapCapsuleCommand`, `OverlapSphereCommand`, `PhysicMaterial`, `Physics`, `PhysicsMaterial`, `PhysicsScene`, `QueryParameters`, `RaycastCommand`, `RaycastHit`, `Rigidbody`, `SphereCollider`, `SphereGeometry`, `SpherecastCommand`, `SpringJoint`, `TerrainCollider`, `TerrainGeometry`, `TriangleMeshGeometry`, `WheelCollider`, `WheelFrictionCurve`, `WheelHit`
 - **Godot:** `AnimatableBody3D`, `Area3D`, `BoxShape3D`, `CapsuleShape3D`, `CharacterBody3D`, `CollisionObject3D`, `CollisionPolygon3D`, `CollisionShape3D`, `ConcavePolygonShape3D`, `ConeTwistJoint3D`, `ConvexPolygonShape3D`, `CylinderShape3D`, `Generic6DOFJoint3D`, `HeightMapShape3D`, `HingeJoint3D`, `Joint3D`, `KinematicCollision3D`, `PhysicsBody3D`, `PhysicsCastMotionResult3D`, `PhysicsCollideShapeResult3D`, `PhysicsGetRestInfoResult3D`, `PhysicsIntersectPointResult3D`, `PhysicsIntersectRayResult3D`, `PhysicsIntersectShapeResult3D`, `PhysicsMaterial`, `PhysicsPointQueryParameters3D`, `PhysicsRayQueryParameters3D`, `PhysicsShapeQueryParameters3D`, `PhysicsTestMotionParameters3D`, `PhysicsTestMotionResult3D`, `PinJoint3D`, `RayCast3D`, `RigidBody3D`, `SeparationRayShape3D`, `Shape3D`, `ShapeCast3D`, `SliderJoint3D`, `SphereShape3D`, `SpringArm3D`, `StaticBody3D`, `VehicleBody3D`, `VehicleWheel3D`, `World3D`, `WorldBoundaryShape3D`
+
+### [`particles3d`](../lib/particles3d.vamp)
+
+Partículas en 3D: fuego, humo, chispas, lluvia.
+
+- **Unity:** `ParticleCollisionEvent`, `ParticleSystem.ColliderData`, `ParticleSystem.CollisionEvent`, `ParticleSystem.CollisionModule`, `ParticleSystem.ExternalForcesModule`, `ParticleSystem.LightsModule`, `ParticleSystem.SubEmittersModule`, `ParticleSystem.TriggerModule`, `ParticleSystemForceField`, `ParticleSystemRenderer`
+- **Godot:** `CPUParticles3D`, `GPUParticles3D`, `GPUParticlesAttractor3D`, `GPUParticlesAttractorBox3D`, `GPUParticlesAttractorSphere3D`, `GPUParticlesAttractorVectorField3D`, `GPUParticlesCollision3D`, `GPUParticlesCollisionBox3D`, `GPUParticlesCollisionHeightField3D`, `GPUParticlesCollisionSDF3D`, `GPUParticlesCollisionSphere3D`
+
+### [`terrain`](../lib/terrain.vamp)
+
+Terrenos que se esculpen, se pintan y se pueblan.
+
+- **Unity:** `BrushTransform`, `DetailInstanceTransform`, `DetailPrototype`, `PaintContext`, `PatchExtents`, `SplatPrototype`, `TerrainPaintUtility`, `TreeInstance`, `TreePrototype`, `WindZone`
+
+### [`softbody`](../lib/softbody.vamp)
+
+Telas, cuerdas y cuerpos blandos.
+
+- **Unity:** `Cloth`, `ClothSkinningCoefficient`, `ClothSphereColliderPair`, `SoftJointLimit`, `SoftJointLimitSpring`
+- **Godot:** `SkeletonModification2DJiggle`, `SoftBody3D`, `SpringBoneCollision3D`, `SpringBoneCollisionCapsule3D`, `SpringBoneCollisionPlane3D`, `SpringBoneCollisionSphere3D`, `SpringBoneSimulator3D`
+
+### [`csg`](../lib/csg.vamp)
+
+Restar, unir y partir cuerpos.
+
+- **Godot:** `CSGBox3D`, `CSGCombiner3D`, `CSGCylinder3D`, `CSGMesh3D`, `CSGPolygon3D`, `CSGPrimitive3D`, `CSGShape3D`, `CSGSphere3D`, `CSGTorus3D`
+
+### [`light_baker`](../lib/light_baker.vamp)
+
+Luz calculada de antemano.
+
+- **Unity:** `IProbeIntegrator.Result`, `LightBakingOutput`, `LightDataGI`, `LightProbeGroup`, `LightProbeOcclusion`, `LightProbeProxyVolume`, `LightProbes`, `LightProbesQuery`, `LightingSettings`, `LightmapData`, `LightmapSettings`, `Lightmapping`
+- **Godot:** `LightmapGI`, `LightmapGIData`, `LightmapProbe`, `Lightmapper`
 
 ### [`shader`](../lib/shader.vamp)
 
@@ -123,10 +176,19 @@ Efectos: brillo, desenfoque, pantalla vieja, o propios.
 
 ### [`audio`](../lib/audio.vamp)
 
-Efectos y música WAV y OGG, canales, eco y sala.
+Efectos y música WAV, OGG y MP3, canales y micrófono.
 
-- **Unity:** `AudioBehaviour`, `AudioClip`, `AudioConfiguration`, `AudioDistortionFilter`, `AudioEchoFilter`, `AudioFormat`, `AudioHighPassFilter`, `AudioListener`, `AudioLowPassFilter`, `AudioMixer`, `AudioMixerGroup`, `AudioResource`, `AudioReverbFilter`, `AudioReverbZone`, `AudioSettings`, `AudioSettings.Mobile`, `AudioSource`
-- **Godot:** `AudioBusLayout`, `AudioEffect`, `AudioEffectAmplify`, `AudioEffectDelay`, `AudioEffectDistortion`, `AudioEffectFilter`, `AudioEffectHighPassFilter`, `AudioEffectInstance`, `AudioEffectLowPassFilter`, `AudioEffectPanner`, `AudioEffectReverb`, `AudioEffectSpectrumAnalyzer`, `AudioEffectSpectrumAnalyzerInstance`, `AudioListener2D`, `AudioListener3D`, `AudioSample`, `AudioSamplePlayback`, `AudioStream`, `AudioStreamGenerator`, `AudioStreamGeneratorPlayback`, `AudioStreamOggVorbis`, `AudioStreamPlayback`, `AudioStreamPlaybackOggVorbis`, `AudioStreamPlaybackPolyphonic`, `AudioStreamPlaybackResampled`, `AudioStreamPlayer`, `AudioStreamPlayer2D`, `AudioStreamPlayer3D`, `AudioStreamPolyphonic`, `AudioStreamWAV`
+- **Unity:** `AudioBehaviour`, `AudioChorusFilter`, `AudioClip`, `AudioConfiguration`, `AudioDistortionFilter`, `AudioEchoFilter`, `AudioFormat`, `AudioHighPassFilter`, `AudioListener`, `AudioLowPassFilter`, `AudioMixer`, `AudioMixerGroup`, `AudioRenderer`, `AudioResource`, `AudioReverbFilter`, `AudioReverbZone`, `AudioSettings`, `AudioSettings.Mobile`, `AudioSource`, `Microphone`
+- **Godot:** `AudioBusLayout`, `AudioEffect`, `AudioEffectAmplify`, `AudioEffectBandLimitFilter`, `AudioEffectBandPassFilter`, `AudioEffectCapture`, `AudioEffectChorus`, `AudioEffectCompressor`, `AudioEffectDelay`, `AudioEffectDistortion`, `AudioEffectEQ`, `AudioEffectEQ10`, `AudioEffectEQ21`, `AudioEffectEQ6`, `AudioEffectFilter`, `AudioEffectHardLimiter`, `AudioEffectHighPassFilter`, `AudioEffectHighShelfFilter`, `AudioEffectInstance`, `AudioEffectLimiter`, `AudioEffectLowPassFilter`, `AudioEffectLowShelfFilter`, `AudioEffectNotchFilter`, `AudioEffectPanner`, `AudioEffectPhaser`, `AudioEffectPitchShift`, `AudioEffectRecord`, `AudioEffectReverb`, `AudioEffectSpectrumAnalyzer`, `AudioEffectSpectrumAnalyzerInstance`, `AudioEffectStereoEnhance`, `AudioListener2D`, `AudioListener3D`, `AudioSample`, `AudioSamplePlayback`, `AudioStream`, `AudioStreamGenerator`, `AudioStreamGeneratorPlayback`, `AudioStreamMP3`, `AudioStreamMicrophone`, `AudioStreamOggVorbis`, `AudioStreamPlayback`, `AudioStreamPlaybackOggVorbis`, `AudioStreamPlaybackPolyphonic`, `AudioStreamPlaybackResampled`, `AudioStreamPlayer`, `AudioStreamPlayer2D`, `AudioStreamPlayer3D`, `AudioStreamPolyphonic`, `AudioStreamWAV`
+
+### [`music`](../lib/music.vamp)
+
+Música por capas, listas y ritmo.
+
+- **Unity:** `AudioMixerSnapshot`
+- **Godot:** `AudioStreamInteractive`, `AudioStreamPlaybackInteractive`, `AudioStreamPlaybackPlaylist`, `AudioStreamPlaybackSynchronized`, `AudioStreamPlaylist`, `AudioStreamRandomizer`, `AudioStreamSynchronized`
+
+## Mundo y movimiento
 
 ### [`scene`](../lib/scene.vamp)
 
@@ -139,7 +201,7 @@ Efectos y música WAV y OGG, canales, eco y sala.
 
 Física 2D: choques, uniones y rayos.
 
-- **Unity:** `AnchoredJoint2D`, `BoxCollider2D`, `CapsuleCollider2D`, `CircleCollider2D`, `Collider2D`, `ColliderArray2D`, `ColliderDistance2D`, `Collision2D`, `CompositeCollider2D`, `ContactFilter2D`, `ContactPoint2D`, `CustomCollider2D`, `DistanceJoint2D`, `EdgeCollider2D`, `FixedJoint2D`, `FrictionJoint2D`, `HingeJoint2D`, `Joint2D`, `JointAngleLimits2D`, `JointMotor2D`, `JointSuspension2D`, `JointTranslationLimits2D`, `Physics2D`, `PhysicsJobOptions2D`, `PhysicsLowLevelSettings2D`, `PhysicsMaterial2D`, `PhysicsScene2D`, `PhysicsSceneExtensions2D`, `PhysicsShape2D`, `PhysicsShapeGroup2D`, `PhysicsUpdateBehaviour2D`, `PolygonCollider2D`, `RaycastHit2D`, `RelativeJoint2D`, `Rigidbody2D`, `Rigidbody2D.SlideMovement`, `Rigidbody2D.SlideResults`, `SliderJoint2D`, `SpringJoint2D`, `TargetJoint2D`, `TilemapCollider2D`, `WheelJoint2D`
+- **Unity:** `AnchoredJoint2D`, `AreaEffector2D`, `BoxCollider2D`, `BuoyancyEffector2D`, `CapsuleCollider2D`, `CircleCollider2D`, `Collider2D`, `ColliderArray2D`, `ColliderDistance2D`, `Collision2D`, `CompositeCollider2D`, `ConstantForce2D`, `ContactFilter2D`, `ContactPoint2D`, `CustomCollider2D`, `DistanceJoint2D`, `EdgeCollider2D`, `Effector2D`, `FixedJoint2D`, `FrictionJoint2D`, `HingeJoint2D`, `Joint2D`, `JointAngleLimits2D`, `JointMotor2D`, `JointSuspension2D`, `JointTranslationLimits2D`, `Physics2D`, `PhysicsJobOptions2D`, `PhysicsLowLevelSettings2D`, `PhysicsMaterial2D`, `PhysicsScene2D`, `PhysicsSceneExtensions2D`, `PhysicsShape2D`, `PhysicsShapeGroup2D`, `PhysicsUpdateBehaviour2D`, `PlatformEffector2D`, `PointEffector2D`, `PolygonCollider2D`, `RaycastHit2D`, `RelativeJoint2D`, `Rigidbody2D`, `Rigidbody2D.SlideMovement`, `Rigidbody2D.SlideResults`, `SliderJoint2D`, `SpringJoint2D`, `SurfaceEffector2D`, `TargetJoint2D`, `TilemapCollider2D`, `WheelJoint2D`
 - **Godot:** `AnimatableBody2D`, `Area2D`, `CapsuleShape2D`, `CharacterBody2D`, `CircleShape2D`, `CollisionObject2D`, `CollisionPolygon2D`, `CollisionShape2D`, `ConcavePolygonShape2D`, `ConvexPolygonShape2D`, `DampedSpringJoint2D`, `GrooveJoint2D`, `Joint2D`, `KinematicCollision2D`, `PhysicsBody2D`, `PhysicsCastMotionResult2D`, `PhysicsCollideShapeResult2D`, `PhysicsGetRestInfoResult2D`, `PhysicsIntersectPointResult2D`, `PhysicsIntersectRayResult2D`, `PhysicsIntersectShapeResult2D`, `PhysicsPointQueryParameters2D`, `PhysicsRayQueryParameters2D`, `PhysicsShapeQueryParameters2D`, `PhysicsTestMotionParameters2D`, `PhysicsTestMotionResult2D`, `PinJoint2D`, `RayCast2D`, `RectangleShape2D`, `RigidBody2D`, `SegmentShape2D`, `SeparationRayShape2D`, `Shape2D`, `ShapeCast2D`, `StaticBody2D`, `World2D`, `WorldBoundaryShape2D`
 
 ### [`navigation`](../lib/navigation.vamp)
@@ -227,10 +289,28 @@ El juego en varios idiomas.
 
 ### [`network`](../lib/network.vamp)
 
-Partidas en línea, TCP y UDP.
+Partidas en línea, TCP y UDP, también cifradas.
 
-- **Unity:** `Ping`
-- **Godot:** `ENetConnection`, `ENetMultiplayerPeer`, `ENetPacketPeer`, `IP`, `MultiplayerAPI`, `MultiplayerPeer`, `MultiplayerSpawner`, `MultiplayerSynchronizer`, `OfflineMultiplayerPeer`, `PacketPeer`, `PacketPeerStream`, `PacketPeerUDP`, `SceneMultiplayer`, `StreamPeer`, `StreamPeerBuffer`, `StreamPeerSocket`, `StreamPeerTCP`
+- **Unity:** `CertificateHandler`, `Ping`
+- **Godot:** `ENetConnection`, `ENetMultiplayerPeer`, `ENetPacketPeer`, `IP`, `MultiplayerAPI`, `MultiplayerPeer`, `MultiplayerSpawner`, `OfflineMultiplayerPeer`, `PacketPeer`, `PacketPeerStream`, `PacketPeerUDP`, `SceneMultiplayer`, `StreamPeer`, `StreamPeerBuffer`, `StreamPeerSocket`, `StreamPeerTCP`, `StreamPeerTLS`, `TLSOptions`
+
+### [`replication`](../lib/replication.vamp)
+
+Que los demás se vean moverse suave.
+
+- **Godot:** `MultiplayerSynchronizer`
+
+### [`websocket`](../lib/websocket.vamp)
+
+Hablar con navegadores y servidores web.
+
+- **Godot:** `WebSocketMultiplayerPeer`, `WebSocketPeer`
+
+### [`port_mapping`](../lib/port_mapping.vamp)
+
+Pedirle al router que abra un puerto.
+
+- **Godot:** `UPNP`, `UPNPDevice`
 
 ## Datos
 
@@ -309,6 +389,12 @@ Huellas de datos.
 - **Unity:** `HashSetPool`
 - **Godot:** `HMACContext`, `HashingContext`
 
+### [`encryption`](../lib/encryption.vamp)
+
+Cifrar, firmar y acordar claves.
+
+- **Godot:** `AESContext`, `Crypto`, `CryptoKey`, `X509Certificate`
+
 ## El lenguaje
 
 No hace falta importar nada: listas, diccionarios, textos, `files`, `time`, funciones guardadas como valor y `enum` para los avisos.
@@ -318,76 +404,44 @@ No hace falta importar nada: listas, diccionarios, textos, `files`, `time`, func
 
 ## Faltan
 
-### Luz calculada de antemano, reflejos y calcomanías
+### Cambiar los choques mientras se calculan
 
-- **Unity:** `Cubemap`, `CubemapArray`, `DiscLight`, `DynamicGI`, `Flare`, `FlareLayer`, `HDROutputSettings`, `IProbeIntegrator.Result`, `LensFlare`, `LightBakingOutput`, `LightDataGI`, `LightProbeGroup`, `LightProbeOcclusion`, `LightProbeProxyVolume`, `LightProbes`, `LightProbesQuery`, `LightingSettings`, `LightmapData`, `LightmapSettings`, `Lightmapping`, `Projector`, `RectangleLight`, `ReflectionProbe`, `ReflectionProbeBlendInfo`
-- **Godot:** `AreaLight3D`, `CameraAttributes`, `CameraAttributesPhysical`, `CameraAttributesPractical`, `CompressedCubemap`, `CompressedCubemapArray`, `Cubemap`, `CubemapArray`, `Decal`, `FogMaterial`, `FogVolume`, `LightmapGI`, `LightmapGIData`, `LightmapProbe`, `Lightmapper`, `PanoramaSkyMaterial`, `PhysicalSkyMaterial`, `ReflectionProbe`, `VoxelGI`, `VoxelGIData`
+- **Unity:** `ArticulationJacobian`, `ArticulationReducedSpace`, `ContactPair`, `ContactPairHeader`, `ContactPairPoint`, `ImmediateContact`, `ImmediatePhysics`, `ImmediateTransform`, `ModifiableContactPair`, `ModifiableMassProperties`
 
-### Tablas, árboles y ventanas de archivos
+### Luz que rebota en vivo, niebla con forma y pantallas HDR
 
-- **Unity:** `BaseTreeView`, `BaseTreeViewController`, `CanStartDragArgs`, `Column`, `Columns`, `DefaultMultiColumnTreeViewController`, `DefaultTreeViewController`, `DragAndDropData`, `DragAndDropEventBase`, `DragEnterEvent`, `DragExitedEvent`, `DragLeaveEvent`, `DragPerformEvent`, `DragUpdatedEvent`, `HandleDragAndDropArgs`, `MultiColumnController`, `MultiColumnListView`, `MultiColumnListViewController`, `MultiColumnTreeView`, `MultiColumnTreeViewController`, `SetupDragAndDropArgs`, `SortColumnDescription`, `SortColumnDescriptions`, `StartDragArgs`, `Tree`, `TreeView`, `TreeViewController`, `TreeViewExpansionChangedArgs`, `TreeViewItemData`
-- **Godot:** `ColorPicker`, `ColorPickerButton`, `FileDialog`, `MenuBar`, `NativeMenu`, `StatusIndicator`, `Tree`, `TreeItem`
-
-### Música que cambia sola y MP3
-
-- **Unity:** `AudioChorusFilter`, `AudioMixerSnapshot`
-- **Godot:** `AudioEffectBandLimitFilter`, `AudioEffectBandPassFilter`, `AudioEffectChorus`, `AudioEffectCompressor`, `AudioEffectEQ`, `AudioEffectEQ10`, `AudioEffectEQ21`, `AudioEffectEQ6`, `AudioEffectHardLimiter`, `AudioEffectHighShelfFilter`, `AudioEffectLimiter`, `AudioEffectLowShelfFilter`, `AudioEffectNotchFilter`, `AudioEffectPhaser`, `AudioEffectPitchShift`, `AudioEffectStereoEnhance`, `AudioStreamInteractive`, `AudioStreamMP3`, `AudioStreamPlaybackInteractive`, `AudioStreamPlaybackPlaylist`, `AudioStreamPlaybackSynchronized`, `AudioStreamPlaylist`, `AudioStreamRandomizer`, `AudioStreamSynchronized`
-
-### Ocultar y simplificar lo lejano
-
-- **Unity:** `BillboardAsset`, `BillboardRenderer`, `BoundingSphere`, `CullingGroup`, `CullingGroupEvent`, `LOD`, `LODGroup`, `Mesh.LodSelectionCurve`, `MeshLodRange`, `OcclusionArea`, `OcclusionPortal`, `SpeedTreeWindAsset`
-- **Godot:** `ArrayOccluder3D`, `BoxOccluder3D`, `MultiMesh`, `MultiMeshInstance2D`, `MultiMeshInstance3D`, `Occluder3D`, `OccluderInstance3D`, `OccluderPolygon2D`, `PolygonOccluder3D`, `QuadOccluder3D`, `SphereOccluder3D`, `VisibleOnScreenEnabler3D`, `VisibleOnScreenNotifier3D`
-
-### Texto con formato y editores de código
-
-- **Unity:** `FontFeatureTable`, `GlyphAdjustmentRecord`, `GlyphPairAdjustmentRecord`, `PointerDownLinkTagEvent`, `PointerMoveLinkTagEvent`, `PointerOutLinkTagEvent`, `PointerOverLinkTagEvent`, `PointerUpLinkTagEvent`, `SpriteAsset`, `SpriteCharacter`, `SpriteGlyph`, `TextColorGradient`, `TextStyle`, `TextStyleSheet`, `UnicodeLineBreakingRules`
-- **Godot:** `CharFXTransform`, `CodeEdit`, `GraphEdit`, `GraphElement`, `GraphFrame`, `GraphNode`, `RichTextEffect`, `RichTextLabel`, `TextEdit`
-
-### Cadenas de cuerpos articulados y empujes por zona
-
-- **Unity:** `AreaEffector2D`, `ArticulationBody`, `ArticulationDrive`, `ArticulationJacobian`, `ArticulationReducedSpace`, `BuoyancyEffector2D`, `ConstantForce`, `ConstantForce2D`, `ContactPair`, `ContactPairHeader`, `ContactPairPoint`, `Effector2D`, `ImmediateContact`, `ImmediatePhysics`, `ImmediateTransform`, `ModifiableContactPair`, `ModifiableMassProperties`, `PlatformEffector2D`, `PointEffector2D`, `SurfaceEffector2D`
-
-### Partículas en 3D con choques
-
-- **Unity:** `ParticleCollisionEvent`, `ParticleSystem.ColliderData`, `ParticleSystem.CollisionEvent`, `ParticleSystem.CollisionModule`, `ParticleSystem.ExternalForcesModule`, `ParticleSystem.LightsModule`, `ParticleSystem.SubEmittersModule`, `ParticleSystem.TriggerModule`, `ParticleSystemForceField`
-- **Godot:** `GPUParticlesAttractor3D`, `GPUParticlesAttractorBox3D`, `GPUParticlesAttractorSphere3D`, `GPUParticlesAttractorVectorField3D`, `GPUParticlesCollision3D`, `GPUParticlesCollisionBox3D`, `GPUParticlesCollisionHeightField3D`, `GPUParticlesCollisionSDF3D`, `GPUParticlesCollisionSphere3D`
-
-### Conexiones cifradas y directas entre jugadores
-
-- **Unity:** `CertificateHandler`
-- **Godot:** `AESContext`, `Crypto`, `CryptoKey`, `PacketPeerDTLS`, `StreamPeerTLS`, `StreamPeerUDS`, `TLSOptions`, `UPNP`, `UPNPDevice`, `WebRTCDataChannel`, `WebRTCMultiplayerPeer`, `WebRTCPeerConnection`, `WebSocketMultiplayerPeer`, `WebSocketPeer`, `X509Certificate`
-
-### Video, cámara web y micrófono
-
-- **Unity:** `AudioRenderer`, `Microphone`, `VideoClip`, `VideoPlayer`, `WebCamDevice`, `WebCamTexture`
-- **Godot:** `AudioEffectCapture`, `AudioEffectRecord`, `AudioStreamMicrophone`, `CameraFeed`, `CameraTexture`, `VideoStream`, `VideoStreamPlayback`, `VideoStreamPlayer`, `VideoStreamTheora`
-
-### Telas y cuerpos blandos
-
-- **Unity:** `Cloth`, `ClothSkinningCoefficient`, `ClothSphereColliderPair`, `SoftJointLimit`, `SoftJointLimitSpring`
-- **Godot:** `SkeletonModification2DJiggle`, `SoftBody3D`, `SpringBoneCollision3D`, `SpringBoneCollisionCapsule3D`, `SpringBoneCollisionPlane3D`, `SpringBoneCollisionSphere3D`, `SpringBoneSimulator3D`
+- **Unity:** `DynamicGI`, `HDROutputSettings`
+- **Godot:** `CameraAttributes`, `CameraAttributesPhysical`, `CameraAttributesPractical`, `FogMaterial`, `FogVolume`, `PhysicalSkyMaterial`, `VoxelGI`, `VoxelGIData`
 
 ### Realidad virtual y sensores del teléfono
 
-- **Unity:** `AccelerationEvent`, `AndroidInput`, `Compass`, `Gyroscope`, `Handheld`, `LocationInfo`, `LocationService`, `PenData`, `TouchScreenKeyboard.Android`
+- **Unity:** `AndroidInput`, `Compass`, `Handheld`, `LocationInfo`, `LocationService`, `PenData`, `TouchScreenKeyboard.Android`
 - **Godot:** `InputEventMIDI`
-
-### Restar y unir sólidos
-
-- **Godot:** `CSGBox3D`, `CSGCombiner3D`, `CSGCylinder3D`, `CSGMesh3D`, `CSGPolygon3D`, `CSGPrimitive3D`, `CSGShape3D`, `CSGSphere3D`, `CSGTorus3D`, `MeshConvexDecompositionSettings`
-
-### Vegetación y pintura de terrenos
-
-- **Unity:** `BrushTransform`, `DetailInstanceTransform`, `DetailPrototype`, `PaintContext`, `PatchExtents`, `SplatPrototype`, `TerrainPaintUtility`, `TreeInstance`, `TreePrototype`, `WindZone`
 
 ### Programas que corren en la tarjeta de video
 
 - **Unity:** `ComputeShader`, `CustomRenderTexture`, `CustomRenderTextureManager`, `CustomRenderTextureUpdateZone`
 - **Godot:** `VisualShader`, `VisualShaderGroup`
 
+### Conexiones WebRTC, y partidas cifradas por UDP
+
+- **Godot:** `PacketPeerDTLS`, `StreamPeerUDS`, `WebRTCDataChannel`, `WebRTCMultiplayerPeer`, `WebRTCPeerConnection`
+
+### Letras que se unen, como en árabe o hindi
+
+- **Unity:** `FontFeatureTable`, `GlyphAdjustmentRecord`, `GlyphPairAdjustmentRecord`, `UnicodeLineBreakingRules`
+
+### Partir un cuerpo con entradas en varios sin ellas
+
+- **Godot:** `MeshConvexDecompositionSettings`
+
+### Un ícono junto al reloj del sistema
+
+- **Godot:** `StatusIndicator`
+
 ## Para `noir`
 
 Conectar las piezas, cargar recursos y guardar escenas es trabajo del motor.
 
 - **Unity:** `AnimatorOverrideController`, `AsyncInstantiateOperation`, `AsyncInstantiateOperation.Awaiter`, `AttachToPanelEvent`, `Behaviour`, `Binding`, `BindingActivationContext`, `BindingContext`, `BindingId`, `BindingInfo`, `BindingResult`, `Component`, `ComponentBindingDispatcher`, `ConverterGroup`, `ConverterGroups`, `CreateSceneParameters`, `CustomBinding`, `DataBinding`, `DataSourceContext`, `DataSourceContextChanged`, `DetachFromPanelEvent`, `DictionaryIgnoredEntries`, `DictionaryPool`, `DownloadHandlerAssetBundle`, `ExpressionEvaluator`, `FontAsset`, `FontAssetCreationEditorSettings`, `GameObject`, `Gizmos`, `GridBrushBase`, `InstantiateParameters`, `LazyLoadReference`, `LoadSceneParameters`, `LocalizationAsset`, `MonoBehaviour`, `Object`, `PanelChangedEventBase`, `PanelInputConfiguration`, `PanelRenderer`, `PanelSettings`, `PanelTextSettings`, `ParameterBinding`, `PropertyChangedEvent`, `RenderSettings`, `ResourceRequest`, `Resources`, `ResourcesAPI`, `RuntimeAnimatorController`, `SceneManager`, `SceneManagerAPI`, `SceneUtility`, `ScriptableObject`, `SpriteAtlasManager`, `SpriteAtlasRuntimeConfig`, `TextAsset`, `ThemeStyleSheet`, `UIDocument`, `UQuery`, `UQueryBuilder`, `UQueryState`, `UnityWebRequestAssetBundle`, `VisualTreeAsset`
-- **Godot:** `BoneMap`, `Expression`, `GridMap`, `ImporterMesh`, `ImporterMeshInstance3D`, `MeshLibrary`, `Node3DGizmo`, `PCKPacker`, `PackedScene`, `ProjectSettings`, `Resource`, `ResourcePreloader`, `RetargetModifier3D`, `ScenePaint2DEditor`, `SceneReplicationConfig`, `SceneState`, `SkeletonProfile`, `SkeletonProfileHumanoid`, `UndoRedo`
+- **Godot:** `BoneMap`, `Expression`, `GraphEdit`, `GraphElement`, `GraphFrame`, `GraphNode`, `GridMap`, `ImporterMesh`, `ImporterMeshInstance3D`, `MeshLibrary`, `Node3DGizmo`, `PCKPacker`, `PackedScene`, `ProjectSettings`, `Resource`, `ResourcePreloader`, `RetargetModifier3D`, `ScenePaint2DEditor`, `SceneReplicationConfig`, `SceneState`, `SkeletonProfile`, `SkeletonProfileHumanoid`, `UndoRedo`

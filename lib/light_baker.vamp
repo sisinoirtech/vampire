@@ -1,0 +1,222 @@
+---
+import geometry, math, mesh, window
+---
+
+// Luz calculada de antemano. Tarda al cargar el nivel, pero después no cuesta nada:
+// queda pintada en los colores de la malla, con sus sombras y rincones oscuros.
+//
+//   let baker = light_baker.from_mesh(level)
+//   let lit = baker.bake(level, light_baker.Settings(lights: [torch], sky: window.rgb(60, 70, 110)))
+//   frame.draw(try render3d.upload(lit), place, render3d.Material(unlit: true))
+//
+// La luz se guarda en las esquinas: un piso grande necesita varias divisiones.
+
+// Un árbol de cajas: encuentra qué triángulo toca un rayo sin mirarlos todos.
+struct Branch {
+    box: geometry.Box3
+    // Sus dos ramas, o -1 y los triángulos que tiene.
+    left: int = -1
+    right: int = -1
+    first: int = 0
+    count: int = 0
+}
+
+pub struct Baker {
+    points: list[geometry.Vec3]
+    order: list[int]
+    colors: list[window.Color]
+    list: list[int]
+    branches: list[Branch] = []
+
+    fn build(var self, first: int, count: int) -> int {
+        var box = self.box_of(self.list[first])
+        for i in first..first + count { box = box.union(self.box_of(self.list[i])) }
+        let me = len(self.branches)
+        self.branches.push(Branch(box: box, first: first, count: count))
+        if count <= 4 { return me }
+        // Se parte por el lado más largo, dejando la mitad en cada rama.
+        let s = box.size()
+        let along = (t: int) => {
+            let c = self.box_of(t).center()
+            if s.x >= s.y and s.x >= s.z { return c.x }
+            if s.y >= s.z { return c.y }
+            return c.z
+        }
+        let sorted = self.list.slice(first, first + count).sorted_by(along)
+        for i in 0..count { self.list[first + i] = sorted[i] }
+        let half = count / 2
+        self.branches[me].left = self.build(first, half)
+        self.branches[me].right = self.build(first + half, count - half)
+        return me
+    }
+
+    fn box_of(self, t: int) -> geometry.Box3 {
+        let a = self.points[self.order[t * 3]]
+        let b = self.points[self.order[t * 3 + 1]]
+        let c = self.points[self.order[t * 3 + 2]]
+        return geometry.Box3(low: a.min(b).min(c), high: a.max(b).max(c))
+    }
+
+    // El primer triángulo que toca un rayo antes de `far`, y a qué distancia.
+    fn hit(self, r: geometry.Ray, far: float) -> Hit? {
+        var best: Hit? = none
+        var limit = far
+        if len(self.branches) == 0 { return none }
+        var todo = [0]
+        while len(todo) > 0 {
+            if let i = todo.pop() {
+                let b = self.branches[i]
+                if not enters(b.box, r, limit) { continue }
+                if b.left >= 0 {
+                    todo.push(b.right)
+                    todo.push(b.left)
+                    continue
+                }
+                for k in b.first..b.first + b.count {
+                    let t = self.list[k]
+                    if let d = r.hit_triangle(self.points[self.order[t * 3]], self.points[self.order[t * 3 + 1]], self.points[self.order[t * 3 + 2]]) {
+                        if d > 0.0005 and d < limit {
+                            limit = d
+                            best = Hit(triangle: t, distance: d)
+                        }
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    // Si dos puntos se ven sin nada en medio.
+    fn sees(self, a: geometry.Vec3, b: geometry.Vec3) -> bool {
+        let far = a.distance(b)
+        if far < 0.001 { return true }
+        return self.hit(geometry.Ray(origin: a, direction: (b - a) / far), far - 0.001) == none
+    }
+
+    // La luz directa que llega a un punto.
+    fn direct(self, p: geometry.Vec3, n: geometry.Vec3, s: Settings) -> geometry.Vec3 {
+        var out = geometry.Vec3()
+        if s.sun_power > 0.0 {
+            let way = s.sun.normalized() * -1
+            let facing = n.dot(way)
+            if facing > 0.0 and self.hit(geometry.Ray(origin: p + n * 0.002, direction: way), 100000) == none { out += light_of(s.sun_color) * (facing * s.sun_power) }
+        }
+        for l in s.lights {
+            let gap = l.at - p
+            let far = gap.length()
+            let facing = n.dot(gap / max(far, 0.0001))
+            if far >= l.radius or facing <= 0.0 or not self.sees(p + n * 0.002, l.at) { continue }
+            let edge = far / l.radius
+            let fade = math.clamp(1.0 - edge * edge * edge * edge, 0.0, 1.0)
+            out += light_of(l.color) * (facing * l.power * fade * fade / (1.0 + far * far * 0.25))
+        }
+        return out
+    }
+
+    // Pinta la luz en los colores de una malla.
+    fn bake(self, m: mesh.Mesh, s: Settings) -> mesh.Mesh {
+        var out = m
+        for i in 0..len(m.points) {
+            let p = m.points[i]
+            let n = m.normals[i]
+            var light = self.direct(p, n, s)
+            // Rayos hacia todos lados: los que escapan traen luz del cielo, y los
+            // que chocan, la que rebota.
+            let side = any_side(n)
+            let other = n.cross(side)
+            var around = geometry.Vec3()
+            for k in 0..s.rays {
+                // Repartidos parejo, y más hacia el frente.
+                let u = (float(k) + 0.5) / float(s.rays)
+                let turn = float(k) * 2.399963 + float(i) * 0.7
+                let flat = math.sqrt(u)
+                let way = side * (math.cos(turn) * flat) + other * (math.sin(turn) * flat) + n * math.sqrt(1.0 - u)
+                if let h = self.hit(geometry.Ray(origin: p + n * 0.002, direction: way), s.reach) {
+                    if s.bounce > 0.0 {
+                        let a = self.points[self.order[h.triangle * 3]]
+                        var face = (self.points[self.order[h.triangle * 3 + 1]] - a).cross(self.points[self.order[h.triangle * 3 + 2]] - a).normalized()
+                        if face.dot(way) > 0.0 { face = face * -1 }
+                        around += self.direct(p + n * 0.002 + way * h.distance, face, s).scaled(light_of(self.colors[self.order[h.triangle * 3]])) * s.bounce
+                    }
+                } else {
+                    around += light_of(s.sky)
+                }
+            }
+            if s.rays > 0 { light += around / float(s.rays) }
+            let c = m.colors[i]
+            let seen = light_of(c).scaled(light)
+            out.colors[i] = window.Color(r: shown(seen.x), g: shown(seen.y), b: shown(seen.z), a: c.a)
+        }
+        return out
+    }
+}
+
+pub struct Hit {
+    triangle: int
+    distance: float
+}
+
+pub struct Lamp {
+    at: geometry.Vec3
+    color: window.Color = window.WHITE
+    power: float = 3
+    radius: float = 12
+}
+
+pub struct Settings {
+    lights: list[Lamp] = []
+    // Hacia dónde va el sol; con fuerza 0 no hay.
+    sun: geometry.Vec3 = geometry.vec3(-0.5, -1, -0.4)
+    sun_color: window.Color = window.WHITE
+    sun_power: float = 0
+    // La luz que llega del cielo abierto.
+    sky: window.Color = window.rgb(120, 130, 160)
+    // Rayos por esquina: más es más suave y más lento.
+    rays: int = 48
+    // Hasta dónde un objeto oscurece a otro.
+    reach: float = 20
+    // Cuánta luz rebota en las cosas.
+    bounce: float = 0.6
+}
+
+// Con todo lo que da sombra.
+pub fn from_mesh(m: mesh.Mesh) -> Baker {
+    var out = Baker(points: m.points, order: m.order, colors: m.colors, list: [])
+    for i in 0..m.triangles() { out.list.push(i) }
+    if len(out.list) > 0 { out.build(0, len(out.list)) }
+    return out
+}
+
+fn enters(b: geometry.Box3, r: geometry.Ray, limit: float) -> bool {
+    var low = 0.0
+    var high = limit
+    let o = [r.origin.x, r.origin.y, r.origin.z]
+    let d = [r.direction.x, r.direction.y, r.direction.z]
+    let bottom = [b.low.x, b.low.y, b.low.z]
+    let top = [b.high.x, b.high.y, b.high.z]
+    for k in 0..3 {
+        if abs(d[k]) < 0.0000001 {
+            if o[k] < bottom[k] or o[k] > top[k] { return false }
+            continue
+        }
+        let x = (bottom[k] - o[k]) / d[k]
+        let y = (top[k] - o[k]) / d[k]
+        low = max(low, min(x, y))
+        high = min(high, max(x, y))
+        if low > high + 0.0001 { return false }
+    }
+    return true
+}
+
+fn any_side(n: geometry.Vec3) -> geometry.Vec3 {
+    let s = n.cross(geometry.vec3(0, 1, 0))
+    if s.length() < 0.1 { return n.cross(geometry.vec3(1, 0, 0)).normalized() }
+    return s.normalized()
+}
+
+// Los colores de pantalla no son cantidades de luz: se suman mal.
+fn light_of(c: window.Color) -> geometry.Vec3 {
+    let k = (n: int) => float(n) * float(n) / 65025
+    return geometry.vec3(k(c.r), k(c.g), k(c.b))
+}
+fn shown(x: float) -> int { return int(math.sqrt(math.clamp(x, 0.0, 1.0)) * 255 + 0.5) ?? 0 }

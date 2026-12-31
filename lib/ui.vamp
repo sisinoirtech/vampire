@@ -1,5 +1,5 @@
 ---
-import math, window, geometry
+import math, window, geometry, color
 ---
 
 // Menús, botones y barras. Se escriben dentro del ciclo del juego, en el orden
@@ -36,6 +36,30 @@ struct Scroll {
     offset: float
 }
 
+// Una lista que se abre encima de todo.
+struct Popup {
+    name: text
+    at: geometry.Vec2
+    items: list[text]
+    // Recién abierta: el clic que la abrió no la cierra.
+    fresh: bool = true
+}
+
+// Una fila de `tree`.
+pub struct Branch {
+    name: text
+    // Qué tan adentro está; la primera es 0.
+    depth: int = 0
+    // Si tiene otras adentro.
+    folder: bool = false
+}
+
+// Algo que se está arrastrando de un lugar a otro.
+pub struct Drag {
+    from: int
+    label: text
+}
+
 pub struct Ui {
     theme: Theme = Theme()
     window: window.Window? = none
@@ -54,9 +78,20 @@ pub struct Ui {
     // El campo donde se escribe, o -1, y cuánto lleva apretado el borrar.
     typing: int = -1
     erasing: float = 0
+    // El tono de cada `color_picker`.
+    hues: dict[text, float] = []
     // Listas con más filas de las que caben: cuánto se bajó cada una.
     scrolls: dict[text, float] = []
     scroll: Scroll? = none
+    popup: Popup? = none
+    // Lo que se eligió en una lista abierta, hasta que alguien lo pide.
+    picked: dict[text, int] = []
+    // Las ramas cerradas de los árboles.
+    folded: dict[text, bool] = []
+    drag: Drag? = none
+    // Una pregunta abierta: mientras está, lo demás no responde.
+    modal: bool = false
+    in_modal: bool = false
     // Lo que se dibuja encima de todo, al final.
     tip: text = ""
     // Una tipografía propia: cómo se escribe y cuánto ocupa un texto.
@@ -76,7 +111,8 @@ pub struct Ui {
             if w.was_pressed("up") { self.chosen = (self.chosen + self.before - 1) % self.before }
         }
         self.moved = w.was_pressed("down") or w.was_pressed("up")
-        self.accept = w.was_pressed("return") and self.typing < 0
+        self.accept = w.was_pressed("return") and self.typing < 0 and self.popup == none and not self.modal
+        self.modal = false
         if not w.mouse_down("left") { self.held = -1 }
     }
 
@@ -123,6 +159,7 @@ pub struct Ui {
     fn clicked(self, r: geometry.Rect) -> bool {
         let w = self.on()
         if let s = self.scroll { if not s.view.contains(w.mouse()) { return false } }
+        if self.popup != none or (self.modal and not self.in_modal) { return false }
         return w.mouse_pressed("left") and r.contains(w.mouse())
     }
 
@@ -336,8 +373,11 @@ pub struct Ui {
         if r.contains(self.on().mouse()) { self.tip = content }
     }
 
-    // Va al final de cada cuadro si se usa `tooltip`.
+    // Va al final de cada cuadro si se usan `tooltip`, `dropdown`, `menu` o
+    // `drag_from`.
     fn finish(var self) {
+        self.show_popup()
+        self.show_drag()
         if self.tip == "" { return }
         let w = self.on()
         let t = self.theme
@@ -348,6 +388,256 @@ pub struct Ui {
         w.rect(x, y, width, t.letters + 14.0, t.panel)
         self.put(self.tip, x + 8, y + 7, t.text)
         self.tip = ""
+    }
+
+    // Elegir una opción de una lista que se despliega. Entrega su lugar.
+    fn dropdown(var self, title: text, names: list[text], picked: int) -> int {
+        if title != "" { self.label(title) }
+        let r = self.take(self.theme.row)
+        var shown = ""
+        if picked >= 0 and picked < len(names) { shown = names[picked] }
+        let name = "dropdown {title} {r.x} {r.y}"
+        if self.button_at(r, shown) { self.popup = Popup(name: name, at: geometry.vec2(r.x, r.y + r.height + 2), items: names) }
+        self.put("v", r.x + r.width - 10.0 - self.wide("v"), r.y + (r.height - self.theme.letters) / 2, self.theme.faint)
+        return self.picked.remove(name) ?? picked
+    }
+
+    // Un menú que se abre con el botón derecho sobre un lugar. Entrega lo que se
+    // eligió, una sola vez.
+    fn context_menu(var self, r: geometry.Rect, items: list[text]) -> int? {
+        let w = self.on()
+        let name = "context {r.x} {r.y} {r.width}"
+        if w.mouse_pressed("right") and r.contains(w.mouse()) { self.popup = Popup(name: name, at: w.mouse(), items: items) }
+        return self.picked.remove(name)
+    }
+
+    // Una fila de menús arriba de la ventana. Entrega "Archivo/Abrir" cuando se
+    // elige algo.
+    fn menu_bar(var self, menus: dict[text, list[text]]) -> text? {
+        let w = self.on()
+        let t = self.theme
+        let tall = t.letters + 12.0
+        w.rect(0, 0, float(w.width), tall, t.panel)
+        var x = 4.0
+        var out: text? = none
+        for title, items in menus {
+            let r = geometry.Rect(x: x, y: 0, width: self.wide(title) + 16.0, height: tall)
+            if r.contains(w.mouse()) { w.rect(r.x, r.y, r.width, r.height, t.button) }
+            self.put(title, x + 8, 6, t.text)
+            if self.clicked(r) { self.popup = Popup(name: "bar {title}", at: geometry.vec2(x, tall), items: items) }
+            if let i = self.picked.remove("bar {title}") { out = "{title}/{items[i]}" }
+            x += r.width
+        }
+        return out
+    }
+
+    fn show_popup(var self) {
+        if let p = self.popup {
+            let w = self.on()
+            let t = self.theme
+            var width = 80.0
+            for i in p.items { width = max(width, self.wide(i) + 24.0) }
+            let tall = t.letters + 12.0
+            let height = tall * float(len(p.items))
+            let x = math.clamp(p.at.x, 0.0, max(float(w.width) - width, 0.0))
+            let y = math.clamp(p.at.y, 0.0, max(float(w.height) - height, 0.0))
+            w.rect(x - 1, y - 1, width + 2, height + 2, t.border)
+            w.rect(x, y, width, height, t.panel)
+            for i in 0..len(p.items) {
+                let r = geometry.Rect(x: x, y: y + tall * float(i), width: width, height: tall)
+                if r.contains(w.mouse()) {
+                    w.rect(r.x, r.y, r.width, r.height, t.chosen)
+                    if w.mouse_pressed("left") and not p.fresh { self.picked[p.name] = i }
+                }
+                self.put(p.items[i], x + 12, r.y + 6, t.text)
+            }
+            if (w.mouse_pressed("left") and not p.fresh) or w.was_pressed("escape") { self.popup = none } else {
+                var q = p
+                q.fresh = false
+                self.popup = q
+            }
+        }
+    }
+
+    // Un número que se sube y se baja con botones.
+    fn number(var self, title: text, value: int, low: int, high: int) -> int {
+        if title != "" { self.label(title) }
+        let r = self.columns(3, self.theme.row)
+        var out = value
+        if self.button_at(r[0], "-") { out -= 1 }
+        if self.button_at(r[2], "+") { out += 1 }
+        self.put("{out}", r[1].x + (r[1].width - self.wide("{out}")) / 2, r[1].y + (r[1].height - self.theme.letters) / 2, self.theme.text)
+        return math.clamp(out, low, high)
+    }
+
+    // Una sola entre varias, todas a la vista.
+    fn radio(var self, names: list[text], picked: int) -> int {
+        var out = picked
+        for i in 0..len(names) { if self.toggle(names[i], i == picked) and i != picked { out = i } }
+        return out
+    }
+
+    // Una tabla con títulos. Entrega la fila elegida, o -1. Con muchas filas va
+    // entre `begin_scroll` y `end_scroll`.
+    fn table(var self, titles: list[text], rows: list[list[text]], picked: int) -> int {
+        let t = self.theme
+        let w = self.on()
+        let n = max(len(titles), 1)
+        // Cada columna según lo más ancho que tiene.
+        var wides = titles.map((x) => self.wide(x))
+        for r in rows { for i in 0..min(len(r), n) { wides[i] = max(wides[i], self.wide(r[i])) } }
+        let scale = self.area.width / max(wides.sum() + float(n) * 12.0, 1.0)
+        let tall = t.letters + 12.0
+        var out = picked
+        for k in -1..len(rows) {
+            let r = geometry.Rect(x: self.area.x, y: self.area.y, width: self.area.width, height: tall)
+            self.area.y += tall
+            var color = t.panel
+            if k < 0 { color = t.button } elif k == picked { color = t.chosen } elif k % 2 == 1 { color = t.panel.shade(1.25) }
+            w.rect(r.x, r.y, r.width, r.height, color)
+            var cells = titles
+            if k >= 0 { cells = rows[k] }
+            var x = r.x
+            for i in 0..min(len(cells), n) {
+                self.put(cells[i], x + 6, r.y + 6, t.text)
+                x += (wides[i] + 12.0) * scale
+            }
+            if k >= 0 and self.clicked(r) { out = k }
+        }
+        self.area.y += t.gap
+        return out
+    }
+
+    // Un árbol de carpetas que se abren y cierran. Entrega la fila elegida, o -1.
+    fn tree(var self, name: text, rows: list[Branch], picked: int) -> int {
+        let t = self.theme
+        let w = self.on()
+        let tall = t.letters + 8.0
+        var out = picked
+        // Mientras sea mayor que -1, se esconde lo que está más adentro.
+        var hidden = -1
+        for i in 0..len(rows) {
+            let b = rows[i]
+            if hidden >= 0 and b.depth > hidden { continue }
+            hidden = -1
+            let key = "{name}/{i}"
+            let closed = self.folded.contains(key)
+            if closed { hidden = b.depth }
+            let r = geometry.Rect(x: self.area.x, y: self.area.y, width: self.area.width, height: tall)
+            self.area.y += tall
+            if i == picked { w.rect(r.x, r.y, r.width, r.height, t.chosen) }
+            let x = r.x + 4.0 + float(b.depth) * t.letters * 1.2
+            if b.folder {
+                var sign = "-"
+                if closed { sign = "+" }
+                self.put(sign, x, r.y + 4, t.faint)
+                if self.clicked(geometry.Rect(x: x - 4, y: r.y, width: t.letters + 8.0, height: tall)) {
+                    if closed { self.folded.remove(key) } else { self.folded[key] = true }
+                    continue
+                }
+            }
+            self.put(b.name, x + t.letters * 1.4, r.y + 4, t.text)
+            if self.clicked(r) { out = i }
+        }
+        self.area.y += t.gap
+        return out
+    }
+
+    // Elegir un color: un cuadro con claridad y viveza, y una barra con los tonos.
+    fn color_picker(var self, title: text, value: window.Color) -> window.Color {
+        if title != "" { self.label(title) }
+        let t = self.theme
+        let w = self.on()
+        let r = self.take(t.row * 3)
+        let me = self.count
+        self.count += 1
+        let c = color.to_hsv(value)   // tono en grados, viveza y claridad
+        let box = geometry.Rect(x: r.x, y: r.y, width: r.width - t.row - t.gap, height: r.height)
+        let bar = geometry.Rect(x: r.x + r.width - t.row, y: r.y, width: t.row, height: r.height)
+        // El tono se guarda aparte: el gris y el negro no lo tienen.
+        var hue = self.hues[title] ?? c[0] / 360
+        if c[1] > 0.02 and c[2] > 0.02 and abs(math.wrap(c[0] / 360 - hue + 0.5, 0, 1) - 0.5) > 0.01 { hue = c[0] / 360 }
+        var s = c[1]
+        var v = c[2]
+        if self.clicked(box) { self.held = me * 2 + 100000 }
+        if self.clicked(bar) { self.held = me * 2 + 100001 }
+        var changed = false
+        if self.held == me * 2 + 100000 {
+            s = math.clamp((w.mouse().x - box.x) / box.width, 0.0, 1.0)
+            v = 1.0 - math.clamp((w.mouse().y - box.y) / box.height, 0.0, 1.0)
+            changed = true
+        }
+        if self.held == me * 2 + 100001 {
+            hue = math.clamp((w.mouse().y - bar.y) / bar.height, 0.0, 0.9999)
+            changed = true
+        }
+        self.hues[title] = hue
+        let corners = [
+            window.Corner(at: geometry.vec2(box.x, box.y), color: window.WHITE), window.Corner(at: geometry.vec2(box.x + box.width, box.y), color: color.hsv(hue * 360, 1, 1)),
+            window.Corner(at: geometry.vec2(box.x + box.width, box.y + box.height), color: window.BLACK), window.Corner(at: geometry.vec2(box.x, box.y + box.height), color: window.BLACK),
+        ]
+        w.mesh(none, corners, [0, 1, 2, 0, 2, 3])
+        for i in 0..6 {
+            let high = bar.height / 6
+            w.gradient(geometry.Rect(x: bar.x, y: bar.y + high * float(i), width: bar.width, height: high), color.hsv(float(i) * 60, 1, 1), color.hsv(float(i + 1) * 60, 1, 1))
+        }
+        w.ring(geometry.vec2(box.x + s * box.width, box.y + (1.0 - v) * box.height), 6, 2, window.WHITE)
+        w.rect(bar.x - 2, bar.y + hue * bar.height - 1.0, bar.width + 4, 3, window.WHITE)
+        if changed { return color.hsv(hue * 360, s, v) }
+        return value
+    }
+
+    // Una pregunta que hay que contestar. Entrega el botón elegido. Va al final,
+    // antes de `finish`.
+    fn dialog(var self, title: text, message: text, buttons: list[text]) -> int? {
+        let w = self.on()
+        let t = self.theme
+        let old = self.area
+        w.rect(0, 0, float(w.width), float(w.height), window.BLACK.fade(120))
+        let width = min(max(self.wide(title), 320.0) + 60.0, float(w.width) - 20.0)
+        let lines = wrap(message, max(int((width - t.gap * 4) / max(self.wide("n"), 1.0)) ?? 20, 8))
+        let height = t.row + t.letters * 1.6 * float(len(lines) + 1) + t.gap * 8
+        self.panel(geometry.Rect(x: (float(w.width) - width) / 2, y: (float(w.height) - height) / 2, width: width, height: height), title)
+        for l in lines {
+            self.put(l, self.area.x, self.area.y, t.text)
+            self.area.y += t.letters * 1.6
+        }
+        self.area.y += t.gap
+        self.in_modal = true
+        var out: int? = none
+        let places = self.columns(max(len(buttons), 1), t.row)
+        for i in 0..len(buttons) { if self.button_at(places[i], buttons[i]) { out = i } }
+        self.in_modal = false
+        self.modal = true
+        self.area = old
+        return out
+    }
+
+    // Arrastrar: de aquí sale algo. `from` es su número.
+    fn drag_from(var self, r: geometry.Rect, from: int, label: text) {
+        if self.drag == none and self.clicked(r) { self.drag = Drag(from: from, label: label) }
+    }
+    // Y aquí se suelta. Entrega el número de lo que llegó.
+    fn drop_on(var self, r: geometry.Rect) -> int? {
+        let w = self.on()
+        if let d = self.drag {
+            if r.contains(w.mouse()) {
+                w.outline(r.corners(), 2, self.theme.text)
+                if w.mouse_released("left") {
+                    self.drag = none
+                    return d.from
+                }
+            }
+        }
+        return none
+    }
+
+    fn show_drag(var self) {
+        if let d = self.drag {
+            let w = self.on()
+            self.put(d.label, w.mouse().x + 10, w.mouse().y + 10, self.theme.text)
+            if not w.mouse_down("left") { self.drag = none }
+        }
     }
 
     // Una barra que solo se mira: vida, energía, carga. `part` va de 0 a 1.

@@ -1,6 +1,6 @@
 # Guía de Vampire
 
-Todo lo que el lenguaje tiene en la versión 0.9. También se ve con `vampire guide`.
+Todo lo que el lenguaje tiene en la versión 0.10. También se ve con `vampire guide`.
 
 ## Un archivo
 
@@ -353,6 +353,7 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 |---|---|
 | **Ventana y dibujo** | |
 | `window` | Ventana, dibujo, teclado, ratón, pantalla táctil, portapapeles y lienzos |
+| `video` | `load(ruta)` abre películas MPEG-1, con `.play()` `.update(dt)` `.draw(w, rect)`; `webcam(0)` usa la cámara |
 | `image` | PNG, JPG, BMP, TGA y GIF: `load` para dibujar; `read`, `blank` y `screenshot` entregan un `Bitmap` que se edita punto por punto |
 | `sprite` | Láminas y animaciones por cuadros |
 | `font` | `load(ruta, tamaño)`, con `.draw` `.draw_box` `.draw_outlined` `.measure` `.wrap` |
@@ -360,15 +361,23 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `lighting2d` | `Lighting` y `Light`: oscuridad, luces de color, linternas y sombras |
 | `particles` | `fire` `smoke` `sparks` `rain`, o un `Emitter` propio |
 | `color` | `hsv` `lerp` `from_hex` y `Gradient` |
-| `ui` | `Ui`, con `.button` `.toggle` `.slider` `.text_field` `.options` `.tabs` `.begin_scroll` `.tooltip` `.bar` `.bubble` |
+| `ui` | `Ui`, con `.button` `.toggle` `.slider` `.text_field` `.dropdown` `.tabs` `.table` `.tree` `.color_picker` `.menu_bar` `.dialog` `.begin_scroll` `.tooltip` `.drag_from` `.bar` `.bubble` |
+| `richtext` | Texto con marcas: `[color=red]`, `[wave]`, `[shake]`, `[img=...]`, `[link=...]`; aparece de a poco con `.restart(velocidad)` |
+| `text_editor` | Un campo de varias líneas, con selección, deshacer, búsqueda y colores para código |
 | **3D** | |
-| `render3d` | `open` y `view`; un `Frame` con `.draw(modelo, lugar, material)` y `.light(luz)`; `Camera` `Material` `World` `Light` |
+| `render3d` | `open` y `view`; un `Frame` con `.draw(modelo, lugar, material)` `.light(luz)` y `.draw_batch` para miles de copias; `probe` para reflejos; `Camera` `Material` `World` `Light` |
 | `mesh` | `box` `sphere` `capsule` `cylinder` `cone` `torus` `terrain` `lathe` `extrude` `tube` `join` `parse_obj` |
-| `model3d` | `load("zorro.glb")` abre modelos glTF; `Animator` mueve su esqueleto y mezcla animaciones |
-| `physics3d` | Lo mismo que `physics2d`, en 3D: `sphere` `box` `capsule` `hull` `triangles` `wall`, y `Car` |
+| `model3d` | `load("zorro.glb")` abre modelos glTF; `Animator` mueve su esqueleto; `.reach` y `.look_at` lo adaptan al lugar |
+| `terrain` | `new(lado, partes)`, con `.shape` `.raise` `.flatten` `.erode` `.paint` `.scatter` `.to_mesh` |
+| `particles3d` | `fire` `smoke` `sparks` `rain` `snow`, o un `Emitter` con fuerzas y choques |
+| `softbody` | `cloth` `rope` `jelly`: telas con viento, cuerdas que se cortan, cuerpos blandos |
+| `csg` | `union` `subtract` `intersect` `split` |
+| `light_baker` | Luz y sombras calculadas de antemano, con `from_mesh(m).bake(...)` |
+| `physics3d` | Lo mismo que `physics2d`, en 3D: `sphere` `box` `capsule` `hull` `triangles` `wall`; `Car`, `add_ragdoll` y `Zone` para viento y agua |
 | `shader` | Efectos sobre una imagen: `bloom` `blur` `vignette` `crt` `pixelate` `outline` `dissolve`, o los tuyos con `compile` |
 | **Sonido** | |
-| `audio` | WAV y OGG; `Playback` para volumen, tono y lado; `bus` con eco, sala y filtros; `Listener` para la distancia; `synth` inventa sonidos |
+| `music` | `layers` que entran y salen, `Playlist`, `Variations` y `Beat` para seguir el ritmo |
+| `audio` | WAV, OGG y MP3; `microphone` y `start_recording`; `Playback` para volumen, tono y lado; `bus` con eco, sala y filtros; `Listener` para la distancia; `synth` inventa sonidos |
 | **Mundo y movimiento** | |
 | `scene` | `Scene`: un árbol de objetos, con `.add` `.move_to` `.global` `.find` `.group` `.drawn` |
 | `physics2d` | `World` con `.add(cuerpo)` `.link(unión)` `.step(dt)` `.ray` `.overlap` `.cast` `.move_and_slide`; `circle` `box` `capsule` `polygon` `wall` |
@@ -386,7 +395,10 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `random` | `from_seed(n)`, que entrega un `Random` con `.int(a, b)` `.float()` `.chance(p)` `.pick(xs)` `.weighted(pesos)` `.shuffled(xs)` |
 | `savegame` | Partidas guardadas: `new(juego)`, con `.save(nombre, json)` `.load(nombre)` `.list()` |
 | `localization` | Varios idiomas: `load(ruta)`, con `.get(clave)` `.with(clave, valores)` `.count(clave, n)` |
-| `network` | Partidas en línea: `serve(puerto)` y `connect(equipo, puerto)`, con `.poll()` y `.send(...)`; `udp` para lo que cambia todo el tiempo |
+| `network` | Partidas en línea: `serve(puerto)` y `connect(equipo, puerto)`, con `.poll()` y `.send(...)`; `udp` para lo que cambia todo el tiempo; `serve_secure` y `connect_secure` van cifradas |
+| `replication` | `Snapshots` y `Prediction`: que las partidas en línea se vean suaves |
+| `websocket` | `connect("wss://...")` y `serve(puerto)`, para hablar con navegadores |
+| `port_mapping` | `find(segundos)` busca el router y le pide abrir un puerto |
 | **Personajes** | |
 | `npc` | Personalidad, emociones, recuerdos y diálogo |
 | `behavior` | Moverse con `Mover`, percibir con `Senses` y decidir con `choose`, `first` o `plan` |
@@ -418,6 +430,7 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `process` | Abre otros programas: `run("git", ["status"])` |
 | `http` | Internet: `get(url)` `post_json(url, datos)` `Request` |
 | `hashing` | Huellas: `sha256` `crc32` `sign` |
+| `encryption` | `seal` y `open` con una clave o contraseña; `signer` para firmar; `key_pair` para acordar claves |
 | `secrets` | Lo que nadie puede adivinar: `token(n)` `uuid()` `hash_password(t)` `check_password(t, h)` |
 
 `vampire libs` muestra la lista. [De C# a Vampire](bibliotecas.md), [De Unity y Godot a Vampire](motores.md) y el [catálogo](catalogo.md) dicen cuál corresponde a cada cosa.
@@ -620,7 +633,7 @@ molly {
 }
 ```
 
-Los archivos son WAV u OGG, que pesa unas diez veces menos. Todo pasa por un mezclador propio con 16 canales: `EFFECTS`, `MUSIC` y `VOICES` ya tienen nombre, y a cada uno se le puede poner eco, sala, filtros o distorsión. `audio.tone(440, 0.2)`, `audio.synth(...)` y `audio.from_samples(valores, 44100)` crean sonidos sin archivos. Si el equipo no tiene salida de audio, el juego sigue en silencio.
+Los archivos son WAV, OGG o MP3; los dos últimos pesan unas diez veces menos. Todo pasa por un mezclador propio con 16 canales: `EFFECTS`, `MUSIC` y `VOICES` ya tienen nombre, y a cada uno se le puede poner eco, sala, filtros o distorsión. `audio.tone(440, 0.2)`, `audio.synth(...)` y `audio.from_samples(valores, 44100)` crean sonidos sin archivos. Si el equipo no tiene salida de audio, el juego sigue en silencio.
 
 ### 3D
 
@@ -656,7 +669,7 @@ molly {
 }
 ```
 
-Las medidas son en metros, `y` crece hacia arriba y lo que está adelante tiene `z` negativo. Si `render3d.view` se pide más grande que la ventana, los bordes quedan más suaves. [`examples/cripta3d.vamp`](../examples/cripta3d.vamp) es un juego completo.
+Las medidas son en metros, `y` crece hacia arriba y lo que está adelante tiene `z` negativo. Si `render3d.view` se pide más grande que la ventana, los bordes quedan más suaves. [`examples/cripta3d.vamp`](../examples/cripta3d.vamp) es un juego completo, y [`examples/bosque.vamp`](../examples/bosque.vamp), un paisaje con decenas de miles de pastos.
 
 El 3D usa OpenGL 2.1, que funciona en casi cualquier equipo con SDL 3.
 

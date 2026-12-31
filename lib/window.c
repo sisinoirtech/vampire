@@ -103,6 +103,12 @@ enum {
     F(bool, SetClipboardText, (const char *)) \
     F(char *, GetClipboardText, (void)) \
     F(bool, OpenURL, (const char *)) \
+    F(bool, ShowSimpleMessageBox, (uint32_t, const char *, const char *, void *)) \
+    F(void, ShowOpenFileDialog, (void (*)(void *, const char *const *, int), void *, void *, const void *, int, const char *, bool)) \
+    F(void, ShowSaveFileDialog, (void (*)(void *, const char *const *, int), void *, void *, const void *, int, const char *)) \
+    F(bool, GamepadHasSensor, (void *, int)) \
+    F(bool, SetGamepadSensorEnabled, (void *, int, bool)) \
+    F(bool, GetGamepadSensorData, (void *, int, float *, int)) \
     F(bool, StartTextInput, (void *)) \
     F(bool, StopTextInput, (void *)) \
     F(uint32_t, GetDisplayForWindow, (void *)) \
@@ -386,6 +392,52 @@ const char *vw_paste(void) {
     text = sdl.GetClipboardText();
     return text ? text : "";
 }
+/* Un aviso del sistema; espera a que se cierre. */
+void vw_alert(const char *title, const char *text) { if (sdl_load()) sdl.ShowSimpleMessageBox(0x40, title, text, window); }
+
+/* La respuesta puede llegar desde otro hilo. 0 nada, 1 esperando y 2 lista. */
+static int asking;
+static char *answer;
+static void answered(void *unused, const char *const *files, int filter) {
+    (void)unused, (void)filter;
+    size_t len = 1;
+    for (int i = 0; files && files[i]; i++) len += strlen(files[i]) + 1;
+    char *all = calloc(len, 1);
+    for (int i = 0; all && files && files[i]; i++) strcat(strcat(all, files[i]), "\n");
+    answer = all;
+    __atomic_store_n(&asking, 2, __ATOMIC_RELEASE);
+}
+/* `kind`: 0 abrir uno, 1 abrir varios y 2 guardar. `types` es como "png;jpg". */
+bool vw_ask_file(int64_t kind, const char *name, const char *types, const char *start) {
+    if (!window || __atomic_load_n(&asking, __ATOMIC_ACQUIRE)) return false;
+    static struct { const char *name, *pattern; } filter;
+    static char names[128], patterns[256];
+    snprintf(names, sizeof names, "%s", name), snprintf(patterns, sizeof patterns, "%s", types);
+    filter.name = names, filter.pattern = patterns;
+    asking = 1;
+    const char *place = *start ? start : NULL;
+    if (kind == 2) sdl.ShowSaveFileDialog(answered, NULL, window, *types ? &filter : NULL, *types ? 1 : 0, place);
+    else sdl.ShowOpenFileDialog(answered, NULL, window, *types ? &filter : NULL, *types ? 1 : 0, place, kind == 1);
+    return true;
+}
+bool vw_file_ready(void) { return __atomic_load_n(&asking, __ATOMIC_ACQUIRE) == 2; }
+const char *vw_file_answer(void) {
+    static char *kept;
+    if (!vw_file_ready()) return "";
+    free(kept);
+    kept = answer, answer = NULL, asking = 0;
+    return kept ? kept : "";
+}
+
+/* 1 es hacia dónde se inclina y 2, cuánto gira. */
+double vw_pad_sensor(int64_t pad, int64_t kind, int64_t axis) {
+    float v[3] = {0};
+    if (pad < 0 || pad >= PADS || !pads[pad].pad || axis < 0 || axis > 2 || !sdl.GamepadHasSensor(pads[pad].pad, (int)kind)) return 0;
+    sdl.SetGamepadSensorEnabled(pads[pad].pad, (int)kind, true);
+    sdl.GetGamepadSensorData(pads[pad].pad, (int)kind, v, 3);
+    return v[axis];
+}
+
 bool vw_url(const char *url) { return window && sdl.OpenURL(url); }
 
 /* Los mandos se piden aparte: un juego que no los usa no los abre. Entrega

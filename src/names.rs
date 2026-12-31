@@ -21,7 +21,14 @@ pub const GROUPS: &[Group] = &[
             ("lighting2d", "light shadow lights", "luces y sombras en 2D"),
             ("particles", "particle vfx cenizas", "partículas: fuego, humo y chispas"),
             ("color", "colors gradient vitral", "mezclas y degradados de color"),
-            ("ui", "gui button menu grimorio", "menús, botones y barras"),
+            ("ui", "gui button menu grimorio", "menús, tablas, árboles, diálogos y barras"),
+            (
+                "richtext",
+                "bbcode richtextlabel dialogue",
+                "texto con colores, dibujos y letras que se mueven",
+            ),
+            ("text_editor", "textedit codeedit editor", "campo de texto grande, con selección y colores"),
+            ("video", "movie webcam camera_feed", "películas y cámara web"),
         ],
     ),
     (
@@ -35,6 +42,11 @@ pub const GROUPS: &[Group] = &[
             ("mesh", "meshes geometry3d obj", "figuras y terrenos en 3D"),
             ("model3d", "gltf glb model skeleton3d", "personajes y objetos de Blender, con animaciones"),
             ("physics3d", "rigidbody3d physicsbody3d", "física 3D: choques, uniones, personajes y autos"),
+            ("particles3d", "particles_3d", "partículas en 3D: fuego, humo, chispas, lluvia"),
+            ("terrain", "heightmap landscape", "terrenos que se esculpen, se pintan y se pueblan"),
+            ("softbody", "cloth rope jelly", "telas, cuerdas y cuerpos blandos"),
+            ("csg", "boolean carve", "restar, unir y partir cuerpos"),
+            ("light_baker", "lightmap baking", "luz calculada de antemano"),
             (
                 "shader",
                 "shaders glsl postprocess effects",
@@ -42,7 +54,13 @@ pub const GROUPS: &[Group] = &[
             ),
         ],
     ),
-    ("Sonido", &[("audio", "sound music mixer aullido", "efectos y música WAV y OGG, canales, eco y sala")]),
+    (
+        "Sonido",
+        &[
+            ("audio", "sound music mixer aullido", "efectos y música WAV, OGG y MP3, canales y micrófono"),
+            ("music", "playlist adaptive", "música por capas, listas y ritmo"),
+        ],
+    ),
     (
         "Mundo y movimiento",
         &[
@@ -70,7 +88,14 @@ pub const GROUPS: &[Group] = &[
             ("random", "rand destino", "números al azar"),
             ("savegame", "save playerprefs reliquia", "guardar y cargar partidas"),
             ("localization", "translate i18n lenguas", "el juego en varios idiomas"),
-            ("network", "socket sockets multiplayer udp tcp", "partidas en línea, TCP y UDP"),
+            (
+                "network",
+                "socket sockets multiplayer udp tcp",
+                "partidas en línea, TCP y UDP, también cifradas",
+            ),
+            ("replication", "netcode interpolation prediction", "que los demás se vean moverse suave"),
+            ("websocket", "ws websockets", "hablar con navegadores y servidores web"),
+            ("port_mapping", "upnp nat", "pedirle al router que abra un puerto"),
         ],
     ),
     (
@@ -118,6 +143,7 @@ pub const GROUPS: &[Group] = &[
             ("process", "subprocess esbirro", "abrir otros programas"),
             ("http", "requests fetch cuervo", "pedir y enviar por internet"),
             ("hashing", "hash sha256 crypto sangre", "huellas de datos"),
+            ("encryption", "cipher aes encrypt", "cifrar, firmar y acordar claves"),
             ("secrets", "secret password sombra", "claves y códigos secretos"),
         ],
     ),

@@ -173,6 +173,8 @@ pub struct Body {
     sensor: bool = false
     // Con `world.ignore_layers` se elige cuáles no chocan entre sí.
     layer: int = 0
+    // Lo que está encima avanza a esta velocidad, como en una cinta.
+    surface: geometry.Vec3 = geometry.Vec3()
     active: bool = true
 
     // Para dibujarlo.
@@ -256,6 +258,20 @@ fn box_inertia(h: geometry.Vec3, mass: float) -> geometry.Vec3 {
 // La mitad de la caja recta que rodea a una girada.
 fn spread(q: geometry.Quaternion, h: geometry.Vec3) -> geometry.Vec3 {
     return q.rotate(geometry.vec3(h.x, 0, 0)).abs() + q.rotate(geometry.vec3(0, h.y, 0)).abs() + q.rotate(geometry.vec3(0, 0, h.z)).abs()
+}
+
+fn volume_of(s: Shape) -> float {
+    match s {
+        Sphere(r): return 4.18879 * r * r * r
+        Box(h): return h.x * h.y * h.z * 8
+        Capsule(half, r): return 4.18879 * r * r * r + math.PI * r * r * half * 2
+        Hull(solid): {
+            var out = 0.0
+            for f in solid.faces { for k in 2..len(f) { out += solid.points[f[0]].dot(solid.points[f[k - 1]].cross(solid.points[f[k]])) / 6 } }
+            return out
+        }
+        Triangles(_): return 0
+    }
 }
 
 // Un cuerpo que no se mueve.
@@ -683,9 +699,31 @@ pub struct Hit {
     distance: float
 }
 
+// ---- Zonas ----
+
+pub enum Pull {
+    // Un viento o una corriente: `strength` es cuánto arrastra.
+    Flow(velocity: geometry.Vec3, strength: float)
+    // Hacia un punto, más fuerte de cerca; negativa, lo aleja.
+    Point(at: geometry.Vec3, strength: float)
+    // Agua hasta `level`. Lo que pesa menos que ella flota: `density` es cuánta
+    // masa tiene por unidad de volumen.
+    Water(level: float, density: float, drag: float)
+}
+
+// Un lugar que empuja a los cuerpos que están adentro.
+pub struct Zone {
+    area: geometry.Box3
+    pull: Pull
+    active: bool = true
+}
+
 pub enum Link {
     // Clavados en un punto, y giran para cualquier lado: hombros, cadenas.
     Ball
+    // Como un hombro o un cuello: el eje de `b` se puede inclinar hasta `swing`
+    // radianes respecto de cómo estaba.
+    Cone(axis: geometry.Vec3, swing: float)
     // Una bisagra: puertas y ruedas. El eje es el de `a`.
     Hinge(axis: geometry.Vec3)
     // Clavados y sin girar uno respecto del otro.
@@ -712,6 +750,8 @@ pub struct Joint {
     // El motor de una bisagra: a qué velocidad quiere girar, y con cuánta fuerza.
     motor_speed: float = 0
     motor_force: float = 0
+    // Un ángulo al que debe llegar y quedarse, a lo más a `motor_speed`.
+    aim: float? = none
     // Cuánto puede abrirse una bisagra. Iguales, sin límite.
     low_angle: float = 0
     high_angle: float = 0
@@ -742,6 +782,8 @@ struct Row {
     bounce: float
     friction: float
     depth: float
+    // Lo que se mueve la superficie de uno respecto del otro.
+    carry: geometry.Vec3
     // Cuál de los puntos de este par es.
     index: int = 0
 }
@@ -773,6 +815,8 @@ pub struct World {
     gravity: geometry.Vec3 = geometry.vec3(0, -9.8, 0)
     bodies: list[Body] = []
     joints: list[Joint] = []
+    // Viento, agua, imanes.
+    zones: list[Zone] = []
     // Los que se tocaron en el último paso, cada par una sola vez.
     contacts: list[Contact] = []
     ignored: dict[Pair, bool] = []
@@ -841,6 +885,7 @@ pub struct World {
                 self.bodies[i].spin *= 1.0 / (1.0 + self.bodies[i].spin_drag * dt)
             }
         }
+        for z in self.zones { if z.active { self.pull(z, dt) } }
         let found = self.touching()
         var rows: list[Row] = []
         for c in found {
@@ -887,6 +932,31 @@ pub struct World {
         for r in rows { self.separate(r) }
         for i in 0..len(self.joints) { self.fix_joint(i) }
         return found
+    }
+
+    fn pull(var self, z: Zone, dt: float) {
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            if not b.active or b.mass <= 0.0 or not z.area.contains(b.position) { continue }
+            match z.pull {
+                Flow(velocity, strength): self.bodies[i].velocity += (velocity - b.velocity) * min(strength * dt, 1.0)
+                Point(at, strength): {
+                    let gap = at - b.position
+                    let far = max(gap.length(), 0.1)
+                    self.bodies[i].velocity += gap / far * (strength * dt / (1.0 + far))
+                }
+                Water(level, density, drag): {
+                    // Cuánto está sumergido, y cuánta agua corre.
+                    let r = b.bounds()
+                    let under = math.clamp((level - r.low.y) / max(r.high.y - r.low.y, 0.001), 0.0, 1.0)
+                    if under <= 0.0 { continue }
+                    self.bodies[i].velocity -= self.gravity * (volume_of(b.shape) * density * under / b.mass * dt)
+                    let slow = 1.0 / (1.0 + drag * under * dt)
+                    self.bodies[i].velocity *= slow
+                    self.bodies[i].spin *= slow
+                }
+            }
+        }
     }
 
     // Cuánto puede avanzar un cuerpo antes de chocar. Solo hace falta mirarlo en
@@ -990,6 +1060,7 @@ pub struct World {
             bounce: bounce,
             friction: math.sqrt(a.friction * b.friction),
             depth: c.depth,
+            carry: b.surface - a.surface,
         )
     }
 
@@ -1015,8 +1086,8 @@ pub struct World {
         self.kick(r.a, r.b, r.main, main - r.main.total)
         r.main.total = main
         let limit = main * r.friction
-        var side = r.side.total - self.speed(r.a, r.b, r.side) * r.side.mass
-        var other = r.other.total - self.speed(r.a, r.b, r.other) * r.other.mass
+        var side = r.side.total - (self.speed(r.a, r.b, r.side) + r.carry.dot(r.side.way)) * r.side.mass
+        var other = r.other.total - (self.speed(r.a, r.b, r.other) + r.carry.dot(r.other.way)) * r.other.mass
         let size = math.sqrt(side * side + other * other)
         if size > limit {
             side *= limit / size
@@ -1051,6 +1122,19 @@ pub struct World {
         let gap = b.position + rb - a.position - ra
         match j.link {
             Ball: self.hold(j.a, j.b, ra, rb)
+            Cone(axis, swing): {
+                let here = a.rotation.rotate(axis.normalized())
+                let there = b.rotation.rotate(j.turn.inverse().rotate(axis.normalized()))
+                let way = here.cross(there)
+                if way.length() > 0.0001 and here.angle_to(there) >= swing {
+                    let n = way.normalized()
+                    let speed = (self.bodies[j.b].spin - self.bodies[j.a].spin).dot(n)
+                    if speed > 0.0 { self.untwist(j.a, j.b, n, speed) }
+                }
+                // Y no gira sin fin sobre sí mismo.
+                self.untwist_up_to(j.a, j.b, there, (self.bodies[j.b].spin - self.bodies[j.a].spin).dot(there), 0.02)
+                self.hold(j.a, j.b, ra, rb)
+            }
             Weld: {
                 for way in AXES { self.untwist(j.a, j.b, way, self.bodies[j.b].spin.dot(way) - self.bodies[j.a].spin.dot(way)) }
                 self.hold(j.a, j.b, ra, rb)
@@ -1058,7 +1142,10 @@ pub struct World {
             Hinge(axis): {
                 let way = a.rotation.rotate(axis.normalized())
                 let turning = (b.spin - a.spin).dot(way)
-                if j.motor_force > 0.0 { self.untwist_up_to(j.a, j.b, way, turning - j.motor_speed, j.motor_force * dt / 10) }
+                // Con `aim` el motor busca un ángulo, como un robot.
+                var speed = j.motor_speed
+                if let goal = j.aim { speed = math.clamp((goal - hinge_angle(a, b, j, axis)) * 12, -abs(j.motor_speed), abs(j.motor_speed)) }
+                if j.motor_force > 0.0 { self.untwist_up_to(j.a, j.b, way, turning - speed, j.motor_force * dt / 10) }
                 if j.low_angle < j.high_angle {
                     let now = hinge_angle(a, b, j, axis)
                     if (now <= j.low_angle and turning < 0.0) or (now >= j.high_angle and turning > 0.0) { self.untwist(j.a, j.b, way, turning) }
@@ -1129,6 +1216,14 @@ pub struct World {
         var turn = geometry.Vec3()
         match j.link {
             Ball: wrong = gap
+            Cone(axis, swing): {
+                wrong = gap
+                let here = a.rotation.rotate(axis.normalized())
+                let there = b.rotation.rotate(j.turn.inverse().rotate(axis.normalized()))
+                let extra = here.angle_to(there) - swing
+                let way = there.cross(here)
+                if extra > 0.0 and way.length() > 0.0001 { turn = way.normalized() * extra }
+            }
             Weld: {
                 wrong = gap
                 turn = twist(b.rotation, a.rotation * j.turn)
@@ -1587,4 +1682,65 @@ pub struct Car {
             rotation: b.rotation * geometry.from_axis(geometry.vec3(0, 1, 0), turn) * geometry.from_axis(geometry.vec3(1, 0, 0), -w.roll),
         )
     }
+}
+
+// ---- Muñecos ----
+
+// Un hueso de un cuerpo que cae sin fuerzas: va de `from` a `to`.
+pub struct Limb {
+    name: text
+    from: geometry.Vec3
+    to: geometry.Vec3
+    radius: float
+    // De cuál cuelga; "" si es el primero.
+    parent: text = ""
+    // Cuánto se puede doblar, en radianes.
+    swing: float = 0.8
+}
+
+pub struct Ragdoll {
+    // El cuerpo de cada hueso, y cómo estaba al crearlo.
+    bodies: dict[text, int]
+    start: dict[text, geometry.Quaternion]
+
+    // Cuánto giró un hueso desde el comienzo: para mover un personaje de `model3d`.
+    fn turn(self, world: World, name: text) -> geometry.Quaternion {
+        return world.bodies[self.bodies[name] ?? 0].rotation * (self.start[name] ?? geometry.Quaternion()).inverse()
+    }
+}
+
+// Agrega al mundo un cuerpo por hueso, unidos entre sí. Devuelve el mundo nuevo.
+// Van en una capa que no choca consigo misma.
+pub fn add_ragdoll(world: World, limbs: list[Limb], mass: float, layer: int) -> Falling {
+    var w = world
+    w.ignore_layers(layer, layer)
+    var bodies: dict[text, int] = []
+    var start: dict[text, geometry.Quaternion] = []
+    let total = limbs.map((l) => l.from.distance(l.to) * l.radius * l.radius).sum()
+    for l in limbs {
+        let way = l.to - l.from
+        let long = way.length()
+        let q = geometry.rotation_between(geometry.vec3(0, 1, 0), way)
+        let i = w.add(Body(
+            position: (l.from + l.to) / 2,
+            rotation: q,
+            shape: Shape.Capsule(max(long / 2 - l.radius * 0.5, 0.0), l.radius),
+            mass: mass * long * l.radius * l.radius / total,
+            layer: layer,
+            spin_drag: 1.5,
+        ))
+        bodies[l.name] = i
+        start[l.name] = q
+        if l.parent == "" { continue }
+        if let p = bodies[l.parent] {
+            let a = w.bodies[p].rotation.inverse().rotate(way.normalized())
+            w.connect(p, i, l.from, Link.Cone(a, l.swing))
+        } else { panic("el hueso `{l.parent}` tiene que ir antes que `{l.name}`") }
+    }
+    return Falling(world: w, ragdoll: Ragdoll(bodies: bodies, start: start))
+}
+
+pub struct Falling {
+    world: World
+    ragdoll: Ragdoll
 }

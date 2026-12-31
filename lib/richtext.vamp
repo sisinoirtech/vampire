@@ -1,0 +1,355 @@
+---
+use files
+import color, font, geometry, math, window
+---
+
+// Texto con formato para diálogos: colores, tamaños, dibujos, letras que tiemblan y
+// texto que aparece de a poco.
+//
+//   var says = try richtext.new("¡[color=#ff5070]Cuidado[/color], [shake]Luna[/shake]! [img=skull]", book, 420)
+//   says.update(w.dt)
+//   says.draw(w, geometry.vec2(40, 300))
+//
+// Marcas: [color=red] o [color=#ff8800], [font=nombre], [wave], [shake], [rainbow],
+// [u] subrayado, [s] tachado, [link=dato], [img=nombre], [pause=0.5], [center],
+// [right] y [br]. Se cierran con [/nombre]. Un corchete suelto se escribe [[.
+
+pub struct Book {
+    // La primera letra es la normal.
+    fonts: dict[text, font.Font]
+    images: dict[text, window.Image] = []
+    color: window.Color = window.WHITE
+    link_color: window.Color = window.rgb(120, 190, 255)
+}
+
+struct Style {
+    font: text = ""
+    color: window.Color
+    wave: bool = false
+    shake: bool = false
+    rainbow: bool = false
+    under: bool = false
+    strike: bool = false
+    link: text = ""
+}
+
+// Un trozo que no se corta: una palabra, un espacio o un dibujo.
+struct Piece {
+    content: text
+    style: Style
+    image: text = ""
+    width: float
+    // Dónde quedó, y cuántas letras hay antes.
+    at: geometry.Vec2 = geometry.Vec2()
+    first: int = 0
+    line: int = 0
+}
+
+struct Pause {
+    letter: int
+    seconds: float
+}
+
+pub struct RichText {
+    book: Book
+    width: float
+    pieces: list[Piece] = []
+    pauses: list[Pause] = []
+    // Cuántas letras hay, y cuántas se ven.
+    letters: int = 0
+    shown: float = 0
+    // Letras por segundo; 0 las muestra todas de inmediato.
+    speed: float = 0
+    waiting: float = 0
+    time: float = 0
+    size: geometry.Vec2 = geometry.Vec2()
+
+    fn update(var self, dt: float) {
+        self.time += dt
+        if self.speed <= 0.0 { return }
+        if self.waiting > 0.0 {
+            self.waiting -= dt
+            return
+        }
+        let before = self.shown
+        self.shown = min(self.shown + self.speed * dt, float(self.letters))
+        for p in self.pauses {
+            if float(p.letter) > before and float(p.letter) <= self.shown {
+                self.shown = float(p.letter)
+                self.waiting = p.seconds
+                break
+            }
+        }
+    }
+
+    // Muestra todo ya, cuando el jugador se apura.
+    fn finish(var self) { self.shown = float(self.letters) }
+    fn is_done(self) -> bool { return self.speed <= 0.0 or self.shown >= float(self.letters) }
+
+    // Vuelve a escribirlo desde el comienzo.
+    fn restart(var self, speed: float) {
+        self.speed = speed
+        self.shown = 0
+        self.waiting = 0
+    }
+
+    fn font_of(self, s: Style) -> font.Font {
+        if let f = self.book.fonts[s.font] { return f }
+        return self.book.fonts.values()[0]
+    }
+
+    fn draw(self, w: window.Window, at: geometry.Vec2) {
+        var limit = self.letters
+        if self.speed > 0.0 { limit = math.floor(self.shown) }
+        for p in self.pieces {
+            if p.first >= limit and p.content != "" { continue }
+            let place = at + p.at
+            let f = self.font_of(p.style)
+            if p.image != "" {
+                if p.first < limit { if let i = self.book.images[p.image] { w.image_part(i, window.Part(x: 0, y: 0, width: float(i.width), height: float(i.height)), place, window.Look(scale: p.width / float(max(i.width, 1)))) } }
+                continue
+            }
+            var content = p.content
+            if p.first + len(content) > limit { content = content.slice(0, limit - p.first) }
+            let s = p.style
+            if s.wave or s.shake or s.rainbow {
+                // De a una letra: cada una se mueve distinto.
+                var x = 0.0
+                var k = 0
+                for c in content.chars() {
+                    let n = float(p.first + k)
+                    var move = geometry.Vec2()
+                    if s.wave { move.y += math.sin(self.time * 6 + n * 0.6) * f.size * 0.12 }
+                    if s.shake { move += geometry.vec2(math.sin(self.time * 61 + n * 7), math.cos(self.time * 53 + n * 11)) * f.size * 0.05 }
+                    var color = s.color
+                    if s.rainbow { color = rainbow(self.time * 0.4 + n * 0.06) }
+                    f.draw(w, place + geometry.vec2(x, 0) + move, c, color)
+                    x += f.width(c) + f.spacing
+                    k += 1
+                }
+            } else {
+                f.draw(w, place, content, s.color)
+            }
+            let wide = f.width(content)
+            if s.under { w.rect(place.x, place.y + f.size * 0.98, wide, max(f.size / 16, 1.0), s.color) }
+            if s.strike { w.rect(place.x, place.y + f.size * 0.62, wide, max(f.size / 16, 1.0), s.color) }
+        }
+    }
+
+    // El dato del enlace que hay bajo un punto, o "".
+    fn link_at(self, at: geometry.Vec2, point: geometry.Vec2) -> text {
+        for p in self.pieces {
+            let f = self.font_of(p.style)
+            if p.style.link != "" and geometry.Rect(x: at.x + p.at.x, y: at.y + p.at.y, width: p.width, height: f.line_height).contains(point) { return p.style.link }
+        }
+        return ""
+    }
+
+    // Lo mismo sin marcas, para leerlo en voz alta o buscar.
+    fn plain(self) -> text {
+        var out = ""
+        var line = 0
+        for p in self.pieces {
+            if p.line != line {
+                out = out.trim() + "\n"
+                line = p.line
+            }
+            out += p.content
+        }
+        return out.trim()
+    }
+}
+
+fn rainbow(x: float) -> window.Color {
+    let k = (n: float) => int(math.clamp(abs(math.wrap(x + n, 0, 1) * 6 - 3) - 1.0, 0.0, 1.0) * 200 + 55) ?? 0
+    return window.rgb(k(0), k(0.6667), k(0.3333))
+}
+
+fn color_of(t: text) -> window.Color? {
+    let named: dict[text, window.Color] = [
+        "red": window.rgb(230, 60, 70), "orange": window.rgb(245, 150, 50), "yellow": window.rgb(250, 220, 90), "green": window.rgb(90, 200, 110),
+        "blue": window.rgb(90, 150, 250), "purple": window.rgb(180, 110, 240), "pink": window.rgb(250, 140, 190), "gray": window.rgb(150, 150, 160),
+        "white": window.WHITE, "black": window.BLACK,
+    ]
+    if let c = named[t] { return c }
+    if not t.starts_with("#") { return none }
+    if let c = color.from_hex(t) { return c }
+    return none
+}
+
+struct Open {
+    name: text
+    before: Style
+}
+
+struct Line {
+    pieces: list[Piece] = []
+    width: float = 0
+    align: text = ""
+}
+
+// Lee las marcas y reparte el texto en líneas de `width` puntos.
+pub fn new(source: text, book: Book, width: float) -> RichText or Error {
+    if len(book.fonts) == 0 { return Error("falta al menos una letra en `fonts`") }
+    var out = RichText(book: book, width: width)
+    var style = Style(font: book.fonts.keys()[0], color: book.color)
+    var stack: list[Open] = []
+    var lines = [Line()]
+    var letters = 0
+    var align = ""
+    // Los trozos en orden: los pares son texto y los impares, marcas.
+    let parts = pieces_of(source)
+    for part in parts {
+        if not part.mark {
+            for word in words_of(part.content) {
+                if word == "\n" {
+                    lines.push(Line(align: align))
+                    continue
+                }
+                let f = book.fonts[style.font] ?? book.fonts.values()[0]
+                let p = Piece(content: word, style: style, width: f.width(word), first: letters)
+                letters += len(word)
+                // Un espacio nunca empieza una línea.
+                if lines[len(lines) - 1].width + p.width > width and word.trim() != "" and len(lines[len(lines) - 1].pieces) > 0 { lines.push(Line(align: align)) }
+                if word.trim() == "" and len(lines[len(lines) - 1].pieces) == 0 { continue }
+                lines[len(lines) - 1].pieces.push(p)
+                lines[len(lines) - 1].width += p.width
+            }
+            continue
+        }
+        let name = part.content.before("=")
+        var value = ""
+        if part.content.contains("=") { value = part.content.after("=") }
+        if name.starts_with("/") {
+            if len(stack) == 0 or stack[len(stack) - 1].name != name.slice(1, len(name)) { return Error("`[{name}]` no cierra nada") }
+            if let o = stack.pop() {
+                style = o.before
+                if o.name == "center" or o.name == "right" {
+                    align = ""
+                    lines.push(Line())
+                }
+            }
+            continue
+        }
+        let before = style
+        match name {
+            "br": {
+                lines.push(Line(align: align))
+                continue
+            }
+            "pause": {
+                out.pauses.push(Pause(letter: letters, seconds: float(value) ?? 0.5))
+                continue
+            }
+            "img": {
+                if let i = book.images[value] {
+                    let f = book.fonts[style.font] ?? book.fonts.values()[0]
+                    let wide = float(i.width) * f.size / float(max(i.height, 1))
+                    if lines[len(lines) - 1].width + wide > width and len(lines[len(lines) - 1].pieces) > 0 { lines.push(Line(align: align)) }
+                    lines[len(lines) - 1].pieces.push(Piece(content: "", style: style, image: value, width: wide, first: letters))
+                    lines[len(lines) - 1].width += wide
+                    letters += 1
+                } else { return Error("no hay una imagen `{value}`") }
+                continue
+            }
+            "color": { if let c = color_of(value) { style.color = c } else { return Error("no se entiende el color `{value}`") } }
+            "font": {
+                if not book.fonts.contains(value) { return Error("no hay una letra `{value}`") }
+                style.font = value
+            }
+            "wave": style.wave = true
+            "shake": style.shake = true
+            "rainbow": style.rainbow = true
+            "u": style.under = true
+            "s": style.strike = true
+            "link": {
+                style.link = value
+                style.color = book.link_color
+                style.under = true
+            }
+            "center": align = "center"
+            "right": align = "right"
+            else: return Error("no existe la marca `[{name}]`")
+        }
+        if name == "center" or name == "right" { if len(lines[len(lines) - 1].pieces) > 0 { lines.push(Line(align: name)) } else { lines[len(lines) - 1].align = name } }
+        stack.push(Open(name: name, before: before))
+    }
+    if len(stack) > 0 { return Error("falta cerrar `[{stack[len(stack) - 1].name}]`") }
+    var y = 0.0
+    var widest = 0.0
+    for i in 0..len(lines) {
+        let l = lines[i]
+        // Una línea es tan alta como su letra más grande, y todas se apoyan abajo.
+        var tall = out.book.fonts.values()[0].line_height
+        if len(l.pieces) > 0 {
+            tall = 0
+            for p in l.pieces { tall = max(tall, out.font_of(p.style).line_height) }
+        }
+        var x = 0.0
+        if l.align == "center" { x = (width - l.width) / 2 }
+        if l.align == "right" { x = width - l.width }
+        for p in l.pieces {
+            var q = p
+            q.at = geometry.vec2(x, y + (tall - out.font_of(p.style).line_height) * 0.8)
+            q.line = i
+            x += p.width
+            out.pieces.push(q)
+        }
+        widest = max(widest, l.width)
+        y += tall
+    }
+    out.letters = letters
+    out.size = geometry.vec2(widest, y)
+    return out
+}
+
+struct Part {
+    content: text
+    mark: bool
+}
+
+fn pieces_of(source: text) -> list[Part] {
+    var out: list[Part] = []
+    var now = ""
+    var inside = false
+    let c = source.chars()
+    var i = 0
+    while i < len(c) {
+        if not inside and c[i] == "[" and i + 1 < len(c) and c[i + 1] == "[" {
+            now += "["
+            i += 2
+            continue
+        }
+        if not inside and c[i] == "[" {
+            out.push(Part(content: now, mark: false))
+            now = ""
+            inside = true
+        } elif inside and c[i] == "]" {
+            out.push(Part(content: now, mark: true))
+            now = ""
+            inside = false
+        } else {
+            now += c[i]
+        }
+        i += 1
+    }
+    out.push(Part(content: now, mark: inside))
+    return out
+}
+
+// Palabras, espacios y saltos de línea, por separado.
+fn words_of(t: text) -> list[text] {
+    var out: list[text] = []
+    var now = ""
+    for c in t.chars() {
+        if c == " " or c == "\n" {
+            if now != "" { out.push(now) }
+            now = ""
+            out.push(c)
+        } else {
+            now += c
+        }
+    }
+    if now != "" { out.push(now) }
+    return out
+}

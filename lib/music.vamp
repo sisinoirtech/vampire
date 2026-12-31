@@ -1,0 +1,158 @@
+---
+use files
+import audio, math, random
+---
+
+// Música que acompaña lo que pasa: listas, capas que entran y salen, y cambios a
+// tiempo.
+//
+//   var song = music.layers([calm, drums, danger], 0.6)
+//   song.set(2, 1)                  // entra la capa de peligro
+//   song.update(w.dt)
+
+// Varias pistas de la misma canción que suenan a la vez. Cada una sube o baja sin
+// perder el ritmo.
+pub struct Layers {
+    voices: list[audio.Voice]
+    // Volumen de cada una, y al que va.
+    now: list[float]
+    target: list[float]
+    volume: float
+    // Cuánto cambia por segundo.
+    speed: float = 1
+
+    fn set(var self, layer: int, volume: float) { self.target[layer] = volume }
+
+    // Para una intensidad de 0 a 1: suman de a una, en orden.
+    fn intensity(var self, level: float) {
+        let n = float(len(self.target))
+        for i in 0..len(self.target) { self.target[i] = math.clamp(level * n - float(i), 0.0, 1.0) }
+        if len(self.target) > 0 { self.target[0] = 1 }
+    }
+
+    fn update(var self, dt: float) {
+        for i in 0..len(self.voices) {
+            if self.now[i] == self.target[i] { continue }
+            self.now[i] = math.approach(self.now[i], self.target[i], self.speed * dt)
+            self.voices[i].set_volume(self.now[i] * self.volume)
+        }
+    }
+
+    fn stop(self, seconds: float) { for v in self.voices { v.fade_out(seconds) } }
+}
+
+// Empiezan juntas; al comienzo solo se oye la primera.
+pub fn layers(sounds: list[audio.Sound], volume: float) -> Layers {
+    var out = Layers(voices: [], now: [], target: [], volume: volume)
+    for i in 0..len(sounds) {
+        var level = 0.0
+        if i == 0 { level = 1 }
+        out.voices.push(sounds[i].play_with(audio.Playback(volume: level * volume, repeat: true, bus: audio.MUSIC)))
+        out.now.push(level)
+        out.target.push(level)
+    }
+    audio.align(out.voices)
+    return out
+}
+
+// Una canción tras otra, pasando de a poco.
+pub struct Playlist {
+    songs: list[audio.Sound]
+    volume: float = 0.6
+    // Segundos en que se mezclan dos canciones.
+    crossfade: float = 2
+    shuffle: bool = false
+    repeat: bool = true
+    playing: int = -1
+    voice: audio.Voice = audio.Voice(id: 0)
+    left: list[int] = []
+    dice: random.Random = random.from_seed(1)
+
+    // La que sigue.
+    fn next(var self) {
+        if len(self.songs) == 0 { return }
+        if len(self.left) == 0 {
+            if self.playing >= 0 and not self.repeat {
+                self.stop()
+                return
+            }
+            for i in 0..len(self.songs) { self.left.push(i) }
+            if self.shuffle {
+                self.left = self.dice.shuffled(self.left)
+                // Que no se repita la última.
+                if len(self.left) > 1 and self.left[0] == self.playing { self.left = self.left.reversed() }
+            }
+        }
+        self.voice.fade_out(self.crossfade)
+        self.playing = self.left.remove(0)
+        self.voice = self.songs[self.playing].play_with(audio.Playback(volume: self.volume, bus: audio.MUSIC, fade_in: self.crossfade))
+    }
+
+    fn stop(var self) {
+        self.voice.fade_out(self.crossfade)
+        self.playing = -1
+        self.left = []
+    }
+
+    // Va una vez por cuadro.
+    fn update(var self) {
+        if self.playing < 0 { return }
+        let s = self.songs[self.playing]
+        if not self.voice.is_playing() or self.voice.position() >= s.seconds - self.crossfade { self.next() }
+    }
+}
+
+// El mismo efecto, distinto cada vez: pasos, golpes, disparos.
+pub struct Variations {
+    sounds: list[audio.Sound]
+    // Cuánto puede cambiar el tono y el volumen.
+    pitch: float = 0.1
+    volume: float = 0.1
+    last: int = -1
+    dice: random.Random = random.from_seed(7)
+
+    fn play(var self) -> audio.Voice {
+        if len(self.sounds) == 0 { return audio.Voice(id: 0) }
+        var i = self.dice.int(0, len(self.sounds) - 1)
+        if i == self.last { i = (i + 1) % len(self.sounds) }
+        self.last = i
+        return self.sounds[i].play_with(audio.Playback(
+            pitch: 1.0 + (self.dice.float() * 2 - 1) * self.pitch,
+            volume: 1.0 - self.dice.float() * self.volume,
+        ))
+    }
+}
+
+// El pulso de una canción, para que las cosas pasen a tiempo.
+pub struct Beat {
+    // Golpes por minuto.
+    tempo: float
+    // Cuántos golpes tiene un compás.
+    bar: int = 4
+    // Cuándo suena el primero.
+    start: float = 0
+    last: int = -1
+
+    // En qué golpe va; con decimales es entre dos.
+    fn at(self, seconds: float) -> float { return (seconds - self.start) * self.tempo / 60 }
+
+    // `true` una vez en cada golpe.
+    fn ticked(var self, seconds: float) -> bool {
+        let now = math.floor(self.at(seconds))
+        if now == self.last or now < 0 { return false }
+        self.last = now
+        return true
+    }
+
+    // Cuánto falta para el próximo compás: para cambiar de música sin cortarla.
+    fn until_bar(self, seconds: float) -> float {
+        let n = float(self.bar)
+        return (n - math.wrap(self.at(seconds), 0, n)) * 60 / self.tempo
+    }
+
+    // Qué tan cerca de un golpe se apretó, de 0 a 0.5. Para juegos de ritmo.
+    fn miss(self, seconds: float) -> float {
+        let x = math.wrap(self.at(seconds), 0, 1)
+        return min(x, 1.0 - x)
+    }
+}

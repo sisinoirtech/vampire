@@ -42,6 +42,11 @@ extern "window.c" {
     fn vw_copy(content: text)
     fn vw_paste() -> text
     fn vw_url(url: text) -> bool
+    fn vw_alert(title: text, message: text)
+    fn vw_ask_file(kind: int, name: text, types: text, start: text) -> bool
+    fn vw_file_ready() -> bool
+    fn vw_file_answer() -> text
+    fn vw_pad_sensor(pad: int, kind: int, axis: int) -> float
     fn vw_canvas(width: int, height: int) -> int
     fn vw_target(id: int)
     fn vw_clear_alpha(r: int, g: int, b: int, a: int)
@@ -307,6 +312,32 @@ pub struct Window {
         if not (url.starts_with("https://") or url.starts_with("http://")) { return false }
         unsafe { return vw_url(url) }
     }
+
+    // Un aviso del sistema. El juego espera a que lo cierren.
+    fn alert(self, title: text, message: text) { unsafe { vw_alert(title, message) } }
+
+    // Abre la ventana del sistema para elegir archivos. `types` son sus
+    // terminaciones, como "png;jpg", y `name` cómo se llaman juntas. El juego sigue
+    // andando; la respuesta llega después por `picked_files`.
+    fn ask_open(self, name: text, types: text, many: bool) -> bool {
+        var kind = 0
+        if many { kind = 1 }
+        unsafe { return vw_ask_file(kind, name, types, "") }
+    }
+    // Elegir dónde guardar. `start` es el nombre que se propone.
+    fn ask_save(self, name: text, types: text, start: text) -> bool { unsafe { return vw_ask_file(2, name, types, start) } }
+    // `none` mientras no contesta, y una lista vacía si canceló.
+    fn picked_files(self) -> list[text]? {
+        unsafe {
+            if not vw_file_ready() { return none }
+            return vw_file_answer().split("\n").filter((f) => f != "")
+        }
+    }
+
+    // Los mandos con sensores: hacia dónde cae (la gravedad, si está quieto) y
+    // cuánto gira en radianes por segundo. Cero si no tiene.
+    fn pad_tilt(self, pad: int) -> geometry.Vec3 { unsafe { return geometry.vec3(vw_pad_sensor(pad, 1, 0), vw_pad_sensor(pad, 1, 1), vw_pad_sensor(pad, 1, 2)) } }
+    fn pad_turn(self, pad: int) -> geometry.Vec3 { unsafe { return geometry.vec3(vw_pad_sensor(pad, 2, 0), vw_pad_sensor(pad, 2, 1), vw_pad_sensor(pad, 2, 2)) } }
 
     // ---- Lienzos ----
 

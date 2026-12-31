@@ -201,6 +201,16 @@ int64_t sock_accept(int64_t id) {
     return (int64_t)s;
 }
 
+/* Lo mismo que `sock_send` y `sock_receive`, para otros archivos en C. */
+int64_t sock_write(int64_t id, const uint8_t *from, int64_t len) {
+    int64_t n = send((SOCKET)id, (const void *)from, (int)len, MSG_NOSIGNAL);
+    return n >= 0 ? n : WOULD_WAIT ? 0 : -1;
+}
+int64_t sock_read(int64_t id, uint8_t *to, int64_t cap) {
+    int64_t n = recv((SOCKET)id, (void *)to, (int)cap, 0);
+    return n > 0 ? n : n < 0 && WOULD_WAIT ? 0 : -1;
+}
+
 /* Cuántos bytes salieron; -1 si se cortó. */
 int64_t sock_send(int64_t id, const int64_t *bytes, int64_t len, int64_t start) {
     int64_t n = len - start;
@@ -248,6 +258,20 @@ int64_t sock_receive_from(int64_t id) {
     if (n < 0) return -1;
     name_of(&a, size);
     return n;
+}
+
+/* La dirección de este equipo que se usaría para hablar con otro. No envía nada. */
+const char *sock_local(const char *host) {
+    struct addrinfo *a = lookup(host, 9, true, false);
+    from[0] = 0;
+    SOCKET s = a ? socket(a->ai_family, a->ai_socktype, a->ai_protocol) : INVALID_SOCKET;
+    struct sockaddr_storage me;
+    socklen_t size = sizeof me;
+    if (s != INVALID_SOCKET && connect(s, a->ai_addr, (socklen_t)a->ai_addrlen) == 0 && getsockname(s, (void *)&me, &size) == 0)
+        getnameinfo((const void *)&me, size, from, sizeof from, NULL, 0, NI_NUMERICHOST);
+    if (s != INVALID_SOCKET) close(s);
+    if (a) freeaddrinfo(a);
+    return from;
 }
 
 void sock_close(int64_t id) { close((SOCKET)id); }

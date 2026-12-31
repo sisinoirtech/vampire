@@ -1,0 +1,376 @@
+---
+import geometry, math, window
+---
+
+// Un campo de texto de varias líneas: notas, consolas, código. Con selección,
+// copiar y pegar, deshacer y colores para las palabras.
+//
+//   var notes = text_editor.new("Querido diario:")
+//   notes.update(w)
+//   notes.draw(w, geometry.Rect(x: 20, y: 20, width: 500, height: 300))
+
+pub struct Spot {
+    line: int
+    column: int
+
+    fn before(self, o: Spot) -> bool { return self.line < o.line or (self.line == o.line and self.column < o.column) }
+}
+
+struct Saved {
+    lines: list[text]
+    cursor: Spot
+}
+
+// Un trozo de línea de un color.
+pub struct Colored {
+    from: int
+    to: int
+    color: window.Color
+}
+
+pub struct Editor {
+    lines: list[text] = [""]
+    cursor: Spot = Spot(line: 0, column: 0)
+    // Dónde empezó la selección; igual a `cursor` si no hay.
+    anchor: Spot = Spot(line: 0, column: 0)
+    scroll: geometry.Vec2 = geometry.Vec2()
+    focused: bool = true
+    // Lo que se puede leer, pero no cambiar.
+    read_only: bool = false
+    numbers: bool = false
+    size: float = 14
+    text_color: window.Color = window.rgb(235, 230, 240)
+    back: window.Color = window.rgb(28, 22, 36)
+    chosen: window.Color = window.rgb(90, 50, 110)
+    faint: window.Color = window.rgb(120, 110, 130)
+    // Qué partes de una línea van de otro color. Ver `code_colors`.
+    colors: (fn(text) -> list[Colored])? = none
+    undone: list[Saved] = []
+    done: list[Saved] = []
+    // Cuánto lleva apretada una tecla que se repite.
+    held: float = 0
+    time: float = 0
+    area: geometry.Rect = geometry.Rect()
+    dragging: bool = false
+    typing: bool = false
+
+    fn content(self) -> text { return self.lines.join("\n") }
+    fn set(var self, content: text) {
+        self.save()
+        self.lines = content.replace("\r", "").replace("\t", "    ").split("\n")
+        self.go(Spot(line: 0, column: 0), false)
+    }
+
+    fn save(var self) {
+        self.done.push(Saved(lines: self.lines, cursor: self.cursor))
+        if len(self.done) > 200 { self.done.remove(0) }
+        self.undone = []
+    }
+
+    fn undo(var self) {
+        if let s = self.done.pop() {
+            self.undone.push(Saved(lines: self.lines, cursor: self.cursor))
+            self.lines = s.lines
+            self.go(s.cursor, false)
+        }
+    }
+    fn redo(var self) {
+        if let s = self.undone.pop() {
+            self.done.push(Saved(lines: self.lines, cursor: self.cursor))
+            self.lines = s.lines
+            self.go(s.cursor, false)
+        }
+    }
+
+    // Mueve el cursor. Con `extend`, selecciona.
+    fn go(var self, to: Spot, extend: bool) {
+        let line = math.clamp(to.line, 0, len(self.lines) - 1)
+        self.cursor = Spot(line: line, column: math.clamp(to.column, 0, len(self.lines[line])))
+        if not extend { self.anchor = self.cursor }
+        self.time = 0
+    }
+
+    fn has_selection(self) -> bool { return self.cursor != self.anchor }
+    fn first(self) -> Spot {
+        if self.anchor.before(self.cursor) { return self.anchor }
+        return self.cursor
+    }
+    fn last(self) -> Spot {
+        if self.anchor.before(self.cursor) { return self.cursor }
+        return self.anchor
+    }
+
+    fn selection(self) -> text {
+        let a = self.first()
+        let b = self.last()
+        if a.line == b.line { return self.lines[a.line].slice(a.column, b.column) }
+        var out = [self.lines[a.line].slice(a.column, len(self.lines[a.line]))]
+        for i in a.line + 1..b.line { out.push(self.lines[i]) }
+        out.push(self.lines[b.line].slice(0, b.column))
+        return out.join("\n")
+    }
+
+    fn select_all(var self) {
+        self.anchor = Spot(line: 0, column: 0)
+        let end = len(self.lines) - 1
+        self.cursor = Spot(line: end, column: len(self.lines[end]))
+    }
+
+    // Cambia lo seleccionado por otro texto, o lo escribe donde está el cursor.
+    fn insert(var self, content: text) {
+        if self.read_only { return }
+        self.save()
+        let a = self.first()
+        let b = self.last()
+        let left = self.lines[a.line].slice(0, a.column)
+        let right = self.lines[b.line].slice(b.column, len(self.lines[b.line]))
+        var fresh = content.replace("\r", "").replace("\t", "    ").split("\n")
+        let end = len(fresh) - 1
+        let column = len(fresh[end])
+        fresh[0] = left + fresh[0]
+        var to = column
+        if end == 0 { to = len(fresh[0]) }
+        fresh[end] = fresh[end] + right
+        self.lines = self.lines.slice(0, a.line) + fresh + self.lines.slice(b.line + 1, len(self.lines))
+        self.go(Spot(line: a.line + end, column: to), false)
+    }
+
+    // Borra lo seleccionado, o la letra de antes o de después.
+    fn erase(var self, ahead: bool) {
+        if not self.has_selection() {
+            if ahead { self.go(self.moved(1), true) } else { self.go(self.moved(-1), true) }
+        }
+        if self.has_selection() { self.insert("") }
+    }
+
+    fn moved(self, step: int) -> Spot {
+        let c = self.cursor
+        if step < 0 {
+            if c.column > 0 { return Spot(line: c.line, column: c.column - 1) }
+            if c.line > 0 { return Spot(line: c.line - 1, column: len(self.lines[c.line - 1])) }
+            return c
+        }
+        if c.column < len(self.lines[c.line]) { return Spot(line: c.line, column: c.column + 1) }
+        if c.line < len(self.lines) - 1 { return Spot(line: c.line + 1, column: 0) }
+        return c
+    }
+
+    // El comienzo de la palabra anterior, o el final de la próxima.
+    fn word(self, step: int) -> Spot {
+        let c = self.cursor
+        let line = self.lines[c.line].chars()
+        var i = c.column
+        if step < 0 {
+            if i == 0 { return self.moved(-1) }
+            while i > 0 and not is_letter(line[i - 1]) { i -= 1 }
+            while i > 0 and is_letter(line[i - 1]) { i -= 1 }
+        } else {
+            if i == len(line) { return self.moved(1) }
+            while i < len(line) and not is_letter(line[i]) { i += 1 }
+            while i < len(line) and is_letter(line[i]) { i += 1 }
+        }
+        return Spot(line: c.line, column: i)
+    }
+
+    // Busca desde el cursor, dando la vuelta. Lo deja seleccionado.
+    fn find(var self, what: text) -> bool {
+        if what == "" { return false }
+        let from = self.last()
+        for k in 0..len(self.lines) + 1 {
+            let i = (from.line + k) % len(self.lines)
+            var skip = 0
+            if k == 0 { skip = from.column }
+            if let at = self.lines[i].slice(skip, len(self.lines[i])).lower().index_of(what.lower()) {
+                self.anchor = Spot(line: i, column: skip + at)
+                self.cursor = Spot(line: i, column: skip + at + len(what))
+                return true
+            }
+        }
+        return false
+    }
+
+    fn replace_all(var self, what: text, with: text) -> int {
+        let count = len(self.content().split(what)) - 1
+        if what == "" or count == 0 or self.read_only { return 0 }
+        self.save()
+        self.lines = self.content().replace(what, with).split("\n")
+        self.go(self.cursor, false)
+        return count
+    }
+
+    // Lee el teclado y el ratón. Va una vez por cuadro.
+    fn update(var self, w: window.Window) {
+        self.time += w.dt
+        if w.mouse_pressed("left") and self.area.width > 0.0 {
+            self.focused = self.area.contains(w.mouse())
+            if self.focused {
+                self.go(self.spot_at(w.mouse()), w.is_down("left shift"))
+                self.dragging = true
+            }
+        }
+        if self.dragging {
+            self.go(self.spot_at(w.mouse()), true)
+            self.dragging = w.mouse_down("left")
+        }
+        if self.focused != self.typing {
+            self.typing = self.focused
+            w.type_text(self.focused)
+        }
+        if self.area.contains(w.mouse()) { self.scroll.y -= w.wheel().y * self.row() * 3 }
+        if self.focused { self.keys(w) }
+        let most = max(float(len(self.lines)) * self.row() - self.area.height + 8.0, 0.0)
+        self.scroll.y = math.clamp(self.scroll.y, 0.0, most)
+    }
+
+    fn keys(var self, w: window.Window) {
+        let shift = w.is_down("left shift") or w.is_down("right shift")
+        let control = w.is_down("left ctrl") or w.is_down("right ctrl") or w.is_down("left gui")
+        let before = self.cursor
+        let typed = w.typed()
+        if typed != "" and not control { self.insert(typed) }
+        if control {
+            if w.was_pressed("a") { self.select_all() }
+            if w.was_pressed("c") and self.has_selection() { w.copy(self.selection()) }
+            if w.was_pressed("x") and self.has_selection() and not self.read_only {
+                w.copy(self.selection())
+                self.insert("")
+            }
+            if w.was_pressed("v") { self.insert(w.paste()) }
+            if w.was_pressed("z") { if shift { self.redo() } else { self.undo() } }
+            if w.was_pressed("y") { self.redo() }
+        }
+        if w.was_pressed("return") {
+            // Conserva la sangría.
+            let line = self.lines[self.first().line]
+            var spaces = 0
+            for c in line.chars() { if c == " " { spaces += 1 } else { break } }
+            self.insert("\n" + " ".repeat(min(spaces, self.first().column)))
+        }
+        if w.was_pressed("tab") { self.insert("    ") }
+        var again = false
+        for key in ["left", "right", "up", "down", "backspace", "delete", "pageup", "pagedown"] { if w.is_down(key) { again = true } }
+        if again { self.held += w.dt } else { self.held = 0 }
+        for key in ["left", "right", "up", "down", "backspace", "delete", "pageup", "pagedown"] {
+            if not (w.was_pressed(key) or (w.is_down(key) and self.held > 0.45)) { continue }
+            let c = self.cursor
+            let page = max(int(self.area.height / self.row()) ?? 1, 1)
+            match key {
+                "left": { if control { self.go(self.word(-1), shift) } elif self.has_selection() and not shift { self.go(self.first(), false) } else { self.go(self.moved(-1), shift) } }
+                "right": { if control { self.go(self.word(1), shift) } elif self.has_selection() and not shift { self.go(self.last(), false) } else { self.go(self.moved(1), shift) } }
+                "up": self.go(Spot(line: c.line - 1, column: c.column), shift)
+                "down": self.go(Spot(line: c.line + 1, column: c.column), shift)
+                "pageup": self.go(Spot(line: c.line - page, column: c.column), shift)
+                "pagedown": self.go(Spot(line: c.line + page, column: c.column), shift)
+                "backspace": { if not self.read_only { self.erase(false) } }
+                "delete": { if not self.read_only { self.erase(true) } }
+                else: {}
+            }
+        }
+        if w.was_pressed("home") { self.go(Spot(line: self.cursor.line, column: 0), shift) }
+        if w.was_pressed("end") { self.go(Spot(line: self.cursor.line, column: len(self.lines[self.cursor.line])), shift) }
+        if before != self.cursor { self.follow() }
+    }
+
+    // Corre la vista para que el cursor se vea.
+    fn follow(var self) {
+        let y = float(self.cursor.line) * self.row()
+        self.scroll.y = min(self.scroll.y, y)
+        self.scroll.y = max(self.scroll.y, y + self.row() * 1.5 - self.area.height)
+        let x = float(self.cursor.column) * self.size
+        self.scroll.x = min(self.scroll.x, x)
+        self.scroll.x = max(max(self.scroll.x, x + self.size * 2 + self.margin() - self.area.width), 0.0)
+    }
+
+    fn row(self) -> float { return self.size * 1.5 }
+    fn margin(self) -> float {
+        if self.numbers { return float(len("{len(self.lines)}") + 1) * self.size + 6.0 }
+        return 6
+    }
+
+    fn spot_at(self, p: geometry.Vec2) -> Spot {
+        let line = math.clamp(math.floor((p.y - self.area.y + self.scroll.y - 4.0) / self.row()), 0, len(self.lines) - 1)
+        let column = math.round((p.x - self.area.x - self.margin() + self.scroll.x) / self.size)
+        return Spot(line: line, column: math.clamp(column, 0, len(self.lines[line])))
+    }
+
+    fn draw(var self, w: window.Window, area: geometry.Rect) {
+        self.area = area
+        w.rect(area.x, area.y, area.width, area.height, self.back)
+        w.clip(area)
+        let top = math.floor(self.scroll.y / self.row())
+        let rows = (int(area.height / self.row()) ?? 0) + 2
+        let a = self.first()
+        let b = self.last()
+        for i in top..min(top + rows, len(self.lines)) {
+            let y = area.y + 4.0 + float(i) * self.row() - self.scroll.y
+            let x = area.x + self.margin() - self.scroll.x
+            let line = self.lines[i]
+            if self.has_selection() and i >= a.line and i <= b.line {
+                var from = 0
+                var to = len(line) + 1
+                if i == a.line { from = a.column }
+                if i == b.line { to = b.column }
+                w.rect(x + float(from) * self.size, y - self.size * 0.2, float(to - from) * self.size, self.row(), self.chosen)
+            }
+            w.text(x, y, line, self.size, self.text_color)
+            if let f = self.colors { for c in f(line) { w.text(x + float(c.from) * self.size, y, line.slice(c.from, c.to), self.size, c.color) } }
+            if self.numbers {
+                w.rect(area.x, y - self.size * 0.25, self.margin() - 4.0, self.row(), self.back)
+                w.text(area.x + 4, y, "{i + 1}", self.size, self.faint)
+            }
+        }
+        if self.focused and math.wrap(self.time, 0, 1) < 0.55 {
+            let x = area.x + self.margin() - self.scroll.x + float(self.cursor.column) * self.size
+            w.rect(x - 1, area.y + 2.0 + float(self.cursor.line) * self.row() - self.scroll.y, 2, self.size * 1.2, self.text_color)
+        }
+        w.clip_none()
+    }
+}
+
+fn is_letter(c: text) -> bool { return c.lower() != c.upper() or "0123456789_".contains(c) }
+
+pub fn new(content: text) -> Editor {
+    var out = Editor()
+    out.lines = content.replace("\r", "").replace("\t", "    ").split("\n")
+    return out
+}
+
+// Colores para código: estas palabras, los textos entre comillas, los números y lo
+// que sigue a `comment`.
+pub fn code_colors(words: list[text], comment: text) -> fn(text) -> list[Colored] {
+    let word_color = window.rgb(230, 110, 140)
+    let text_color = window.rgb(160, 210, 130)
+    let number_color = window.rgb(240, 180, 100)
+    let comment_color = window.rgb(130, 120, 145)
+    return (line) => {
+        var out: list[Colored] = []
+        let c = line.chars()
+        var i = 0
+        while i < len(c) {
+            if comment != "" and line.slice(i, min(i + len(comment), len(c))) == comment {
+                out.push(Colored(from: i, to: len(c), color: comment_color))
+                break
+            }
+            if c[i] == "\"" {
+                var j = i + 1
+                while j < len(c) and c[j] != "\"" {
+                    if c[j] == "\\" { j += 1 }
+                    j += 1
+                }
+                out.push(Colored(from: i, to: min(j + 1, len(c)), color: text_color))
+                i = j + 1
+                continue
+            }
+            if is_letter(c[i]) {
+                var j = i
+                while j < len(c) and is_letter(c[j]) { j += 1 }
+                let word = line.slice(i, j)
+                if "0123456789".contains(c[i]) { out.push(Colored(from: i, to: j, color: number_color)) } elif words.contains(word) { out.push(Colored(from: i, to: j, color: word_color)) }
+                i = j
+                continue
+            }
+            i += 1
+        }
+        return out
+    }
+}

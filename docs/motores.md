@@ -45,7 +45,15 @@ Una buena parte existe para el editor o para conectar piezas: eso le toca a **`n
 | Guardar partidas | `PlayerPrefs`, `JsonUtility` | `ConfigFile`, `FileAccess` | [`savegame`](../lib/savegame.vamp) |
 | Idiomas | `SystemLanguage`; el resto, aparte | `Translation`, `TranslationServer` | [`localization`](../lib/localization.vamp) |
 | Varias cosas a la vez | `Awaitable`, `IJob` | `Thread`, `WorkerThreadPool` | [`parallel`](../lib/parallel.vamp) |
-| Partidas en línea | `Networking` | `ENetConnection`, `StreamPeerTCP`, `PacketPeerUDP` | [`network`](../lib/network.vamp) |
+| Video y cámara web | `VideoPlayer`, `WebCamTexture` | `VideoStreamPlayer`, `CameraFeed` | [`video`](../lib/video.vamp) |
+| Texto con formato | `TextMesh` | `RichTextLabel`, `CodeEdit` | [`richtext`](../lib/richtext.vamp) y [`text_editor`](../lib/text_editor.vamp) |
+| Música que cambia con el juego | `AudioMixerSnapshot` | `AudioStreamInteractive` | [`music`](../lib/music.vamp) |
+| Terrenos | `Terrain` | `HeightMapShape3D` | [`terrain`](../lib/terrain.vamp) |
+| Telas y cuerdas | `Cloth` | `SoftBody3D` | [`softbody`](../lib/softbody.vamp) |
+| Partículas en 3D | `ParticleSystem` | `GPUParticles3D` | [`particles3d`](../lib/particles3d.vamp) |
+| Tallar cuerpos | No tiene | `CSGShape3D` | [`csg`](../lib/csg.vamp) |
+| Luz calculada de antemano | `Lightmapping` | `LightmapGI` | [`light_baker`](../lib/light_baker.vamp) |
+| Partidas en línea | `Networking` | `ENetConnection`, `StreamPeerTCP`, `PacketPeerUDP` | [`network`](../lib/network.vamp), [`replication`](../lib/replication.vamp) y [`websocket`](../lib/websocket.vamp) |
 | Internet | `UnityWebRequest` | `HTTPRequest`, `HTTPClient` | [`http`](../lib/http.vamp) |
 | Moverse, percibir y decidir | `NavMeshAgent`; el resto, aparte | `NavigationAgent2D` | [`behavior`](../lib/behavior.vamp) |
 | Personalidad de los personajes | No tiene | No tiene | [`npc`](../lib/npc.vamp) |
@@ -54,16 +62,13 @@ Los avisos entre objetos (`UnityEvent`, las señales de Godot) no necesitan una 
 
 ## Faltan
 
-En el orden en que conviene hacerlas.
-
-| Para | En Unity | En Godot |
-|---|---|---|
-| Telas, y luz calculada de antemano | `Cloth`, `LightProbes` | `SoftBody3D`, `LightmapGI`, `VoxelGI` |
-| Miles de objetos iguales, y simplificar lo lejano | `LODGroup`, `CullingGroup` | `MultiMesh`, `OccluderInstance3D` |
-| Conexiones cifradas entre jugadores | `CertificateHandler` | `WebRTCPeerConnection`, `WebSocketPeer` |
-| Texto con colores y dibujos adentro | `TextMesh` | `RichTextLabel` |
-| Grabar con el micrófono | `Microphone` | `AudioStreamMicrophone` |
-| Video | `VideoPlayer` | `VideoStreamPlayer` |
+| Para | En Unity | En Godot | Por qué falta |
+|---|---|---|---|
+| Realidad virtual | `XR` | `XRServer` | Hace falta un visor para probarla |
+| Luz que rebota en vivo | `DynamicGI` | `VoxelGI` | Pide tarjetas más nuevas que las que usa `render3d` |
+| Cálculos en la tarjeta de video | `ComputeShader` | `RenderingDevice` | Lo mismo |
+| Letras que se unen, como en árabe | `TextCore` | `TextServer` | Necesita reglas para cada escritura |
+| Conexiones WebRTC | No tiene | `WebRTCPeerConnection` | Está `websocket`, y `port_mapping` para partidas directas |
 
 ## Para `noir`
 

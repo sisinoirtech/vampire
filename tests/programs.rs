@@ -389,6 +389,25 @@ fn internet_requests_work() {
                 "/json" => ("200 OK", "X-Dato: uno\r\n", "[1, \"ñ\"]".to_string()),
                 "/salto" => ("302 Found", "Location: /json\r\n", String::new()),
                 "/eco" => ("200 OK", "", format!("{} {}", &got[..4], got.split("\r\n\r\n").nth(1).unwrap())),
+                // Un router de mentira, para `port_mapping`.
+                "/router.xml" => {
+                    let service = "urn:schemas-upnp-org:service:WANIPConnection:1";
+                    let xml = format!("<root><service><serviceType>{service}</serviceType><controlURL>/ordenes</controlURL></service></root>");
+                    ("200 OK", "", xml)
+                }
+                "/ordenes" if got.contains("#AddPortMapping") => {
+                    let good = got.contains("<NewExternalPort>7777</NewExternalPort>")
+                        && got.contains("<NewInternalClient>127.0.0.1</NewInternalClient>")
+                        && got.contains("Mi &lt;juego&gt;");
+                    if good {
+                        ("200 OK", "", String::new())
+                    } else {
+                        ("500 Error", "", got.clone())
+                    }
+                }
+                "/ordenes" => {
+                    ("200 OK", "", "<NewExternalIPAddress>203.0.113.9</NewExternalIPAddress>".to_string())
+                }
                 _ => ("404 Not Found", "", "nada".to_string()),
             };
             let _ = write!(
@@ -398,9 +417,21 @@ fn internet_requests_work() {
             );
         }
     });
+    let radio = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let radio_port = radio.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut b = [0; 2048];
+        while let Ok((n, who)) = radio.recv_from(&mut b) {
+            if b[..n].starts_with(b"M-SEARCH") {
+                let answer =
+                    format!("HTTP/1.1 200 OK\r\nLOCATION: http://127.0.0.1:{port}/router.xml\r\n\r\n");
+                let _ = radio.send_to(answer.as_bytes(), who);
+            }
+        }
+    });
     let file = std::env::temp_dir().join(format!("vampire-red-{}.vamp", std::process::id()));
     let code = format!(
-        "---\nuse net\nimport http, json\n---\nmolly {{\n    let u = \"http://127.0.0.1:{port}\"\n{}",
+        "---\nuse net, time\nimport http, json, port_mapping\n---\nmolly {{\n    let u = \"http://127.0.0.1:{port}\"\n    let radio = {radio_port}\n{}",
         r#"    let r = http.get(u + "/salto")
     if let e = r.error() {
         print(e.message)
@@ -410,6 +441,9 @@ fn internet_requests_work() {
     print("{(try r).status} {(try j.json()).write()} {j.header("X-Dato")}")
     print((try http.post_json(u + "/eco", json.from_int(7))).text)
     print("{(try http.get(u + "/otra")).status} {(try http.get(u + "/otra")).is_ok()}")
+    let router = try port_mapping.find_at("127.0.0.1", radio, 5)
+    try router.open(7777, "Mi <juego>", 60)
+    print("{try router.address()} {router.open(1, "", 0).error() != none}")
 }
 "#
     );
@@ -423,7 +457,7 @@ fn internet_requests_work() {
         eprintln!("libcurl no está instalada; no se probó internet");
         return;
     }
-    assert_eq!(out, "200 [1,\"ñ\"] \"uno\"\nPOST 7\n404 false\n", "{}", text(&o.stderr));
+    assert_eq!(out, "200 [1,\"ñ\"] \"uno\"\nPOST 7\n404 false\n203.0.113.9 true\n", "{}", text(&o.stderr));
 }
 
 /// Al revisar un archivo no se mira el interior de las bibliotecas incluidas; aquí

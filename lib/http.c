@@ -146,7 +146,7 @@ enum {
     OPT_WRITEDATA = 10001, OPT_URL = 10002, OPT_ERRORBUFFER = 10010, OPT_POSTFIELDS = 10015, OPT_USERAGENT = 10018, OPT_HTTPHEADER = 10023,
     OPT_HEADERDATA = 10029, OPT_CUSTOMREQUEST = 10036, OPT_NOBODY = 44, OPT_FOLLOWLOCATION = 52, OPT_MAXREDIRS = 68, OPT_NOSIGNAL = 99,
     OPT_TIMEOUT_MS = 155, OPT_PROTOCOLS = 181, OPT_REDIR_PROTOCOLS = 182, OPT_WRITEFUNCTION = 20011, OPT_HEADERFUNCTION = 20079,
-    OPT_POSTFIELDSIZE_LARGE = 30120, OPT_ACCEPT_ENCODING = 10102, INFO_RESPONSE_CODE = 0x200002, HTTP_AND_HTTPS = 3
+    OPT_POSTFIELDSIZE_LARGE = 30120, OPT_ACCEPT_ENCODING = 10102, OPT_CAINFO = 10065, INFO_RESPONSE_CODE = 0x200002, HTTP_AND_HTTPS = 3
 };
 
 static struct {
@@ -211,6 +211,9 @@ int64_t net_send(double seconds) {
     curl.setopt(c, OPT_USERAGENT, "Vampire");
     curl.setopt(c, OPT_ACCEPT_ENCODING, "");
     curl.setopt(c, OPT_URL, url);
+    /* Certificados propios, como los de una empresa. */
+    const char *trust = getenv("SSL_CERT_FILE");
+    if (trust && *trust) curl.setopt(c, OPT_CAINFO, trust);
     curl.setopt(c, OPT_WRITEFUNCTION, collect);
     curl.setopt(c, OPT_WRITEDATA, &answer);
     curl.setopt(c, OPT_HEADERFUNCTION, collect_header);

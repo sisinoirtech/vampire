@@ -1,6 +1,6 @@
 ---
 use net
-import encoding
+import encoding, encryption
 ---
 
 // Partidas en línea. Un equipo abre un `Server` y los demás se conectan con un
@@ -14,6 +14,9 @@ import encoding
 //           Left(id): print("salió {id}")
 //       }
 //   }
+//
+// `serve_secure` y `connect_secure` son iguales, pero nadie en el camino puede leer
+// ni cambiar los mensajes.
 //
 // Para lo que cambia todo el tiempo, como las posiciones, `Udp` es más rápido,
 // pero un mensaje puede perderse o llegar desordenado.
@@ -32,6 +35,7 @@ extern "network.c" {
     fn sock_send_to(id: int, host: text, port: int, bytes: list[int]) -> bool
     fn sock_receive_from(id: int) -> int
     fn sock_close(id: int)
+    fn sock_local(host: text) -> text
 }
 
 // Lo que puede pasar en una conexión.
@@ -45,6 +49,18 @@ pub enum Event {
 // memoria del otro.
 let MAX_MESSAGE = 8000000
 
+// Cómo se acuerda la clave de una conexión cifrada.
+struct Secure {
+    pair: encryption.KeyPair
+    // Quien abre la partida prueba quién es con una firma.
+    signer: encryption.Signer? = none
+    // A quién se espera encontrar; vacío si da lo mismo.
+    expected: list[int] = []
+    channel: encryption.Channel? = none
+    // Lo que se quiso enviar antes de tener la clave.
+    waiting: list[list[int]] = []
+}
+
 // Una conexión con mensajes enteros: cada uno lleva su largo adelante.
 pub struct Connection {
     socket: int
@@ -52,17 +68,79 @@ pub struct Connection {
     incoming: list[int] = []
     outgoing: list[int] = []
     open: bool = true
+    // `false` mientras todavía se está conectando.
+    linked: bool = true
+    secure: Secure? = none
+    // En una conexión cifrada, quién es el otro.
+    identity: list[int] = []
 
     fn send(var self, content: text) { self.send_bytes(content.bytes()) }
 
     fn send_bytes(var self, bytes: list[int]) {
+        if let s = self.secure {
+            var now = s
+            if let c = s.channel {
+                var channel = c
+                self.put(channel.seal(bytes))
+                now.channel = channel
+            } else {
+                now.waiting.push(bytes)
+            }
+            self.secure = now
+        } else {
+            self.put(bytes)
+        }
+    }
+
+    fn put(var self, bytes: list[int]) {
         let n = len(bytes)
         self.outgoing += [n / 16777216, n / 65536 % 256, n / 256 % 256, n % 256] + bytes
         self.flush()
     }
 
+    // Se presenta: quien abre la partida firma su clave; el otro solo la dice.
+    fn start_secure(var self, s: Secure) {
+        self.secure = s
+        if let who = s.signer { self.put(s.pair.public + who.public + who.sign(s.pair.public)) } else { self.put(s.pair.public) }
+    }
+
+    // Lo que llega por una conexión cifrada. `none` si no era un mensaje.
+    fn unlock(var self, bytes: list[int]) -> list[int]? {
+        if let s = self.secure {
+            var now = s
+            if let c = s.channel {
+                var channel = c
+                let clear = channel.open(bytes)
+                now.channel = channel
+                self.secure = now
+                if let data = clear { return data }
+                self.close()
+                return none
+            }
+            // El primero trae la clave del otro.
+            var good = len(bytes) == 32 and s.signer != none
+            if len(bytes) == 128 and s.signer == none {
+                self.identity = bytes.slice(32, 64)
+                good = encryption.check(self.identity, bytes.slice(0, 32), bytes.slice(64, 128)) and (len(s.expected) == 0 or s.expected == self.identity)
+            }
+            if good {
+                if let key = s.pair.shared_with(bytes.slice(0, 32)) {
+                    now.channel = encryption.Channel(key: key, first: s.signer == none)
+                    now.waiting = []
+                    self.secure = now
+                    for m in s.waiting { self.send_bytes(m) }
+                    return none
+                }
+            }
+            self.close()
+            return none
+        }
+        return bytes
+    }
+
     // Manda lo que quedó esperando.
     fn flush(var self) {
+        if not self.linked { return }
         var start = 0
         while self.open and start < len(self.outgoing) {
             unsafe {
@@ -96,8 +174,10 @@ pub struct Connection {
                 return out
             }
             if len(b) - at - 4 < size { break }
-            out.push(b.slice(at + 4, at + 4 + size))
+            let whole = b.slice(at + 4, at + 4 + size)
             at += 4 + size
+            if let m = self.unlock(whole) { out.push(m) }
+            if not self.open { return out }
         }
         if at > 0 { self.incoming = self.incoming.slice(at, len(self.incoming)) }
         return out
@@ -116,6 +196,8 @@ pub struct Server {
     socket: int
     clients: dict[int, Connection] = []
     joined: int = 0
+    // Con qué se identifica, si la partida es cifrada.
+    signer: encryption.Signer? = none
 
     // El puerto que tomó: sirve si se pidió el 0, que es cualquiera libre.
     fn port(self) -> int { unsafe { return sock_port(self.socket) } }
@@ -129,6 +211,7 @@ pub struct Server {
                 if s < 0 { break }
                 self.joined += 1
                 self.clients[self.joined] = Connection(socket: s, address: sock_from())
+                if let who = self.signer { self.clients[self.joined].start_secure(Secure(pair: encryption.key_pair(), signer: who)) }
                 out.push(Event.Joined(self.joined))
             }
         }
@@ -171,6 +254,17 @@ pub struct Server {
 // Abre una partida para otros equipos. El puerto va de 1024 a 65535.
 pub fn serve(port: int) -> Server or Error { return open(port, true) }
 
+// Una partida cifrada. `identity` es una clave secreta de 32 bytes que se guarda y
+// no se muestra; los jugadores la reconocen por `public_identity`.
+pub fn serve_secure(port: int, identity: list[int]) -> Server or Error {
+    var s = try open(port, true)
+    s.signer = encryption.signer_from(identity)
+    return s
+}
+
+// La parte de la identidad que se puede repartir.
+pub fn public_identity(identity: list[int]) -> list[int] { return encryption.signer_from(identity).public }
+
 // Igual, pero solo para programas de este mismo equipo.
 pub fn serve_local(port: int) -> Server or Error { return open(port, false) }
 
@@ -200,20 +294,14 @@ pub struct Client {
                     return []
                 }
                 self.connected = true
+                self.connection.linked = true
+                self.connection.flush()
             }
         }
         return self.connection.receive()
     }
 
-    fn send(var self, content: text) {
-        if self.connected {
-            self.connection.send(content)
-        } else {
-            let bytes = content.bytes()
-            let n = len(bytes)
-            self.connection.outgoing += [n / 16777216, n / 65536 % 256, n / 256 % 256, n % 256] + bytes
-        }
-    }
+    fn send(var self, content: text) { self.connection.send(content) }
 
     fn is_open(self) -> bool { return self.connection.open and not self.failed }
     fn close(var self) { self.connection.close() }
@@ -223,8 +311,16 @@ pub fn connect(host: text, port: int) -> Client or Error {
     unsafe {
         let s = sock_connect(host, port)
         if s < 0 { return Error("no se pudo conectar con {host}: {sock_problem()}") }
-        return Client(connection: Connection(socket: s, address: "{host}:{port}"))
+        return Client(connection: Connection(socket: s, address: "{host}:{port}", linked: false))
     }
+}
+
+// Entra a una partida cifrada. Con `expected`, la identidad pública de quien la
+// abrió, se corta si responde otro; vacía, acepta a cualquiera.
+pub fn connect_secure(host: text, port: int, expected: list[int]) -> Client or Error {
+    var c = try connect(host, port)
+    c.connection.start_secure(Secure(pair: encryption.key_pair(), expected: expected))
+    return c
 }
 
 pub struct Packet {
@@ -273,5 +369,14 @@ pub fn udp(port: int) -> Udp or Error {
         let s = sock_open(port, true, true)
         if s < 0 { return Error(sock_problem()) }
         return Udp(socket: s)
+    }
+}
+
+// La dirección de este equipo en la red donde está `host`.
+pub fn local_address(host: text) -> text or Error {
+    unsafe {
+        let a = sock_local(host)
+        if a == "" { return Error("este equipo no está en una red") }
+        return a
     }
 }

@@ -139,6 +139,71 @@ pub struct Model {
         return out
     }
 
+    // Gira una cadena de partes para que la última llegue a un punto del mundo:
+    // una mano a una manilla, un pie a un escalón. `chain` va del hombro a la mano, y
+    // `bend` es hacia dónde dobla el codo.
+    fn reach(self, at: geometry.Transform3D, pose: list[geometry.Transform3D], chain: list[int], target: geometry.Vec3, bend: geometry.Vec3) -> list[geometry.Transform3D] {
+        let start = self.places(at, pose).map((m) => m.point(geometry.Vec3()))
+        var points = chain.map((i) => start[i])
+        let n = len(points)
+        if n < 2 { return pose }
+        var sizes: list[float] = []
+        for i in 1..n { sizes.push(points[i - 1].distance(points[i])) }
+        // Un empujón hacia el codo, por si está todo derecho.
+        for i in 1..n - 1 { points[i] += bend.normalized() * (sizes[i] * 0.3) }
+        for _ in 0..60 {
+            points[n - 1] = target
+            var i = n - 1
+            while i > 0 {
+                i -= 1
+                points[i] = points[i + 1] + (points[i] - points[i + 1]).normalized() * sizes[i]
+            }
+            points[0] = start[chain[0]]
+            for k in 1..n { points[k] = points[k - 1] + (points[k] - points[k - 1]).normalized() * sizes[k - 1] }
+            if points[n - 1].distance(target) < 0.0005 { break }
+        }
+        return self.follow(at, pose, chain, points)
+    }
+
+    // Gira cada parte de una cadena para que apunte al punto siguiente. Con los
+    // puntos de `softbody.rope` mueve colas, pelo y capas.
+    fn follow(self, at: geometry.Transform3D, pose: list[geometry.Transform3D], chain: list[int], points: list[geometry.Vec3]) -> list[geometry.Transform3D] {
+        var out = pose
+        for k in 0..min(len(chain), len(points)) - 1 {
+            let places = self.places(at, out)
+            let here = places[chain[k]].point(geometry.Vec3())
+            let now = places[chain[k + 1]].point(geometry.Vec3()) - here
+            let turn = geometry.rotation_between(now, points[k + 1] - here)
+            // El giro es del mundo: se pasa al espacio de su padre.
+            let up = self.turn_above(at, out, chain[k])
+            out[chain[k]].rotation = (up.inverse() * turn * up * out[chain[k]].rotation).normalized()
+        }
+        return out
+    }
+
+    // Cuánto giran, juntos, todos los padres de una parte.
+    fn turn_above(self, at: geometry.Transform3D, pose: list[geometry.Transform3D], i: int) -> geometry.Quaternion {
+        var out = geometry.Quaternion()
+        var p = self.nodes[i].parent
+        while p >= 0 {
+            out = pose[p].rotation * out
+            p = self.nodes[p].parent
+        }
+        return at.rotation * out
+    }
+
+    // Hace que una parte mire a un punto, como la cabeza. `front` es hacia dónde mira
+    // en el modelo, y `amount` de 0 a 1.
+    fn look_at(self, at: geometry.Transform3D, pose: list[geometry.Transform3D], node: int, target: geometry.Vec3, front: geometry.Vec3, amount: float) -> list[geometry.Transform3D] {
+        var out = pose
+        let up = self.turn_above(at, pose, node)
+        let here = self.places(at, pose)[node].point(geometry.Vec3())
+        let now = (up * pose[node].rotation).rotate(front)
+        let turn = geometry.Quaternion().slerp(geometry.rotation_between(now, target - here), amount)
+        out[node].rotation = (up.inverse() * turn * up * pose[node].rotation).normalized()
+        return out
+    }
+
     fn node(self, name: text) -> int? {
         for i in 0..len(self.nodes) { if self.nodes[i].name == name { return i } }
         return none

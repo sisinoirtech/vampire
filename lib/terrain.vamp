@@ -1,0 +1,288 @@
+---
+use files
+import geometry, image, math, mesh, random, window
+---
+
+// Un terreno que se esculpe y se pinta: subir, bajar, aplanar, alisar, y repartir
+// árboles, pasto y piedras donde corresponde.
+//
+//   var land = terrain.new(200, 128)
+//   land.shape((x, z) => hills.layers(x / 40, z / 40, 4) * 12)
+//   land.flatten(village, 20, 3)
+//   let trees = land.scatter(terrain.Rule(spacing: 5, max_slope: 0.5, low: 1))
+
+pub struct Terrain {
+    // Cuánto mide de lado, y en cuántas partes está dividido.
+    size: float
+    parts: int
+    // La altura de cada esquina, por filas.
+    heights: list[float]
+    // Cuánto hay de cada material en cada esquina, y su color.
+    paints: list[list[float]] = []
+    colors: list[window.Color] = [window.rgb(110, 150, 80)]
+
+    fn step(self) -> float { return self.size / float(self.parts) }
+    fn index(self, x: int, z: int) -> int { return math.clamp(z, 0, self.parts) * (self.parts + 1) + math.clamp(x, 0, self.parts) }
+    // El lugar de una esquina. El centro del terreno está en 0, 0.
+    fn place(self, x: int, z: int) -> geometry.Vec2 { return geometry.vec2(float(x) * self.step() - self.size / 2, float(z) * self.step() - self.size / 2) }
+
+    // La altura en cualquier lugar.
+    fn height(self, x: float, z: float) -> float {
+        let a = math.clamp((x + self.size / 2) / self.step(), 0.0, float(self.parts) - 0.0001)
+        let b = math.clamp((z + self.size / 2) / self.step(), 0.0, float(self.parts) - 0.0001)
+        let i = math.floor(a)
+        let j = math.floor(b)
+        let u = a - float(i)
+        let v = b - float(j)
+        // Los mismos dos triángulos que se dibujan: así nada flota ni se hunde.
+        let p = self.heights[self.index(i, j)]
+        let q = self.heights[self.index(i + 1, j + 1)]
+        if v > u { return p + (self.heights[self.index(i, j + 1)] - p) * (v - u) + (q - p) * u }
+        return p + (self.heights[self.index(i + 1, j)] - p) * (u - v) + (q - p) * v
+    }
+
+    // Hacia dónde mira el suelo.
+    fn normal(self, x: float, z: float) -> geometry.Vec3 {
+        let s = self.step()
+        return geometry.vec3(self.height(x - s, z) - self.height(x + s, z), s * 2, self.height(x, z - s) - self.height(x, z + s)).normalized()
+    }
+
+    // Qué tan empinado es, en radianes.
+    fn slope(self, x: float, z: float) -> float { return math.acos(math.clamp(self.normal(x, z).y, -1.0, 1.0)) }
+
+    // Dónde lo toca un rayo: para saber qué apunta el ratón.
+    fn hit(self, r: geometry.Ray, far: float) -> geometry.Vec3? {
+        var before = 0.0
+        var at = 0.0
+        while at < far {
+            at += self.step() / 2
+            let p = r.at(at)
+            if abs(p.x) <= self.size / 2 and abs(p.z) <= self.size / 2 and p.y < self.height(p.x, p.z) {
+                var low = before
+                var high = at
+                for _ in 0..16 {
+                    let middle = (low + high) / 2
+                    let q = r.at(middle)
+                    if q.y < self.height(q.x, q.z) { high = middle } else { low = middle }
+                }
+                return r.at(high)
+            }
+            before = at
+        }
+        return none
+    }
+
+    // ---- Esculpir ----
+
+    // La altura de todo, según una función.
+    fn shape(var self, f: fn(float, float) -> float) {
+        for z in 0..self.parts + 1 {
+            for x in 0..self.parts + 1 {
+                let p = self.place(x, z)
+                self.heights[self.index(x, z)] = f(p.x, p.y)
+            }
+        }
+    }
+
+    // Cambia lo que está cerca de un lugar. `f` recibe la altura y la fuerza del
+    // pincel ahí, de 0 a 1.
+    fn brush(var self, at: geometry.Vec2, radius: float, f: fn(float, float) -> float) {
+        let s = self.step()
+        let low = (at - geometry.vec2(radius, radius) + geometry.vec2(self.size / 2, self.size / 2)) / s
+        let high = (at + geometry.vec2(radius, radius) + geometry.vec2(self.size / 2, self.size / 2)) / s
+        for z in max(math.floor(low.y), 0)..min(math.ceil(high.y), self.parts) + 1 {
+            for x in max(math.floor(low.x), 0)..min(math.ceil(high.x), self.parts) + 1 {
+                let far = self.place(x, z).distance(at) / radius
+                if far >= 1.0 { continue }
+                let soft = (1.0 - far * far) * (1.0 - far * far)
+                let i = self.index(x, z)
+                self.heights[i] = f(self.heights[i], soft)
+            }
+        }
+    }
+
+    // Sube, o baja si `amount` es negativo.
+    fn raise(var self, at: geometry.Vec2, radius: float, amount: float) { self.brush(at, radius, (h, k) => h + amount * k) }
+    // Deja plano para poner una casa, uniendo suave con el resto.
+    fn flatten(var self, at: geometry.Vec2, radius: float, height: float) {
+        self.brush(at, radius, (h, k) => math.lerp(h, height, math.clamp(k * 2.0, 0.0, 1.0)))
+    }
+    fn smooth(var self, at: geometry.Vec2, radius: float, strength: float) {
+        let old = self.heights
+        let w = self.parts + 1
+        for z in 1..self.parts {
+            for x in 1..self.parts {
+                let far = self.place(x, z).distance(at) / radius
+                if far >= 1.0 { continue }
+                let i = z * w + x
+                self.heights[i] = math.lerp(old[i], (old[i - 1] + old[i + 1] + old[i - w] + old[i + w]) / 4, strength * (1.0 - far))
+            }
+        }
+    }
+
+    // Lo empinado se desmorona. `slope` es lo más inclinado que aguanta la tierra.
+    fn erode(var self, rounds: int, slope: float) {
+        let most = math.tan(slope) * self.step()
+        let w = self.parts + 1
+        for _ in 0..rounds {
+            var next = self.heights
+            for z in 1..self.parts {
+                for x in 1..self.parts {
+                    let i = z * w + x
+                    for j in [i - 1, i + 1, i - w, i + w] {
+                        let extra = self.heights[i] - self.heights[j] - most
+                        if extra > 0.0 {
+                            next[i] -= extra * 0.12
+                            next[j] += extra * 0.12
+                        }
+                    }
+                }
+            }
+            self.heights = next
+        }
+    }
+
+    // ---- Pintar ----
+
+    // Agrega un material y entrega su número. El 0 cubre todo al comienzo.
+    fn add_paint(var self, c: window.Color) -> int {
+        self.colors.push(c)
+        self.paints.push(self.heights.map((h) => 0.0))
+        return len(self.colors) - 1
+    }
+
+    fn paint(var self, layer: int, at: geometry.Vec2, radius: float, strength: float) {
+        self.paint_where(layer, (x, z) => {
+            let far = geometry.vec2(x, z).distance(at) / radius
+            return max(1.0 - far * far, 0.0) * strength
+        })
+    }
+
+    // Según una función de 0 a 1: nieve en lo alto, roca en lo empinado.
+    fn paint_where(var self, layer: int, f: fn(float, float) -> float) {
+        if layer < 1 or layer >= len(self.colors) { panic("el material {layer} no existe; se crean con `add_paint`") }
+        for z in 0..self.parts + 1 {
+            for x in 0..self.parts + 1 {
+                let p = self.place(x, z)
+                let i = self.index(x, z)
+                self.paints[layer - 1][i] = math.clamp(self.paints[layer - 1][i] + f(p.x, p.y), 0.0, 1.0)
+            }
+        }
+    }
+
+    // El material que más se ve en un lugar: para el sonido de los pasos.
+    fn paint_at(self, x: float, z: float) -> int {
+        let i = self.index(math.round((x + self.size / 2) / self.step()), math.round((z + self.size / 2) / self.step()))
+        var k = len(self.paints)
+        while k > 0 {
+            if self.paints[k - 1][i] > 0.5 { return k }
+            k -= 1
+        }
+        return 0
+    }
+
+    fn color(self, i: int) -> window.Color {
+        var c = self.colors[0]
+        for k in 0..len(self.paints) {
+            let t = self.paints[k][i]
+            if t <= 0.0 { continue }
+            let d = self.colors[k + 1]
+            let mix = (a: int, b: int) => a + (int(float(b - a) * t) ?? 0)
+            c = window.Color(r: mix(c.r, d.r), g: mix(c.g, d.g), b: mix(c.b, d.b))
+        }
+        return c
+    }
+
+    // ---- Usar ----
+
+    // Toda la malla. `skip` 2 usa la mitad de los puntos, para verla de lejos.
+    fn to_mesh(self, skip: int) -> mesh.Mesh { return self.piece(0, 0, self.parts, skip) }
+
+    // Dividido en `count` por `count` partes, para que solo se dibujen las que se
+    // ven, y las lejanas con menos detalle.
+    fn chunks(self, count: int, skip: int) -> list[mesh.Mesh] {
+        let n = self.parts / count
+        var out: list[mesh.Mesh] = []
+        for z in 0..count { for x in 0..count { out.push(self.piece(x * n, z * n, n, skip)) } }
+        return out
+    }
+
+    fn piece(self, first_x: int, first_z: int, size: int, skip: int) -> mesh.Mesh {
+        var out = mesh.Mesh()
+        let n = size / max(skip, 1)
+        for j in 0..n + 1 {
+            for i in 0..n + 1 {
+                let x = first_x + i * skip
+                let z = first_z + j * skip
+                let p = self.place(x, z)
+                let k = out.add_point(geometry.vec3(p.x, self.heights[self.index(x, z)], p.y), self.normal(p.x, p.y), geometry.vec2(float(x) / float(self.parts), float(z) / float(self.parts)))
+                out.colors[k] = self.color(self.index(x, z))
+            }
+        }
+        for j in 0..n {
+            for i in 0..n {
+                let a = j * (n + 1) + i
+                out.order += [a, a + n + 1, a + n + 2, a, a + n + 2, a + 1]
+            }
+        }
+        return out
+    }
+
+    // Lugares al azar que cumplen una regla: árboles, pasto, piedras. Van directo a
+    // `render3d.Copy`.
+    fn scatter(self, rule: Rule) -> list[geometry.Transform3D] {
+        var out: list[geometry.Transform3D] = []
+        var dice = random.from_seed(rule.seed)
+        let n = max(math.floor(self.size / rule.spacing), 1)
+        let s = self.size / float(n)
+        for j in 0..n {
+            for i in 0..n {
+                // Uno por casilla, corrido al azar: parejo sin parecer una fila.
+                let x = (float(i) + 0.1 + dice.float() * 0.8) * s - self.size / 2
+                let z = (float(j) + 0.1 + dice.float() * 0.8) * s - self.size / 2
+                let keep = dice.float() < rule.chance
+                let turn = dice.float() * math.TAU
+                let scale = math.lerp(rule.small, rule.big, dice.float())
+                let h = self.height(x, z)
+                if not keep or h < rule.low or h > rule.high or self.slope(x, z) > rule.max_slope { continue }
+                if rule.paint >= 0 and self.paint_at(x, z) != rule.paint { continue }
+                var q = geometry.from_axis(geometry.vec3(0, 1, 0), turn)
+                if rule.follow_ground { q = geometry.rotation_between(geometry.vec3(0, 1, 0), self.normal(x, z)) * q }
+                out.push(geometry.Transform3D(position: geometry.vec3(x, h, z), rotation: q, scale: geometry.vec3(scale, scale, scale)))
+            }
+        }
+        return out
+    }
+}
+
+// Dónde puede crecer algo.
+pub struct Rule {
+    // Metros entre uno y otro.
+    spacing: float = 4
+    chance: float = 1
+    low: float = -100000
+    high: float = 100000
+    max_slope: float = 0.6
+    // Solo sobre un material; -1 es cualquiera.
+    paint: int = -1
+    small: float = 0.8
+    big: float = 1.25
+    // Se inclina con el suelo, como las piedras, o crece derecho, como los árboles.
+    follow_ground: bool = false
+    seed: int = 1
+}
+
+pub fn new(size: float, parts: int) -> Terrain {
+    if parts < 1 or parts > 2048 { panic("un terreno se divide en 1 a 2048 partes") }
+    var heights: list[float] = []
+    for _ in 0..(parts + 1) * (parts + 1) { heights.push(0.0) }
+    return Terrain(size: size, parts: parts, heights: heights)
+}
+
+// Las alturas de una imagen en grises: negro es 0 y blanco, `height`.
+pub fn from_image(b: image.Bitmap, size: float, parts: int, height: float) -> Terrain {
+    var out = new(size, parts)
+    let small = b.smooth_resized(parts + 1, parts + 1)
+    for i in 0..len(out.heights) { out.heights[i] = float(small.get(i % (parts + 1), i / (parts + 1)).r) / 255 * height }
+    return out
+}

@@ -1,0 +1,355 @@
+---
+import geometry, math, mesh
+---
+
+// Telas, cuerdas y cuerpos blandos: capas, banderas, cadenas, gelatina.
+//
+//   var cape = softbody.cloth(1.2, 1.6, 12)
+//   cape.pin(0)
+//   cape.colliders = [softbody.Collider.Capsule(hips, neck, 0.25)]
+//   cape.update(w.dt)
+//   cape_model.update(cape.to_mesh())
+
+struct Dot {
+    at: geometry.Vec3
+    velocity: geometry.Vec3 = geometry.Vec3()
+    // 1 dividido por su masa; 0 es que está fijo.
+    give: float = 1
+}
+
+struct Tie {
+    a: int
+    b: int
+    length: float
+    // Cuánto cede: 0 es rígido.
+    slack: float
+}
+
+// Con qué chocan.
+pub enum Collider {
+    Floor(height: float)
+    Ball(at: geometry.Vec3, radius: float)
+    Capsule(from: geometry.Vec3, to: geometry.Vec3, radius: float)
+    // Una caja girada: su lugar, y la mitad de cada lado.
+    Box(at: geometry.Transform3D, half: geometry.Vec3)
+}
+
+pub struct SoftBody {
+    dots: list[Dot]
+    ties: list[Tie] = []
+    // Para dibujarlo.
+    order: list[int] = []
+    uvs: list[geometry.Vec2] = []
+    gravity: geometry.Vec3 = geometry.vec3(0, -9.8, 0)
+    wind: geometry.Vec3 = geometry.Vec3()
+    drag: float = 0.4
+    // Cuánto frena al rozar.
+    friction: float = 0.4
+    // Grosor, para que no se meta en lo que toca.
+    skin: float = 0.02
+    colliders: list[Collider] = []
+    // En un cuerpo blando, su forma en reposo y cuánto insiste en volver a ella.
+    rest: list[geometry.Vec3] = []
+    firmness: float = 0
+    turn: geometry.Quaternion = geometry.Quaternion()
+    // Una unión que se estira más veces que esto se rompe; 0 es nunca.
+    strength: float = 0
+    time: float = 0
+
+    fn points(self) -> list[geometry.Vec3] { return self.dots.map((d) => d.at) }
+    fn at(self, i: int) -> geometry.Vec3 { return self.dots[i].at }
+
+    // Deja quieto un punto, o lo suelta. Para llevarlo de un lado a otro está
+    // `move`.
+    fn pin(var self, i: int) { self.dots[i].give = 0 }
+    fn release(var self, i: int) { self.dots[i].give = 1 }
+    fn move(var self, i: int, to: geometry.Vec3) {
+        self.dots[i].at = to
+        self.dots[i].give = 0
+        self.dots[i].velocity = geometry.Vec3()
+    }
+
+    // El punto más cercano a un lugar: para agarrarlo.
+    fn nearest(self, p: geometry.Vec3) -> int {
+        var best = 0
+        for i in 0..len(self.dots) { if self.dots[i].at.distance(p) < self.dots[best].at.distance(p) { best = i } }
+        return best
+    }
+
+    // Un golpe alrededor de un lugar.
+    fn push(var self, at: geometry.Vec3, radius: float, velocity: geometry.Vec3) {
+        for i in 0..len(self.dots) {
+            let far = self.dots[i].at.distance(at)
+            if far < radius and self.dots[i].give > 0.0 { self.dots[i].velocity += velocity * (1.0 - far / radius) }
+        }
+    }
+
+    // Une dos puntos más, a la distancia que están ahora.
+    fn tie(var self, a: int, b: int, slack: float) { self.ties.push(Tie(a: a, b: b, length: self.dots[a].at.distance(self.dots[b].at), slack: slack)) }
+
+    // Corta las uniones que cruzan una esfera: un tijeretazo o un disparo.
+    fn cut(var self, at: geometry.Vec3, radius: float) {
+        self.ties = self.ties.filter((t) => ((self.dots[t.a].at + self.dots[t.b].at) / 2).distance(at) > radius)
+        self.drop_loose()
+    }
+
+    // Los triángulos que perdieron sus uniones ya no se dibujan.
+    fn drop_loose(var self) {
+        if len(self.order) == 0 { return }
+        var tied: dict[int, bool] = []
+        let n = len(self.dots)
+        for t in self.ties { tied[min(t.a, t.b) * n + max(t.a, t.b)] = true }
+        var out: list[int] = []
+        for i in 0..len(self.order) / 3 {
+            let a = self.order[i * 3]
+            let b = self.order[i * 3 + 1]
+            let c = self.order[i * 3 + 2]
+            if [[a, b], [b, c], [c, a]].all((e) => tied.contains(min(e[0], e[1]) * n + max(e[0], e[1]))) { out += [a, b, c] }
+        }
+        self.order = out
+    }
+
+    fn update(var self, dt: float) {
+        if dt <= 0.0 { return }
+        let total = min(dt, 0.05)
+        let steps = max(math.ceil(total * 480 - 0.01), 1)
+        let h = total / float(steps)
+        for _ in 0..steps { self.advance(h) }
+        if self.strength > 0.0 {
+            let before = len(self.ties)
+            self.ties = self.ties.filter((t) => self.dots[t.a].at.distance(self.dots[t.b].at) < t.length * self.strength)
+            if len(self.ties) != before { self.drop_loose() }
+        }
+    }
+
+    fn advance(var self, h: float) {
+        self.time += h
+        let slow = 1.0 / (1.0 + self.drag * h)
+        var before: list[geometry.Vec3] = []
+        for i in 0..len(self.dots) {
+            let d = self.dots[i]
+            before.push(d.at)
+            if d.give == 0.0 { continue }
+            self.dots[i].velocity = (d.velocity + self.gravity * h) * slow
+        }
+        self.blow(h)
+        for i in 0..len(self.dots) { if self.dots[i].give > 0.0 { self.dots[i].at += self.dots[i].velocity * h } }
+        for t in self.ties {
+            let a = self.dots[t.a]
+            let b = self.dots[t.b]
+            let give = a.give + b.give
+            if give == 0.0 { continue }
+            let gap = b.at - a.at
+            let far = gap.length()
+            if far == 0.0 { continue }
+            let move = gap / far * ((far - t.length) / (give + t.slack / (h * h)))
+            self.dots[t.a].at += move * a.give
+            self.dots[t.b].at -= move * b.give
+        }
+        if self.firmness > 0.0 { self.keep_shape(h) }
+        for i in 0..len(self.dots) {
+            if self.dots[i].give == 0.0 { continue }
+            var p = self.dots[i].at
+            for c in self.colliders {
+                if let t = touch(c, p, self.skin) {
+                    p += t.normal * t.depth
+                    // Lo que se movió de lado, frenado por el roce.
+                    let slide = (p - before[i]).slide(t.normal)
+                    p -= slide.limit(t.depth * self.friction * 4)
+                }
+            }
+            self.dots[i].at = p
+            self.dots[i].velocity = (p - before[i]) / h
+        }
+    }
+
+    // El viento empuja según cómo le da a cada triángulo.
+    fn blow(var self, h: float) {
+        if self.wind.length() == 0.0 { return }
+        // Nunca sopla igual.
+        let gust = self.wind * (1.0 + 0.35 * math.sin(self.time * 2.3) + 0.2 * math.sin(self.time * 7.1))
+        for i in 0..len(self.order) / 3 {
+            let a = self.order[i * 3]
+            let b = self.order[i * 3 + 1]
+            let c = self.order[i * 3 + 2]
+            let n = (self.dots[b].at - self.dots[a].at).cross(self.dots[c].at - self.dots[a].at).normalized()
+            let v = gust - (self.dots[a].velocity + self.dots[b].velocity + self.dots[c].velocity) / 3
+            let push = n * (n.dot(v) * h * 1.5)
+            for k in [a, b, c] { if self.dots[k].give > 0.0 { self.dots[k].velocity += push } }
+        }
+    }
+
+    // Lleva cada punto hacia donde estaría si el cuerpo fuera duro.
+    fn keep_shape(var self, h: float) {
+        let n = float(len(self.dots))
+        var center = geometry.Vec3()
+        for d in self.dots { center += d.at / n }
+        // Cuánto giró: se corrige de a poco el giro del paso anterior.
+        for _ in 0..3 {
+            let x = self.turn.right()
+            let y = self.turn.up()
+            let z = self.turn.forward() * -1
+            var ax = geometry.Vec3()
+            var ay = geometry.Vec3()
+            var az = geometry.Vec3()
+            for i in 0..len(self.dots) {
+                let p = self.dots[i].at - center
+                ax += p * self.rest[i].x
+                ay += p * self.rest[i].y
+                az += p * self.rest[i].z
+            }
+            let twist = x.cross(ax) + y.cross(ay) + z.cross(az)
+            let size = abs(x.dot(ax) + y.dot(ay) + z.dot(az)) + 0.0000001
+            let w = twist / size
+            let angle = w.length()
+            if angle < 0.000001 { break }
+            self.turn = (geometry.from_axis(w / angle, angle) * self.turn).normalized()
+        }
+        let k = 1.0 - math.pow(1.0 - math.clamp(self.firmness, 0.0, 0.999), h * 60)
+        for i in 0..len(self.dots) {
+            if self.dots[i].give > 0.0 { self.dots[i].at = self.dots[i].at.lerp(center + self.turn.rotate(self.rest[i]), k) }
+        }
+    }
+
+    // Con las normales al día. Para verlo por los dos lados, el material lleva
+    // `two_sided: true`.
+    fn to_mesh(self) -> mesh.Mesh {
+        var out = mesh.Mesh()
+        var normals = self.dots.map((d) => geometry.Vec3())
+        for i in 0..len(self.order) / 3 {
+            let a = self.order[i * 3]
+            let b = self.order[i * 3 + 1]
+            let c = self.order[i * 3 + 2]
+            let n = (self.dots[b].at - self.dots[a].at).cross(self.dots[c].at - self.dots[a].at)
+            for k in [a, b, c] { normals[k] += n }
+        }
+        for i in 0..len(self.dots) { out.add_point(self.dots[i].at, normals[i].normalized(), self.uvs[i]) }
+        out.order = self.order
+        return out
+    }
+}
+
+struct Touch {
+    normal: geometry.Vec3
+    depth: float
+}
+
+fn touch(c: Collider, p: geometry.Vec3, skin: float) -> Touch? {
+    match c {
+        Floor(height): {
+            if p.y >= height + skin { return none }
+            return Touch(normal: geometry.vec3(0, 1, 0), depth: height + skin - p.y)
+        }
+        Ball(at, radius): return round(at, radius + skin, p)
+        Capsule(from, to, radius): return round(geometry.closest_on_segment3(p, from, to), radius + skin, p)
+        Box(at, half): {
+            let q = at.local(p)
+            let gap = half + geometry.vec3(skin, skin, skin) - q.abs()
+            if gap.x <= 0.0 or gap.y <= 0.0 or gap.z <= 0.0 { return none }
+            let sign = (x: float) => {
+                if x < 0.0 { return -1.0 }
+                return 1.0
+            }
+            var n = geometry.vec3(0, sign(q.y), 0)
+            var depth = gap.y
+            if gap.x < depth {
+                depth = gap.x
+                n = geometry.vec3(sign(q.x), 0, 0)
+            }
+            if gap.z < depth {
+                depth = gap.z
+                n = geometry.vec3(0, 0, sign(q.z))
+            }
+            return Touch(normal: at.direction(n), depth: depth)
+        }
+    }
+}
+
+fn round(center: geometry.Vec3, radius: float, p: geometry.Vec3) -> Touch? {
+    let gap = p - center
+    let far = gap.length()
+    if far >= radius { return none }
+    if far == 0.0 { return Touch(normal: geometry.vec3(0, 1, 0), depth: radius) }
+    return Touch(normal: gap / far, depth: radius - far)
+}
+
+// Una tela que cuelga hacia abajo desde 0, 0, 0. Las esquinas de arriba son los
+// puntos 0 y `parts`.
+pub fn cloth(width: float, height: float, parts: int) -> SoftBody {
+    let n = max(parts, 1)
+    let rows = max(math.round(float(n) * height / width), 1)
+    var out = SoftBody(dots: [])
+    let w = n + 1
+    for j in 0..rows + 1 {
+        for i in 0..w {
+            let u = float(i) / float(n)
+            let v = float(j) / float(rows)
+            out.dots.push(Dot(at: geometry.vec3((u - 0.5) * width, -v * height, 0)))
+            out.uvs.push(geometry.vec2(u, v))
+        }
+    }
+    for j in 0..rows + 1 {
+        for i in 0..w {
+            let k = j * w + i
+            if i < n { out.tie(k, k + 1, 0) }
+            if j < rows { out.tie(k, k + w, 0) }
+            // En diagonal no se deforma, y de a dos resiste doblarse.
+            if i < n and j < rows {
+                out.tie(k, k + w + 1, 0.00001)
+                out.tie(k + 1, k + w, 0.00001)
+                out.order += [k, k + w, k + w + 1, k, k + w + 1, k + 1]
+            }
+            if i + 2 < w { out.tie(k, k + 2, 0.001) }
+            if j + 2 <= rows { out.tie(k, k + w * 2, 0.001) }
+        }
+    }
+    return out
+}
+
+// Una cuerda o cadena entre dos lugares, fija en el primero.
+pub fn rope(from: geometry.Vec3, to: geometry.Vec3, parts: int) -> SoftBody {
+    let n = max(parts, 1)
+    var out = SoftBody(dots: [], drag: 0.8)
+    for i in 0..n + 1 {
+        out.dots.push(Dot(at: from.lerp(to, float(i) / float(n))))
+        out.uvs.push(geometry.vec2(0, float(i) / float(n)))
+    }
+    for i in 0..n { out.tie(i, i + 1, 0) }
+    out.pin(0)
+    return out
+}
+
+// Un cuerpo de gelatina con la forma de una malla cerrada. `firmness` de 0 a 1.
+pub fn jelly(m: mesh.Mesh, firmness: float) -> SoftBody {
+    var out = SoftBody(dots: [], firmness: firmness, drag: 0.1)
+    // Las esquinas en el mismo lugar son un solo punto.
+    var known: dict[text, int] = []
+    var place: list[int] = []
+    for i in 0..len(m.points) {
+        let p = m.points[i]
+        let key = "{math.round(p.x * 10000)} {math.round(p.y * 10000)} {math.round(p.z * 10000)}"
+        if let k = known[key] { place.push(k) } else {
+            known[key] = len(out.dots)
+            place.push(len(out.dots))
+            out.dots.push(Dot(at: p))
+            out.uvs.push(m.uvs[i])
+        }
+    }
+    var center = geometry.Vec3()
+    for d in out.dots { center += d.at / float(len(out.dots)) }
+    out.rest = out.dots.map((d) => d.at - center)
+    var seen: dict[text, bool] = []
+    for t in 0..m.triangles() {
+        let e = [place[m.order[t * 3]], place[m.order[t * 3 + 1]], place[m.order[t * 3 + 2]]]
+        if e[0] == e[1] or e[1] == e[2] or e[0] == e[2] { continue }
+        out.order += e
+        for k in 0..3 {
+            let a = min(e[k], e[(k + 1) % 3])
+            let b = max(e[k], e[(k + 1) % 3])
+            if seen.contains("{a} {b}") { continue }
+            seen["{a} {b}"] = true
+            out.tie(a, b, 0.0002)
+        }
+    }
+    return out
+}

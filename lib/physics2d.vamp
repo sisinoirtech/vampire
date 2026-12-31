@@ -66,6 +66,8 @@ pub struct Body {
     one_way: bool = false
     // Con `world.ignore_layers` se elige cuáles no chocan entre sí.
     layer: int = 0
+    // Lo que está encima avanza a esta velocidad, como en una cinta.
+    surface: geometry.Vec2 = geometry.Vec2()
     active: bool = true
 
     // Un golpe instantáneo en el centro.
@@ -122,6 +124,15 @@ pub struct Body {
                 return 6.0 * low / (self.mass * top)
             }
         }
+    }
+}
+
+fn area_of(s: Shape) -> float {
+    match s {
+        Circle(r): return math.PI * r * r
+        Box(h): return h.x * h.y * 4
+        Capsule(half, r): return math.PI * r * r + half * r * 4
+        Polygon(points): return abs(geometry.polygon_area(points))
     }
 }
 
@@ -308,6 +319,25 @@ pub struct Hit {
     distance: float
 }
 
+// ---- Zonas ----
+
+pub enum Pull {
+    // Un viento o una corriente: `strength` es cuánto arrastra.
+    Flow(velocity: geometry.Vec2, strength: float)
+    // Hacia un punto, más fuerte de cerca; negativa, lo aleja.
+    Point(at: geometry.Vec2, strength: float)
+    // Agua hasta `level`. Lo que pesa menos que ella flota: `density` es cuánta
+    // masa tiene por unidad de área.
+    Water(level: float, density: float, drag: float)
+}
+
+// Un lugar que empuja a los cuerpos que están adentro.
+pub struct Zone {
+    area: geometry.Rect
+    pull: Pull
+    active: bool = true
+}
+
 // ---- Uniones ----
 
 pub enum Link {
@@ -356,6 +386,8 @@ struct Row {
     bounce: float
     friction: float
     depth: float
+    // Lo que se mueve la superficie de una respecto de la otra.
+    carry: float
     push: float = 0
     rub: float = 0
     // Cuál de los puntos de este par es.
@@ -383,6 +415,8 @@ pub struct World {
     gravity: geometry.Vec2 = geometry.Vec2()
     bodies: list[Body] = []
     joints: list[Joint] = []
+    // Viento, agua, imanes.
+    zones: list[Zone] = []
     // Los que se tocaron en el último paso, cada par una sola vez.
     contacts: list[Contact] = []
     ignored: dict[Pair, bool] = []
@@ -451,6 +485,7 @@ pub struct World {
                 self.bodies[i].spin *= 1.0 / (1.0 + self.bodies[i].spin_drag * dt)
             }
         }
+        for z in self.zones { if z.active { self.pull(z, dt) } }
         let found = self.touching()
         var rows: list[Row] = []
         for c in found {
@@ -483,6 +518,31 @@ pub struct World {
         for r in rows { self.separate(r) }
         for i in 0..len(self.joints) { self.fix_joint(i) }
         return found
+    }
+
+    fn pull(var self, z: Zone, dt: float) {
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            if not b.active or b.mass <= 0.0 or not z.area.contains(b.position) { continue }
+            match z.pull {
+                Flow(velocity, strength): self.bodies[i].velocity += (velocity - b.velocity) * min(strength * dt, 1.0)
+                Point(at, strength): {
+                    let gap = at - b.position
+                    let far = max(gap.length(), 1.0)
+                    self.bodies[i].velocity += gap / far * (strength * dt / (1.0 + far / 100))
+                }
+                Water(level, density, drag): {
+                    // Cuánto está sumergido, y cuánta agua corre.
+                    let r = b.bounds()
+                    let under = math.clamp((r.y + r.height - level) / max(r.height, 0.001), 0.0, 1.0)
+                    if under <= 0.0 { continue }
+                    self.bodies[i].velocity -= self.gravity * (area_of(b.shape) * density * under / b.mass * dt)
+                    let slow = 1.0 / (1.0 + drag * under * dt)
+                    self.bodies[i].velocity *= slow
+                    self.bodies[i].spin *= slow
+                }
+            }
+        }
     }
 
     // Cuánto puede avanzar un cuerpo antes de chocar. Solo hace falta mirarlo en
@@ -563,7 +623,7 @@ pub struct World {
         self.kick(r.b, more, r.rb)
 
         let side = r.normal.side()
-        let slide = self.relative(r.a, r.b, r.ra, r.rb).dot(side)
+        let slide = self.relative(r.a, r.b, r.ra, r.rb).dot(side) + r.carry
         let limit = r.push * r.friction
         let rub = math.clamp(r.rub - slide * r.side_mass, -limit, limit)
         let drag = side * (rub - r.rub)
@@ -937,6 +997,7 @@ fn row(a: Body, b: Body, c: Contact) -> Row {
         bounce: bounce,
         friction: math.sqrt(a.friction * b.friction),
         depth: c.depth,
+        carry: (b.surface - a.surface).dot(side),
     )
 }
 

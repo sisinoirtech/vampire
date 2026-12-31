@@ -1,0 +1,26 @@
+["uno y medio", "ñ dos", "  tres", "cuatro"] Spot(line: 1, column: 1)
+["uno dos", "  tres", "cuatro"]
+["uno y medio", "ñ"] true
+[" dos", "  tres", "cuatro"]
+true tres false 1 [" dos", "  tres", "4"]
+[" dos  tres", "4"] Spot(line: 0, column: 10)
+Spot(line: 0, column: 10) Spot(line: 0, column: 6)
+[[0, 3], [8, 16], [19, 21], [22, 28]]
+["Hola Luna, mira", "esto  y entra", "conmigo.", "fin"] 42 true true
+true true
+puerta ""
+true
+true
+no existe la marca `[b]`
+falta cerrar `[wave]`
+`[/wave]` no cierra nada
+no hay una imagen `no`
+no se entiende el color `zz`
+a [b] c
+1 3 0
+1 0
+Color(r: 200, g: 30, b: 60, a: 255) none
+1 3 0
+1 0
+Color(r: 200, g: 30, b: 60, a: 255) none
+none Vec3(x: 0.0, y: 0.0, z: 0.0)

@@ -1,0 +1,80 @@
+---
+use files
+import font, geometry, image, richtext, text_editor, ui, window
+---
+
+molly {
+    // El editor no necesita ventana para cambiar texto.
+    var e = text_editor.new("uno dos\n  tres\ncuatro")
+    e.go(text_editor.Spot(line: 0, column: 3), false)
+    e.insert(" y medio\nñ")
+    print("{e.lines} {e.cursor}")
+    e.undo()
+    print("{e.lines}")
+    e.redo()
+    e.go(text_editor.Spot(line: 0, column: 0), false)
+    e.go(text_editor.Spot(line: 1, column: 1), true)
+    print("{e.selection().lines()} {e.has_selection()}")
+    e.erase(false)
+    print("{e.lines}")
+    print("{e.find("TRES")} {e.selection()} {e.find("nada")} {e.replace_all("cuatro", "4")} {e.content().lines()}")
+    e.go(text_editor.Spot(line: 1, column: 0), false)
+    e.erase(false)
+    print("{e.lines} {e.word(1)}")
+    e.go(e.word(1), false)
+    print("{e.cursor} {e.word(-1)}")
+    let paint = text_editor.code_colors(["let", "var"], "//")
+    print(paint("let x = \"a // b\" + 12 // fin").map((c) => [c.from, c.to]))
+
+    var w = window.Window(width: 1, height: 1)
+    if let opened = window.open("Textos", 400, 300) { w = opened } else {
+        print("sin SDL")
+        return
+    }
+    w.next_frame()
+    let normal = try font.load("archivos/letras.ttf", 20)
+    let big = try font.load("archivos/letras.ttf", 32)
+    let star = try image.build(8, 8, (x, y) => window.rgb(0, 0, 255)).to_image()
+    let book = richtext.Book(fonts: ["normal": normal, "grande": big], images: ["estrella": star])
+    var t = try richtext.new("Hola [color=#ff0000]Luna[/color], [font=grande][wave]mira[/wave][/font] esto [img=estrella][pause=1] y [link=puerta]entra[/link] conmigo.[br][center]fin[/center]", book, 200)
+    print("{t.plain().lines()} {t.letters} {t.size.x <= 200.0} {t.size.y > normal.line_height * 3}")
+    w.clear(window.BLACK)
+    t.draw(w, geometry.vec2(10, 10))
+    let count = (ok: fn(window.Color) -> bool) => {
+        var n = 0
+        for y in 0..70 { for x in 0..110 { if ok(w.pixel(x * 2, y * 2) ?? window.BLACK) { n += 1 } } }
+        return n
+    }
+    print("{count((c) => c.r > 150 and c.g < 60) > 10} {count((c) => c.b > 200 and c.r < 20) > 20}")
+    var link = geometry.Vec2()
+    for p in t.pieces { if p.style.link != "" { link = p.at } }
+    print("{t.link_at(geometry.Vec2(), link + geometry.vec2(3, 3))} \"{t.link_at(geometry.Vec2(), geometry.vec2(1, 1))}\"")
+    // Aparece de a poco, y espera en la pausa.
+    t.restart(20)
+    for _ in 0..16 { t.update(0.1) }
+    let at_pause = t.shown
+    t.update(0.2)
+    print("{at_pause == t.shown and not t.is_done()}")
+    for _ in 0..40 { t.update(0.1) }
+    print("{t.is_done()}")
+    t.draw(w, geometry.Vec2())
+    for bad in ["[b]x[/b]", "[wave]x", "x[/wave]", "[img=no]", "[color=zz]x[/color]"] { print((richtext.new(bad, book, 100).error() ?? Error("")).message) }
+    print((try richtext.new("a [[b] c", book, 300)).plain())
+
+    // Los menús nuevos se dibujan sin problemas.
+    var menu = ui.Ui()
+    for _ in 0..2 {
+        menu.begin(w)
+        menu.menu_bar(["Archivo": ["Abrir", "Guardar"], "Ver": ["Todo"]])
+        menu.panel(geometry.Rect(x: 10, y: 30, width: 380, height: 260), "")
+        print("{menu.dropdown("Modo", ["A", "B"], 1)} {menu.number("Vidas", 3, 0, 9)} {menu.radio(["x", "y"], 0)}")
+        print("{menu.table(["Nombre", "Puntos"], [["Luna", "10"], ["Bruno", "7"]], 1)} {menu.tree("t", [ui.Branch(name: "a", folder: true), ui.Branch(name: "b", depth: 1)], 0)}")
+        print("{menu.color_picker("Color", window.rgb(200, 30, 60))} {menu.dialog("¿Salir?", "Se pierde lo no guardado", ["Sí", "No"])}")
+        menu.finish()
+        w.next_frame()
+    }
+    e.update(w)
+    e.draw(w, geometry.Rect(x: 0, y: 0, width: 200, height: 100))
+    print("{w.picked_files()} {w.pad_tilt(0)}")
+    w.close()
+}
