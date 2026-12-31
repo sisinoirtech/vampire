@@ -5,6 +5,15 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+#define ASKS_SDL
+typedef struct { const char *language, *country; } Locale;
+Locale **SDL_GetPreferredLocales(int *count);
+void SDL_free(void *);
+#endif
 
 /* La carpeta donde los programas guardan sus datos, o "" si no se sabe. */
 const char *sys_data_folder(void) {
@@ -34,6 +43,11 @@ const char *sys_language(void) {
 #ifdef _WIN32
     wchar_t wide[LOCALE_NAME_MAX_LENGTH];
     if (GetUserDefaultLocaleName(wide, LOCALE_NAME_MAX_LENGTH)) WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, sizeof out, NULL, NULL);
+#elif defined(ASKS_SDL)
+    int count = 0;
+    Locale **all = SDL_GetPreferredLocales(&count);
+    if (all && count) snprintf(out, sizeof out, "%s%s%s", all[0]->language, all[0]->country ? "-" : "", all[0]->country ? all[0]->country : "");
+    SDL_free(all);
 #else
     const char *names[] = {"LC_ALL", "LC_MESSAGES", "LANG"};
     for (int i = 0; i < 3 && !out[0]; i++) {

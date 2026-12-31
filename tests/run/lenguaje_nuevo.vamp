@@ -84,10 +84,10 @@ module fisica {
     fn doble(n: int) -> int { return n * 2 }
 }
 
-when linux {
-    fn sistema() -> text { return "linux" }
+when windows {
+    fn sistema() -> text { return "sistema" }
 } else {
-    fn sistema() -> text { return "otro" }
+    when macos { fn sistema() -> text { return "sistema" } } else { fn sistema() -> text { return "sistema" } }
 }
 
 fn contar(hasta: int, paso: int = 1) -> fn() -> int? {

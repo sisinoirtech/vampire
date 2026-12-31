@@ -20,6 +20,7 @@ mod pack;
 mod packages;
 mod parser;
 mod parts;
+mod phones;
 mod project;
 mod target;
 mod typed;
@@ -60,8 +61,8 @@ Uso:
   vampire install                 baja las que faltan; también hay update y remove
   vampire doc [archivo] [-o x]    crea páginas con la documentación del código
   vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
-  vampire setup                   trae el compilador de C, si tu equipo no tiene; con
-                                  `setup web`, lo que hace falta para el navegador
+  vampire setup [web|android|ios] trae el compilador de C, si tu equipo no tiene, o
+                                  lo que hace falta para navegadores y teléfonos
   vampire serve [carpeta]         muestra una página exportada en tu navegador
   vampire guide                   muestra la guía del lenguaje
   vampire libs                    muestra las bibliotecas incluidas
@@ -681,8 +682,8 @@ fn compile_linked(program: &codegen::Output, sources: &[Source], how: &[&str], e
     })
 }
 
-/// Una página: `out` es su `index.html`, y al lado quedan las demás piezas.
-fn compile_page(program: &codegen::Output, sources: &[Source], out: &Path, extra: &[OsString]) {
+/// Une todo en `out`, sin guardarlo para la próxima vez. Para páginas y teléfonos.
+fn compile_to(program: &codegen::Output, sources: &[Source], out: &Path, extra: &[OsString]) {
     let mut build = Build::new(&["-O2", "-ffunction-sections", "-fdata-sections"]);
     let link = build.libraries(&program.links, &program.bridge, sources);
     let source = build.temp().join("program.c");
@@ -860,7 +861,7 @@ impl Build {
         objects.dedup();
         link.extend(objects.into_iter().map(OsString::from));
         link.extend(libraries);
-        if target::aim().os == "linux" {
+        if ["linux", "android"].contains(&target::aim().os) {
             link.push("-ldl".into());
         }
         link.push("-lm".into());

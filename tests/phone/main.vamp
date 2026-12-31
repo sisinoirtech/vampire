@@ -1,0 +1,70 @@
+---
+use time, files, net
+import filesystem, sky, window, render3d, geometry, mesh, savegame, json, http, websocket, parallel, audio, localization, crash_report, math
+---
+// Lo abren las pruebas en un Android y en un iPhone simulados. Dibuja en 2D y en 3D,
+// y escribe lo que encontró para compararlo con `esperado.txt`.
+fn v(x: float, y: float, z: float) -> geometry.Vec3 { return geometry.vec3(x, y, z) }
+
+fn site() -> text {
+    let r = http.get("https://pypi.org/simple/six/")
+    if let ok = r { return "{ok.status}" }
+    return r.error()?.message ?? ""
+}
+
+fn live() -> text or Error {
+    var w = try websocket.connect("wss://ws.postman-echo.com/raw")
+    w.send("eco")
+    let limit = time.now() + 12
+    while time.now() < limit {
+        for m in w.poll() { return m }
+        if not w.is_open() { return w.problem }
+        time.wait(0.05)
+    }
+    return "nada"
+}
+
+fn start() -> none or Error {
+    try crash_report.enable("prueba.txt", "prueba", "1")
+    let shelf = savegame.new("prueba")
+    try shelf.save("a", json.from_int(41))
+    let saved = shelf.load("a") ?? json.from_int(0)
+    print("guardado {saved.int()}")
+    print("tareas {parallel.map([1, 2, 3], (x) => x * x)}")
+    print("cuentas {math.sin(1)} {math.pow(2, 0.5)}")
+    print("idioma {len(localization.system()) >= 2}")
+    print("archivo {(try filesystem.load("datos/hola.txt")).trim()}")
+    print("sitio {site()}")
+    print("en vivo {live()}")
+
+    var w = try render3d.open("Prueba", 320, 200)
+    w.next_frame()
+    let view = try render3d.view(200, 200)
+    let box = try render3d.upload(mesh.box(v(1, 1, 1)))
+    var f = render3d.Frame(camera: render3d.Camera(at: v(0, 0, 3)), world: render3d.World(sky: false, fog: window.rgb(0, 0, 250)))
+    f.draw(box, geometry.Transform3D(), render3d.Material(unlit: true, color: window.rgb(0, 200, 0)))
+    view.render(f)
+    w.clear(window.rgb(200, 10, 10))
+    w.image(view.image(), geometry.vec2(0, 0))
+    print("colores {w.pixel(5, 5)} {w.pixel(100, 100)} {w.pixel(300, 100)}")
+
+    let world = sky.at_hour(10, 0.3)
+    let ball = try render3d.upload(mesh.sphere(0.7, 24))
+    let ground = try render3d.upload(mesh.box(v(12, 0.2, 12)))
+    let all = try render3d.view(640, 400)
+    let start = time.now()
+    var frames = 0
+    while w.next_frame() {
+        frames += 1
+        let t = time.now() - start
+        var s = render3d.Frame(camera: render3d.Camera(at: v(0, 2.5, 6), target: v(0, 0.5, 0)), world: world)
+        s.draw(ground, geometry.Transform3D(position: v(0, -0.6, 0)), render3d.Material(color: window.rgb(120, 130, 120)))
+        s.draw(box, geometry.Transform3D(position: v(-1.3, 0.3, 0), rotation: geometry.from_axis(v(0, 1, 0), t)), render3d.Material(color: window.rgb(214, 19, 44)))
+        s.draw(ball, geometry.Transform3D(position: v(1.3, 0.3, 0)), render3d.Material(color: window.rgb(230, 180, 60), metallic: 1, roughness: 0.25))
+        s.light(render3d.Light(at: v(0, 2, 2), color: window.rgb(255, 160, 60), power: 4, radius: 8, shadows: true))
+        all.show(w, s)
+        w.text(10, 10, "Vampire", 20, window.WHITE)
+        if frames == 5 { print("listo") }
+    }
+}
+molly { if let e = start().error() { print("problema {e.message}") } }

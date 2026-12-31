@@ -9,6 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "phone_net.h"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
@@ -189,6 +193,51 @@ static bool begin(Ws *w) {
     return t != NULL;
 }
 static bool native(const Ws *w) { return !w->server; }
+#elif defined(__EMSCRIPTEN__)
+/* ---- Clientes en una página: los maneja el navegador ---- */
+
+#define LOCK() (void)0
+#define UNLOCK() (void)0
+EM_JS(int, wj_open, (const char *url), {
+    if (!Module.cables) Module.cables = [];
+    const c = { state: 0, first: [] };
+    try {
+        c.ws = new WebSocket(UTF8ToString(url));
+    } catch (e) {
+        return -1;
+    }
+    c.ws.binaryType = "arraybuffer";
+    c.ws.onopen = () => { c.state = 1; };
+    c.ws.onclose = () => { c.state = -1; };
+    c.ws.onmessage = (e) => { const text = typeof e.data == "string"; c.first.push([text, text ? new TextEncoder().encode(e.data) : new Uint8Array(e.data)]); };
+    return Module.cables.push(c) - 1;
+});
+EM_JS(int, wj_state, (int i), { return Module.cables[i].state; });
+EM_JS(int, wj_size, (int i), { const m = Module.cables[i].first[0]; return m ? m[1].length : -1; });
+EM_JS(int, wj_take, (int i, uint8_t *to), { const m = Module.cables[i].first.shift(); HEAPU8.set(m[1], to); return m[0] ? 1 : 0; });
+EM_JS(void, wj_send, (int i, const uint8_t *from, int len, int text), {
+    const b = HEAPU8.slice(from, from + len), c = Module.cables[i];
+    if (c.state == 1) c.ws.send(text ? new TextDecoder().decode(b) : b);
+});
+EM_JS(void, wj_close, (int i), { const c = Module.cables[i]; c.ws.onmessage = null; c.ws.close(1000); Module.cables[i] = { state: -1, first: [], ws: c.ws }; });
+
+static bool begin(Ws *w) {
+    char url[4096];
+    snprintf(url, sizeof url, "%s://%s:%d%s", w->safe ? "wss" : "ws", w->host, w->port, w->path);
+    return (w->socket = wj_open(url)) >= 0;
+}
+static bool native(const Ws *w) { return !w->server; }
+static void gather(Ws *w) {
+    for (int n; (n = wj_size((int)w->socket)) >= 0;) {
+        uint8_t *b = malloc((size_t)n + 1);
+        if (!b) return;
+        bool text = wj_take((int)w->socket, b);
+        arrived(w, b, (size_t)n, text), free(b);
+    }
+    int s = wj_state((int)w->socket);
+    if (s == CLOSED && !w->why[0]) snprintf(w->why, sizeof w->why, "%s", w->state == OPEN ? "la conexión se cortó" : "no se pudo conectar");
+    w->state = s;
+}
 #else
 /* ---- Conexiones seguras con libcurl ---- */
 
@@ -200,6 +249,12 @@ static struct {
     void (*cleanup)(void *);
 } curl;
 static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
+
+#ifdef PHONE
+static void hang_up(void *c) { ph_shut(c); }
+#else
+static void hang_up(void *c) { curl.cleanup(c); }
+#endif
 
 static bool load_curl(void) {
     static bool ready;
@@ -217,12 +272,23 @@ static bool load_curl(void) {
     return ready;
 }
 
+#ifdef PHONE
+#define HAS_WIRE true
+#else
+#define HAS_WIRE false
+#endif
 /* Conectarse y acordar las claves toma tiempo: lo hace otro hilo. */
 static void *client(void *arg) {
     Ws *w = arg;
+#ifdef PHONE
+    void *c = ph_open(w->host, w->port);
+    int e = c ? 0 : -1;
+    if (0) {
+#else
     void *c = load_curl() ? curl.init() : NULL;
     int e = -1;
     if (c) {
+#endif
         char url[600];
         snprintf(url, sizeof url, "https://%s:%d", w->host, w->port);
         curl.setopt(c, 10002, url), curl.setopt(c, 141 /* CONNECT_ONLY */, 1L), curl.setopt(c, 99, 1L), curl.setopt(c, 155, 10000L);
@@ -233,12 +299,12 @@ static void *client(void *arg) {
         e = curl.perform(c);
     }
     pthread_mutex_lock(&guard);
-    snprintf(w->why, sizeof w->why, "%s", !c ? "falta la biblioteca libcurl" : e == 60 ? "su certificado no es de confianza" : "no se pudo conectar");
+    snprintf(w->why, sizeof w->why, "%s", !c && !HAS_WIRE ? "falta la biblioteca libcurl" : e == 60 ? "su certificado no es de confianza" : "no se pudo conectar");
     bool gone = w->abandoned;
     if (!e) w->curl = c;
     __atomic_store_n(&w->state, e ? CLOSED : OPEN, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&guard);
-    if (c && (e || gone)) curl.cleanup(c);
+    if (c && (e || gone)) hang_up(c);
     if (gone) release(w);
     return NULL;
 }
@@ -255,7 +321,9 @@ static bool native(const Ws *w) { return (void)w, false; }
 /* ---- Lo que va por el cable ---- */
 
 static int64_t push(Ws *w, const uint8_t *data, size_t len) {
-#ifndef _WIN32
+#ifdef PHONE
+    if (w->curl) return ph_send(w->curl, data, len);
+#elif !defined(_WIN32) && !defined(__EMSCRIPTEN__)
     if (w->curl) {
         size_t n = 0;
         int e = curl.send(w->curl, data, len, &n);
@@ -265,7 +333,9 @@ static int64_t push(Ws *w, const uint8_t *data, size_t len) {
     return sock_write(w->socket, data, (int64_t)len);
 }
 static int64_t pull(Ws *w, uint8_t *to, size_t cap) {
-#ifndef _WIN32
+#ifdef PHONE
+    if (w->curl) return ph_receive(w->curl, to, cap);
+#elif !defined(_WIN32) && !defined(__EMSCRIPTEN__)
     if (w->curl) {
         size_t n = 0;
         int e = curl.recv(w->curl, to, cap, &n);
@@ -392,6 +462,9 @@ static void read_frames(Ws *w) {
 }
 
 static void work(Ws *w) {
+#ifdef __EMSCRIPTEN__
+    if (native(w)) return gather(w);
+#endif
     if (native(w)) return;
     if (w->state == WAITING && !w->curl && w->socket >= 0) w->state = (int)sock_state(w->socket);
     int state = __atomic_load_n(&w->state, __ATOMIC_ACQUIRE);
@@ -469,6 +542,12 @@ void ws_send(Ws *w, const int64_t *bytes, int64_t len, bool text) {
         free(b);
         return;
     }
+#elif defined(__EMSCRIPTEN__)
+    if (native(w)) {
+        if (b) wj_send((int)w->socket, b, (int)len, text);
+        free(b);
+        return;
+    }
 #endif
     if (b && w->shaken && !w->ended) frame(w, text ? 1 : 2, b, (size_t)len), work(w);
     free(b);
@@ -500,6 +579,11 @@ void ws_close(Ws *w) {
         if (over) release(w);
         return;
     }
+#elif defined(__EMSCRIPTEN__)
+    if (native(w)) {
+        wj_close((int)w->socket), release(w);
+        return;
+    }
 #else
     if (w->safe) {
         pthread_mutex_lock(&guard);
@@ -510,8 +594,8 @@ void ws_close(Ws *w) {
     }
 #endif
     if (w->shaken && !w->ended) frame(w, 8, (const uint8_t *)"\x03\xE8", 2), push(w, w->out.data, w->out.len);
-#ifndef _WIN32
-    if (w->curl) curl.cleanup(w->curl);
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+    if (w->curl) hang_up(w->curl);
 #endif
     if (w->socket >= 0) sock_close(w->socket);
     release(w);

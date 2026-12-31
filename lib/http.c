@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lock.h"
+#include "phone_net.h"
 #ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
@@ -88,6 +89,17 @@ int64_t net_send(double seconds) {
     int size = 0, status = vh_fetch(method, url, headers.data, body.data, (int)body.len, seconds, &data, &size, &heads);
     if (status < 0) return snprintf(problem, sizeof problem, status == -2 ? "tardó demasiado" : "el sitio no respondió, o no permite pedidos desde esta página"), -1;
     add(&answer, data, (size_t)size), add(&answer_headers, heads, strlen(heads));
+    return free(data), free(heads), status;
+}
+#elif defined(PHONE)
+int64_t net_send(double seconds) {
+    clear(&answer), clear(&answer_headers), too_big = false;
+    char *heads;
+    size_t size;
+    int status;
+    char *data = ph_ask(method, url, headers.data ? headers.data : "", body.data, body.len, seconds, &status, &heads, &size);
+    if (status < 0) snprintf(problem, sizeof problem, "%s", data ? data : "falló la conexión");
+    else add(&answer, data ? data : "", size), add(&answer_headers, heads ? heads : "", heads ? strlen(heads) : 0);
     return free(data), free(heads), status;
 }
 #elif defined(_WIN32)

@@ -15,6 +15,9 @@
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
 #else
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -36,8 +39,8 @@ static const char *asset_dir(void) {
     static _Thread_local bool ready;
     if (ready) return dir;
     ready = true;
-#ifdef __EMSCRIPTEN__
-    return dir;
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__)
+    return dir; /* los archivos no están junto al programa */
 #endif
     size_t len = 0;
 #ifdef _WIN32
@@ -90,6 +93,11 @@ static uint8_t *asset_inside(const char *path, size_t *size) {
 #elif defined(__APPLE__)
         uint32_t room = sizeof self;
         if (_NSGetExecutablePath(self, &room)) return NULL;
+#elif defined(__ANDROID__)
+        /* El juego es una biblioteca que abrió el sistema. */
+        Dl_info me;
+        if (!dladdr((void *)asset_inside, &me) || !me.dli_fname) return NULL;
+        snprintf(self, sizeof self, "%s", me.dli_fname);
 #else
         ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
         if (n <= 0) return NULL;

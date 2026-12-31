@@ -141,9 +141,6 @@ enum {
     F(uint64_t, GetTicksNS, (void)) \
     F(void, DelayNS, (uint64_t))
 
-#ifdef __APPLE__
-#include <TargetConditionals.h>
-#endif
 #include "sdl.h"
 #include "font.h"
 

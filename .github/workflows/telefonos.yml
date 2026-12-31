@@ -1,0 +1,68 @@
+name: Teléfonos
+
+# Abre un juego de verdad en un Android y en un iPhone simulados.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [src/phones.rs, src/phone/**, src/target.rs, src/export.rs, lib/**, runtime/**, tests/phone/**, .github/workflows/telefonos.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - run: target/release/vampire export --target android tests/phone
+      - run: |
+          rm -r tests/phone/export
+          target/release/vampire export --target android-sim tests/phone
+      # Con una firma propia sale también el archivo de Google Play.
+      - run: |
+          cp -r tests/phone /tmp/tienda && rm -r /tmp/tienda/export
+          keytool -genkeypair -keystore /tmp/tienda/mi.jks -storepass secreto -keypass secreto -alias vampire -keyalg RSA -keysize 2048 -validity 9999 -dname CN=Prueba
+          printf '\n[android]\nkey = "mi.jks"\n' >> /tmp/tienda/vampire.toml
+          target/release/vampire setup android
+          VAMPIRE_ANDROID_PASSWORD=secreto target/release/vampire export --target android /tmp/tienda
+          java -jar ~/.vampire/bundletool.jar validate --bundle "$(ls /tmp/tienda/export/*/*.aab)" | head -20
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          script: sh tests/phone/android.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: |
+            pantalla.png
+            salida.txt
+            todo.txt
+
+  iphone:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - run: target/release/vampire export --target ios tests/phone
+      - run: |
+          rm -r tests/phone/export
+          target/release/vampire export --target ios-sim tests/phone
+      - run: sh tests/phone/ios.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iphone
+          path: |
+            pantalla.png
+            salida.txt

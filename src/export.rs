@@ -128,7 +128,11 @@ pub fn export(mut args: Vec<OsString>) {
     if t == target::WEB {
         return web(&game);
     }
-    desktop(&game, t);
+    match t.os {
+        "android" => crate::phones::android(&game, t),
+        "ios" => crate::phones::ios(&game, t),
+        _ => desktop(&game, t),
+    }
 }
 
 /// Si el programa abre una ventana o usa sonido, necesita SDL.
@@ -281,7 +285,7 @@ fn web(game: &Game) {
         // Una `@` en la ruta la separaría en dos.
         extra.push(format!("{}@/{name}", full.display().to_string().replace('@', "@@")).into());
     }
-    crate::compile_page(&program, &sources, &out.join("index.html"), &extra);
+    crate::compile_to(&program, &sources, &out.join("index.html"), &extra);
     let mut files: Vec<File> = vec![];
     for e in std::fs::read_dir(&out).into_iter().flatten().flatten() {
         if let Ok(data) = std::fs::read(e.path()) {
@@ -295,7 +299,7 @@ fn web(game: &Game) {
     println!("Para probarlo: `vampire serve` en esa carpeta, o súbelo a itch.io como juego HTML.");
 }
 
-fn plist(game: &Game, title: &str) -> String {
+pub fn plist(game: &Game, title: &str) -> String {
     let x = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;");
     let entries = [
         ("CFBundleName", game.name.as_str()),
@@ -320,7 +324,7 @@ fn plist(game: &Game, title: &str) -> String {
 }
 
 /// Los avisos de las piezas de otros que quedan dentro del juego.
-fn licenses(links: &[(String, u32)]) -> String {
+pub fn licenses(links: &[(String, u32)]) -> String {
     const ALL: &[(&str, &str)] = &[
         ("sdl.h", "SDL 3 — https://libsdl.org — licencia zlib. Copyright (C) 1997-2026 Sam Lantinga"),
         ("stb_", "stb (imágenes, letras y Ogg) — https://github.com/nothings/stb — dominio público o MIT. Sean Barrett"),

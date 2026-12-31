@@ -27,6 +27,14 @@ pub const TARGETS: &[Target] = &[
     Target { name: "macos-x64", os: "macos", arch: "x86_64", zig: "x86_64-macos.11.0" },
 ];
 
+/// Los teléfonos. Los que terminan en `sim` son para probar en un equipo.
+const PHONES: &[Target] = &[
+    Target { name: "android", os: "android", arch: "aarch64", zig: "" },
+    Target { name: "android-sim", os: "android", arch: "x86_64", zig: "" },
+    Target { name: "ios", os: "ios", arch: "arm64", zig: "" },
+    Target { name: "ios-sim", os: "ios", arch: "arm64", zig: "" },
+];
+
 /// El navegador, con Emscripten.
 pub const WEB: Target = Target { name: "web", os: "web", arch: "wasm32", zig: "" };
 
@@ -48,6 +56,10 @@ pub fn choose(name: &str) -> Target {
     if name == "web" {
         let _ = AIM.set(WEB);
         return WEB;
+    }
+    if let Some(t) = PHONES.iter().find(|t| t.name == name) {
+        let _ = AIM.set(*t);
+        return *t;
     }
     let own = host();
     let same = |t: &&Target| t.name == name || (t.os == name && t.arch == own.arch);
@@ -140,6 +152,9 @@ pub fn compiler() -> Compiler {
     if t == WEB {
         return Compiler { program: emcc(), lead: vec!["-sUSE_SDL=3".into()] };
     }
+    if let "android" | "ios" = t.os {
+        return crate::phones::compiler(t);
+    }
     let plain = |p: OsString| Compiler { program: p, lead: vec![] };
     if t == host() {
         if let Some(cc) = std::env::var_os("CC").filter(|c| !c.is_empty()) {
@@ -202,7 +217,7 @@ const SDL: &[(&str, &str, &str)] = &[
 ];
 
 /// Baja un archivo y comprueba que sea exactamente el esperado.
-fn download(url: &str, hash: &str) -> Result<Vec<u8>, String> {
+pub fn download(url: &str, hash: &str) -> Result<Vec<u8>, String> {
     let dir = crate::TempDir::new();
     let to = dir.0.join("bajado");
     let mut last = String::from("hace falta `curl` o `wget`");
@@ -228,9 +243,9 @@ pub fn setup(args: Vec<OsString>) {
     match args.first().map(|a| a.to_string_lossy().into_owned()).as_deref() {
         None => {}
         Some("web") => return setup_web(),
-        Some(a) => {
-            fail(format!("no existe `vampire setup {a}`; están `vampire setup` y `vampire setup web`"))
-        }
+        Some("android") => return crate::phones::setup_android(),
+        Some("ios") => return crate::phones::setup_ios(),
+        Some(a) => fail(format!("no existe `vampire setup {a}`; puede ser `web`, `android`, `ios` o nada")),
     }
     let Some(home) = home() else { fail("no se sabe cuál es tu carpeta personal") };
     let own = host();
@@ -276,6 +291,11 @@ pub fn sdl(t: Target) -> Result<PathBuf, String> {
     if let Some(p) = own.iter().chain(&beside).find(|p| p.is_file()) {
         return Ok(p.clone());
     }
+    // La que trae `vampire setup ios` sirve también para macOS.
+    let apple = home().map(|h| h.join("sdl/apple/macos-arm64_x86_64/SDL3.framework/Versions/A/SDL3"));
+    if let Some(p) = apple.filter(|p| t.os == "macos" && p.is_file()) {
+        return Ok(p);
+    }
     if t == host() {
         // La que ya usa este equipo.
         const PLACES: &[&str] = &[
@@ -291,6 +311,10 @@ pub fn sdl(t: Target) -> Result<PathBuf, String> {
         if let Some(p) = dirs.map(|d| d.join(file)).find(|p| p.is_file()) {
             return Ok(p);
         }
+    }
+    if t.os == "macos" && cfg!(target_os = "macos") {
+        crate::phones::setup_ios();
+        return sdl(t);
     }
     let Some((_, url, hash)) = SDL.iter().find(|s| s.0 == t.name) else {
         return Err(format!(

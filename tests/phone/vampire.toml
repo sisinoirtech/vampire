@@ -1,0 +1,4 @@
+name = "Prueba en teléfono"
+id = "com.vampire.prueba"
+version = "1.2.3"
+files = ["datos"]

@@ -1277,7 +1277,11 @@ static void vp_start(int argc, char **argv) {
     vp_measure_start();
 #endif
 #endif
+#if defined(__ANDROID__) || defined(VAMPIRE_PHONE)
+    vp_out_line = true;
+#else
     vp_out_line = isatty(1);
+#endif
     /* La dirección de la pila ya es distinta en cada ejecución. */
     vp_seed = vp_mix(vp_mix((uint64_t)time(NULL), (uint64_t)clock()), (uint64_t)(uintptr_t)&argc);
 #ifndef _WIN32

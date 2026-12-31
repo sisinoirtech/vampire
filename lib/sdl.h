@@ -16,7 +16,10 @@
 #include <unistd.h>
 #endif
 
-#ifdef __EMSCRIPTEN__
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
 /* En el navegador, y en los teléfonos, va unida al programa. */
 #define SDL_INSIDE
 #endif

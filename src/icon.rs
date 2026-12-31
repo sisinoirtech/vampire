@@ -125,6 +125,13 @@ impl Picture {
         Picture { size, pixels }
     }
 
+    /// Sin nada transparente, como lo piden los teléfonos de Apple.
+    pub fn solid(&self) -> Picture {
+        let over = |p: &[u8], c: usize| (u16::from(p[c]) * u16::from(p[3]) / 255) as u8;
+        let pixels = self.pixels.chunks(4).flat_map(|p| [over(p, 0), over(p, 1), over(p, 2), 255]).collect();
+        Picture { size: self.size, pixels }
+    }
+
     pub fn png(&self) -> Vec<u8> {
         let mut raw = vec![];
         for row in self.pixels.chunks(self.size * 4) {

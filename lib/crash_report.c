@@ -10,7 +10,7 @@
 #else
 #include <sys/utsname.h>
 #include <unistd.h>
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__) && defined(__GLIBC__) || defined(__APPLE__)
 #include <execinfo.h>
 #endif
 #endif
@@ -24,6 +24,17 @@ static int kept_count;
 static char last[40][240];
 static int last_count;
 static bool done;
+
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <unwind.h>
+static _Unwind_Reason_Code each_call(struct _Unwind_Context *c, void *f) {
+    void *at = (void *)_Unwind_GetIP(c);
+    Dl_info i = {0};
+    if (at && dladdr(at, &i)) fprintf(f, "  %s +0x%lx %s\n", i.dli_fname, (unsigned long)((char *)at - (char *)i.dli_fbase), i.dli_sname ? i.dli_sname : "");
+    return _URC_NO_REASON;
+}
+#endif
 
 static FILE *open_file(const char *mode) {
 #ifdef _WIN32
@@ -55,6 +66,9 @@ static void on_crash(const char *text) {
     int n = backtrace(calls, 48);
     fprintf(f, "\nLlamadas:\n"), fflush(f);
     backtrace_symbols_fd(calls, n, fileno(f));
+#elif defined(__ANDROID__)
+    fprintf(f, "\nLlamadas:\n");
+    _Unwind_Backtrace(each_call, f);
 #elif defined(_WIN32)
     void *calls[48];
     int n = CaptureStackBackTrace(0, 48, calls, NULL);
