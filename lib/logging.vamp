@@ -1,0 +1,54 @@
+---
+use files, time
+import datetime
+---
+
+// Un registro de lo que hace el programa, para entender después qué pasó.
+
+pub enum Level {
+    Detail
+    Info
+    Warning
+    Problem
+}
+
+pub struct Log {
+    // Lo menos importante que se anota.
+    level: Level = Level.Info
+    // El archivo donde se agrega; vacío para mostrarlo en la consola.
+    file: text = ""
+
+    fn detail(self, message: text) { self.write(Level.Detail, message) }
+    fn info(self, message: text) { self.write(Level.Info, message) }
+    fn warning(self, message: text) { self.write(Level.Warning, message) }
+    fn problem(self, message: text) { self.write(Level.Problem, message) }
+
+    fn write(self, level: Level, message: text) {
+        if rank(level) < rank(self.level) { return }
+        let line = "{datetime.now().write()} {label(level)} {message}"
+        if self.file == "" {
+            print(line)
+        } elif let e = files.append(self.file, line + "\n").error() {
+            // Un registro que falla no debe cerrar el programa.
+            print("{line} ({e.message})")
+        }
+    }
+}
+
+fn rank(l: Level) -> int {
+    match l {
+        Detail: return 0
+        Info: return 1
+        Warning: return 2
+        Problem: return 3
+    }
+}
+
+fn label(l: Level) -> text {
+    match l {
+        Detail: return "DETALLE "
+        Info: return "INFO    "
+        Warning: return "AVISO   "
+        Problem: return "PROBLEMA"
+    }
+}

@@ -1,0 +1,99 @@
+---
+import animation, format, geometry, scene, tween
+---
+
+// El árbol de objetos y las animaciones.
+
+fn v(p: geometry.Vec2) -> text { return "({format.decimals(p.x, 2)}, {format.decimals(p.y, 2)})" }
+fn near(a: geometry.Vec2, b: geometry.Vec2) -> bool { return a.distance(b) < 0.02 }
+
+enum Thing {
+    Ship(life: int)
+    Gun
+    Star
+}
+
+fn at(x: float, y: float) -> geometry.Transform2D { return geometry.Transform2D(position: geometry.vec2(x, y)) }
+
+molly {
+    var w: scene.Scene[Thing] = scene.Scene()
+    let ship = w.add("ship", Thing.Ship(3), scene.ROOT)
+    let gun = w.add("gun", Thing.Gun, ship)
+    let tip = w.add("tip", Thing.Star, gun)
+    let star = w.add("star", Thing.Star, scene.ROOT)
+    w.place(ship, geometry.Transform2D(position: geometry.vec2(100, 50), rotation: 1.5707963267948966))
+    w.place(gun, at(10, 0))
+    w.place(tip, at(5, 0))
+    print("{v(w.global(gun).position)} {v(w.global(tip).position)}")
+    print("{w.path_of(tip)} {w.at_path("ship/gun/tip") == tip} {w.at_path("ship/no")} {w.find("star") == star}")
+    print("{w.all()} {w.is_inside(tip, ship)} {w.is_inside(ship, tip)}")
+
+    // Cambiar de padre sin moverse en el mundo.
+    let before = w.global(tip).position
+    w.move_to(tip, star, true)
+    print("{near(before, w.global(tip).position)} {w.children(gun)} {w.children(star)}")
+    w.move_to(tip, gun, false)
+    print(v(w.local(tip).position))
+
+    w.join(gun, "hot")
+    w.join(gun, "hot")
+    w.join(star, "hot")
+    print(w.group("hot"))
+    w.leave(gun, "hot")
+    print("{w.group("hot")} {w.where((t) => t == Thing.Star)}")
+
+    w.set_order(star, -1)
+    print("{w.drawn().map((p) => p.id)}")
+    w.show(gun, false)
+    w.enable(ship, false)
+    print("{w.drawn().map((p) => p.id)} {w.active()}")
+
+    let copy = w.duplicate(ship, star)
+    print("{w.path_of(copy)} {len(w.descendants(copy))} {w.size()} {w.data(copy)}")
+    w.set(copy, Thing.Ship(1))
+    print("{w.data(copy)} {w.data(ship)}")
+    print("{w.remove(ship)} {w.size()} {w.has(tip)} {w.remove(ship)}")
+
+    // Animaciones.
+    let walk = animation.Clip(length: 1, events: ["step": 0.5], tracks: ["leg": animation.Track(keys: [
+        animation.Key(time: 0, pose: at(0, 0)),
+        animation.Key(time: 0.5, pose: at(10, 0)),
+        animation.Key(time: 1, pose: at(0, 0)),
+    ])])
+    let jump = animation.Clip(length: 0.5, repeat: false, tracks: ["leg": animation.Track(keys: [
+        animation.Key(time: 0, pose: at(0, 20), ease: tween.Ease.Linear),
+        animation.Key(time: 0.5, pose: at(0, 40)),
+    ])])
+    var p = animation.Player(clips: ["walk": walk, "jump": jump])
+    p.play("walk", 0.2)
+    p.update(0.25)
+    print("{v((p.pose()["leg"] ?? at(0, 0)).position)} {p.events}")
+    p.update(0.3)
+    print("{v((p.pose()["leg"] ?? at(0, 0)).position)} {p.events}")
+    p.update(1)
+    print(p.events)
+    p.play("jump", 0.2)
+    p.update(0.1)
+    print(v((p.pose()["leg"] ?? at(0, 0)).position))
+    p.update(5)
+    print("{v((p.pose()["leg"] ?? at(0, 0)).position)} {p.is_done()}")
+    let mix = animation.blend_space([walk, jump], [0, 2], 1, 0.25)
+    print(v((mix["leg"] ?? at(0, 0)).position))
+    let sum = animation.layer(walk.pose(0.5), ["leg": at(1, 1), "arm": at(2, 2)], 0.5)
+    print("{v((sum["leg"] ?? at(0, 0)).position)} {v((sum["arm"] ?? at(0, 0)).position)}")
+
+    // Esqueleto: el hombro gira y la mano lo sigue.
+    let body = animation.Skeleton(bones: [
+        animation.Bone(name: "upper", length: 10),
+        animation.Bone(name: "lower", parent: "upper", rest: at(10, 0), length: 8),
+    ])
+    let solved = body.solve(["upper": geometry.Transform2D(rotation: 1.5707963267948966)], at(100, 100))
+    print("{v(body.tip(solved, "upper"))} {v(body.tip(solved, "lower"))}")
+
+    let a = animation.two_bone(geometry.vec2(0, 0), geometry.vec2(12, 0), 10, 8, false)
+    let elbow = geometry.from_angle(a[0]) * 10
+    print(near(elbow + geometry.from_angle(a[1]) * 8, geometry.vec2(12, 0)))
+    let tail = [geometry.vec2(0, 0), geometry.vec2(10, 0), geometry.vec2(20, 0), geometry.vec2(30, 0)]
+    let bent = animation.reach(tail, geometry.vec2(10, 15), 40)
+    print("{near(bent[3], geometry.vec2(10, 15))} {v(bent[0])} {format.decimals(bent[1].distance(bent[2]), 2)}")
+}

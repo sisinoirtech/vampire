@@ -79,7 +79,7 @@ fn programs_print_what_is_expected() {
 fn optimized_programs_behave_the_same() {
     let dir = std::env::temp_dir().join(format!("vampire-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["basico", "listas", "objetos", "textos", "lib_datos", "lib_patrones", "lib_golem"] {
+    for name in ["basico", "listas", "objetos", "textos", "lib_datos", "lib_patrones", "lib_physics2d"] {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/run/{name}.vamp"));
         let exe = dir.join(name);
         let o = vampire(&["build", "-o", exe.to_str().unwrap()], &file, "", "");
@@ -393,16 +393,16 @@ fn internet_requests_work() {
     });
     let file = std::env::temp_dir().join(format!("vampire-red-{}.vamp", std::process::id()));
     let code = format!(
-        "---\nuse net\nimport cuervo, pergamino\n---\nmolly {{\n    let u = \"http://127.0.0.1:{port}\"\n{}",
-        r#"    let r = cuervo.get(u + "/salto")
+        "---\nuse net\nimport http, json\n---\nmolly {{\n    let u = \"http://127.0.0.1:{port}\"\n{}",
+        r#"    let r = http.get(u + "/salto")
     if let e = r.error() {
         print(e.message)
         return
     }
-    let j = try cuervo.get(u + "/json")
+    let j = try http.get(u + "/json")
     print("{(try r).status} {(try j.json()).write()} {j.header("X-Dato")}")
-    print((try cuervo.post_json(u + "/eco", pergamino.from_int(7))).text)
-    print("{(try cuervo.get(u + "/otra")).status} {(try cuervo.get(u + "/otra")).is_ok()}")
+    print((try http.post_json(u + "/eco", json.from_int(7))).text)
+    print("{(try http.get(u + "/otra")).status} {(try http.get(u + "/otra")).is_ok()}")
 }
 "#
     );

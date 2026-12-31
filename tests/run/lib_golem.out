@@ -1,8 +1,0 @@
-caja 0,80 encima 0,60 quieta 300,80
-la bola sigue rebotando: true; la bala no pasó: true; cayó: true
-true true false true true
-true -10,80 -1,0
-true 300,70 0,-1
-none
-true
-0,0 100,0

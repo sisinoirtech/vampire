@@ -1,0 +1,245 @@
+---
+use files
+import geometry, math
+---
+
+// Efectos y música: archivos WAV y OGG, o sonidos hechos con código. Con
+// volumen, tono, lado, canales con efectos y sonido según la distancia.
+//
+//   let coin = try audio.load("sounds/coin.wav")
+//   coin.play()
+//   let music = (try audio.load("music/theme.ogg")).play_with(audio.Playback(volume: 0.5, repeat: true, bus: audio.MUSIC))
+
+extern "sound.c" {
+    fn snd_load(path: text) -> pointer?
+    fn snd_from(samples: list[float], rate: int) -> pointer?
+    fn snd_error() -> text
+    fn snd_seconds(sound: pointer) -> float
+    fn snd_play(sound: pointer, volume: float, pitch: float, pan: float, bus: int, repeat: bool, fade: float, from: float) -> int
+    fn snd_set(voice: int, what: int, value: float)
+    fn snd_position(voice: int) -> float
+    fn snd_playing(voice: int) -> bool
+    fn snd_stop_all()
+    fn snd_bus(bus: int, what: int, value: float)
+    fn snd_level(bus: int) -> float
+    fn snd_spectrum(frequency: float) -> float
+    fn snd_probe(seconds: float) -> int
+}
+
+// Cómo empieza a sonar algo.
+pub struct Playback {
+    volume: float = 1
+    // 2 suena el doble de rápido y más agudo. Variarlo un poco evita que un
+    // efecto repetido canse.
+    pitch: float = 1
+    // De -1, a la izquierda, a 1, a la derecha.
+    pan: float = 0
+    repeat: bool = false
+    bus: int = 1
+    // Segundos que tarda en llegar a su volumen.
+    fade_in: float = 0
+    // Desde qué segundo.
+    start: float = 0
+}
+
+pub struct Sound {
+    data: pointer
+    seconds: float
+
+    fn play(self) -> Voice { return self.play_with(Playback()) }
+
+    fn play_with(self, p: Playback) -> Voice {
+        unsafe {
+            return Voice(id: snd_play(self.data, max(p.volume, 0), math.clamp(p.pitch, 0.01, 100), math.clamp(p.pan, -1, 1), p.bus, p.repeat, p.fade_in, p.start))
+        }
+    }
+
+    // Se repite sin parar, como la música.
+    fn loop(self, volume: float) -> Voice { return self.play_with(Playback(volume: volume, repeat: true, bus: MUSIC)) }
+
+    // En un lugar del mundo: más lejos suena más bajo, y de su lado.
+    fn play_at(self, listener: Listener, at: geometry.Vec2) -> Voice {
+        return self.play_with(Playback(volume: listener.volume(at), pan: listener.pan(at)))
+    }
+}
+
+// Quien escucha: el jugador o la cámara.
+pub struct Listener {
+    at: geometry.Vec2 = geometry.Vec2()
+    // Hasta `near` se oye entero, y desde `far` ya nada.
+    near: float = 80
+    far: float = 700
+
+    fn volume(self, at: geometry.Vec2) -> float {
+        let x = 1.0 - math.clamp(math.part(self.near, self.far, self.at.distance(at)), 0.0, 1.0)
+        return x * x
+    }
+
+    fn pan(self, at: geometry.Vec2) -> float { return math.clamp((at.x - self.at.x) / self.far * 1.5, -0.9, 0.9) }
+
+    // Cuánto cambia el tono si se acerca o se aleja, como una sirena.
+    fn doppler(self, at: geometry.Vec2, velocity: geometry.Vec2, sound_speed: float) -> float {
+        let toward = (self.at - at).normalized().dot(velocity)
+        return math.clamp(sound_speed / max(sound_speed - toward, sound_speed * 0.2), 0.25, 4.0)
+    }
+}
+
+// Un sonido que está sonando.
+pub struct Voice {
+    id: int
+
+    fn stop(self) { self.fade_out(0) }
+    // Se apaga de a poco y termina.
+    fn fade_out(self, seconds: float) { unsafe { snd_set(self.id, 5, seconds) } }
+    fn set_volume(self, volume: float) { unsafe { snd_set(self.id, 0, max(volume, 0)) } }
+    fn set_pitch(self, pitch: float) { unsafe { snd_set(self.id, 1, math.clamp(pitch, 0.01, 100)) } }
+    fn set_pan(self, pan: float) { unsafe { snd_set(self.id, 2, math.clamp(pan, -1, 1)) } }
+    fn pause(self) { unsafe { snd_set(self.id, 3, 1) } }
+    fn resume(self) { unsafe { snd_set(self.id, 3, 0) } }
+    fn seek(self, seconds: float) { unsafe { snd_set(self.id, 4, seconds) } }
+    // En qué segundo va.
+    fn position(self) -> float { unsafe { return snd_position(self.id) } }
+    fn is_playing(self) -> bool { unsafe { return snd_playing(self.id) } }
+
+    // Lo ajusta a un lugar del mundo, para algo que se mueve.
+    fn move_to(self, listener: Listener, at: geometry.Vec2) {
+        self.set_volume(listener.volume(at))
+        self.set_pan(listener.pan(at))
+    }
+}
+
+// Canales: se les cambia el volumen o el efecto a todo un grupo. Hay 16. Todo
+// termina en `MASTER`.
+pub let MASTER = 0
+pub let EFFECTS = 1
+pub let MUSIC = 2
+pub let VOICES = 3
+
+pub struct Bus {
+    id: int
+
+    fn set_volume(self, volume: float) { self.put(0, max(volume, 0)) }
+    // Lo que suena aquí pasa después por otro canal, de número menor.
+    fn send_to(self, other: int) { self.put(1, float(other)) }
+
+    // Deja solo lo grave, como detrás de una pared. 0 lo quita.
+    fn low_pass(self, hertz: float) { self.put(2, hertz) }
+    // Deja solo lo agudo, como una radio vieja. 0 lo quita.
+    fn high_pass(self, hertz: float) { self.put(3, hertz) }
+
+    // Repeticiones que se apagan. `feedback` va de 0 a 0.95.
+    fn echo(self, seconds: float, feedback: float, mix: float) {
+        self.put(4, seconds)
+        self.put(5, feedback)
+        self.put(6, mix)
+    }
+
+    // Como dentro de una cueva o una catedral. `size` va de 0 a 1.
+    fn reverb(self, size: float, mix: float) {
+        self.put(7, size)
+        self.put(8, mix)
+    }
+
+    fn distortion(self, amount: float) { self.put(9, amount) }
+    fn clear_effects(self) { self.put(10, 0) }
+
+    // Qué tan fuerte suena ahora, de 0 a 1. Para barras y luces que laten.
+    fn level(self) -> float { unsafe { return snd_level(self.id) } }
+
+    fn put(self, what: int, value: float) { unsafe { snd_bus(self.id, what, value) } }
+}
+
+pub fn bus(id: int) -> Bus {
+    if id < 0 or id > 15 { panic("los canales van de 0 a 15") }
+    return Bus(id: id)
+}
+
+// Cuánto suena ahora cerca de una frecuencia. Para dibujar la música.
+pub fn spectrum(hertz: float) -> float { unsafe { return snd_spectrum(hertz) } }
+
+fn ready(data: pointer?) -> Sound or Error {
+    unsafe {
+        if let d = data { return Sound(data: d, seconds: snd_seconds(d)) }
+        return Error(snd_error())
+    }
+}
+
+// Un WAV u OGG. Una ruta relativa parte de la carpeta del programa.
+pub fn load(path: text) -> Sound or Error { unsafe { return ready(snd_load(path)) } }
+
+// Un sonido a partir de sus valores, de -1 a 1, y cuántos van por segundo.
+pub fn from_samples(samples: list[float], rate: int) -> Sound or Error {
+    unsafe { return ready(snd_from(samples, rate)) }
+}
+
+// Un tono que se apaga de a poco. 440 es un la.
+pub fn tone(frequency: float, seconds: float) -> Sound or Error { return synth(Synth(frequency: frequency, seconds: seconds)) }
+
+pub enum Wave {
+    Sine
+    Square
+    Triangle
+    Saw
+    Noise
+}
+
+// Un sonido inventado: saltos, disparos, golpes, monedas.
+pub struct Synth {
+    wave: Wave = Wave.Sine
+    frequency: float = 440
+    // A qué frecuencia llega al final; 0 es la misma.
+    end_frequency: float = 0
+    seconds: float = 0.3
+    volume: float = 0.4
+    // Segundos que tarda en empezar.
+    attack: float = 0.002
+    // Cuánto tiembla el tono, y cuántas veces por segundo.
+    vibrato: float = 0
+    vibrato_speed: float = 6
+}
+
+pub fn synth(s: Synth) -> Sound or Error {
+    let rate = 44100
+    let count = max(1, int(s.seconds * float(rate)) ?? 1)
+    var samples: list[float] = []
+    var phase = 0.0
+    var grain = 7919
+    var noise = 0.0
+    var end = s.end_frequency
+    if end <= 0.0 { end = s.frequency }
+    for i in 0..count {
+        let t = float(i) / float(count)
+        let now = float(i) / float(rate)
+        let f = math.lerp(s.frequency, end, t) * (1.0 + s.vibrato * math.sin(now * s.vibrato_speed * math.TAU))
+        let before = phase
+        phase = math.wrap(phase + f / float(rate), 0, 1)
+        var x = 0.0
+        match s.wave {
+            Sine: x = math.sin(phase * math.TAU)
+            Square: { if phase < 0.5 { x = 0.6 } else { x = -0.6 } }
+            Triangle: x = abs(phase * 4.0 - 2.0) - 1.0
+            Saw: x = (phase * 2.0 - 1.0) * 0.7
+            Noise: {
+                // Un valor nuevo cada vez que da la vuelta: más grave o más agudo.
+                if phase < before or i == 0 {
+                    grain = grain * 48271 % 2147483647
+                    noise = float(grain) / 1073741823.5 - 1.0
+                }
+                x = noise
+            }
+        }
+        samples.push(x * s.volume * (1.0 - t) * (1.0 - t) * min(1.0, now / max(s.attack, 0.0001)))
+    }
+    return from_samples(samples, rate)
+}
+
+pub fn stop_all() { unsafe { snd_stop_all() } }
+
+// Mezcla `seconds` sin esperar y dice qué tan fuerte sonó cada lado. Para
+// pruebas.
+pub fn measure(seconds: float) -> geometry.Vec2 {
+    unsafe {
+        let n = snd_probe(seconds)
+        return geometry.vec2(float(n / 1000) / 999, float(n % 1000) / 999)
+    }
+}

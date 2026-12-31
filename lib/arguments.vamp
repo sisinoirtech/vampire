@@ -1,0 +1,47 @@
+// Las opciones con que se abre un programa: `juego mapa.txt --vidas=3 --mudo`.
+// Se usa con `arguments.parse(args.list())`.
+
+pub struct Options {
+    // Lo que no es una opción, en orden: ["mapa.txt"].
+    values: list[text] = []
+    // Las opciones: ["vidas": "3", "mudo": ""].
+    named: dict[text, text] = []
+
+    fn has(self, name: text) -> bool { return self.named.contains(name) }
+    fn get(self, name: text) -> text? { return self.named[name] }
+
+    // Falla si se dio, pero no es un número.
+    fn int(self, name: text, usual: int) -> int or Error {
+        if let v = self.named[name] {
+            if let n = int(v) { return n }
+            return Error("`--{name}` necesita un número, y tiene \"{v}\"")
+        }
+        return usual
+    }
+
+    // Falla si se dio una opción que no está en la lista. Así se descubren las
+    // mal escritas.
+    fn only(self, names: list[text]) -> none or Error {
+        for n in self.named.keys() {
+            if not names.contains(n) { return Error("no existe la opción `--{n}`; hay: --{names.join(", --")}") }
+        }
+    }
+}
+
+pub fn parse(words: list[text]) -> Options {
+    var out = Options()
+    var ended = false
+    for w in words {
+        if ended or not w.starts_with("-") or w == "-" {
+            out.values.push(w)
+        } elif w == "--" {
+            // Todo lo que sigue es un valor, aunque empiece con `-`.
+            ended = true
+        } elif w.starts_with("--") {
+            out.named[w.slice(2, len(w)).before("=")] = w.after("=")
+        } else {
+            out.named[w.slice(1, len(w)).before("=")] = w.after("=")
+        }
+    }
+    return out
+}

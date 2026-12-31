@@ -1,26 +1,26 @@
 ---
 use files
-import alquimia, vuelo, destino, bruma, medianoche, metamorfosis, tormenta, vitral, castillo, lenguas, reliquia, pergamino, gala, acecho
+import math, geometry, random, tween, timer, state_machine, noise, color, window, localization, savegame, json, format, camera
 ---
 
-fn n(x: float) -> text { return gala.decimals(x, 3) }
-fn p(v: vuelo.Vec2) -> text { return "{gala.decimals(v.x, 2)},{gala.decimals(v.y, 2)}" }
+fn n(x: float) -> text { return format.decimals(x, 3) }
+fn p(v: geometry.Vec2) -> text { return "{format.decimals(v.x, 2)},{format.decimals(v.y, 2)}" }
 
 molly {
     // alquimia
-    print("{n(alquimia.tan(0.5))} {n(alquimia.asin(0.5))} {n(alquimia.acos(-1))} {n(alquimia.exp(1))} {n(alquimia.log(10))} {n(alquimia.to_degrees(alquimia.PI))}")
-    print("{alquimia.wrap(370, 0, 360)} {alquimia.wrap(-10, 0, 360)} {alquimia.wrap(360, 0, 360)} {[0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map((t) => alquimia.ping_pong(t, 2))}")
-    print("{n(alquimia.angle_between(0.1, 6.2))} {n(alquimia.angle_between(6.2, 0.1))} {n(alquimia.lerp_angle(6.2, 0.1, 0.5))}")
-    print("{alquimia.remap(5, 0, 10, 0, 100)} {alquimia.smooth(0, 10, 5)} {alquimia.smooth(0, 10, 50)} {alquimia.snap(17, 5)} {alquimia.snap(-7.4, 5)} {alquimia.sign(-3)} {alquimia.is_near(0.1 + 0.2, 0.3)}")
+    print("{n(math.tan(0.5))} {n(math.asin(0.5))} {n(math.acos(-1))} {n(math.exp(1))} {n(math.log(10))} {n(math.to_degrees(math.PI))}")
+    print("{math.wrap(370, 0, 360)} {math.wrap(-10, 0, 360)} {math.wrap(360, 0, 360)} {[0.0, 1.0, 2.0, 3.0, 4.0, 5.0].map((t) => math.ping_pong(t, 2))}")
+    print("{n(math.angle_between(0.1, 6.2))} {n(math.angle_between(6.2, 0.1))} {n(math.lerp_angle(6.2, 0.1, 0.5))}")
+    print("{math.remap(5, 0, 10, 0, 100)} {math.smooth(0, 10, 5)} {math.smooth(0, 10, 50)} {math.snap(17, 5)} {math.snap(-7.4, 5)} {math.sign(-3)} {math.is_near(0.1 + 0.2, 0.3)}")
 
     // vuelo
-    let r = vuelo.Rect(x: 0, y: 0, width: 10, height: 10)
-    print("{p(vuelo.Vec2(x: 1).rotated(alquimia.PI / 2))} {p(vuelo.Vec2(x: 3, y: 4).limit(1))} {p(vuelo.Vec2().toward(vuelo.Vec2(x: 10), 3))} {p(vuelo.Vec2(x: 1, y: 1).bounce(vuelo.Vec2(y: -1)))}")
-    print("{r.contains(vuelo.Vec2(x: 10))} {r.touches(vuelo.Rect(x: 10, width: 5, height: 5))} {r.common(vuelo.Rect(x: 5, y: -5, width: 20, height: 8))} {r.grown(-2)} {p(r.center())}")
-    print("{p(vuelo.curve(vuelo.Vec2(), vuelo.Vec2(x: 0, y: 10), vuelo.Vec2(x: 10, y: 10), vuelo.Vec2(x: 10), 0.5))}")
+    let r = geometry.Rect(x: 0, y: 0, width: 10, height: 10)
+    print("{p(geometry.Vec2(x: 1).rotated(math.PI / 2))} {p(geometry.Vec2(x: 3, y: 4).limit(1))} {p(geometry.Vec2().toward(geometry.Vec2(x: 10), 3))} {p(geometry.Vec2(x: 1, y: 1).bounce(geometry.Vec2(y: -1)))}")
+    print("{r.contains(geometry.Vec2(x: 10))} {r.touches(geometry.Rect(x: 10, width: 5, height: 5))} {r.common(geometry.Rect(x: 5, y: -5, width: 20, height: 8))} {r.grown(-2)} {p(r.center())}")
+    print("{p(geometry.bezier(geometry.Vec2(), geometry.Vec2(x: 0, y: 10), geometry.Vec2(x: 10, y: 10), geometry.Vec2(x: 10), 0.5))}")
 
     // destino
-    var d = destino.from_seed(2)
+    var d = random.from_seed(2)
     var veces = [0, 0, 0]
     var suma = 0.0
     for _ in 0..10000 {
@@ -31,28 +31,28 @@ molly {
     // Las semillas seguidas no se parecen.
     var primeros: list[int] = []
     for i in 0..1000 {
-        var x = destino.from_seed(i)
+        var x = random.from_seed(i)
         primeros.push(x.int(0, 9))
     }
     print(primeros.group_by((x) => x).values().all((g) => len(g) > 60 and len(g) < 145))
 
     // bruma
-    for e in [bruma.Ease.Linear, bruma.Ease.In, bruma.Ease.Out, bruma.Ease.InOut, bruma.Ease.Back, bruma.Ease.Bounce, bruma.Ease.Elastic] {
-        print("{e} {[0.0, 0.25, 0.5, 0.75, 1.0].map((t) => n(bruma.ease(e, t))).join(" ")}")
+    for e in [tween.Ease.Linear, tween.Ease.In, tween.Ease.Out, tween.Ease.InOut, tween.Ease.Back, tween.Ease.Bounce, tween.Ease.Elastic] {
+        print("{e} {[0.0, 0.25, 0.5, 0.75, 1.0].map((t) => n(tween.ease(e, t))).join(" ")}")
     }
-    var t = bruma.Tween(from: 10, to: 20, time: 1, ease: bruma.Ease.Linear, delay: 0.5, times: 3, back: true)
+    var t = tween.Tween(from: 10, to: 20, time: 1, ease: tween.Ease.Linear, delay: 0.5, times: 3, back: true)
     var pasos: list[text] = []
     for _ in 0..9 {
-        pasos.push(gala.decimals(t.value(), 1))
+        pasos.push(format.decimals(t.value(), 1))
         t.update(0.5)
     }
-    print("{pasos} {t.is_done()} {p(t.between(vuelo.Vec2(), vuelo.Vec2(x: 4)))}")
-    var s = bruma.Spring()
+    print("{pasos} {t.is_done()} {p(t.between(geometry.Vec2(), geometry.Vec2(x: 4)))}")
+    var s = tween.Spring()
     for _ in 0..180 { s.update(100, 1.0 / 60.0) }
-    print("{abs(s.value - 100.0) < 0.5} {bruma.Curve(points: [vuelo.Vec2(), vuelo.Vec2(x: 1, y: 10), vuelo.Vec2(x: 2)]).at(1.5)}")
+    print("{abs(s.value - 100.0) < 0.5} {tween.Curve(points: [geometry.Vec2(), geometry.Vec2(x: 1, y: 10), geometry.Vec2(x: 2)]).at(1.5)}")
 
     // medianoche
-    var reloj: medianoche.Clock[text] = medianoche.Clock()
+    var reloj: timer.Clock[text] = timer.Clock()
     reloj.every(1, "tic")
     reloj.after(2.5, "jefe")
     let id = reloj.after(1.2, "no")
@@ -60,13 +60,13 @@ molly {
     var avisos: list[text] = []
     for i in 0..8 { avisos.push("{i}:" + reloj.tick(0.5).join("+")) }
     print("{avisos} {reloj.tick(3)}")
-    var arma = medianoche.Cooldown(time: 1)
+    var arma = timer.Cooldown(time: 1)
     print("{arma.use_it()} {arma.use_it()} {arma.part()}")
     arma.update(2)
     print("{arma.is_ready()} {arma.use_it()}")
 
     // metamorfosis
-    var m = metamorfosis.new("quieto")
+    var m = state_machine.new("quieto")
     m.allow("quieto", ["camina", "salta"])
     m.allow("salta", ["cae"])
     m.update(0.5)
@@ -76,7 +76,7 @@ molly {
     print("{m.state} {m.time} {m.go("quieto")}")
 
     // tormenta
-    let ruido = tormenta.from_seed(7)
+    let ruido = noise.from_seed(7)
     var bajo = 9.0
     var alto = -9.0
     var salto = 0.0
@@ -89,45 +89,45 @@ molly {
         }
     }
     print("{bajo < -0.7} {alto > 0.7} {bajo >= -1.0 and alto <= 1.0} {salto < 0.05} {ruido.at(3, 4)}")
-    print("{ruido.layers(1.5, 2.5, 4) == tormenta.from_seed(7).layers(1.5, 2.5, 4)} {ruido.at(-3.3, 2.2) != tormenta.from_seed(8).at(-3.3, 2.2)} {ruido.cell(-5, 9) >= 0.0}")
+    print("{ruido.layers(1.5, 2.5, 4) == noise.from_seed(7).layers(1.5, 2.5, 4)} {ruido.at(-3.3, 2.2) != noise.from_seed(8).at(-3.3, 2.2)} {ruido.cell(-5, 9) >= 0.0}")
 
     // vitral
-    print("{vitral.hsv(0, 1, 1)} {vitral.hsv(120, 1, 0.5)} {vitral.hsv(-120, 0.5, 1)} {vitral.to_hsv(castillo.rgb(0, 128, 0)).map((x) => gala.decimals(x, 2))}")
-    print("{try vitral.from_hex("#c82842")} {(try vitral.from_hex("c8284280")).a} {vitral.from_hex("#c8g842").error()}")
+    print("{color.hsv(0, 1, 1)} {color.hsv(120, 1, 0.5)} {color.hsv(-120, 0.5, 1)} {color.to_hsv(window.rgb(0, 128, 0)).map((x) => format.decimals(x, 2))}")
+    print("{try color.from_hex("#c82842")} {(try color.from_hex("c8284280")).a} {color.from_hex("#c8g842").error()}")
     var igual = true
     for i in 0..40 {
-        let c = castillo.rgb(i * 6, 255 - i * 5, i * i % 256)
-        let h = vitral.to_hsv(c)
-        if vitral.hsv(h[0], h[1], h[2]) != c { igual = false }
+        let c = window.rgb(i * 6, 255 - i * 5, i * i % 256)
+        let h = color.to_hsv(c)
+        if color.hsv(h[0], h[1], h[2]) != c { igual = false }
     }
-    let g = vitral.Gradient(colors: [castillo.BLACK, castillo.WHITE, castillo.rgb(255, 0, 0)])
-    print("{igual} {g.at(0.25)} {g.at(0.75)} {g.at(9)} {vitral.turned(castillo.rgb(255, 0, 0), 120)}")
+    let g = color.Gradient(colors: [window.BLACK, window.WHITE, window.rgb(255, 0, 0)])
+    print("{igual} {g.at(0.25)} {g.at(0.75)} {g.at(9)} {color.turned(window.rgb(255, 0, 0), 120)}")
 
     // lenguas
-    var l = try lenguas.parse("clave,es,en\nsaludo,\"Hola, \{nombre\}\",\"Hello, \{nombre\}\"\nmonedas#1,Una moneda,One coin\nmonedas,\{n\} monedas,\{n\} coins\nsolo,Solo español,\n")
+    var l = try localization.parse("clave,es,en\nsaludo,\"Hola, \{nombre\}\",\"Hello, \{nombre\}\"\nmonedas#1,Una moneda,One coin\nmonedas,\{n\} monedas,\{n\} coins\nsolo,Solo español,\n")
     l.choose("es")
     print("{l.with("saludo", ["nombre": "Ana"])} | {l.count("monedas", 1)} | {l.count("monedas", 5)} | {l.languages()}")
     print("{l.choose("en-US")} {l.choose("fr")} {l.with("saludo", ["nombre": "Ana"])} | {l.count("monedas", 0)} | {l.get("solo")} | {l.get("nada")}")
 
     // reliquia
-    let caja = reliquia.Shelf(folder: "prueba-reliquia-vampire")
-    try caja.save("uno", pergamino.from_int(1))
-    try caja.save("uno", pergamino.from_int(2))
+    let caja = savegame.Shelf(folder: "prueba-reliquia-vampire")
+    try caja.save("uno", json.from_int(1))
+    try caja.save("uno", json.from_int(2))
     print("{(try caja.load("uno")).int()} {caja.has("uno")} {caja.has("dos")} {caja.list()}")
     try files.write("prueba-reliquia-vampire/uno.json", "\{roto")
     print((try caja.load("uno")).int())
-    print("{caja.load("dos").error()} {caja.save("../x", pergamino.null()).error()}")
+    print("{caja.load("dos").error()} {caja.save("../x", json.null()).error()}")
     try caja.delete("uno")
     print(caja.list())
     try files.delete("prueba-reliquia-vampire")
-    print(len(reliquia.new("x").folder) > 0)
+    print(len(savegame.new("x").folder) > 0)
 
     // acecho
-    var c = acecho.Camera(view: vuelo.Vec2(x: 200, y: 100), zoom: 2, center: vuelo.Vec2(x: 50, y: 50))
-    print("{c.visible()} {p(c.far(vuelo.Vec2(x: 10), 0.5))}")
+    var c = camera.Camera(view: geometry.Vec2(x: 200, y: 100), zoom: 2, center: geometry.Vec2(x: 50, y: 50))
+    print("{c.visible()} {p(c.far(geometry.Vec2(x: 10), 0.5))}")
     c.shake(10)
     c.update_shake(0.016)
-    print("{c.offset.length() > 0.0} {p(c.to_world(c.to_screen(vuelo.Vec2(x: 3, y: 4))))}")
+    print("{c.offset.length() > 0.0} {p(c.to_world(c.to_screen(geometry.Vec2(x: 3, y: 4))))}")
     for _ in 0..120 { c.update_shake(0.016) }
     print(p(c.offset))
 }

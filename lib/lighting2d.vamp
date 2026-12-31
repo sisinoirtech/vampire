@@ -1,0 +1,152 @@
+---
+import geometry, math, window
+---
+
+// Luces y sombras en 2D. Se dibuja el juego, y después las luces encima.
+//
+//   var lights = lighting2d.Lighting(ambient: window.rgb(40, 36, 60))
+//   lights.add(lighting2d.Light(at: torch, radius: 180, color: window.rgb(255, 190, 110)))
+//   lights.walls = map_walls
+//   try lights.draw(w)
+
+pub struct Light {
+    at: geometry.Vec2
+    radius: float = 150
+    color: window.Color = window.WHITE
+    power: float = 1
+    // Una linterna: hacia dónde apunta y cuánto abarca. `TAU` es para todos lados.
+    angle: float = 0
+    cone: float = 6.283185307179586
+    shadows: bool = true
+}
+
+pub struct Lighting {
+    // El color de lo que no está iluminado. Negro es oscuridad total.
+    ambient: window.Color = window.rgb(30, 30, 50)
+    lights: list[Light] = []
+    // Lo que tapa la luz.
+    walls: list[geometry.Rect] = []
+    shapes: list[list[geometry.Vec2]] = []
+    canvas: window.Image? = none
+
+    fn add(var self, l: Light) { self.lights.push(l) }
+
+    // Oscurece lo dibujado, salvo donde llega la luz. Va después de dibujar el
+    // mundo y antes de los menús.
+    fn draw(var self, w: window.Window) -> none or Error {
+        if self.canvas == none {
+            let c = try w.canvas(w.width, w.height)
+            c.set_blend(window.Blend.Multiply)
+            self.canvas = c
+        }
+        if let c = self.canvas {
+            w.draw_on(c)
+            w.clear(self.ambient)
+            w.set_blend(window.Blend.Add)
+            for l in self.lights { self.shine(w, l) }
+            w.set_blend(window.Blend.Over)
+            w.draw_on_window()
+            w.image(c, geometry.Vec2())
+        }
+    }
+
+    // Los bordes que tapan, cerca de una luz.
+    fn edges(self, l: Light) -> list[Edge] {
+        var out: list[Edge] = []
+        let area = geometry.Rect(x: l.at.x - l.radius, y: l.at.y - l.radius, width: l.radius * 2, height: l.radius * 2)
+        for r in self.walls { if r.touches(area) { out += sides(r.corners()) } }
+        for s in self.shapes { if geometry.rect_from_points(s).touches(area) { out += sides(s) } }
+        return out
+    }
+
+    fn shine(self, w: window.Window, l: Light) {
+        let points = self.visible(l)
+        if len(points) < 2 { return }
+        let bright = window.Color(
+            r: min(int(float(l.color.r) * l.power) ?? 255, 255),
+            g: min(int(float(l.color.g) * l.power) ?? 255, 255),
+            b: min(int(float(l.color.b) * l.power) ?? 255, 255),
+        )
+        // Anillos: la luz se apaga suave y no en línea recta.
+        let rings = 6
+        var corners = [window.Corner(at: l.at, color: bright)]
+        var order: list[int] = []
+        let n = len(points)
+        for k in 1..rings + 1 {
+            let t = float(k) / float(rings)
+            for p in points {
+                let far = min(p.distance(l.at) / l.radius, 1.0)
+                let d = far * t
+                let fall = (1.0 - d) * (1.0 - d)
+                corners.push(window.Corner(at: l.at.lerp(p, t), color: bright.shade(fall)))
+            }
+            for i in 0..n - 1 {
+                if k == 1 {
+                    order += [0, 1 + i, 2 + i]
+                } else {
+                    let a = 1 + (k - 2) * n + i
+                    order += [a, a + n, a + n + 1, a, a + n + 1, a + 1]
+                }
+            }
+        }
+        w.mesh(none, corners, order)
+    }
+
+    // El contorno de lo que alcanza a ver la luz.
+    fn visible(self, l: Light) -> list[geometry.Vec2] {
+        var edges: list[Edge] = []
+        if l.shadows { edges = self.edges(l) }
+        let low = -l.cone / 2
+        let high = l.cone / 2
+        var angles: list[float] = []
+        let count = 32
+        for i in 0..count + 1 { angles.push(low + (high - low) * float(i) / float(count)) }
+        for e in edges {
+            for p in [e.a, e.b] {
+                let a = math.angle_between(l.angle, (p - l.at).angle())
+                for x in [a - 0.0004, a, a + 0.0004] { if x > low and x < high { angles.push(x) } }
+            }
+        }
+        var out: list[geometry.Vec2] = []
+        for a in angles.sorted() {
+            let way = geometry.from_angle(l.angle + a)
+            var far = l.radius
+            for e in edges {
+                let edge = e.b - e.a
+                let size = way.cross(edge)
+                if size == 0.0 { continue }
+                let t = (e.a - l.at).cross(edge) / size
+                let u = (e.a - l.at).cross(way) / size
+                if t > 0.0 and t < far and u >= 0.0 and u <= 1.0 { far = t }
+            }
+            // Entra un poco en el muro, para que se vea su cara iluminada.
+            if far < l.radius { far = min(far + 6.0, l.radius) }
+            out.push(l.at + way * far)
+        }
+        return out
+    }
+
+    // Cuánta luz llega a un punto, de 0 a 1. Para enemigos que ven en la claridad.
+    fn light_at(self, p: geometry.Vec2) -> float {
+        var out = float(self.ambient.r + self.ambient.g + self.ambient.b) / 765
+        for l in self.lights {
+            let far = p.distance(l.at)
+            if far >= l.radius or abs(math.angle_between(l.angle, (p - l.at).angle())) > l.cone / 2 { continue }
+            if l.shadows and self.edges(l).any((e) => geometry.segments_cross(l.at, p, e.a, e.b) != none) { continue }
+            let d = 1.0 - far / l.radius
+            out += d * d * l.power
+        }
+        return min(out, 1.0)
+    }
+}
+
+struct Edge {
+    a: geometry.Vec2
+    b: geometry.Vec2
+}
+
+fn sides(points: list[geometry.Vec2]) -> list[Edge] {
+    var out: list[Edge] = []
+    for i in 0..len(points) { out.push(Edge(a: points[i], b: points[(i + 1) % len(points)])) }
+    return out
+}

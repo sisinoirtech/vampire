@@ -1,63 +1,70 @@
 ---
 use files
-import castillo, vuelo, garra, grimorio, cenizas, cripta, acecho, laberinto
+import window, geometry, input, ui, particles, tilemap, camera, grid
 ---
 
-fn es(w: castillo.Window, x: int, y: int, c: castillo.Color) -> bool {
+fn es(w: window.Window, x: int, y: int, c: window.Color) -> bool {
     if let p = w.pixel(x, y) { return abs(p.r - c.r) < 8 and abs(p.g - c.g) < 8 and abs(p.b - c.b) < 8 }
     return false
 }
 
 molly {
-    var w = castillo.Window(width: 1, height: 1)
-    if let abierta = castillo.open("Prueba", 300, 200) { w = abierta } else {
+    var w = window.Window(width: 1, height: 1)
+    if let abierta = window.open("Prueba", 300, 200) { w = abierta } else {
         print("sin SDL")
         return
     }
     w.next_frame()
 
     // cripta
-    let mapa = try cripta.load("archivos/mapa.json")
-    var c = acecho.Camera(view: vuelo.Vec2(x: 300, y: 200), zoom: 40, center: vuelo.Vec2(x: 2, y: 1.5))
-    w.clear(castillo.rgb(9, 9, 9))
+    let mapa = try tilemap.load("archivos/mapa.json")
+    var c = camera.Camera(view: geometry.Vec2(x: 300, y: 200), zoom: 40, center: geometry.Vec2(x: 2, y: 1.5))
+    w.clear(window.rgb(9, 9, 9))
     mapa.draw(w, c)
     let ver = (x: float, y: float) => {
-        let p = c.to_screen(vuelo.Vec2(x: x, y: y))
+        let p = c.to_screen(geometry.Vec2(x: x, y: y))
         return w.pixel(int(p.x) ?? 0, int(p.y) ?? 0)
     }
     print("{ver(0.5, 0.5)} {ver(1.5, 1.5)} {ver(2.5, 1.5)} {ver(3.5, 2.5)} {ver(-0.5, 1)}")
-    print("{mapa.is_solid(laberinto.Cell(x: 0, y: 0))} {mapa.is_solid(laberinto.Cell(x: 1, y: 1))} {mapa.is_solid(laberinto.Cell(x: 9, y: 1))}")
-    print("{mapa.walls()} {mapa.walkable().path(laberinto.Cell(x: 1, y: 1), laberinto.Cell(x: 2, y: 1), (x) => x)}")
+    print("{mapa.is_solid(grid.Cell(x: 0, y: 0))} {mapa.is_solid(grid.Cell(x: 1, y: 1))} {mapa.is_solid(grid.Cell(x: 9, y: 1))}")
+    print("{mapa.walls()} {mapa.walkable().path(grid.Cell(x: 1, y: 1), grid.Cell(x: 2, y: 1), (x) => x)}")
     if let m = mapa.mark("puerta") { print("{m.kind} {m.area} {m.fields}") }
     print("{mapa.marks_of("inicio").map((m) => mapa.cell_at(m.area.corner()))} {mapa.layer("oculta") != none}")
-    print("{cripta.load("archivos/roto.png").error() != none} {cripta.parse("\{\}", "").error()}")
+    print("{tilemap.load("archivos/roto.png").error() != none} {tilemap.parse("\{\}", "").error()}")
 
     // grimorio
-    var ui = grimorio.Ui()
-    let t = grimorio.Theme()
+    var menu = ui.Ui()
+    let t = ui.Theme()
     w.next_frame()
-    w.clear(castillo.BLACK)
-    ui.begin(w)
-    ui.panel(vuelo.Rect(x: 20, y: 20, width: 200, height: 170), "Menú")
-    print("{ui.button("Uno")} {ui.button("Dos")} {ui.toggle("Música", true)} {ui.slider("Volumen", 0.5, 0, 1)}")
-    ui.label("nota")
+    w.clear(window.BLACK)
+    menu.begin(w)
+    menu.panel(geometry.Rect(x: 20, y: 20, width: 200, height: 170), "Menú")
+    print("{menu.button("Uno")} {menu.button("Dos")} {menu.toggle("Música", true)} {menu.slider("Volumen", 0.5, 0, 1)}")
+    print("{menu.text_field("Nombre", "Luna", 8)} {menu.options("Modo", ["Fácil", "Difícil"], 1)} {menu.tabs(["A", "B"], 1)}")
+    menu.begin_scroll("lista", 30)
+    for i in 0..9 { menu.button("{i}") }
+    menu.end_scroll()
+    print("{menu.columns(2, 10)} {menu.scrolls}")
+    menu.tooltip(geometry.Rect(x: -9, y: -9, width: 2, height: 2), "nada")
+    menu.finish()
+    menu.label("nota")
     print("{es(w, 40, 72, t.chosen)} {es(w, 40, 114, t.button)} {es(w, 20, 190, t.border)}")
-    ui.bubble(w, vuelo.Vec2(x: 150, y: 100), "Hola, ¿qué tal por aquí en la cripta?", 8)
-    print(es(w, 150, 88, castillo.rgb(250, 246, 238)))
-    print(grimorio.wrap("uno dos  tres cuatro\ncinco extraordinariamente", 9))
+    menu.bubble(w, geometry.Vec2(x: 150, y: 100), "Hola, ¿qué tal por aquí en la cripta?", 8)
+    print(es(w, 150, 88, window.rgb(250, 246, 238)))
+    print(ui.wrap("uno dos  tres cuatro\ncinco extraordinariamente", 9))
 
     // garra
-    var g = garra.movement()
+    var g = input.movement()
     g.bind("saltar", ["space", "mouse:left", "pad:a", "trigger:right", "stick2:up"])
     print("{g.direction(w, "left", "right", "up", "down")} {g.pressed(w, "saltar")} {g.down(w, "saltar")} {w.pads()} [{w.pad_name(0)}]")
 
     // cenizas
-    var fuego = cenizas.fire()
-    fuego.at = vuelo.Vec2(x: 150, y: 150)
+    var fuego = particles.fire()
+    fuego.at = geometry.Vec2(x: 150, y: 150)
     for _ in 0..60 { fuego.update(1.0 / 60.0) }
     print("{fuego.count() > 40 and fuego.count() < 100}")
     w.next_frame()
-    w.clear(castillo.BLACK)
+    w.clear(window.BLACK)
     fuego.draw(w)
     var calido = 0
     for x in 0..300 { for y in 0..200 { if let q = w.pixel(x, y) { if q.r > q.b + 30 { calido += 1 } } } }
@@ -65,7 +72,7 @@ molly {
     fuego.rate = 0
     for _ in 0..120 { fuego.update(1.0 / 60.0) }
     print(fuego.count())
-    var chispas = cenizas.sparks()
+    var chispas = particles.sparks()
     chispas.most = 50
     chispas.burst(80)
     print(chispas.count())

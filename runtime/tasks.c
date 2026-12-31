@@ -99,7 +99,7 @@ static VpJob *vp_job_start(void (*run)(VpJob *), void (*discard)(VpJob *), VpFn 
     vp_last = j, vp_queued++;
     if (vp_threads - vp_busy < vp_queued) {
         if (vp_new_thread()) vp_threads++;
-        else if (!vp_threads) vp_unlock(), vp_fail("legion", "el sistema no permite crear más hilos");
+        else if (!vp_threads) vp_unlock(), vp_fail("parallel", "el sistema no permite crear más hilos");
     }
     vp_wake();
     vp_unlock();

@@ -1,0 +1,19 @@
+---
+use programs
+import parallel, compression, secrets, process, hashing
+---
+
+// Las bibliotecas que se apoyan en C también funcionan desde varias tareas.
+molly {
+    var datos: list[list[int]] = []
+    for i in 0..60 { datos.push("lobo {i} ".repeat(50 + i).bytes()) }
+    let vuelta = parallel.map(datos, (d) => compression.expand(compression.compress(d)) ?? [])
+    print(vuelta == datos)
+    print(parallel.map(datos, (d) => hashing.md5(d) + hashing.sign("k", d)) == datos.map((d) => hashing.md5(d) + hashing.sign("k", d)))
+    print(len(parallel.map(datos, (d) => secrets.token(10)).distinct()))
+    let salidas = parallel.map([1, 2, 3, 4, 5, 6, 7, 8], (n) => {
+        if let r = process.run("git", ["check-ref-format", "--branch", "rama{n}"]) { return r.output.trim() }
+        return "?"
+    })
+    print(salidas)
+}

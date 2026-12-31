@@ -5,6 +5,8 @@ salida Rect(x: 2.0, y: 1.0, width: 1.0, height: 1.0) ["destino": Json(value: Val
 [Cell(x: 1, y: 1)] true
 true Error("no es un mapa de Tiled guardado como JSON")
 false false true 0.5
+Luna 1 1
+[Rect(x: 36.0, y: 455.0, width: 80.0, height: 10.0), Rect(x: 124.0, y: 455.0, width: 80.0, height: 10.0)] ["lista": 0.0]
 true true true
 true
 ["uno dos", "tres", "cuatro", "cinco", "extraordinariamente"]

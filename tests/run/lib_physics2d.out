@@ -1,0 +1,16 @@
+caja 0,80 encima 0,60 quieta 300,80
+la bola sigue rebotando: true; la bala no pasó: true; cayó: true
+true true false true true
+true -10,80 -1,0
+true 300,70 0,-1
+none
+true
+0,0 100,0
+torre 0,-10 giro true
+torcida 85 true; triángulo true; palo acostado 95
+cadena true true
+resorte 60 barra 100 motor 6.0 riel 380,0
+[0, 1, 2] [] 1
+0 100.0 0,-1
+piso true muro true trepó true x 172
+sobre la plataforma true 37

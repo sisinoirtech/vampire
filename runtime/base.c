@@ -84,12 +84,23 @@ extern const char *vp_where(const char *at);
 
 static void vp_fail(const char *at, const char *format, ...) {
     vp_flush();
-    fprintf(stderr, "error en %s: ", vp_where(at));
+    /* De una sola vez, para que no se mezcle con lo que escriba otro programa. */
+    static VP_LOCAL char line[4096];
+    int start = snprintf(line, sizeof line, "error en %s: ", vp_where(at)), room = (int)sizeof line - start;
     va_list args;
     va_start(args, format);
-    vfprintf(stderr, format, args);
+    int size = start > 0 && room > 0 ? vsnprintf(line + start, (size_t)room, format, args) : -1;
     va_end(args);
-    fputc('\n', stderr);
+    if (size >= 0 && size < room - 1) {
+        line[start + size] = '\n';
+        fwrite(line, 1, (size_t)(start + size + 1), stderr);
+    } else {
+        fprintf(stderr, "error en %s: ", vp_where(at));
+        va_start(args, format);
+        vfprintf(stderr, format, args);
+        va_end(args);
+        fputc('\n', stderr);
+    }
     /* Desde una tarea no se puede cerrar con calma: los demás hilos siguen. */
     if (vp_in_task) _exit(101);
     exit(101);
@@ -466,7 +477,7 @@ static inline void vp_fn_drop(VpFn *f) {
 
 static VpFn *copy_fn(VpFn *f) {
     if (f->rc < 0) return f;
-    if (!f->copy) vp_fail("legion", "una tarea no se puede pasar a otra; pásale su resultado");
+    if (!f->copy) vp_fail("parallel", "una tarea no se puede pasar a otra; pásale su resultado");
     return f->copy(f);
 }
 

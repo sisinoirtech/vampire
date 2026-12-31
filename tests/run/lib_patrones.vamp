@@ -1,70 +1,70 @@
 ---
-import olfato, dinastia, leviatan, tesoro, sangre, ataud, guarida, espejo, vuelo, gala
+import regex, xml, bigint, decimal, hashing, compression, cache, geometry, format
 ---
 
-fn p(v: vuelo.Vec3) -> text { return "{gala.decimals(v.x, 3)} {gala.decimals(v.y, 3)} {gala.decimals(v.z, 3)}" }
+fn p(v: geometry.Vec3) -> text { return "{format.decimals(v.x, 3)} {format.decimals(v.y, 3)} {format.decimals(v.z, 3)}" }
 
 molly {
     // olfato
-    let r = try olfato.compile("(?<nombre>[A-ZÁÉ]\\w*):\\s*(\\d+)(!)?")
+    let r = try regex.compile("(?<nombre>[A-ZÁÉ]\\w*):\\s*(\\d+)(!)?")
     let t = "Luna: 80! y Álvaro:7"
     if let m = r.find(t) { print("{m.text} {m.start}-{m.end} {m.groups} {m.get("nombre")} {m.get("x")}") }
     print("{r.find_all(t).map((m) => m.text)} {r.replace(t, "$2=$1$$")} {r.matches("nada")}")
-    print("{(try olfato.compile("[,;]\\s*")).split("a, b;c,,d")} {(try olfato.compile("x*")).replace("abxc", "-")} {(try olfato.compile("(?i)ÑANDÚ|z")).find_all("ñandú Z").map((m) => m.text)}")
-    print("{(try olfato.compile("a\{2,3\}?")).find("aaaa") != none} {(try olfato.compile("^b$")).find("a\nb")} {(try olfato.compile("\\bsol\\b")).find_all("sol, girasol sol").map((m) => m.start)}")
-    print((try olfato.compile(olfato.escape("a.b*(c)"))).matches("xa.b*(c)"))
+    print("{(try regex.compile("[,;]\\s*")).split("a, b;c,,d")} {(try regex.compile("x*")).replace("abxc", "-")} {(try regex.compile("(?i)ÑANDÚ|z")).find_all("ñandú Z").map((m) => m.text)}")
+    print("{(try regex.compile("a\{2,3\}?")).find("aaaa") != none} {(try regex.compile("^b$")).find("a\nb")} {(try regex.compile("\\bsol\\b")).find_all("sol, girasol sol").map((m) => m.start)}")
+    print((try regex.compile(regex.escape("a.b*(c)"))).matches("xa.b*(c)"))
     // Con otros motores este patrón tardaría años.
-    print((try olfato.compile("(a*)*b")).matches("a".repeat(300)))
-    for mal in ["(", ")", "[a", "*a", "a**", "[b-a]", "\\q", "a\{3,1\}", "(?x)", "(?<a>b)(?<a>c)", "\\", "((a\{900\})\{900\})"] { print(olfato.compile(mal).error()) }
+    print((try regex.compile("(a*)*b")).matches("a".repeat(300)))
+    for mal in ["(", ")", "[a", "*a", "a**", "[b-a]", "\\q", "a\{3,1\}", "(?x)", "(?<a>b)(?<a>c)", "\\", "((a\{900\})\{900\})"] { print(regex.compile(mal).error()) }
 
     // dinastia
-    let x = try dinastia.parse("<?xml version=\"1.0\"?>\n<!-- hola -->\n<mapa ancho='3' n=\"a&quot;&#241;\">\n  <capa id=\"1\">uno &lt; dos</capa>\n  <capa/><![CDATA[<crudo>]]>\n</mapa>\n")
+    let x = try xml.parse("<?xml version=\"1.0\"?>\n<!-- hola -->\n<mapa ancho='3' n=\"a&quot;&#241;\">\n  <capa id=\"1\">uno &lt; dos</capa>\n  <capa/><![CDATA[<crudo>]]>\n</mapa>\n")
     print("{x.name} {x.get("ancho")} {x.get("n")} {x.get("z")} {len(x.all("capa"))}")
     if let c = x.child("capa") { print("{c.text()} {c.get("id")}") }
     print(x.write())
-    print((try dinastia.parse(x.write())) == x)
-    for mal in ["", "<a>", "<a></b>", "<a b=1/>", "<a b='1' b='2'/>", "<a>&nada;</a>", "<a/><b/>", "<!DOCTYPE a [<!ENTITY b \"c\">]><a/>", "<a>&lt</a>", "<a", "<a b='x>"] { print(dinastia.parse(mal).error()) }
+    print((try xml.parse(x.write())) == x)
+    for mal in ["", "<a>", "<a></b>", "<a b=1/>", "<a b='1' b='2'/>", "<a>&nada;</a>", "<a/><b/>", "<!DOCTYPE a [<!ENTITY b \"c\">]><a/>", "<a>&lt</a>", "<a", "<a b='x>"] { print(xml.parse(mal).error()) }
 
     // leviatan
-    let a = try leviatan.parse("123456789012345678901234567890")
-    let b = leviatan.from_int(-987654321)
+    let a = try bigint.parse("123456789012345678901234567890")
+    let b = bigint.from_int(-987654321)
     print("{(a + b).write()} {(a - b).write()} {(a * b).write()} {(a / b).write()} {a.rest(b).write()}")
-    print("{leviatan.from_int(2).pow(200).write()} {b.int()} {a.int()} {a.compare(b)} {(a - a).write()} {leviatan.parse("12x").error()}")
-    print(leviatan.from_int(-9223372036854775807 - 1).write())
+    print("{bigint.from_int(2).pow(200).write()} {b.int()} {a.int()} {a.compare(b)} {(a - a).write()} {bigint.parse("12x").error()}")
+    print(bigint.from_int(-9223372036854775807 - 1).write())
 
     // tesoro
-    let precio = try tesoro.parse("19.90")
-    print("{(precio * tesoro.from_int(3)).write()} {((try tesoro.parse("0.1")) + (try tesoro.parse("0.2"))).write()} {tesoro.from_int(10).divided(tesoro.from_int(3), 2).write()} {tesoro.from_int(-2).divided(tesoro.from_int(3), 2).write()}")
-    print("{(try tesoro.parse("-2.5")).round(0).write()} {(try tesoro.parse("2.449")).round(2).write()} {precio.compare(try tesoro.parse("19.9"))} {precio.float()} {tesoro.parse("1.").error()} {tesoro.parse("1.2.3").error()}")
+    let precio = try decimal.parse("19.90")
+    print("{(precio * decimal.from_int(3)).write()} {((try decimal.parse("0.1")) + (try decimal.parse("0.2"))).write()} {decimal.from_int(10).divided(decimal.from_int(3), 2).write()} {decimal.from_int(-2).divided(decimal.from_int(3), 2).write()}")
+    print("{(try decimal.parse("-2.5")).round(0).write()} {(try decimal.parse("2.449")).round(2).write()} {precio.compare(try decimal.parse("19.9"))} {precio.float()} {decimal.parse("1.").error()} {decimal.parse("1.2.3").error()}")
 
     // sangre
     let h = "hola".bytes()
-    print("{sangre.sha256(h)} {sangre.sha1(h)} {sangre.md5(h)} {sangre.crc32(h)}")
-    print(sangre.sign("llave", h))
+    print("{hashing.sha256(h)} {hashing.sha1(h)} {hashing.md5(h)} {hashing.crc32(h)}")
+    print(hashing.sign("llave", h))
 
     // ataud
     let largo = "el lobo gris corre ".repeat(200).bytes()
-    let chico = ataud.compress(largo)
-    print("{len(largo)} {len(chico) < 200} {(try ataud.expand(chico)) == largo} {len(ataud.compress([])) < 40} {len(try ataud.expand(ataud.compress([])))}")
+    let chico = compression.compress(largo)
+    print("{len(largo)} {len(chico) < 200} {(try compression.expand(chico)) == largo} {len(compression.compress([])) < 40} {len(try compression.expand(compression.compress([])))}")
     let archivos = ["a/ñ.txt": largo, "vacío": []]
-    var cerrado = ataud.create(archivos)
-    print((try ataud.read(cerrado)) == archivos)
+    var cerrado = compression.create(archivos)
+    print((try compression.read(cerrado)) == archivos)
     cerrado[60] = 255 - cerrado[60]
-    print("{ataud.read(cerrado).error()} {ataud.read([1, 2]).error()} {ataud.expand([1, 2]).error()} {ataud.expand(chico.slice(0, 30)).error()}")
+    print("{compression.read(cerrado).error()} {compression.read([1, 2]).error()} {compression.expand([1, 2]).error()} {compression.expand(chico.slice(0, 30)).error()}")
 
     // guarida
-    var c: guarida.Cache[text, int] = guarida.Cache(limit: 2)
+    var c: cache.Cache[text, int] = cache.Cache(limit: 2)
     c.set("a", 1)
     c.set("b", 2)
     print("{c.get("a")} {c.get_or("c", (k) => len(k))} {c.get("b")} {c.get("a")} {c.size()}")
 
     // espejo
-    let giro = espejo.rotate(vuelo.Vec3(z: 1), 1.5707963267948966)
-    let todo = espejo.move(vuelo.Vec3(x: 5)) * giro * espejo.scale(vuelo.Vec3(x: 2, y: 2, z: 2))
-    print("{p(todo.point(vuelo.Vec3(x: 1)))} | {p(todo.direction(vuelo.Vec3(x: 1)))}")
-    if let i = todo.inverse() { print(p(i.point(todo.point(vuelo.Vec3(x: 1, y: 2, z: 3))))) }
-    print(espejo.scale(vuelo.Vec3()).inverse())
-    let ojo = espejo.look_at(vuelo.Vec3(z: 5), vuelo.Vec3(), vuelo.Vec3(y: 1))
-    print("{p(ojo.point(vuelo.Vec3(x: 1)))} | {p((espejo.perspective(1.5707963267948966, 2, 1, 100) * ojo).point(vuelo.Vec3(x: 2, y: 5)))}")
-    print(p(vuelo.Vec3(x: 1).cross(vuelo.Vec3(y: 1))))
+    let giro = geometry.rotation(geometry.Vec3(z: 1), 1.5707963267948966)
+    let todo = geometry.translation(geometry.Vec3(x: 5)) * giro * geometry.scaling(geometry.Vec3(x: 2, y: 2, z: 2))
+    print("{p(todo.point(geometry.Vec3(x: 1)))} | {p(todo.direction(geometry.Vec3(x: 1)))}")
+    if let i = todo.inverse() { print(p(i.point(todo.point(geometry.Vec3(x: 1, y: 2, z: 3))))) }
+    print(geometry.scaling(geometry.Vec3()).inverse())
+    let ojo = geometry.look_at(geometry.Vec3(z: 5), geometry.Vec3(), geometry.Vec3(y: 1))
+    print("{p(ojo.point(geometry.Vec3(x: 1)))} | {p((geometry.perspective(1.5707963267948966, 2, 1, 100) * ojo).point(geometry.Vec3(x: 2, y: 5)))}")
+    print(p(geometry.Vec3(x: 1).cross(geometry.Vec3(y: 1))))
 }

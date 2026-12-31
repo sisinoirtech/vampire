@@ -1,0 +1,305 @@
+---
+use files
+import window
+---
+
+// Imágenes: dibujos en archivos PNG, o hechos con código.
+
+extern "image.c" {
+    fn img_load(path: text) -> pointer?
+    fn img_error() -> text
+    fn img_width(image: pointer) -> int
+    fn img_height(image: pointer) -> int
+    fn img_pixels(image: pointer) -> pointer
+    fn img_free(image: pointer)
+    fn img_at(image: pointer, i: int) -> int
+    fn img_save(path: text, colors: list[int], width: int, height: int) -> bool
+}
+
+extern "window.c" {
+    fn vw_is_open() -> bool
+    fn vw_image(pixels: pointer, width: int, height: int) -> int
+    fn vw_update(id: int, colors: list[int], width: int, height: int) -> bool
+    fn vw_shot() -> int
+    fn vw_shot_at(i: int) -> int
+    fn vw_image_from(colors: list[int], width: int, height: int) -> int
+}
+
+let CLOSED = "abre la ventana antes de cargar imágenes"
+
+fn ready(id: int, width: int, height: int) -> window.Image or Error {
+    if id == 0 { return Error("la tarjeta de video no aceptó una imagen de {width} por {height}") }
+    return window.Image(id: id, width: width, height: height)
+}
+
+// Una ruta relativa parte de la carpeta del programa.
+pub fn load(path: text) -> window.Image or Error {
+    unsafe {
+        if not vw_is_open() { return Error(CLOSED) }
+        if let image = img_load(path) {
+            let width = img_width(image)
+            let height = img_height(image)
+            let id = vw_image(img_pixels(image), width, height)
+            img_free(image)
+            return ready(id, width, height)
+        }
+        return Error(img_error())
+    }
+}
+
+// Un dibujo hecho con letras: cada una es un punto del color que le da `colors`.
+// Las que no están ahí, como el espacio, quedan transparentes.
+pub fn from_text(rows: list[text], colors: dict[text, window.Color]) -> window.Image or Error {
+    if len(rows) == 0 or len(rows[0]) == 0 { return Error("el dibujo está vacío") }
+    let width = len(rows[0])
+    var pixels: list[int] = []
+    for row in rows {
+        if len(row) != width { return Error("todas las filas del dibujo deben tener el mismo largo") }
+        for letter in row.chars() {
+            if let c = colors[letter] {
+                pixels.push(((c.r * 256 + c.g) * 256 + c.b) * 256 + c.a)
+            } else {
+                pixels.push(0)
+            }
+        }
+    }
+    unsafe {
+        if not vw_is_open() { return Error(CLOSED) }
+        return ready(vw_image_from(pixels, width, len(rows)), width, len(rows))
+    }
+}
+
+// ---- Editar puntos ----
+
+fn pack(c: window.Color) -> int { return ((c.r * 256 + c.g) * 256 + c.b) * 256 + c.a }
+
+fn unpack(n: int) -> window.Color {
+    return window.Color(r: n / 16777216, g: n / 65536 % 256, b: n / 256 % 256, a: n % 256)
+}
+
+// Un dibujo en memoria: se puede leer y cambiar punto por punto, sin ventana.
+// Para verlo se convierte con `to_image`.
+pub struct Bitmap {
+    width: int
+    height: int
+    // Colores como un solo número: rojo, verde, azul y opacidad.
+    pixels: list[int]
+
+    fn contains(self, x: int, y: int) -> bool { return x >= 0 and y >= 0 and x < self.width and y < self.height }
+
+    // Fuera del dibujo es transparente.
+    fn get(self, x: int, y: int) -> window.Color {
+        if not self.contains(x, y) { return window.Color(r: 0, g: 0, b: 0, a: 0) }
+        return unpack(self.pixels[y * self.width + x])
+    }
+
+    fn set(var self, x: int, y: int, c: window.Color) {
+        if self.contains(x, y) { self.pixels[y * self.width + x] = pack(c) }
+    }
+
+    fn fill(var self, c: window.Color) {
+        let n = pack(c)
+        for i in 0..len(self.pixels) { self.pixels[i] = n }
+    }
+
+    fn fill_rect(var self, x: int, y: int, width: int, height: int, c: window.Color) {
+        for j in max(y, 0)..min(y + height, self.height) {
+            for i in max(x, 0)..min(x + width, self.width) { self.pixels[j * self.width + i] = pack(c) }
+        }
+    }
+
+    fn line(var self, ax: int, ay: int, bx: int, by: int, c: window.Color) {
+        let steps = max(max(abs(bx - ax), abs(by - ay)), 1)
+        for i in 0..steps + 1 { self.set(ax + (bx - ax) * i / steps, ay + (by - ay) * i / steps, c) }
+    }
+
+    fn circle(var self, x: int, y: int, radius: int, c: window.Color) {
+        for j in -radius..radius + 1 {
+            for i in -radius..radius + 1 {
+                if i * i + j * j <= radius * radius { self.set(x + i, y + j, c) }
+            }
+        }
+    }
+
+    // Pinta desde un punto todo lo que tiene el mismo color y está conectado.
+    fn flood(var self, x: int, y: int, c: window.Color) {
+        if not self.contains(x, y) { return }
+        let old = self.pixels[y * self.width + x]
+        let new = pack(c)
+        if old == new { return }
+        var todo = [y * self.width + x]
+        while len(todo) > 0 {
+            if let i = todo.pop() {
+                if self.pixels[i] != old { continue }
+                self.pixels[i] = new
+                let here = i % self.width
+                if here > 0 { todo.push(i - 1) }
+                if here < self.width - 1 { todo.push(i + 1) }
+                if i >= self.width { todo.push(i - self.width) }
+                if i + self.width < len(self.pixels) { todo.push(i + self.width) }
+            }
+        }
+    }
+
+    // Pega otro encima, respetando su transparencia.
+    fn paste(var self, other: Bitmap, x: int, y: int) {
+        for j in 0..other.height {
+            for i in 0..other.width {
+                let c = other.get(i, j)
+                if c.a == 0 { continue }
+                if c.a == 255 {
+                    self.set(x + i, y + j, c)
+                } elif self.contains(x + i, y + j) {
+                    self.set(x + i, y + j, over(c, self.get(x + i, y + j)))
+                }
+            }
+        }
+    }
+
+    // Una parte.
+    fn crop(self, x: int, y: int, width: int, height: int) -> Bitmap {
+        return build(width, height, (i, j) => self.get(x + i, y + j))
+    }
+
+    // A otro tamaño, sin suavizar: ideal para puntos grandes.
+    fn resized(self, width: int, height: int) -> Bitmap {
+        return build(width, height, (i, j) => self.get(i * self.width / width, j * self.height / height))
+    }
+
+    // A otro tamaño, suave: cada punto mezcla los cuatro más cercanos.
+    fn smooth_resized(self, width: int, height: int) -> Bitmap {
+        return build(width, height, (i, j) => {
+            let x = (float(i) + 0.5) * float(self.width) / float(width) - 0.5
+            let y = (float(j) + 0.5) * float(self.height) / float(height) - 0.5
+            let a = max(int(x) ?? 0, 0)
+            let b = max(int(y) ?? 0, 0)
+            let u = max(x - float(a), 0.0)
+            let v = max(y - float(b), 0.0)
+            let c = min(a + 1, self.width - 1)
+            let d = min(b + 1, self.height - 1)
+            return blend(blend(self.get(a, b), self.get(c, b), u), blend(self.get(a, d), self.get(c, d), u), v)
+        })
+    }
+
+    fn flipped_x(self) -> Bitmap { return build(self.width, self.height, (i, j) => self.get(self.width - 1 - i, j)) }
+    fn flipped_y(self) -> Bitmap { return build(self.width, self.height, (i, j) => self.get(i, self.height - 1 - j)) }
+    // Un cuarto de vuelta en el sentido del reloj.
+    fn turned(self) -> Bitmap { return build(self.height, self.width, (i, j) => self.get(j, self.height - 1 - i)) }
+
+    // Cambia todos los colores con una función.
+    fn mapped(self, f: fn(window.Color) -> window.Color) -> Bitmap {
+        return build(self.width, self.height, (i, j) => f(self.get(i, j)))
+    }
+
+    fn grayscale(self) -> Bitmap {
+        return self.mapped((c) => {
+            let n = (c.r * 299 + c.g * 587 + c.b * 114) / 1000
+            return window.Color(r: n, g: n, b: n, a: c.a)
+        })
+    }
+
+    fn inverted(self) -> Bitmap { return self.mapped((c) => window.Color(r: 255 - c.r, g: 255 - c.g, b: 255 - c.b, a: c.a)) }
+
+    // Difumina, mezclando con los puntos que están a `radius`.
+    fn blurred(self, radius: int) -> Bitmap {
+        let n = radius * 2 + 1
+        let side = (b: Bitmap, dx: int, dy: int) => build(b.width, b.height, (i, j) => {
+            var r = 0
+            var g = 0
+            var u = 0
+            var a = 0
+            for k in -radius..radius + 1 {
+                let c = b.get(max(0, min(i + k * dx, b.width - 1)), max(0, min(j + k * dy, b.height - 1)))
+                r += c.r * c.a
+                g += c.g * c.a
+                u += c.b * c.a
+                a += c.a
+            }
+            if a == 0 { return window.Color(r: 0, g: 0, b: 0, a: 0) }
+            return window.Color(r: r / a, g: g / a, b: u / a, a: a / n)
+        })
+        return side(side(self, 1, 0), 0, 1)
+    }
+
+    // Le agrega un borde de un punto a lo que no es transparente.
+    fn outlined(self, border: window.Color) -> Bitmap {
+        return build(self.width + 2, self.height + 2, (i, j) => {
+            let c = self.get(i - 1, j - 1)
+            if c.a > 0 { return c }
+            for near in [self.get(i - 2, j - 1), self.get(i, j - 1), self.get(i - 1, j - 2), self.get(i - 1, j)] {
+                if near.a > 0 { return border }
+            }
+            return c
+        })
+    }
+
+    // Para dibujarlo en la ventana.
+    fn to_image(self) -> window.Image or Error {
+        unsafe {
+            if not vw_is_open() { return Error(CLOSED) }
+            return ready(vw_image_from(self.pixels, self.width, self.height), self.width, self.height)
+        }
+    }
+
+    // Cambia una imagen ya creada, del mismo tamaño. Más rápido que hacer otra.
+    fn update(self, image: window.Image) -> bool { unsafe { return vw_update(image.id, self.pixels, self.width, self.height) } }
+
+    fn save_png(self, path: text) -> none or Error {
+        unsafe {
+            if not img_save(path, self.pixels, self.width, self.height) { return Error("no se pudo guardar `{path}`") }
+        }
+    }
+}
+
+// La mezcla de un color transparente sobre otro.
+fn over(c: window.Color, d: window.Color) -> window.Color {
+    let a = c.a * 255 + d.a * (255 - c.a)
+    if a == 0 { return d }
+    let part = (x: int, y: int) => (x * c.a * 255 + y * d.a * (255 - c.a)) / a
+    return window.Color(r: part(c.r, d.r), g: part(c.g, d.g), b: part(c.b, d.b), a: a / 255)
+}
+
+fn blend(a: window.Color, b: window.Color, t: float) -> window.Color {
+    let part = (x: int, y: int) => int(float(x) + float(y - x) * t + 0.5) ?? 0
+    return window.Color(r: part(a.r, b.r), g: part(a.g, b.g), b: part(a.b, b.b), a: part(a.a, b.a))
+}
+
+// Un dibujo nuevo, con el color que da `f` para cada punto.
+pub fn build(width: int, height: int, f: fn(int, int) -> window.Color) -> Bitmap {
+    var pixels: list[int] = []
+    for y in 0..height {
+        for x in 0..width { pixels.push(pack(f(x, y))) }
+    }
+    return Bitmap(width: width, height: height, pixels: pixels)
+}
+
+// Transparente.
+pub fn blank(width: int, height: int) -> Bitmap { return build(width, height, (x, y) => window.Color(r: 0, g: 0, b: 0, a: 0)) }
+
+// Lee un PNG para trabajar con sus puntos. No necesita ventana.
+pub fn read(path: text) -> Bitmap or Error {
+    unsafe {
+        if let image = img_load(path) {
+            let width = img_width(image)
+            let height = img_height(image)
+            var pixels: list[int] = []
+            for i in 0..width * height { pixels.push(img_at(image, i)) }
+            img_free(image)
+            return Bitmap(width: width, height: height, pixels: pixels)
+        }
+        return Error(img_error())
+    }
+}
+
+// Lo que se ha dibujado hasta ahora en este cuadro.
+pub fn screenshot() -> Bitmap or Error {
+    unsafe {
+        let size = vw_shot()
+        if size == 0 { return Error("no hay nada que capturar") }
+        let width = size / 65536
+        let height = size % 65536
+        var pixels: list[int] = []
+        for i in 0..width * height { pixels.push(vw_shot_at(i)) }
+        return Bitmap(width: width, height: height, pixels: pixels)
+    }
+}

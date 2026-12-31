@@ -1,0 +1,27 @@
+---
+import geometry, lighting2d, window
+---
+
+molly {
+    var w = window.Window(width: 1, height: 1)
+    if let abierta = window.open("Luces", 300, 200) { w = abierta } else {
+        print("sin SDL")
+        return
+    }
+    w.next_frame()
+    var l = lighting2d.Lighting(ambient: window.rgb(20, 20, 20))
+    l.walls = [geometry.Rect(x: 120, y: 80, width: 10, height: 40)]
+    l.add(lighting2d.Light(at: geometry.vec2(60, 100), radius: 150))
+    w.clear(window.WHITE)
+    try l.draw(w)
+    // Al lado de la luz, detrás del muro, por el costado y muy lejos.
+    let see = (x: int, y: int) => (w.pixel(x, y) ?? window.BLACK).r
+    print("{see(60, 100) > 240} {see(100, 100) > 80} {see(160, 100)} {see(110, 40) > 40} {see(290, 190)}")
+    print("{l.light_at(geometry.vec2(100, 100)) > 0.3} {l.light_at(geometry.vec2(160, 100)) < 0.1}")
+    // Una linterna hacia la derecha no alumbra atrás.
+    l.lights = [lighting2d.Light(at: geometry.vec2(60, 100), radius: 150, cone: 0.8)]
+    w.clear(window.WHITE)
+    try l.draw(w)
+    print("{see(90, 100) > 100} {see(30, 100)} {see(60, 60)}")
+    w.close()
+}

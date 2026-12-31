@@ -1,0 +1,68 @@
+---
+import format, geometry, grid, navigation
+---
+
+fn v(p: geometry.Vec2) -> text { return "({format.decimals(p.x, 1)}, {format.decimals(p.y, 1)})" }
+
+fn show(path: list[geometry.Vec2]?) -> text {
+    if let p = path { return p.map(v).join(" ") }
+    return "no hay camino"
+}
+
+fn rect(x: float, y: float, w: float, h: float) -> geometry.Rect { return geometry.Rect(x: x, y: y, width: w, height: h) }
+
+molly {
+    // Un muro al medio con paso abajo.
+    let zone = navigation.from_walls(rect(0, 0, 100, 100), [rect(45, 0, 10, 80)], 0)
+    print(show(zone.path(geometry.vec2(10, 10), geometry.vec2(90, 10))))
+    print(show(zone.path(geometry.vec2(10, 90), geometry.vec2(90, 90))))
+    print("{zone.is_walkable(geometry.vec2(50, 40))} {zone.is_walkable(geometry.vec2(50, 90))} {v(zone.closest(geometry.vec2(47, 40)))}")
+
+    // Con un cuerpo de 5, dobla más lejos del muro.
+    let wide = navigation.from_walls(rect(0, 0, 100, 100), [rect(45, 0, 10, 80)], 5)
+    print(show(wide.path(geometry.vec2(10, 10), geometry.vec2(90, 10))))
+
+    // Dos muros en zigzag.
+    let zig = navigation.from_walls(rect(0, 0, 90, 60), [rect(28, 0, 4, 45), rect(58, 15, 4, 45)], 0)
+    print(show(zig.path(geometry.vec2(5, 5), geometry.vec2(85, 55))))
+
+    // Cerrado, y con un portal.
+    var shut = navigation.from_walls(rect(0, 0, 100, 100), [rect(45, -5, 10, 110)], 0)
+    print(show(shut.path(geometry.vec2(10, 10), geometry.vec2(90, 10))))
+    shut.connect(geometry.vec2(20, 50), geometry.vec2(80, 50), 1)
+    print(show(shut.path(geometry.vec2(10, 10), geometry.vec2(90, 10))))
+
+    // Ningún tramo atraviesa un muro, desde muchos lugares.
+    let walls = [rect(20, 20, 15, 30), rect(50, 10, 10, 60), rect(10, 70, 60, 8), rect(75, 40, 10, 45)]
+    let maze = navigation.from_walls(rect(0, 0, 100, 100), walls, 0)
+    var tried = 0
+    var bad = 0
+    for i in 0..12 {
+        for j in 0..12 {
+            let a = geometry.vec2(float(i) * 8 + 3, float(j) * 8 + 2)
+            let b = geometry.vec2(97 - float(j) * 7, 3 + float(i) * 8)
+            if walls.any((r) => r.contains(a) or r.contains(b)) { continue }
+            tried += 1
+            if let p = maze.path(a, b) {
+                for k in 1..len(p) {
+                    for s in 1..20 {
+                        let q = p[k - 1].lerp(p[k], float(s) / 20)
+                        if walls.any((r) => r.grown(-0.05).contains(q)) { bad += 1 }
+                    }
+                }
+            } else {
+                bad += 1
+            }
+        }
+    }
+    print("{tried > 60} {bad}")
+
+    // Campo de flechas.
+    var map = grid.filled(6, 4, true)
+    map.set(grid.Cell(x: 3, y: 0), false)
+    map.set(grid.Cell(x: 3, y: 1), false)
+    map.set(grid.Cell(x: 3, y: 2), false)
+    let field = navigation.flow_field(map, grid.Cell(x: 5, y: 0))
+    print("{field.steps(grid.Cell(x: 0, y: 0))} {field.steps(grid.Cell(x: 3, y: 0))} {field.steps(grid.Cell(x: 9, y: 9))}")
+    print("{v(field.direction(grid.Cell(x: 2, y: 3)))} {v(field.direction(grid.Cell(x: 5, y: 2)))} {v(field.direction(grid.Cell(x: 5, y: 0)))}")
+}

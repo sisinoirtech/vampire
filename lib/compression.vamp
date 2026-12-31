@@ -1,0 +1,134 @@
+---
+import hashing, encoding
+---
+
+// Comprime datos, y lee y crea archivos ZIP. Todo se trabaja en memoria: los
+// archivos se leen con `files.read_bytes` y se guardan con `files.write_bytes`.
+
+extern "zip.c" {
+    fn zip_pack(data: list[int]) -> int
+    fn zip_unpack(data: list[int], size: int) -> int
+    fn zip_at(i: int) -> int
+}
+
+fn pack(data: list[int]) -> list[int] {
+    var out: list[int] = []
+    unsafe {
+        for i in 0..zip_pack(data) { out.push(zip_at(i)) }
+    }
+    return out
+}
+
+fn unpack(data: list[int], size: int) -> list[int] or Error {
+    var out: list[int] = []
+    unsafe {
+        let n = zip_unpack(data, size)
+        if n < 0 { return Error("los datos comprimidos están dañados") }
+        for i in 0..n { out.push(zip_at(i)) }
+    }
+    return out
+}
+
+// Comprime unos bytes, en el formato gzip.
+pub fn compress(data: list[int]) -> list[int] {
+    return [31, 139, 8, 0, 0, 0, 0, 0, 0, 255] + pack(data) + number(hashing.crc32(data), 4) + number(len(data), 4)
+}
+
+pub fn expand(data: list[int]) -> list[int] or Error {
+    if len(data) < 18 or data[0] != 31 or data[1] != 139 or data[2] != 8 { return Error("no son datos gzip") }
+    let flags = data[3]
+    var pos = 10
+    // Campos que otros programas agregan: datos extra, nombre y comentario.
+    if flags / 4 % 2 == 1 { pos += 2 + value(data, pos, 2) }
+    for f in [8, 16] {
+        if flags / f % 2 == 1 {
+            while pos < len(data) and data[pos] != 0 { pos += 1 }
+            pos += 1
+        }
+    }
+    if flags / 2 % 2 == 1 { pos += 2 }
+    let end = len(data) - 8
+    if pos > end { return Error("los datos gzip están cortados") }
+    let out = try unpack(data.slice(pos, end), value(data, end + 4, 4))
+    if hashing.crc32(out) != value(data, end, 4) { return Error("los datos comprimidos están dañados") }
+    return out
+}
+
+// Un número en varios bytes, del menor al mayor.
+fn number(n: int, size: int) -> list[int] {
+    var out: list[int] = []
+    var left = n
+    for _ in 0..size {
+        out.push(left % 256)
+        left /= 256
+    }
+    return out
+}
+
+// Fuera de los datos vale cero.
+fn value(data: list[int], pos: int, size: int) -> int {
+    var out = 0
+    var i = size
+    while i > 0 {
+        i -= 1
+        out *= 256
+        if pos + i >= 0 and pos + i < len(data) { out += data[pos + i] }
+    }
+    return out
+}
+
+let LOCAL = 67324752
+let ENTRY = 33639248
+let ENDING = 101010256
+
+// Los archivos de un ZIP: su nombre y su contenido.
+pub fn read(data: list[int]) -> dict[text, list[int]] or Error {
+    // El índice está al final, después de un comentario que puede no estar.
+    var end = len(data) - 22
+    while end >= 0 and value(data, end, 4) != ENDING { end -= 1 }
+    if end < 0 { return Error("no es un archivo ZIP") }
+    var out: dict[text, list[int]] = []
+    var pos = value(data, end + 16, 4)
+    for _ in 0..value(data, end + 10, 2) {
+        if value(data, pos, 4) != ENTRY { return Error("el índice del ZIP está dañado") }
+        let flags = value(data, pos + 8, 2)
+        let method = value(data, pos + 10, 2)
+        let packed = value(data, pos + 20, 4)
+        let size = value(data, pos + 24, 4)
+        let name_size = value(data, pos + 28, 2)
+        if pos + 46 + name_size > len(data) { return Error("el ZIP está cortado") }
+        let name = encoding.utf8(data.slice(pos + 46, pos + 46 + name_size)) ?? "archivo {len(out) + 1}"
+        let from = value(data, pos + 42, 4)
+        let start = from + 30 + value(data, from + 26, 2) + value(data, from + 28, 2)
+        if value(data, from, 4) != LOCAL or start + packed > len(data) { return Error("`{name}` está dañado") }
+        if flags % 2 == 1 { return Error("`{name}` tiene contraseña") }
+        var content = data.slice(start, start + packed)
+        if method == 8 {
+            content = try unpack(content, size)
+        } elif method != 0 {
+            return Error("`{name}` usa una compresión que no se conoce")
+        }
+        if hashing.crc32(content) != value(data, pos + 16, 4) { return Error("`{name}` está dañado") }
+        // Las carpetas también aparecen, como un archivo vacío.
+        if not name.ends_with("/") { out[name] = content }
+        pos += 46 + name_size + value(data, pos + 30, 2) + value(data, pos + 32, 2)
+    }
+    return out
+}
+
+pub fn create(files: dict[text, list[int]]) -> list[int] {
+    var out: list[int] = []
+    var index: list[int] = []
+    for name, content in files {
+        let packed = pack(content)
+        // El 2048 dice que los nombres están en UTF-8. La fecha queda en 1980.
+        let same = number(20, 2) + number(2048, 2) + number(8, 2) + number(0, 2) + number(33, 2) +
+            number(hashing.crc32(content), 4) + number(len(packed), 4) + number(len(content), 4) +
+            number(len(name.bytes()), 2) + number(0, 2)
+        index += number(ENTRY, 4) + number(20, 2) + same + number(0, 2) + number(0, 2) + number(0, 2) + number(0, 4) +
+            number(len(out), 4) + name.bytes()
+        out += number(LOCAL, 4) + same + name.bytes() + packed
+    }
+    let count = number(len(files), 2)
+    return out + index + number(ENDING, 4) + number(0, 4) + count + count + number(len(index), 4) + number(len(out), 4) + number(0, 2)
+}

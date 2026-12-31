@@ -1,0 +1,65 @@
+---
+import math, random, geometry
+---
+
+// La parte del mundo que se ve en la ventana.
+
+pub struct Camera {
+    // El punto del mundo que queda al centro.
+    center: geometry.Vec2 = geometry.Vec2()
+    // Tamaño de la ventana.
+    view: geometry.Vec2
+    zoom: float = 1
+    // Temblor: cuánto queda y hacia dónde va ahora.
+    shaking: float = 0
+    offset: geometry.Vec2 = geometry.Vec2()
+
+    fn to_screen(self, p: geometry.Vec2) -> geometry.Vec2 { return (p - self.center) * self.zoom + self.view / 2 + self.offset }
+    fn to_world(self, p: geometry.Vec2) -> geometry.Vec2 { return (p - self.view / 2 - self.offset) / self.zoom + self.center }
+
+    // Para fondos lejanos: con `depth` 0 no se mueven, y con 1 van con el mundo.
+    fn far(self, p: geometry.Vec2, depth: float) -> geometry.Vec2 {
+        return p - self.center * depth * self.zoom + self.view / 2 + self.offset
+    }
+
+    // El rectángulo del mundo que se ve.
+    fn visible(self) -> geometry.Rect {
+        let corner = self.to_world(geometry.Vec2())
+        return geometry.Rect(x: corner.x, y: corner.y, width: self.view.x / self.zoom, height: self.view.y / self.zoom)
+    }
+
+    // Un golpe: la imagen tiembla hasta `strength` puntos. `update_shake` lo
+    // calma, y va una vez por cuadro.
+    fn shake(var self, strength: float) { self.shaking = max(self.shaking, strength) }
+
+    fn update_shake(var self, dt: float) {
+        if self.shaking < 0.5 {
+            self.shaking = 0
+            self.offset = geometry.Vec2()
+            return
+        }
+        var dice = random.from_seed(int(self.shaking * 7919 + self.offset.x * 104729) ?? 1)
+        self.offset = geometry.Vec2(x: dice.float() * 2.0 - 1.0, y: dice.float() * 2.0 - 1.0) * self.shaking
+        self.shaking *= math.pow(0.02, dt)
+    }
+
+    // Se acerca de a poco a `target`. Con `speed` mayor llega antes.
+    fn follow(var self, target: geometry.Vec2, speed: float, dt: float) {
+        self.center = self.center.lerp(target, 1 - math.pow(2, -speed * dt))
+    }
+
+    // Evita mostrar lo que está fuera del mundo.
+    fn keep_inside(var self, low: geometry.Vec2, high: geometry.Vec2) {
+        let half = self.view / 2 / self.zoom
+        self.center = geometry.Vec2(
+            x: inside(self.center.x, low.x + half.x, high.x - half.x),
+            y: inside(self.center.y, low.y + half.y, high.y - half.y),
+        )
+    }
+}
+
+// Si el mundo es más chico que la ventana, queda centrado.
+fn inside(x: float, low: float, high: float) -> float {
+    if low > high { return (low + high) / 2 }
+    return math.clamp(x, low, high)
+}

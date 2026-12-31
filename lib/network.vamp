@@ -1,0 +1,277 @@
+---
+use net
+import encoding
+---
+
+// Partidas en línea. Un equipo abre un `Server` y los demás se conectan con un
+// `Client`. Los mensajes llegan completos y en orden.
+//
+//   var server = try network.serve(7777)
+//   for e in server.poll() {
+//       match e {
+//           Joined(id): print("entró {id}")
+//           Message(id, content): server.send_all(content)
+//           Left(id): print("salió {id}")
+//       }
+//   }
+//
+// Para lo que cambia todo el tiempo, como las posiciones, `Udp` es más rápido,
+// pero un mensaje puede perderse o llegar desordenado.
+
+extern "network.c" {
+    fn sock_problem() -> text
+    fn sock_from() -> text
+    fn sock_at(i: int) -> int
+    fn sock_connect(host: text, port: int) -> int
+    fn sock_state(id: int) -> int
+    fn sock_open(port: int, udp: bool, everyone: bool) -> int
+    fn sock_port(id: int) -> int
+    fn sock_accept(id: int) -> int
+    fn sock_send(id: int, bytes: list[int], start: int) -> int
+    fn sock_receive(id: int) -> int
+    fn sock_send_to(id: int, host: text, port: int, bytes: list[int]) -> bool
+    fn sock_receive_from(id: int) -> int
+    fn sock_close(id: int)
+}
+
+// Lo que puede pasar en una conexión.
+pub enum Event {
+    Joined(id: int)
+    Message(id: int, content: text)
+    Left(id: int)
+}
+
+// Un mensaje más grande que esto corta la conexión: nadie puede llenar la
+// memoria del otro.
+let MAX_MESSAGE = 8000000
+
+// Una conexión con mensajes enteros: cada uno lleva su largo adelante.
+pub struct Connection {
+    socket: int
+    address: text = ""
+    incoming: list[int] = []
+    outgoing: list[int] = []
+    open: bool = true
+
+    fn send(var self, content: text) { self.send_bytes(content.bytes()) }
+
+    fn send_bytes(var self, bytes: list[int]) {
+        let n = len(bytes)
+        self.outgoing += [n / 16777216, n / 65536 % 256, n / 256 % 256, n % 256] + bytes
+        self.flush()
+    }
+
+    // Manda lo que quedó esperando.
+    fn flush(var self) {
+        var start = 0
+        while self.open and start < len(self.outgoing) {
+            unsafe {
+                let n = sock_send(self.socket, self.outgoing, start)
+                if n < 0 { self.open = false }
+                if n <= 0 { break }
+                start += n
+            }
+        }
+        if start > 0 { self.outgoing = self.outgoing.slice(start, len(self.outgoing)) }
+    }
+
+    // Los mensajes que llegaron completos.
+    fn receive_bytes(var self) -> list[list[int]] {
+        self.flush()
+        while self.open {
+            unsafe {
+                let n = sock_receive(self.socket)
+                if n < 0 { self.open = false }
+                if n <= 0 { break }
+                for i in 0..n { self.incoming.push(sock_at(i)) }
+            }
+        }
+        var out: list[list[int]] = []
+        var at = 0
+        while len(self.incoming) - at >= 4 {
+            let b = self.incoming
+            let size = b[at] * 16777216 + b[at + 1] * 65536 + b[at + 2] * 256 + b[at + 3]
+            if size > MAX_MESSAGE {
+                self.close()
+                return out
+            }
+            if len(b) - at - 4 < size { break }
+            out.push(b.slice(at + 4, at + 4 + size))
+            at += 4 + size
+        }
+        if at > 0 { self.incoming = self.incoming.slice(at, len(self.incoming)) }
+        return out
+    }
+
+    fn receive(var self) -> list[text] { return self.receive_bytes().map((b) => encoding.utf8(b) ?? "") }
+
+    fn close(var self) {
+        if self.socket >= 0 { unsafe { sock_close(self.socket) } }
+        self.socket = -1
+        self.open = false
+    }
+}
+
+pub struct Server {
+    socket: int
+    clients: dict[int, Connection] = []
+    joined: int = 0
+
+    // El puerto que tomó: sirve si se pidió el 0, que es cualquiera libre.
+    fn port(self) -> int { unsafe { return sock_port(self.socket) } }
+
+    // Todo lo que pasó desde la última vez. Va una vez por cuadro.
+    fn poll(var self) -> list[Event] {
+        var out: list[Event] = []
+        unsafe {
+            while true {
+                let s = sock_accept(self.socket)
+                if s < 0 { break }
+                self.joined += 1
+                self.clients[self.joined] = Connection(socket: s, address: sock_from())
+                out.push(Event.Joined(self.joined))
+            }
+        }
+        for id in self.clients.keys() {
+            for m in self.clients[id].receive() { out.push(Event.Message(id, m)) }
+            if let c = self.clients[id] {
+                if not c.open {
+                    self.kick(id)
+                    out.push(Event.Left(id))
+                }
+            }
+        }
+        return out
+    }
+
+    fn send(var self, id: int, content: text) { if self.clients.contains(id) { self.clients[id].send(content) } }
+    fn send_all(var self, content: text) { for id in self.clients.keys() { self.clients[id].send(content) } }
+    // A todos menos a uno: para repetir lo que hizo un jugador.
+    fn send_others(var self, id: int, content: text) {
+        for other in self.clients.keys() { if other != id { self.clients[other].send(content) } }
+    }
+
+    fn address(self, id: int) -> text {
+        if let c = self.clients[id] { return c.address }
+        return ""
+    }
+
+    fn kick(var self, id: int) {
+        if self.clients.contains(id) { self.clients[id].close() }
+        self.clients.remove(id)
+    }
+
+    fn close(var self) {
+        for id in self.clients.keys() { self.clients[id].close() }
+        self.clients = []
+        unsafe { sock_close(self.socket) }
+    }
+}
+
+// Abre una partida para otros equipos. El puerto va de 1024 a 65535.
+pub fn serve(port: int) -> Server or Error { return open(port, true) }
+
+// Igual, pero solo para programas de este mismo equipo.
+pub fn serve_local(port: int) -> Server or Error { return open(port, false) }
+
+fn open(port: int, everyone: bool) -> Server or Error {
+    unsafe {
+        let s = sock_open(port, false, everyone)
+        if s < 0 { return Error(sock_problem()) }
+        return Server(socket: s)
+    }
+}
+
+pub struct Client {
+    connection: Connection
+    // Mientras se conecta es `false`; lo que se envíe espera.
+    connected: bool = false
+    failed: bool = false
+
+    // Los mensajes nuevos. Va una vez por cuadro.
+    fn poll(var self) -> list[text] {
+        if not self.connected and not self.failed {
+            unsafe {
+                let state = sock_state(self.connection.socket)
+                if state == 0 { return [] }
+                if state < 0 {
+                    self.failed = true
+                    self.connection.close()
+                    return []
+                }
+                self.connected = true
+            }
+        }
+        return self.connection.receive()
+    }
+
+    fn send(var self, content: text) {
+        if self.connected {
+            self.connection.send(content)
+        } else {
+            let bytes = content.bytes()
+            let n = len(bytes)
+            self.connection.outgoing += [n / 16777216, n / 65536 % 256, n / 256 % 256, n % 256] + bytes
+        }
+    }
+
+    fn is_open(self) -> bool { return self.connection.open and not self.failed }
+    fn close(var self) { self.connection.close() }
+}
+
+pub fn connect(host: text, port: int) -> Client or Error {
+    unsafe {
+        let s = sock_connect(host, port)
+        if s < 0 { return Error("no se pudo conectar con {host}: {sock_problem()}") }
+        return Client(connection: Connection(socket: s, address: "{host}:{port}"))
+    }
+}
+
+pub struct Packet {
+    // "equipo:puerto" de quien lo mandó.
+    from: text
+    bytes: list[int]
+
+    fn text(self) -> text { return encoding.utf8(self.bytes) ?? "" }
+}
+
+pub struct Udp {
+    socket: int
+
+    fn port(self) -> int { unsafe { return sock_port(self.socket) } }
+
+    // `false` si no salió. Aunque salga puede no llegar.
+    fn send(self, host: text, port: int, content: text) -> bool { return self.send_bytes(host, port, content.bytes()) }
+    fn send_bytes(self, host: text, port: int, bytes: list[int]) -> bool { unsafe { return sock_send_to(self.socket, host, port, bytes) } }
+
+    // Contesta a quien mandó un mensaje.
+    fn reply(self, p: Packet, content: text) -> bool {
+        let parts = p.from.split(":")
+        return self.send(parts.slice(0, len(parts) - 1).join(":"), int(parts[len(parts) - 1]) ?? 0, content)
+    }
+
+    fn receive(self) -> list[Packet] {
+        var out: list[Packet] = []
+        unsafe {
+            while len(out) < 1000 {
+                let n = sock_receive_from(self.socket)
+                if n < 0 { break }
+                var bytes: list[int] = []
+                for i in 0..n { bytes.push(sock_at(i)) }
+                out.push(Packet(from: sock_from(), bytes: bytes))
+            }
+        }
+        return out
+    }
+
+    fn close(self) { unsafe { sock_close(self.socket) } }
+}
+
+// Con puerto 0 toma cualquiera libre.
+pub fn udp(port: int) -> Udp or Error {
+    unsafe {
+        let s = sock_open(port, true, true)
+        if s < 0 { return Error(sock_problem()) }
+        return Udp(socket: s)
+    }
+}

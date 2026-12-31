@@ -1,0 +1,36 @@
+---
+import math
+---
+
+// Números complejos.
+
+pub struct Complex {
+    re: float = 0
+    im: float = 0
+
+    fn add(self, o: Complex) -> Complex { return Complex(re: self.re + o.re, im: self.im + o.im) }
+    fn sub(self, o: Complex) -> Complex { return Complex(re: self.re - o.re, im: self.im - o.im) }
+    fn mul(self, o: Complex) -> Complex {
+        return Complex(re: self.re * o.re - self.im * o.im, im: self.re * o.im + self.im * o.re)
+    }
+    fn div(self, o: Complex) -> Complex {
+        let d = o.re * o.re + o.im * o.im
+        return Complex(re: (self.re * o.re + self.im * o.im) / d, im: (self.im * o.re - self.re * o.im) / d)
+    }
+
+    fn size(self) -> float { return math.sqrt(self.re * self.re + self.im * self.im) }
+    fn angle(self) -> float { return math.atan2(self.im, self.re) }
+    fn conjugate(self) -> Complex { return Complex(re: self.re, im: -self.im) }
+
+    fn sqrt(self) -> Complex { return from_polar(math.sqrt(self.size()), self.angle() / 2) }
+    fn pow(self, n: float) -> Complex { return from_polar(math.pow(self.size(), n), self.angle() * n) }
+
+    fn write(self) -> text {
+        if self.im < 0.0 { return "{self.re} - {-self.im}i" }
+        return "{self.re} + {self.im}i"
+    }
+}
+
+pub fn from_polar(size: float, angle: float) -> Complex {
+    return Complex(re: size * math.cos(angle), im: size * math.sin(angle))
+}

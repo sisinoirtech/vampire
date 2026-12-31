@@ -1,0 +1,501 @@
+---
+import geometry
+---
+
+// Ventana, dibujo, teclado y ratón.
+
+extern "window.c" {
+    fn vw_open(title: text, width: int, height: int) -> text?
+    fn vw_close()
+    fn vw_next_frame() -> float
+    fn vw_key(name: text) -> int
+    fn vw_key_down(key: int) -> bool
+    fn vw_key_pressed(key: int) -> bool
+    fn vw_mouse_down(button: int) -> bool
+    fn vw_mouse_pressed(button: int) -> bool
+    fn vw_mouse_x() -> float
+    fn vw_mouse_y() -> float
+    fn vw_clear(r: int, g: int, b: int)
+    fn vw_rect(x: float, y: float, w: float, h: float, r: int, g: int, b: int, a: int)
+    fn vw_line(ax: float, ay: float, bx: float, by: float, r: int, g: int, b: int, a: int)
+    fn vw_polygon(points: list[float], r: int, g: int, b: int, a: int)
+    fn vw_key_released(key: int) -> bool
+    fn vw_mouse_released(button: int) -> bool
+    fn vw_wheel(sideways: bool) -> float
+    fn vw_typed() -> text
+    fn vw_dropped() -> text
+    fn vw_finger_on(i: int) -> bool
+    fn vw_finger_fresh(i: int) -> bool
+    fn vw_finger_x(i: int) -> float
+    fn vw_finger_y(i: int) -> float
+    fn vw_finger_pressure(i: int) -> float
+    fn vw_title(title: text)
+    fn vw_size(width: int, height: int)
+    fn vw_place(x: int, y: int)
+    fn vw_opacity(a: float)
+    fn vw_option(what: int, on: bool)
+    fn vw_state(what: int)
+    fn vw_info(what: int) -> int
+    fn vw_relative(vertical: bool) -> float
+    fn vw_warp(x: float, y: float)
+    fn vw_cursor(kind: int)
+    fn vw_copy(content: text)
+    fn vw_paste() -> text
+    fn vw_url(url: text) -> bool
+    fn vw_canvas(width: int, height: int) -> int
+    fn vw_target(id: int)
+    fn vw_clear_alpha(r: int, g: int, b: int, a: int)
+    fn vw_blend(id: int, mode: int)
+    fn vw_draw_blend(mode: int)
+    fn vw_smooth(id: int, on: bool)
+    fn vw_free(id: int)
+    fn vw_clip(x: int, y: int, width: int, height: int)
+    fn vw_mesh(id: int, data: list[float], order: list[int])
+    fn vw_pads() -> int
+    fn vw_pad_name(pad: int) -> text
+    fn vw_pad_axis(pad: int, axis: int) -> float
+    fn vw_pad_button(pad: int, button: int) -> int
+    fn vw_pad_rumble(pad: int, strength: float, seconds: float)
+    fn vw_text(x: float, y: float, content: text, size: float, r: int, g: int, b: int, a: int)
+    fn vw_pixel(x: int, y: int) -> int
+    fn vw_draw(id: int, sx: float, sy: float, sw: float, sh: float, dx: float, dy: float, dw: float, dh: float,
+        angle: float, px: float, py: float, flip: bool, r: int, g: int, b: int, a: int)
+}
+
+// Rojo, verde, azul y opacidad, de 0 a 255.
+pub struct Color {
+    r: int
+    g: int
+    b: int
+    a: int = 255
+
+    // Más claro con `k` mayor que 1 y más oscuro con `k` menor.
+    fn shade(self, k: float) -> Color {
+        return rgb(channel(self.r, k), channel(self.g, k), channel(self.b, k)).fade(self.a)
+    }
+
+    // El mismo color con otra opacidad.
+    fn fade(self, a: int) -> Color {
+        return Color(r: self.r, g: self.g, b: self.b, a: limit(a))
+    }
+}
+
+pub fn rgb(r: int, g: int, b: int) -> Color {
+    return Color(r: limit(r), g: limit(g), b: limit(b))
+}
+
+fn limit(n: int) -> int { return max(0, min(255, n)) }
+fn channel(n: int, k: float) -> int { return int(float(n) * k) ?? 255 }
+
+pub let WHITE = Color(r: 255, g: 255, b: 255)
+pub let BLACK = Color(r: 0, g: 0, b: 0)
+
+// Una imagen cargada con `image`. Sirve mientras siga abierta la ventana.
+pub struct Image {
+    id: int
+    width: int
+    height: int
+
+    // Cómo se mezcla con lo que tiene debajo.
+    fn set_blend(self, b: Blend) { unsafe { vw_blend(self.id, blend_code(b)) } }
+    // Suave al agrandarse, en vez de cuadrada. Para fotos y degradados.
+    fn set_smooth(self, on: bool) { unsafe { vw_smooth(self.id, on) } }
+    fn size(self) -> geometry.Vec2 { return geometry.vec2(float(self.width), float(self.height)) }
+    // Libera su memoria. Después no se puede dibujar.
+    fn free(self) { unsafe { vw_free(self.id) } }
+}
+
+pub enum Blend {
+    // Lo normal: tapa según su transparencia.
+    Over
+    // Suma: luces, fuego y brillos.
+    Add
+    // Multiplica: sombras.
+    Multiply
+    // Reemplaza, con transparencia y todo.
+    Replace
+}
+
+fn blend_code(b: Blend) -> int {
+    match b {
+        Over: return 0
+        Add: return 1
+        Multiply: return 2
+        Replace: return 3
+    }
+}
+
+pub enum Cursor {
+    Arrow
+    Text
+    Wait
+    Cross
+    Move
+    Forbidden
+    Hand
+}
+
+fn cursor_code(c: Cursor) -> int {
+    match c {
+        Arrow: return 0
+        Text: return 1
+        Wait: return 2
+        Cross: return 3
+        Move: return 9
+        Forbidden: return 10
+        Hand: return 11
+    }
+}
+
+// Un dedo sobre la pantalla. `id` es el mismo hasta que lo levanta.
+pub struct Touch {
+    id: int
+    at: geometry.Vec2
+    pressure: float
+    just_started: bool
+}
+
+// Una esquina de `mesh`.
+pub struct Corner {
+    at: geometry.Vec2
+    uv: geometry.Vec2 = geometry.Vec2()
+    color: Color = WHITE
+}
+
+// Un rectángulo dentro de una imagen, en puntos.
+pub struct Part {
+    x: float
+    y: float
+    width: float
+    height: float
+}
+
+// Cómo se dibuja una imagen.
+pub struct Look {
+    scale: float = 1
+    flip: bool = false
+    // En radianes, en el sentido del reloj.
+    angle: float = 0
+    // Tiñe la imagen; con `fade` también la transparenta.
+    color: Color = WHITE
+    // Qué punto de la imagen queda en el lugar pedido y sirve de eje al girar:
+    // 0, 0 es la esquina de arriba a la izquierda, y 0.5, 1 el centro de abajo.
+    pivot: geometry.Vec2 = geometry.Vec2()
+}
+
+fn key_code(name: text) -> int {
+    unsafe {
+        let code = vw_key(name)
+        if code == 0 { panic("no existe la tecla `{name}`; prueba con `left`, `space`, `return` o `a`") }
+        return code
+    }
+}
+
+fn button_code(name: text) -> int {
+    match name {
+        "left": return 1
+        "middle": return 2
+        "right": return 3
+        else: panic("no existe el botón `{name}`; son `left`, `middle` y `right`")
+    }
+}
+
+let PAD_BUTTONS = [
+    "a", "b", "x", "y", "back", "guide", "start", "left_stick", "right_stick", "left_shoulder", "right_shoulder",
+    "up", "down", "left", "right",
+]
+
+fn pad_code(name: text) -> int {
+    if let i = PAD_BUTTONS.index_of(name) { return i }
+    panic("no existe el botón de mando `{name}`; son {PAD_BUTTONS.join(", ")}")
+}
+
+fn pad_axis(side: text, left: text, right: text) -> int {
+    if side == left { return 0 }
+    if side == right { return 1 }
+    panic("`{side}` no es un lado; son `left` y `right`")
+}
+
+pub struct Window {
+    width: int
+    height: int
+    // Segundos desde el cuadro anterior: multiplica por esto las velocidades.
+    dt: float = 0
+    // Segundos desde que se abrió.
+    time: float = 0
+
+    // Muestra lo dibujado y empieza otro cuadro. `false` si cerraron la ventana.
+    fn next_frame(var self) -> bool {
+        unsafe { self.dt = vw_next_frame() }
+        if self.dt < 0.0 { return false }
+        self.time += self.dt
+        return true
+    }
+
+    fn close(self) { unsafe { vw_close() } }
+
+    // La tecla está apretada.
+    fn is_down(self, key: text) -> bool { unsafe { return vw_key_down(key_code(key)) } }
+    // La tecla se apretó en este cuadro.
+    fn was_pressed(self, key: text) -> bool { unsafe { return vw_key_pressed(key_code(key)) } }
+
+    fn mouse(self) -> geometry.Vec2 { unsafe { return geometry.Vec2(x: vw_mouse_x(), y: vw_mouse_y()) } }
+    fn mouse_down(self, button: text) -> bool { unsafe { return vw_mouse_down(button_code(button)) } }
+    fn mouse_pressed(self, button: text) -> bool { unsafe { return vw_mouse_pressed(button_code(button)) } }
+
+    // La tecla o el botón se soltó en este cuadro.
+    fn was_released(self, key: text) -> bool { unsafe { return vw_key_released(key_code(key)) } }
+    fn mouse_released(self, button: text) -> bool { unsafe { return vw_mouse_released(button_code(button)) } }
+
+    // Cuánto giró la rueda en este cuadro; `y` es hacia arriba.
+    fn wheel(self) -> geometry.Vec2 { unsafe { return geometry.vec2(vw_wheel(true), vw_wheel(false)) } }
+
+    // Esconde el ratón y lo deja en la ventana. `mouse_motion` dice cuánto se
+    // movió: para mirar en primera persona.
+    fn capture_mouse(self, on: bool) { unsafe { vw_option(4, on) } }
+    fn mouse_motion(self) -> geometry.Vec2 { unsafe { return geometry.vec2(vw_relative(false), vw_relative(true)) } }
+    fn move_mouse(self, p: geometry.Vec2) { unsafe { vw_warp(p.x, p.y) } }
+    fn show_cursor(self, on: bool) { unsafe { vw_option(5, on) } }
+    fn set_cursor(self, c: Cursor) { unsafe { vw_cursor(cursor_code(c)) } }
+
+    // Los dedos en una pantalla táctil.
+    fn touches(self) -> list[Touch] {
+        var out: list[Touch] = []
+        unsafe {
+            for i in 0..10 {
+                if vw_finger_on(i) {
+                    out.push(Touch(
+                        id: i,
+                        at: geometry.vec2(vw_finger_x(i), vw_finger_y(i)),
+                        pressure: vw_finger_pressure(i),
+                        just_started: vw_finger_fresh(i),
+                    ))
+                }
+            }
+        }
+        return out
+    }
+
+    // Lo que se escribió en este cuadro, con tildes y mayúsculas. Hay que pedirlo
+    // antes con `type_text(true)`; en un teléfono eso muestra el teclado.
+    fn type_text(self, on: bool) { unsafe { vw_option(3, on) } }
+    fn typed(self) -> text { unsafe { return vw_typed() } }
+
+    // Archivos que se soltaron sobre la ventana en este cuadro.
+    fn dropped_files(self) -> list[text] { unsafe { return vw_dropped().split("\n").filter((f) => f != "") } }
+
+    fn set_title(self, title: text) { unsafe { vw_title(title) } }
+    fn set_size(self, width: int, height: int) { unsafe { vw_size(width, height) } }
+    fn set_position(self, x: int, y: int) { unsafe { vw_place(x, y) } }
+    fn set_opacity(self, a: float) { unsafe { vw_opacity(a) } }
+    fn fullscreen(self, on: bool) { unsafe { vw_option(0, on) } }
+    fn is_fullscreen(self) -> bool { unsafe { return vw_info(7) == 1 } }
+    fn borders(self, on: bool) { unsafe { vw_option(1, on) } }
+    fn always_on_top(self, on: bool) { unsafe { vw_option(2, on) } }
+    fn minimize(self) { unsafe { vw_state(0) } }
+    fn maximize(self) { unsafe { vw_state(1) } }
+    fn restore(self) { unsafe { vw_state(2) } }
+    // Si el jugador la está usando. Sirve para pausar.
+    fn is_focused(self) -> bool { unsafe { return vw_info(6) == 1 } }
+    fn position(self) -> geometry.Vec2 { unsafe { return geometry.vec2(float(vw_info(2)), float(vw_info(3))) } }
+    fn screen_size(self) -> geometry.Vec2 { unsafe { return geometry.vec2(float(vw_info(4)), float(vw_info(5))) } }
+
+    fn copy(self, content: text) { unsafe { vw_copy(content) } }
+    fn paste(self) -> text { unsafe { return vw_paste() } }
+    // Abre una página en el navegador.
+    fn open_url(self, url: text) -> bool {
+        if not (url.starts_with("https://") or url.starts_with("http://")) { return false }
+        unsafe { return vw_url(url) }
+    }
+
+    // ---- Lienzos ----
+
+    // Una imagen en la que se puede dibujar: minimapas, luces, efectos.
+    fn canvas(self, width: int, height: int) -> Image or Error {
+        unsafe {
+            let id = vw_canvas(width, height)
+            if id == 0 { return Error("no se pudo crear un lienzo de {width} por {height}") }
+            return Image(id: id, width: width, height: height)
+        }
+    }
+
+    // Lo que se dibuje desde ahora va a esa imagen, hasta `draw_on_window`.
+    fn draw_on(self, canvas: Image) { unsafe { vw_target(canvas.id) } }
+    fn draw_on_window(self) { unsafe { vw_target(0) } }
+    // Como `clear`, pero puede dejar transparente un lienzo.
+    fn clear_with(self, c: Color) { unsafe { vw_clear_alpha(c.r, c.g, c.b, c.a) } }
+
+    // Dibuja solo dentro de un rectángulo, hasta `clip_none`.
+    fn clip(self, r: geometry.Rect) {
+        unsafe { vw_clip(int(r.x) ?? 0, int(r.y) ?? 0, max(int(r.width) ?? 0, 1), max(int(r.height) ?? 0, 1)) }
+    }
+    fn clip_none(self) { unsafe { vw_clip(0, 0, 0, 0) } }
+
+    // Cómo se mezclan las figuras con lo que hay abajo.
+    fn set_blend(self, b: Blend) { unsafe { vw_draw_blend(blend_code(b)) } }
+
+    // Triángulos con un color en cada esquina. `order` dice qué esquinas van
+    // juntas, de a tres. Con una imagen, `uv` va de 0 a 1.
+    fn mesh(self, image: Image?, corners: list[Corner], order: list[int]) {
+        var data: list[float] = []
+        for c in corners {
+            data += [
+                c.at.x, c.at.y, c.uv.x, c.uv.y,
+                float(c.color.r) / 255, float(c.color.g) / 255, float(c.color.b) / 255, float(c.color.a) / 255,
+            ]
+        }
+        var id = 0
+        if let i = image { id = i.id }
+        unsafe { vw_mesh(id, data, order) }
+    }
+
+    // Una línea con grosor que pasa por varios puntos.
+    fn polyline(self, points: list[geometry.Vec2], thickness: float, color: Color) {
+        for i in 1..len(points) {
+            let side = (points[i] - points[i - 1]).normalized().side() * (thickness / 2)
+            self.polygon([points[i - 1] + side, points[i] + side, points[i] - side, points[i - 1] - side], color)
+            if i > 1 and thickness > 2.0 { self.circle(points[i - 1], thickness / 2, color) }
+        }
+    }
+
+    fn outline(self, points: list[geometry.Vec2], thickness: float, color: Color) {
+        if len(points) > 0 { self.polyline(points + [points[0]], thickness, color) }
+    }
+
+    fn ring(self, center: geometry.Vec2, radius: float, thickness: float, color: Color) {
+        self.outline(geometry.regular_polygon(max(16, min(96, int(radius) ?? 96)), radius).map((p) => p + center), thickness, color)
+    }
+
+    // Un pedazo de círculo, de un ángulo a otro.
+    fn arc(self, center: geometry.Vec2, radius: float, from: float, to: float, color: Color) {
+        let count = 24
+        var points = [center]
+        for i in 0..count + 1 { points.push(center + geometry.from_angle(from + (to - from) * float(i) / float(count)) * radius) }
+        // De a triángulos: un pedazo grande tiene entradas.
+        for i in 1..len(points) - 1 { self.polygon([center, points[i], points[i + 1]], color) }
+    }
+
+    // Un degradado de arriba abajo.
+    fn gradient(self, r: geometry.Rect, top: Color, bottom: Color) {
+        let c = r.corners()
+        self.mesh(none, [Corner(at: c[0], color: top), Corner(at: c[1], color: top), Corner(at: c[2], color: bottom), Corner(at: c[3], color: bottom)], [0, 1, 2, 0, 2, 3])
+    }
+
+    // Un panel cuyas esquinas no se estiran: `border` son los puntos del borde.
+    fn nine_patch(self, image: Image, r: geometry.Rect, border: float, scale: float, color: Color) {
+        let xs = [0.0, border, float(image.width) - border, float(image.width)]
+        let ys = [0.0, border, float(image.height) - border, float(image.height)]
+        let dx = [r.x, r.x + border * scale, r.x + r.width - border * scale, r.x + r.width]
+        let dy = [r.y, r.y + border * scale, r.y + r.height - border * scale, r.y + r.height]
+        var corners: list[Corner] = []
+        var order: list[int] = []
+        for y in 0..4 {
+            for x in 0..4 {
+                corners.push(Corner(
+                    at: geometry.vec2(dx[x], dy[y]),
+                    uv: geometry.vec2(xs[x] / float(image.width), ys[y] / float(image.height)),
+                    color: color,
+                ))
+                if x < 3 and y < 3 {
+                    let i = y * 4 + x
+                    order += [i, i + 1, i + 5, i, i + 5, i + 4]
+                }
+            }
+        }
+        self.mesh(image, corners, order)
+    }
+
+    // Cuántos mandos hay conectados. Pueden conectarse en cualquier momento.
+    // Para usarlos es más cómodo `input`.
+    fn pads(self) -> int { unsafe { return vw_pads() } }
+    fn pad_name(self, pad: int) -> text { unsafe { return vw_pad_name(pad) } }
+    fn pad_down(self, pad: int, button: text) -> bool { unsafe { return vw_pad_button(pad, pad_code(button)) > 0 } }
+    fn pad_pressed(self, pad: int, button: text) -> bool { unsafe { return vw_pad_button(pad, pad_code(button)) == 2 } }
+
+    // Hacia dónde está inclinada una palanca, "left" o "right".
+    fn stick(self, pad: int, side: text) -> geometry.Vec2 {
+        let first = pad_axis(side, "left", "right") * 2
+        unsafe { return geometry.Vec2(x: vw_pad_axis(pad, first), y: vw_pad_axis(pad, first + 1)) }
+    }
+
+    // Cuánto está apretado un gatillo, de 0 a 1.
+    fn trigger(self, pad: int, side: text) -> float {
+        unsafe { return vw_pad_axis(pad, 4 + pad_axis(side, "left", "right")) }
+    }
+
+    // Hace vibrar un mando, con fuerza de 0 a 1.
+    fn rumble(self, pad: int, strength: float, seconds: float) { unsafe { vw_pad_rumble(pad, strength, seconds) } }
+
+    // Pinta toda la ventana. Se usa al comenzar cada cuadro.
+    fn clear(self, color: Color) { unsafe { vw_clear(color.r, color.g, color.b) } }
+
+    fn rect(self, x: float, y: float, width: float, height: float, color: Color) {
+        unsafe { vw_rect(x, y, width, height, color.r, color.g, color.b, color.a) }
+    }
+
+    fn line(self, from: geometry.Vec2, to: geometry.Vec2, color: Color) {
+        unsafe { vw_line(from.x, from.y, to.x, to.y, color.r, color.g, color.b, color.a) }
+    }
+
+    // Una figura sin entradas, como un triángulo o un rombo.
+    fn polygon(self, points: list[geometry.Vec2], color: Color) {
+        var flat: list[float] = []
+        for p in points {
+            flat.push(p.x)
+            flat.push(p.y)
+        }
+        unsafe { vw_polygon(flat, color.r, color.g, color.b, color.a) }
+    }
+
+    fn circle(self, center: geometry.Vec2, radius: float, color: Color) {
+        let sides = max(12, min(96, int(radius) ?? 96))
+        var points: list[geometry.Vec2] = []
+        for i in 0..sides {
+            points.push(center + geometry.from_angle(float(i) * 6.283185307179586 / float(sides)) * radius)
+        }
+        self.polygon(points, color)
+    }
+
+    // Dibuja una imagen con su esquina de arriba a la izquierda en `at`.
+    fn image(self, image: Image, at: geometry.Vec2) {
+        self.image_part(image, Part(x: 0, y: 0, width: float(image.width), height: float(image.height)), at, Look())
+    }
+
+    // Dibuja una parte de una imagen, con todas las opciones.
+    fn image_part(self, image: Image, part: Part, at: geometry.Vec2, look: Look) {
+        let size = geometry.Vec2(x: part.width, y: part.height) * look.scale
+        let pivot = geometry.Vec2(x: size.x * look.pivot.x, y: size.y * look.pivot.y)
+        let corner = at - pivot
+        let c = look.color
+        unsafe {
+            vw_draw(
+                image.id, part.x, part.y, part.width, part.height, corner.x, corner.y, size.x, size.y,
+                look.angle * 57.29577951308232, pivot.x, pivot.y, look.flip, c.r, c.g, c.b, c.a,
+            )
+        }
+    }
+
+    // Letras simples de `size` puntos de lado, con tildes. `\n` baja una línea.
+    fn text(self, x: float, y: float, content: text, size: float, color: Color) {
+        unsafe { vw_text(x, y, content, size, color.r, color.g, color.b, color.a) }
+    }
+
+    // El color de un punto ya dibujado en este cuadro.
+    fn pixel(self, x: int, y: int) -> Color? {
+        unsafe {
+            let n = vw_pixel(x, y)
+            if n < 0 { return none }
+            return rgb(n / 65536, n / 256 % 256, n % 256)
+        }
+    }
+}
+
+pub fn open(title: text, width: int, height: int) -> Window or Error {
+    if width < 1 or height < 1 or width > 16384 or height > 16384 {
+        return Error("una ventana no puede medir {width} por {height}")
+    }
+    unsafe {
+        if let why = vw_open(title, width, height) { return Error(why) }
+    }
+    return Window(width: width, height: height)
+}

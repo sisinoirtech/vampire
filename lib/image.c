@@ -2,6 +2,7 @@
  * entrelazado. Desconfía del archivo: ningún dato suyo se usa sin revisar que
  * quepa donde va. */
 #include "asset.h"
+#include "deflate.h"
 #include "inflate.h"
 
 typedef struct { int width, height; uint8_t *pixels; } Image;
@@ -195,3 +196,66 @@ int64_t img_width(Image *image) { return image->width; }
 int64_t img_height(Image *image) { return image->height; }
 void *img_pixels(Image *image) { return image->pixels; }
 void img_free(Image *image) { free(image->pixels), free(image); }
+
+/* El color de un punto como 0xRRGGBBAA. */
+int64_t img_at(Image *image, int64_t i) {
+    if (i < 0 || i >= (int64_t)image->width * image->height) return 0;
+    const uint8_t *p = image->pixels + i * 4;
+    return (int64_t)p[0] << 24 | (int64_t)p[1] << 16 | (int64_t)p[2] << 8 | p[3];
+}
+
+/* ---- Guardar PNG ---- */
+
+static uint32_t crc(const uint8_t *p, size_t len, uint32_t c) {
+    for (size_t i = 0; i < len; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++) c = c >> 1 ^ (c & 1 ? 0xEDB88320 : 0);
+    }
+    return c;
+}
+
+static bool chunk(FILE *f, const char *kind, const uint8_t *data, size_t len) {
+    uint8_t head[8] = {(uint8_t)(len >> 24), (uint8_t)(len >> 16), (uint8_t)(len >> 8), (uint8_t)len};
+    memcpy(head + 4, kind, 4);
+    uint32_t c = ~crc(data, len, crc(head + 4, 4, 0xFFFFFFFF));
+    uint8_t end[4] = {(uint8_t)(c >> 24), (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c};
+    return fwrite(head, 1, 8, f) == 8 && fwrite(data, 1, len, f) == len && fwrite(end, 1, 4, f) == 4;
+}
+
+/* `f` se abrió para escribir. Colores 0xRRGGBBAA. */
+bool img_save(const char *path, const int64_t *colors, int64_t count, int64_t width, int64_t height) {
+    if (width < 1 || height < 1 || count != width * height) return false;
+    size_t row = (size_t)width * 4 + 1, len = row * (size_t)height;
+    uint8_t *raw = malloc(len);
+    if (!raw) return false;
+    uint32_t a = 1, b = 0;
+    for (int64_t y = 0; y < height; y++) {
+        uint8_t *line = raw + (size_t)y * row;
+        line[0] = 1; /* cada punto, como diferencia con el de su izquierda */
+        for (int64_t x = 0; x < width * 4; x++) {
+            uint8_t v = (uint8_t)(colors[y * width + x / 4] >> (24 - x % 4 * 8));
+            uint8_t left = x < 4 ? 0 : (uint8_t)(colors[y * width + x / 4 - 1] >> (24 - x % 4 * 8));
+            line[x + 1] = (uint8_t)(v - left);
+        }
+    }
+    for (size_t i = 0; i < len; i++) a = (a + raw[i]) % 65521, b = (b + a) % 65521;
+    Out o = {0};
+    put_byte(&o, 0x78), put_byte(&o, 0x9C);
+    Out packed = deflate(raw, (int64_t)len);
+    for (size_t i = 0; i < packed.len; i++) put_byte(&o, packed.data[i]);
+    uint32_t sum = b << 16 | a;
+    for (int i = 0; i < 4; i++) put_byte(&o, (uint8_t)(sum >> (24 - i * 8)));
+    free(raw), free(packed.data);
+#ifdef _WIN32
+    static wchar_t wide[ASSET_PATH];
+    FILE *f = MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, ASSET_PATH) ? _wfopen(wide, L"wb") : NULL;
+#else
+    FILE *f = fopen(path, "wb");
+#endif
+    uint8_t info[13] = {(uint8_t)(width >> 24), (uint8_t)(width >> 16), (uint8_t)(width >> 8), (uint8_t)width,
+        (uint8_t)(height >> 24), (uint8_t)(height >> 16), (uint8_t)(height >> 8), (uint8_t)height, 8, 6};
+    bool ok = f && fwrite("\x89PNG\r\n\x1a\n", 1, 8, f) == 8 && chunk(f, "IHDR", info, 13) && chunk(f, "IDAT", o.data, o.len) && chunk(f, "IEND", info, 0);
+    if (f && fclose(f)) ok = false;
+    free(o.data);
+    return ok;
+}

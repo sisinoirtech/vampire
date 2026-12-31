@@ -1,0 +1,114 @@
+---
+import physics2d, geometry, format, math
+---
+
+fn p(v: geometry.Vec2) -> text { return "{format.decimals(v.x, 0)},{format.decimals(v.y, 0)}" }
+
+molly {
+    var m = physics2d.World(gravity: geometry.Vec2(y: 900))
+    let piso = m.add(physics2d.wall(geometry.Vec2(y: 100), 1000, 20))
+    let caja = m.add(physics2d.Body(shape: physics2d.box(20, 20)))
+    let encima = m.add(physics2d.Body(position: geometry.Vec2(y: -50), shape: physics2d.box(20, 20)))
+    let bola = m.add(physics2d.Body(position: geometry.Vec2(x: 200), shape: physics2d.circle(10), bounce: 1, friction: 0))
+    let quieta = m.add(physics2d.Body(position: geometry.Vec2(x: 300), shape: physics2d.circle(10)))
+    // Más rápida que el ancho del muro en cada paso.
+    let bala = m.add(physics2d.Body(position: geometry.Vec2(x: -400, y: 60), velocity: geometry.Vec2(x: 60000), shape: physics2d.circle(2), weight: 0))
+    m.add(physics2d.wall(geometry.Vec2(x: 100, y: 60), 4, 30))
+    let moneda = m.add(physics2d.Body(position: geometry.Vec2(x: 300, y: 80), shape: physics2d.circle(5), mass: 0, sensor: true))
+    let otra_capa = m.add(physics2d.Body(position: geometry.Vec2(x: 400), shape: physics2d.circle(5), layer: 2))
+    m.ignore_layers(0, 2)
+    var alto = 200.0
+    for i in 0..600 {
+        m.step(1.0 / 60.0)
+        if i > 60 { alto = min(alto, m.bodies[bola].position.y) }
+    }
+    print("caja {p(m.bodies[caja].position)} encima {p(m.bodies[encima].position)} quieta {p(m.bodies[quieta].position)}")
+    print("la bola sigue rebotando: {alto < 20.0}; la bala no pasó: {m.bodies[bala].position.x < 100.0}; cayó: {m.bodies[otra_capa].position.y > 1000.0}")
+    print("{m.is_on_ground(caja)} {m.is_on_ground(encima)} {m.is_on_ground(piso)} {m.touched_by(moneda) == [quieta]} {m.at_point(geometry.Vec2(y: 85)) == [caja]}")
+    if let h = m.ray(geometry.Vec2(x: -100, y: 80), geometry.Vec2(x: 500, y: 80), -1) { print("{h.body == caja} {p(h.point)} {p(h.normal)}") }
+    if let h = m.ray(geometry.Vec2(x: 300), geometry.Vec2(x: 300, y: 500), -1) { print("{h.body == quieta} {p(h.point)} {p(h.normal)}") }
+    print(m.ray(geometry.Vec2(y: -900), geometry.Vec2(x: 5, y: -950), -1))
+    m.bodies[caja].push(geometry.Vec2(y: -300))
+    print(m.bodies[caja].velocity.y < -290.0)
+
+    // De frente y con el mismo peso, se cambian la velocidad.
+    var b = physics2d.World()
+    let x = b.add(physics2d.Body(velocity: geometry.Vec2(x: 100), bounce: 1))
+    let y = b.add(physics2d.Body(position: geometry.Vec2(x: 100), bounce: 1))
+    for _ in 0..120 { b.step(1.0 / 60.0) }
+    print("{p(b.bodies[x].velocity)} {p(b.bodies[y].velocity)}")
+
+    // Una torre de cajas que pueden girar se queda parada, y una inclinada cae.
+    var torre = physics2d.World(gravity: geometry.vec2(0, 900))
+    torre.add(physics2d.wall(geometry.vec2(0, 110), 1000, 20))
+    for i in 0..6 { torre.add(physics2d.Body(position: geometry.vec2(0, 90.0 - float(i) * 20.0), shape: physics2d.box(20, 20))) }
+    let torcida = torre.add(physics2d.Body(position: geometry.vec2(200, 40), rotation: 0.6, shape: physics2d.box(30, 30)))
+    let triangulo = torre.add(physics2d.Body(position: geometry.vec2(-200, 40), shape: physics2d.polygon([geometry.vec2(-20, 10), geometry.vec2(20, 10), geometry.vec2(0, -20)])))
+    let palo = torre.add(physics2d.Body(position: geometry.vec2(-300, 40), rotation: 0.3, shape: physics2d.capsule(10, 50)))
+    for _ in 0..600 { torre.step(1.0 / 60.0) }
+    let arriba = torre.bodies[6]
+    print("torre {p(arriba.position)} giro {abs(arriba.rotation) < 0.03}")
+    let derecho = torre.bodies[torcida].rotation / (math.PI / 2)
+    print("torcida {format.decimals(torre.bodies[torcida].position.y, 0)} {abs(derecho - math.snap(derecho, 1)) < 0.02}; triángulo {torre.bodies[triangulo].spin * 100 < 1.0}; palo acostado {format.decimals(torre.bodies[palo].position.y, 0)}")
+
+    // Uniones.
+    var u = physics2d.World(gravity: geometry.vec2(0, 900))
+    let techo = u.add(physics2d.wall(geometry.Vec2(), 20, 20))
+    var antes = techo
+    for i in 0..5 {
+        let e = u.add(physics2d.Body(position: geometry.vec2(float(i) * 20 + 20.0, 0), shape: physics2d.box(20, 6)))
+        u.connect(antes, e, geometry.vec2(float(i) * 20 + 10.0, 0), physics2d.Link.Pin)
+        antes = e
+    }
+    var estira = 0.0
+    for _ in 0..600 {
+        u.step(1.0 / 60.0)
+        estira = max(estira, u.bodies[antes].position.length())
+    }
+    print("cadena {estira < 104.0} {u.bodies[antes].position.y > 60.0}")
+    var v = physics2d.World(gravity: geometry.vec2(0, 900))
+    let gancho = v.add(physics2d.wall(geometry.Vec2(), 10, 10))
+    let peso = v.add(physics2d.Body(position: geometry.vec2(0, 50), drag: 1))
+    v.add_joint(physics2d.Joint(a: gancho, b: peso, link: physics2d.Link.Spring(50, 90, 4)))
+    let barra = v.add(physics2d.Body(position: geometry.vec2(100, 0)))
+    v.add_joint(physics2d.Joint(a: gancho, b: barra, link: physics2d.Link.Distance(100, 100)))
+    let rueda = v.add(physics2d.Body(position: geometry.vec2(-200, 0), weight: 0))
+    let eje = v.add(physics2d.wall(geometry.vec2(-200, 0), 4, 4))
+    let motor = v.connect(eje, rueda, geometry.vec2(-200, 0), physics2d.Link.Pin)
+    v.joints[motor].motor_speed = 6
+    v.joints[motor].motor_force = 100000
+    let riel = v.add(physics2d.wall(geometry.vec2(300, 0), 4, 4))
+    let carro = v.add(physics2d.Body(position: geometry.vec2(300, 0), velocity: geometry.vec2(500, 0)))
+    v.connect(riel, carro, geometry.vec2(300, 0), physics2d.Link.Slider(geometry.vec2(1, 0), -50, 80))
+    for _ in 0..600 { v.step(1.0 / 60.0) }
+    print("resorte {format.decimals(v.bodies[peso].position.y, 0)} barra {format.decimals(v.bodies[barra].position.length(), 0)} motor {format.decimals(v.bodies[rueda].spin, 1)} riel {p(v.bodies[carro].position)}")
+
+    // Preguntas.
+    print("{torre.overlap(physics2d.circle(15), geometry.vec2(0, 90), 0)} {torre.overlap(physics2d.box(5, 5), geometry.vec2(500, -500), 0)} {len(torre.ray_all(geometry.vec2(-50, 50), geometry.vec2(50, 50)))}")
+    if let h = torre.cast(physics2d.circle(5), geometry.vec2(100, 0), geometry.vec2(100, 200), -1) { print("{h.body} {format.decimals(h.distance, 1)} {p(h.normal)}") }
+
+    // Un personaje: camina, sube una rampa, choca con un muro y salta.
+    var j = physics2d.World()
+    j.add(physics2d.wall(geometry.vec2(0, 110), 400, 20))
+    j.add(physics2d.wall(geometry.vec2(190, 50), 20, 200))
+    j.add(physics2d.Body(position: geometry.vec2(100, 104), rotation: -0.4, shape: physics2d.box(80, 20), mass: 0))
+    j.add(physics2d.Body(position: geometry.vec2(-100, 60), shape: physics2d.box(60, 6), mass: 0, one_way: true))
+    let yo = j.add(physics2d.Body(position: geometry.vec2(0, 60), shape: physics2d.capsule(16, 40), mass: 0))
+    let subir = geometry.vec2(0, -1)
+    var vel = geometry.Vec2()
+    var s = physics2d.Slide(velocity: vel)
+    var trepo = 200.0
+    for _ in 0..180 {
+        vel = geometry.vec2(120, s.velocity.y + 900.0 / 60.0)
+        s = j.move_and_slide(yo, vel, subir, 1.0 / 60.0)
+        trepo = min(trepo, j.bodies[yo].position.y)
+    }
+    print("piso {s.on_floor} muro {s.on_wall} trepó {trepo < 75.0} x {format.decimals(j.bodies[yo].position.x, 0)}")
+    j.bodies[yo].position = geometry.vec2(-100, 78)
+    vel = geometry.vec2(0, -330)
+    for _ in 0..120 {
+        s = j.move_and_slide(yo, vel, subir, 1.0 / 60.0)
+        vel = geometry.vec2(0, s.velocity.y + 900.0 / 60.0)
+    }
+    print("sobre la plataforma {s.on_floor} {format.decimals(j.bodies[yo].position.y, 0)}")
+}

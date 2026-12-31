@@ -1,0 +1,342 @@
+// Lee y escribe JSON, el formato con que los programas se pasan datos.
+//
+//   let j = try json.parse("{ \"vida\": 80 }")     (con las llaves escapadas)
+//   j.get("vida")
+
+pub enum Value {
+    Null
+    Bool(b: bool)
+    Number(n: float)
+    Text(t: text)
+    List(items: list[Json])
+    Object(fields: dict[text, Json])
+}
+
+pub struct Json {
+    value: Value = Value.Null
+
+    // El campo `name`, si es un objeto que lo tiene.
+    fn get(self, name: text) -> Json? {
+        match self.value {
+            Object(fields): return fields[name]
+            else: return none
+        }
+    }
+
+    // El elemento `i`, si es una lista que llega hasta ahí.
+    fn at(self, i: int) -> Json? {
+        let items = self.list()
+        if i < 0 or i >= len(items) { return none }
+        return items[i]
+    }
+
+    // Lo que hay siguiendo varios campos: `j.path(["jugador", "nombre"])`.
+    fn path(self, names: list[text]) -> Json? {
+        var here = self
+        for n in names {
+            if let next = here.get(n) { here = next } else { return none }
+        }
+        return here
+    }
+
+    fn text(self) -> text? {
+        match self.value {
+            Text(t): return t
+            else: return none
+        }
+    }
+
+    fn float(self) -> float? {
+        match self.value {
+            Number(n): return n
+            else: return none
+        }
+    }
+
+    // `none` si no es un número o si tiene decimales.
+    fn int(self) -> int? {
+        if let n = self.float() {
+            if let i = int(n) {
+                if float(i) == n { return i }
+            }
+        }
+        return none
+    }
+
+    fn bool(self) -> bool? {
+        match self.value {
+            Bool(b): return b
+            else: return none
+        }
+    }
+
+    fn is_null(self) -> bool { return self.value == Value.Null }
+
+    // Los elementos. Vacía si no es una lista.
+    fn list(self) -> list[Json] {
+        match self.value {
+            List(items): return items
+            else: return []
+        }
+    }
+
+    // Los campos. Vacío si no es un objeto.
+    fn fields(self) -> dict[text, Json] {
+        match self.value {
+            Object(fields): return fields
+            else: return []
+        }
+    }
+
+    // En una sola línea.
+    fn write(self) -> text { return write_value(self, "", "") }
+
+    // Con un campo por línea, para leerlo.
+    fn pretty(self) -> text { return write_value(self, "\n", "  ") }
+}
+
+pub fn null() -> Json { return Json() }
+pub fn from_bool(b: bool) -> Json { return Json(value: Value.Bool(b)) }
+pub fn from_int(n: int) -> Json { return Json(value: Value.Number(float(n))) }
+pub fn from_float(n: float) -> Json { return Json(value: Value.Number(n)) }
+pub fn from_text(t: text) -> Json { return Json(value: Value.Text(t)) }
+pub fn from_list(items: list[Json]) -> Json { return Json(value: Value.List(items)) }
+pub fn from_fields(fields: dict[text, Json]) -> Json { return Json(value: Value.Object(fields)) }
+
+fn write_value(j: Json, line: text, step: text) -> text {
+    match j.value {
+        Null: return "null"
+        Bool(b): return "{b}"
+        Number(n): return write_number(n)
+        Text(t): return quoted(t)
+        List(items): {
+            if len(items) == 0 { return "[]" }
+            var parts: list[text] = []
+            for x in items { parts.push(write_value(x, inner(line, step), step)) }
+            return "[" + inner(line, step) + parts.join("," + inner(line, step)) + line + "]"
+        }
+        Object(fields): {
+            if len(fields) == 0 { return "\{\}" }
+            var space = ""
+            if step != "" { space = " " }
+            var parts: list[text] = []
+            for name, x in fields {
+                parts.push(quoted(name) + ":" + space + write_value(x, inner(line, step), step))
+            }
+            return "\{" + inner(line, step) + parts.join("," + inner(line, step)) + line + "\}"
+        }
+    }
+}
+
+fn inner(line: text, step: text) -> text { return line + step }
+
+fn write_number(n: float) -> text {
+    // JSON no tiene infinitos.
+    if n - n != 0.0 { return "null" }
+    if let i = int(n) {
+        if float(i) == n { return "{i}" }
+    }
+    return "{n}"
+}
+
+fn quoted(t: text) -> text {
+    var out = t.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    // Los demás caracteres de control son raros: solo se buscan si hay alguno.
+    var special = false
+    for b in out.bytes() {
+        if b < 32 { special = true }
+    }
+    if special {
+        for c in 0..32 { out = out.replace([c].to_text(), "\\u00" + HEX[c / 16] + HEX[c % 16]) }
+    }
+    return "\"" + out + "\""
+}
+
+let HEX = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+let MAX_DEPTH = 200
+
+pub fn parse(source: text) -> Json or Error {
+    var r = Reader(codes: source.codes())
+    let out = try r.value(0)
+    r.space()
+    if r.pos < len(r.codes) { return r.fail("sobra texto después del valor") }
+    return out
+}
+
+struct Reader {
+    codes: list[int]
+    pos: int = 0
+
+    fn peek(self) -> int {
+        if self.pos < len(self.codes) { return self.codes[self.pos] }
+        return -1
+    }
+
+    fn space(var self) {
+        while true {
+            let c = self.peek()
+            if c != 32 and c != 10 and c != 13 and c != 9 { return }
+            self.pos += 1
+        }
+    }
+
+    fn fail(self, what: text) -> Error {
+        var line = 1
+        for i in 0..min(self.pos, len(self.codes)) {
+            if self.codes[i] == 10 { line += 1 }
+        }
+        return Error("JSON, línea {line}: {what}")
+    }
+
+    fn word(var self, w: text, value: Value) -> Json or Error {
+        for c in w.codes() {
+            if self.peek() != c { return self.fail("se esperaba `{w}`") }
+            self.pos += 1
+        }
+        return Json(value: value)
+    }
+
+    fn value(var self, depth: int) -> Json or Error {
+        self.space()
+        let c = self.peek()
+        if depth > MAX_DEPTH { return self.fail("hay demasiados niveles, uno dentro de otro") }
+        if c == 34 { return Json(value: Value.Text(try self.string())) }
+        if c == 45 or (c >= 48 and c <= 57) { return self.number() }
+        if c == 123 { return self.object(depth) }
+        if c == 91 { return self.items(depth) }
+        if c == 116 { return self.word("true", Value.Bool(true)) }
+        if c == 102 { return self.word("false", Value.Bool(false)) }
+        if c == 110 { return self.word("null", Value.Null) }
+        if c < 0 { return self.fail("falta un valor") }
+        return self.fail("no se entiende `{[c].to_text()}`")
+    }
+
+    fn items(var self, depth: int) -> Json or Error {
+        var out: list[Json] = []
+        self.pos += 1
+        self.space()
+        if self.peek() == 93 {
+            self.pos += 1
+            return Json(value: Value.List(out))
+        }
+        while true {
+            out.push(try self.value(depth + 1))
+            self.space()
+            let c = self.peek()
+            if c != 44 and c != 93 { return self.fail("en la lista falta una coma o `]`") }
+            self.pos += 1
+            if c == 93 { break }
+        }
+        return Json(value: Value.List(out))
+    }
+
+    fn object(var self, depth: int) -> Json or Error {
+        var out: dict[text, Json] = []
+        self.pos += 1
+        self.space()
+        if self.peek() == 125 {
+            self.pos += 1
+            return Json(value: Value.Object(out))
+        }
+        while true {
+            self.space()
+            if self.peek() != 34 { return self.fail("el nombre de un campo va entre comillas") }
+            let name = try self.string()
+            self.space()
+            if self.peek() != 58 { return self.fail("después de \"{name}\" faltan los dos puntos") }
+            self.pos += 1
+            out[name] = try self.value(depth + 1)
+            self.space()
+            let c = self.peek()
+            if c != 44 and c != 125 { return self.fail("en el objeto falta una coma o `\}`") }
+            self.pos += 1
+            if c == 125 { break }
+        }
+        return Json(value: Value.Object(out))
+    }
+
+    fn digits(var self) -> int {
+        let start = self.pos
+        while self.peek() >= 48 and self.peek() <= 57 { self.pos += 1 }
+        return self.pos - start
+    }
+
+    fn number(var self) -> Json or Error {
+        let start = self.pos
+        if self.peek() == 45 { self.pos += 1 }
+        let zero = self.peek() == 48
+        let n = self.digits()
+        if n == 0 or (zero and n > 1) { return self.fail("número mal escrito") }
+        if self.peek() == 46 {
+            self.pos += 1
+            if self.digits() == 0 { return self.fail("faltan los decimales") }
+        }
+        if self.peek() == 101 or self.peek() == 69 {
+            self.pos += 1
+            if self.peek() == 43 or self.peek() == 45 { self.pos += 1 }
+            if self.digits() == 0 { return self.fail("falta el exponente") }
+        }
+        if let x = float(self.codes.slice(start, self.pos).to_text()) { return Json(value: Value.Number(x)) }
+        return self.fail("número demasiado grande")
+    }
+
+    fn hex(var self) -> int or Error {
+        var out = 0
+        for _ in 0..4 {
+            let c = self.peek()
+            self.pos += 1
+            if c >= 48 and c <= 57 {
+                out = out * 16 + c - 48
+            } elif c >= 97 and c <= 102 {
+                out = out * 16 + c - 87
+            } elif c >= 65 and c <= 70 {
+                out = out * 16 + c - 55
+            } else {
+                return self.fail("`\\u` lleva cuatro cifras")
+            }
+        }
+        return out
+    }
+
+    fn string(var self) -> text or Error {
+        self.pos += 1
+        var out: list[int] = []
+        while true {
+            let c = self.peek()
+            if c < 0 { return self.fail("falta cerrar unas comillas") }
+            if c < 32 { return self.fail("un texto no puede tener saltos de línea") }
+            self.pos += 1
+            if c == 34 { return out.to_text() }
+            if c != 92 {
+                out.push(c)
+                continue
+            }
+            let e = self.peek()
+            self.pos += 1
+            match e {
+                34: out.push(34)
+                92: out.push(92)
+                47: out.push(47)
+                98: out.push(8)
+                102: out.push(12)
+                110: out.push(10)
+                114: out.push(13)
+                116: out.push(9)
+                117: {
+                    var code = try self.hex()
+                    // Las letras altas, como 🦇, van partidas en dos.
+                    if code >= 55296 and code < 56320 and self.peek() == 92 {
+                        self.pos += 2
+                        let low = try self.hex()
+                        if low < 56320 or low > 57343 { return self.fail("letra mal escrita") }
+                        code = 65536 + (code - 55296) * 1024 + low - 56320
+                    }
+                    if code >= 55296 and code <= 57343 { return self.fail("letra mal escrita") }
+                    out.push(code)
+                }
+                else: return self.fail("`\\` seguido de algo que no existe")
+            }
+        }
+        return ""
+    }
+}

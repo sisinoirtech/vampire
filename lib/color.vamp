@@ -1,0 +1,92 @@
+---
+import math, window
+---
+
+// Colores: mezclas, tonos y degradados.
+
+// Por tono, viveza y luz. El tono va de 0 a 360: 0 es rojo, 120 verde y 240 azul.
+// Los otros dos, de 0 a 1.
+pub fn hsv(hue: float, vivid: float, light: float) -> window.Color {
+    let h = math.wrap(hue, 0, 360) / 60
+    let c = light * vivid
+    let x = c * (1.0 - abs(math.wrap(h, 0, 2) - 1.0))
+    let m = light - c
+    match math.floor(h) {
+        0: return mix(c, x, 0, m)
+        1: return mix(x, c, 0, m)
+        2: return mix(0, c, x, m)
+        3: return mix(0, x, c, m)
+        4: return mix(x, 0, c, m)
+        else: return mix(c, 0, x, m)
+    }
+}
+
+fn mix(r: float, g: float, b: float, m: float) -> window.Color {
+    return window.rgb(byte(r + m), byte(g + m), byte(b + m))
+}
+
+fn byte(x: float) -> int { return math.round(math.clamp(x, 0.0, 1.0) * 255) }
+
+// El tono, la viveza y la luz de un color.
+pub fn to_hsv(c: window.Color) -> list[float] {
+    let r = float(c.r) / 255
+    let g = float(c.g) / 255
+    let b = float(c.b) / 255
+    let high = max(r, max(g, b))
+    let range = high - min(r, min(g, b))
+    var hue = 0.0
+    if range > 0.0 {
+        if high == r {
+            hue = (g - b) / range
+        } elif high == g {
+            hue = 2.0 + (b - r) / range
+        } else {
+            hue = 4.0 + (r - g) / range
+        }
+    }
+    var vivid = 0.0
+    if high > 0.0 { vivid = range / high }
+    return [math.wrap(hue * 60, 0, 360), vivid, high]
+}
+
+// Un color a medio camino entre dos.
+pub fn lerp(a: window.Color, b: window.Color, t: float) -> window.Color {
+    let part = (x: int, y: int) => math.round(math.lerp(float(x), float(y), math.clamp(t, 0.0, 1.0)))
+    return window.rgb(part(a.r, b.r), part(a.g, b.g), part(a.b, b.b)).fade(part(a.a, b.a))
+}
+
+// El mismo color con otro tono, girado `degrees`.
+pub fn turned(c: window.Color, degrees: float) -> window.Color {
+    let h = to_hsv(c)
+    return hsv(h[0] + degrees, h[1], h[2]).fade(c.a)
+}
+
+// Lee "#c82842", con o sin `#`, o con transparencia: "#c8284280".
+pub fn from_hex(t: text) -> window.Color or Error {
+    let digits = t.replace("#", "").lower()
+    var n: list[int] = []
+    for pair in digits.chars().chunks(2) {
+        var v = 0
+        for c in pair { v = v * 16 + ("0123456789abcdef".index_of(c) ?? 1000) }
+        n.push(v)
+    }
+    if (len(digits) != 6 and len(digits) != 8) or n.any((v) => v > 255) {
+        return Error("no es un color: \"{t}\"; se escribe como #c82842")
+    }
+    let c = window.rgb(n[0], n[1], n[2])
+    if len(n) == 4 { return c.fade(n[3]) }
+    return c
+}
+
+// Una serie de colores repartidos de 0 a 1.
+pub struct Gradient {
+    colors: list[window.Color]
+
+    fn at(self, t: float) -> window.Color {
+        if len(self.colors) == 0 { panic("un degradado necesita al menos un color") }
+        if len(self.colors) == 1 { return self.colors[0] }
+        let x = math.clamp(t, 0.0, 1.0) * float(len(self.colors) - 1)
+        let i = min(math.floor(x), len(self.colors) - 2)
+        return lerp(self.colors[i], self.colors[i + 1], x - float(i))
+    }
+}

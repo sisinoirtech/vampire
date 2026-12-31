@@ -86,7 +86,7 @@ pub struct Output {
 }
 
 fn uses_tasks(sources: &[Source]) -> bool {
-    sources.iter().any(|s| s.name.starts_with(crate::LIBRARY_DIR) && s.name.ends_with("legion.vamp"))
+    sources.iter().any(|s| s.name.starts_with(crate::LIBRARY_DIR) && s.name.ends_with("parallel.vamp"))
 }
 
 /// La biblioteca de ejecución. Lo que cada hilo tiene por separado solo cuesta
@@ -818,11 +818,11 @@ return &r->base;
         }
         let at = self.at(e.span);
         // La ventana, los dibujos y el sonido son de un solo hilo.
-        let shared = |l: &(String, u32)| ["window.c", "image.c", "sound.c"].contains(&l.0.as_str());
+        let shared = |l: &(String, u32)| ["window.c", "image.c", "sound.c", "font.c"].contains(&l.0.as_str());
         let from = &self.sources[e.span.file as usize].name;
         if self.tasks && from.starts_with(crate::LIBRARY_DIR) && e.links.iter().any(shared) {
             let name = Path::new(from).file_stem().unwrap().to_string_lossy().into_owned();
-            put!(self, "if (vp_in_task) vp_fail(\"legion\", \"`{name}` no se puede usar dentro de una tarea; úsalo en el programa principal\");");
+            put!(self, "if (vp_in_task) vp_fail(\"parallel\", \"`{name}` no se puede usar dentro de una tarea; úsalo en el programa principal\");");
         }
         let int = |signed, bits| format!("{}int{bits}_t", if signed { "" } else { "u" });
         let c_type = |t: CType| match t {

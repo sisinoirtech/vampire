@@ -1469,7 +1469,7 @@ impl<'d> Body<'d> {
             }
             _ => {}
         }
-        // Las de `legion`, cuyo tipo depende de lo que reciben.
+        // Las de `parallel`, cuyo tipo depende de lo que reciben.
         if text == "native_start" && d.scopes[self.module].bundled {
             let args = self.args(text, args, &[None], span);
             let Some(Ty::Fn(_, result)) = args.first().map(|a| &a.ty) else { return Self::bad(span) };

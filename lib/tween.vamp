@@ -1,0 +1,137 @@
+---
+import math, geometry
+---
+
+// Transiciones suaves: menús que entran, cosas que rebotan, colores que cambian.
+//
+//   var salto = tween.Tween(from: 300, to: 200, time: 0.4, ease: tween.Ease.Out)
+//   salto.update(w.dt)
+//   salto.value()
+
+pub enum Ease {
+    // Siempre a la misma velocidad.
+    Linear
+    // Empieza lento.
+    In
+    // Termina lento.
+    Out
+    // Las dos cosas.
+    InOut
+    // Se pasa un poco y vuelve.
+    Back
+    // Rebota al llegar.
+    Bounce
+    // Como un resorte.
+    Elastic
+}
+
+// Cuánto ha avanzado una transición cuando ha pasado `t` de su tiempo. Los dos
+// van de 0 a 1.
+pub fn ease(e: Ease, t: float) -> float {
+    if t <= 0.0 { return 0 }
+    if t >= 1.0 { return 1 }
+    let u = 1.0 - t
+    match e {
+        Linear: return t
+        In: return t * t * t
+        Out: return 1.0 - u * u * u
+        InOut: {
+            if t < 0.5 { return 4.0 * t * t * t }
+            return 1.0 - 4.0 * u * u * u
+        }
+        Back: return 1.0 - 2.70158 * u * u * u + 1.70158 * u * u
+        Bounce: return bounce(t)
+        Elastic: return math.pow(2, -10.0 * t) * math.sin((t * 10.0 - 0.75) * math.TAU / 3) + 1.0
+    }
+}
+
+fn bounce(t: float) -> float {
+    if t < 1.0 / 2.75 { return 7.5625 * t * t }
+    var x = t - 1.5 / 2.75
+    var base = 0.75
+    if t >= 2.5 / 2.75 {
+        x = t - 2.625 / 2.75
+        base = 0.984375
+    } elif t >= 2.0 / 2.75 {
+        x = t - 2.25 / 2.75
+        base = 0.9375
+    }
+    return 7.5625 * x * x + base
+}
+
+pub struct Tween {
+    from: float = 0
+    to: float = 1
+    // Segundos que dura.
+    time: float = 1
+    ease: Ease = Ease.InOut
+    // Segundos que espera antes de empezar.
+    delay: float = 0
+    // Cuántas veces; 0 es sin fin.
+    times: int = 1
+    // Una vez va y la siguiente vuelve.
+    back: bool = false
+    elapsed: float = 0
+
+    fn update(var self, dt: float) { self.elapsed += dt }
+    fn restart(var self) { self.elapsed = 0 }
+
+    fn is_done(self) -> bool { return self.times > 0 and self.elapsed >= self.delay + self.time * float(self.times) }
+
+    // De 0 a 1, ya suavizado.
+    fn progress(self) -> float {
+        let t = max(self.elapsed - self.delay, 0.0) / max(self.time, 0.000001)
+        var turn = math.floor(min(t, 1000000000.0))
+        var part = t - float(turn)
+        if self.times > 0 and turn >= self.times {
+            turn = self.times - 1
+            part = 1
+        }
+        if self.back and turn % 2 == 1 { part = 1.0 - part }
+        return ease(self.ease, part)
+    }
+
+    fn value(self) -> float { return math.lerp(self.from, self.to, self.progress()) }
+
+    // El mismo avance, entre dos lugares.
+    fn between(self, a: geometry.Vec2, b: geometry.Vec2) -> geometry.Vec2 { return a.lerp(b, self.progress()) }
+}
+
+// Persigue un valor que cambia, como un resorte: para barras de vida, cámaras y
+// todo lo que no debe saltar de golpe.
+pub struct Spring {
+    value: float = 0
+    speed: float = 0
+    // Con más rigidez llega antes; con menos freno, se pasa y vuelve.
+    stiffness: float = 120
+    damping: float = 16
+
+    fn update(var self, target: float, dt: float) {
+        var left = min(dt, 0.25)
+        while left > 0.0 {
+            let step = min(left, 0.008)
+            self.speed += ((target - self.value) * self.stiffness - self.speed * self.damping) * step
+            self.value += self.speed * step
+            left -= step
+        }
+    }
+}
+
+// Una curva hecha con puntos: `x` es el momento e `y` el valor.
+pub struct Curve {
+    points: list[geometry.Vec2]
+
+    // El valor en `x`. Antes del primero y después del último no cambia.
+    fn at(self, x: float) -> float {
+        if len(self.points) == 0 { panic("una curva necesita al menos un punto") }
+        if x <= self.points[0].x { return self.points[0].y }
+        for i in 1..len(self.points) {
+            let b = self.points[i]
+            if x < b.x {
+                let a = self.points[i - 1]
+                return math.lerp(a.y, b.y, math.smooth(a.x, b.x, x))
+            }
+        }
+        return self.points[len(self.points) - 1].y
+    }
+}

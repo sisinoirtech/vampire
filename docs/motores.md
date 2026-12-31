@@ -8,32 +8,40 @@ Una buena parte existe para el editor o para conectar piezas: eso le toca a **`n
 
 | Para | En Unity | En Godot | En Vampire |
 |---|---|---|---|
-| Matemática | `Mathf` | `@GlobalScope` | [`alquimia`](../lib/alquimia.vamp) |
-| Posiciones, rectángulos y curvas | `Vector2`, `Vector3`, `Rect` | `Vector2`, `Vector3`, `Rect2`, `Curve2D` | [`vuelo`](../lib/vuelo.vamp) |
-| Giros en 3D | `Matrix4x4`, `Quaternion` | `Transform3D`, `Basis`, `Projection` | [`espejo`](../lib/espejo.vamp) |
-| Azar | `Random` | `RandomNumberGenerator` | [`destino`](../lib/destino.vamp) |
-| Ventana y dibujo | `Screen`, `Graphics`, `GL` | `Window`, `CanvasItem`, `DisplayServer` | [`castillo`](../lib/castillo.vamp) |
-| Imágenes | `Texture2D`, `Sprite` | `Texture2D`, `Image`, `Sprite2D` | [`retrato`](../lib/retrato.vamp) |
-| Animación por cuadros | `Animation`, `SpriteRenderer` | `AnimatedSprite2D`, `SpriteFrames` | [`aleteo`](../lib/aleteo.vamp) |
-| Transiciones y curvas | `AnimationCurve`; el resto, aparte | `Tween`, `Curve` | [`bruma`](../lib/bruma.vamp) |
-| Estados del personaje | `Animator`, `StateMachineBehaviour` | `AnimationTree`, `AnimationNodeStateMachine` | [`metamorfosis`](../lib/metamorfosis.vamp) |
-| Sonido | `AudioSource`, `AudioClip` | `AudioStreamPlayer` | [`aullido`](../lib/aullido.vamp) |
-| Teclado, ratón, mandos y acciones | `Input` | `Input`, `InputMap` | [`garra`](../lib/garra.vamp) |
-| Cámara, temblor y fondos lejanos | `Camera`; el resto, aparte | `Camera2D`, `Parallax2D` | [`acecho`](../lib/acecho.vamp) |
-| Física en 2D | `Rigidbody2D`, `Collider2D`, `Physics2D` | `RigidBody2D`, `Area2D`, `RayCast2D` | [`golem`](../lib/golem.vamp). Las cajas no giran |
-| Mapas de casillas y caminos | `Grid`, `NavMesh` | `AStarGrid2D`, `AStar2D` | [`laberinto`](../lib/laberinto.vamp) |
-| Mapas hechos en un editor | `Tilemap` | `TileMapLayer`, `TileSet` | [`cripta`](../lib/cripta.vamp), que lee los de Tiled |
-| Partículas | `ParticleSystem` | `GPUParticles2D`, `CPUParticles2D` | [`cenizas`](../lib/cenizas.vamp) |
-| Menús | `Button`, `Slider`, `UIElements` | `Control`, `Button`, `ProgressBar` | [`grimorio`](../lib/grimorio.vamp) |
-| Esperas y repeticiones | `Invoke`, `Coroutine`, `Time` | `Timer`, `SceneTree.create_timer` | [`medianoche`](../lib/medianoche.vamp) |
-| Ruido para mundos | `Mathf.PerlinNoise` | `FastNoiseLite` | [`tormenta`](../lib/tormenta.vamp) |
-| Colores | `Color`, `Gradient` | `Color`, `Gradient` | [`vitral`](../lib/vitral.vamp) |
-| Guardar partidas | `PlayerPrefs`, `JsonUtility` | `ConfigFile`, `FileAccess` | [`reliquia`](../lib/reliquia.vamp) |
-| Idiomas | `SystemLanguage`; el resto, aparte | `Translation`, `TranslationServer` | [`lenguas`](../lib/lenguas.vamp) |
-| Varias cosas a la vez | `Awaitable`, `IJob` | `Thread`, `WorkerThreadPool` | [`legion`](../lib/legion.vamp) |
-| Internet | `UnityWebRequest` | `HTTPRequest`, `HTTPClient` | [`cuervo`](../lib/cuervo.vamp) |
-| Moverse, percibir y decidir | `NavMeshAgent`; el resto, aparte | `NavigationAgent2D` | [`instinto`](../lib/instinto.vamp) |
-| Personalidad de los personajes | No tiene | No tiene | [`alma`](../lib/alma.vamp) |
+| Matemática | `Mathf` | `@GlobalScope` | [`math`](../lib/math.vamp) |
+| Posiciones, figuras y curvas | `Vector2`, `Vector3`, `Rect`, `Bounds`, `Plane`, `Ray` | `Vector2`, `Vector3`, `Rect2`, `AABB`, `Plane`, `Curve2D`, `Geometry2D` | [`geometry`](../lib/geometry.vamp) |
+| Giros en 3D | `Matrix4x4`, `Quaternion` | `Transform3D`, `Basis`, `Projection` | [`geometry`](../lib/geometry.vamp) |
+| Azar | `Random` | `RandomNumberGenerator` | [`random`](../lib/random.vamp) |
+| Ventana, dibujo y pantalla táctil | `Screen`, `Graphics`, `GL`, `Cursor`, `Touch`, `RenderTexture` | `Window`, `CanvasItem`, `DisplayServer`, `SubViewport` | [`window`](../lib/window.vamp) |
+| Imágenes y capturas | `Texture2D`, `Sprite`, `ScreenCapture` | `Texture2D`, `Image`, `Sprite2D` | [`image`](../lib/image.vamp) |
+| Tipografías | `Font`, `TextMesh` | `Font`, `Label` | [`font`](../lib/font.vamp) |
+| Luces y sombras en 2D | `Light2D` | `PointLight2D`, `LightOccluder2D`, `CanvasModulate` | [`lighting2d`](../lib/lighting2d.vamp) |
+| Objetos dentro de otros | `GameObject`, `Transform` | `Node`, `SceneTree`, `Node2D` | [`scene`](../lib/scene.vamp) |
+| Momentos clave y esqueletos | `AnimationClip`, `Animator`, `AvatarIKGoal` | `AnimationPlayer`, `Skeleton2D`, `SkeletonModification2D` | [`animation`](../lib/animation.vamp) |
+| Animación por cuadros | `Animation`, `SpriteRenderer` | `AnimatedSprite2D`, `SpriteFrames` | [`sprite`](../lib/sprite.vamp) |
+| Transiciones y curvas | `AnimationCurve`; el resto, aparte | `Tween`, `Curve` | [`tween`](../lib/tween.vamp) |
+| Estados del personaje | `Animator`, `StateMachineBehaviour` | `AnimationTree`, `AnimationNodeStateMachine` | [`state_machine`](../lib/state_machine.vamp) |
+| Sonido, canales y efectos | `AudioSource`, `AudioClip`, `AudioListener`, `AudioReverbFilter` | `AudioStreamPlayer2D`, `AudioStreamOggVorbis`, `AudioServer`, `AudioEffect` | [`audio`](../lib/audio.vamp) |
+| Teclado, ratón, mandos y acciones | `Input` | `Input`, `InputMap` | [`input`](../lib/input.vamp) |
+| Cámara, temblor y fondos lejanos | `Camera`; el resto, aparte | `Camera2D`, `Parallax2D` | [`camera`](../lib/camera.vamp) |
+| Física en 2D | `Rigidbody2D`, `Collider2D`, `Physics2D` | `RigidBody2D`, `Area2D`, `RayCast2D` | [`physics2d`](../lib/physics2d.vamp) |
+| Uniones | `HingeJoint2D`, `SpringJoint2D`, `SliderJoint2D` | `PinJoint2D`, `DampedSpringJoint2D`, `GrooveJoint2D` | `physics2d.Link` |
+| Personajes que caminan y suben | `CharacterController` | `CharacterBody2D` | `World.move_and_slide` |
+| Mapas de casillas y caminos | `Grid` | `AStarGrid2D`, `AStar2D` | [`grid`](../lib/grid.vamp) |
+| Caminos sin casillas | `NavMesh`, `OffMeshLink` | `NavigationServer2D`, `NavigationLink2D` | [`navigation`](../lib/navigation.vamp) |
+| Mapas hechos en un editor | `Tilemap` | `TileMapLayer`, `TileSet` | [`tilemap`](../lib/tilemap.vamp), que lee los de Tiled |
+| Partículas | `ParticleSystem` | `GPUParticles2D`, `CPUParticles2D` | [`particles`](../lib/particles.vamp) |
+| Menús | `Button`, `Slider`, `TextField`, `ScrollView` | `Control`, `Button`, `LineEdit`, `TabBar`, `ScrollContainer` | [`ui`](../lib/ui.vamp) |
+| Esperas y repeticiones | `Invoke`, `Coroutine`, `Time` | `Timer`, `SceneTree.create_timer` | [`timer`](../lib/timer.vamp) |
+| Ruido para mundos | `Mathf.PerlinNoise` | `FastNoiseLite` | [`noise`](../lib/noise.vamp) |
+| Colores | `Color`, `Gradient` | `Color`, `Gradient` | [`color`](../lib/color.vamp) |
+| Guardar partidas | `PlayerPrefs`, `JsonUtility` | `ConfigFile`, `FileAccess` | [`savegame`](../lib/savegame.vamp) |
+| Idiomas | `SystemLanguage`; el resto, aparte | `Translation`, `TranslationServer` | [`localization`](../lib/localization.vamp) |
+| Varias cosas a la vez | `Awaitable`, `IJob` | `Thread`, `WorkerThreadPool` | [`parallel`](../lib/parallel.vamp) |
+| Partidas en línea | `Networking` | `ENetConnection`, `StreamPeerTCP`, `PacketPeerUDP` | [`network`](../lib/network.vamp) |
+| Internet | `UnityWebRequest` | `HTTPRequest`, `HTTPClient` | [`http`](../lib/http.vamp) |
+| Moverse, percibir y decidir | `NavMeshAgent`; el resto, aparte | `NavigationAgent2D` | [`behavior`](../lib/behavior.vamp) |
+| Personalidad de los personajes | No tiene | No tiene | [`npc`](../lib/npc.vamp) |
 
 Los avisos entre objetos (`UnityEvent`, las señales de Godot) no necesitan una biblioteca: una función devuelve lo que pasó, muchas veces un `enum`, y quien la llamó decide con `match`.
 
@@ -43,18 +51,12 @@ En el orden en que conviene hacerlas.
 
 | Para | En Unity | En Godot |
 |---|---|---|
-| Tipografías propias | `Font`, `TextMesh` | `Font`, `TextServer`, `RichTextLabel` |
-| Música en OGG, y sonido según el lugar | `AudioSource`, `AudioListener` | `AudioStreamOggVorbis`, `AudioStreamPlayer2D` |
-| Cuerpos que giran, uniones y formas libres | `HingeJoint2D`, `PolygonCollider2D` | `Joint2D`, `CollisionPolygon2D` |
-| Partidas en línea | `Networking` | `MultiplayerAPI`, `ENetConnection` |
-| Luces y sombras en 2D | `Light2D` | `PointLight2D`, `LightOccluder2D` |
+| Todo lo que es 3D | `Mesh`, `Light`, `Rigidbody`, `Terrain` | `MeshInstance3D`, `Light3D`, `RigidBody3D` |
 | Efectos sobre la imagen | `Shader`, `Material` | `Shader`, `ShaderMaterial` |
-| Caminos sin casillas | `NavMesh` | `NavigationServer2D` |
-| Pantallas táctiles | `Touch` | `InputEventScreenTouch` |
-| Escribir en un campo de texto | `InputField` | `LineEdit`, `TextEdit` |
-| Capturas de pantalla | `ScreenCapture` | `Viewport` |
+| Texto con colores y dibujos adentro | `TextMesh` | `RichTextLabel` |
+| Grabar con el micrófono | `Microphone` | `AudioStreamMicrophone` |
 | Video | `VideoPlayer` | `VideoStreamPlayer` |
 
 ## Para `noir`
 
-Escenas y objetos (`GameObject`, `Transform`, `Node`), componentes, recursos, editor, y todo lo que es 3D: mallas, luces, terrenos, física, esqueletos y realidad virtual.
+El editor, los componentes, los recursos y la conexión entre todas las piezas. `noir` será modular: [aquí](plan.md#9-noir-el-motor) está cómo.

@@ -1,0 +1,970 @@
+---
+import math
+---
+
+// Vectores, rectángulos, giros, matrices, planos, rayos, polígonos y curvas.
+// Los ángulos van en radianes. En pantalla `y` crece hacia abajo.
+
+pub struct Vec2 {
+    x: float = 0
+    y: float = 0
+
+    fn add(self, other: Vec2) -> Vec2 { return Vec2(x: self.x + other.x, y: self.y + other.y) }
+    fn sub(self, other: Vec2) -> Vec2 { return Vec2(x: self.x - other.x, y: self.y - other.y) }
+    fn mul(self, k: float) -> Vec2 { return Vec2(x: self.x * k, y: self.y * k) }
+    fn div(self, k: float) -> Vec2 { return Vec2(x: self.x / k, y: self.y / k) }
+
+    fn dot(self, other: Vec2) -> float { return self.x * other.x + self.y * other.y }
+    fn length(self) -> float { return math.sqrt(self.dot(self)) }
+    fn distance(self, other: Vec2) -> float { return (other - self).length() }
+    fn angle(self) -> float { return math.atan2(self.y, self.x) }
+
+    fn length_squared(self) -> float { return self.dot(self) }
+    fn negated(self) -> Vec2 { return Vec2(x: -self.x, y: -self.y) }
+
+    // Cuánto de lado queda el otro: positivo si está en el sentido del reloj.
+    fn cross(self, other: Vec2) -> float { return self.x * other.y - self.y * other.x }
+
+    // Cuánto hay que girar para mirar igual que el otro.
+    fn angle_to(self, other: Vec2) -> float { return math.atan2(self.cross(other), self.dot(other)) }
+
+    // Componente a componente.
+    fn scaled(self, k: Vec2) -> Vec2 { return Vec2(x: self.x * k.x, y: self.y * k.y) }
+    fn abs(self) -> Vec2 { return Vec2(x: abs(self.x), y: abs(self.y)) }
+    fn min(self, o: Vec2) -> Vec2 { return Vec2(x: min(self.x, o.x), y: min(self.y, o.y)) }
+    fn max(self, o: Vec2) -> Vec2 { return Vec2(x: max(self.x, o.x), y: max(self.y, o.y)) }
+    fn snapped(self, step: float) -> Vec2 { return Vec2(x: math.snap(self.x, step), y: math.snap(self.y, step)) }
+
+    // La parte que va en la dirección de `along`.
+    fn project(self, along: Vec2) -> Vec2 {
+        let size = along.dot(along)
+        if size == 0.0 { return Vec2() }
+        return along * (self.dot(along) / size)
+    }
+
+    // Lo que queda al quitar esa parte: resbalar por una pared.
+    fn slide(self, normal: Vec2) -> Vec2 { return self - normal * self.dot(normal) }
+
+    fn is_near(self, o: Vec2) -> bool { return math.is_near(self.x, o.x) and math.is_near(self.y, o.y) }
+
+    // La misma dirección con largo 1. Un vector nulo queda igual.
+    fn normalized(self) -> Vec2 {
+        let size = self.length()
+        if size == 0.0 { return self }
+        return self / size
+    }
+
+    fn lerp(self, other: Vec2, t: float) -> Vec2 { return self + (other - self) * t }
+
+    // Girado `angle` radianes, en el sentido del reloj en pantalla.
+    fn rotated(self, angle: float) -> Vec2 {
+        let c = math.cos(angle)
+        let s = math.sin(angle)
+        return Vec2(x: self.x * c - self.y * s, y: self.x * s + self.y * c)
+    }
+
+    // El mismo, sin pasar de cierto largo.
+    fn limit(self, size: float) -> Vec2 {
+        let now = self.length()
+        if now <= size or now == 0.0 { return self }
+        return self * (size / now)
+    }
+
+    // Avanza hacia `target` como mucho `step`, sin pasarse.
+    fn toward(self, target: Vec2, step: float) -> Vec2 {
+        let gap = target - self
+        if gap.length() <= step { return target }
+        return self + gap.normalized() * step
+    }
+
+    // Cómo rebota en una superficie que mira hacia `normal`.
+    fn bounce(self, normal: Vec2) -> Vec2 { return self - normal * (2.0 * self.dot(normal)) }
+
+    // Con largo igual, un cuarto de vuelta.
+    fn side(self) -> Vec2 { return Vec2(x: -self.y, y: self.x) }
+}
+
+// Un rectángulo sin girar. `x` e `y` son su esquina de arriba a la izquierda.
+pub struct Rect {
+    x: float = 0
+    y: float = 0
+    width: float = 0
+    height: float = 0
+
+    fn center(self) -> Vec2 { return Vec2(x: self.x + self.width / 2, y: self.y + self.height / 2) }
+    fn corner(self) -> Vec2 { return Vec2(x: self.x, y: self.y) }
+
+    fn contains(self, p: Vec2) -> bool {
+        return p.x >= self.x and p.y >= self.y and p.x < self.x + self.width and p.y < self.y + self.height
+    }
+
+    fn touches(self, o: Rect) -> bool {
+        return self.x < o.x + o.width and o.x < self.x + self.width and self.y < o.y + o.height and o.y < self.y + self.height
+    }
+
+    // La parte que tienen en común, si se tocan.
+    fn common(self, o: Rect) -> Rect? {
+        if not self.touches(o) { return none }
+        let x = max(self.x, o.x)
+        let y = max(self.y, o.y)
+        return Rect(
+            x: x,
+            y: y,
+            width: min(self.x + self.width, o.x + o.width) - x,
+            height: min(self.y + self.height, o.y + o.height) - y,
+        )
+    }
+
+    // Agrandado `n` hacia cada lado, o achicado si es negativo.
+    fn grown(self, n: float) -> Rect {
+        return Rect(x: self.x - n, y: self.y - n, width: self.width + n * 2, height: self.height + n * 2)
+    }
+
+    // El más chico que contiene a los dos.
+    fn union(self, o: Rect) -> Rect {
+        let x = min(self.x, o.x)
+        let y = min(self.y, o.y)
+        return Rect(
+            x: x,
+            y: y,
+            width: max(self.x + self.width, o.x + o.width) - x,
+            height: max(self.y + self.height, o.y + o.height) - y,
+        )
+    }
+
+    // Agrandado lo justo para que contenga un punto.
+    fn including(self, p: Vec2) -> Rect { return self.union(Rect(x: p.x, y: p.y)) }
+
+    fn encloses(self, o: Rect) -> bool {
+        return o.x >= self.x and o.y >= self.y and o.x + o.width <= self.x + self.width and o.y + o.height <= self.y + self.height
+    }
+
+    fn area(self) -> float { return self.width * self.height }
+
+    // El punto del rectángulo más cercano a `p`.
+    fn closest(self, p: Vec2) -> Vec2 {
+        return Vec2(x: math.clamp(p.x, self.x, self.x + self.width), y: math.clamp(p.y, self.y, self.y + self.height))
+    }
+
+    // Un punto según qué parte del ancho y del alto: 0.5, 0.5 es el centro.
+    fn at(self, u: float, v: float) -> Vec2 { return Vec2(x: self.x + self.width * u, y: self.y + self.height * v) }
+
+    fn corners(self) -> list[Vec2] { return [self.at(0, 0), self.at(1, 0), self.at(1, 1), self.at(0, 1)] }
+
+    fn moved(self, by: Vec2) -> Rect { return Rect(x: self.x + by.x, y: self.y + by.y, width: self.width, height: self.height) }
+}
+
+pub fn from_angle(angle: float) -> Vec2 {
+    return Vec2(x: math.cos(angle), y: math.sin(angle))
+}
+
+pub struct Vec3 {
+    x: float = 0
+    y: float = 0
+    z: float = 0
+
+    fn add(self, o: Vec3) -> Vec3 { return Vec3(x: self.x + o.x, y: self.y + o.y, z: self.z + o.z) }
+    fn sub(self, o: Vec3) -> Vec3 { return Vec3(x: self.x - o.x, y: self.y - o.y, z: self.z - o.z) }
+    fn mul(self, k: float) -> Vec3 { return Vec3(x: self.x * k, y: self.y * k, z: self.z * k) }
+    fn div(self, k: float) -> Vec3 { return Vec3(x: self.x / k, y: self.y / k, z: self.z / k) }
+
+    fn dot(self, o: Vec3) -> float { return self.x * o.x + self.y * o.y + self.z * o.z }
+    fn length(self) -> float { return math.sqrt(self.dot(self)) }
+    fn distance(self, o: Vec3) -> float { return (o - self).length() }
+
+    // Un vector que forma ángulo recto con los dos.
+    fn cross(self, o: Vec3) -> Vec3 {
+        return Vec3(
+            x: self.y * o.z - self.z * o.y,
+            y: self.z * o.x - self.x * o.z,
+            z: self.x * o.y - self.y * o.x,
+        )
+    }
+
+    fn normalized(self) -> Vec3 {
+        let size = self.length()
+        if size == 0.0 { return self }
+        return self / size
+    }
+
+    fn lerp(self, o: Vec3, t: float) -> Vec3 { return self + (o - self) * t }
+    fn negated(self) -> Vec3 { return Vec3(x: -self.x, y: -self.y, z: -self.z) }
+    fn scaled(self, k: Vec3) -> Vec3 { return Vec3(x: self.x * k.x, y: self.y * k.y, z: self.z * k.z) }
+    fn abs(self) -> Vec3 { return Vec3(x: abs(self.x), y: abs(self.y), z: abs(self.z)) }
+    fn min(self, o: Vec3) -> Vec3 { return Vec3(x: min(self.x, o.x), y: min(self.y, o.y), z: min(self.z, o.z)) }
+    fn max(self, o: Vec3) -> Vec3 { return Vec3(x: max(self.x, o.x), y: max(self.y, o.y), z: max(self.z, o.z)) }
+
+    // El mismo, sin pasar de cierto largo.
+    fn limit(self, size: float) -> Vec3 {
+        let now = self.length()
+        if now <= size or now == 0.0 { return self }
+        return self * (size / now)
+    }
+
+    fn toward(self, target: Vec3, step: float) -> Vec3 {
+        let gap = target - self
+        if gap.length() <= step { return target }
+        return self + gap.normalized() * step
+    }
+
+    fn bounce(self, normal: Vec3) -> Vec3 { return self - normal * (2.0 * self.dot(normal)) }
+    fn slide(self, normal: Vec3) -> Vec3 { return self - normal * self.dot(normal) }
+
+    fn project(self, along: Vec3) -> Vec3 {
+        let size = along.dot(along)
+        if size == 0.0 { return Vec3() }
+        return along * (self.dot(along) / size)
+    }
+
+    fn angle_to(self, o: Vec3) -> float { return math.atan2(self.cross(o).length(), self.dot(o)) }
+    fn is_near(self, o: Vec3) -> bool { return math.is_near(self.x, o.x) and math.is_near(self.y, o.y) and math.is_near(self.z, o.z) }
+
+    // Sin la altura: para mapas vistos desde arriba.
+    fn flat(self) -> Vec2 { return Vec2(x: self.x, y: self.z) }
+}
+
+pub fn vec2(x: float, y: float) -> Vec2 { return Vec2(x: x, y: y) }
+pub fn vec3(x: float, y: float, z: float) -> Vec3 { return Vec3(x: x, y: y, z: z) }
+
+pub fn rect_from_points(points: list[Vec2]) -> Rect {
+    if len(points) == 0 { return Rect() }
+    var out = Rect(x: points[0].x, y: points[0].y)
+    for p in points { out = out.including(p) }
+    return out
+}
+
+// Posición, giro y tamaño en 2D. `a * b` es `b` puesto dentro de `a`.
+pub struct Transform2D {
+    position: Vec2 = Vec2()
+    rotation: float = 0
+    scale: Vec2 = Vec2(x: 1, y: 1)
+
+    fn mul(self, o: Transform2D) -> Transform2D {
+        return Transform2D(
+            position: self.point(o.position),
+            rotation: self.rotation + o.rotation,
+            scale: self.scale.scaled(o.scale),
+        )
+    }
+
+    // De adentro hacia afuera.
+    fn point(self, p: Vec2) -> Vec2 { return self.position + p.scaled(self.scale).rotated(self.rotation) }
+    fn direction(self, v: Vec2) -> Vec2 { return v.scaled(self.scale).rotated(self.rotation) }
+
+    // De afuera hacia adentro.
+    fn local(self, p: Vec2) -> Vec2 {
+        let q = (p - self.position).rotated(-self.rotation)
+        return Vec2(x: q.x / self.scale.x, y: q.y / self.scale.y)
+    }
+
+    fn moved(self, by: Vec2) -> Transform2D { return Transform2D(position: self.position + by, rotation: self.rotation, scale: self.scale) }
+    fn turned(self, angle: float) -> Transform2D {
+        return Transform2D(position: self.position, rotation: self.rotation + angle, scale: self.scale)
+    }
+
+    fn look_at(self, target: Vec2) -> Transform2D {
+        return Transform2D(position: self.position, rotation: (target - self.position).angle(), scale: self.scale)
+    }
+
+    fn lerp(self, o: Transform2D, t: float) -> Transform2D {
+        return Transform2D(
+            position: self.position.lerp(o.position, t),
+            rotation: math.lerp_angle(self.rotation, o.rotation, t),
+            scale: self.scale.lerp(o.scale, t),
+        )
+    }
+}
+
+// Un giro en 3D. Se combinan multiplicando: `a * b` aplica primero `b`.
+pub struct Quaternion {
+    x: float = 0
+    y: float = 0
+    z: float = 0
+    w: float = 1
+
+    fn mul(self, o: Quaternion) -> Quaternion {
+        return Quaternion(
+            x: self.w * o.x + self.x * o.w + self.y * o.z - self.z * o.y,
+            y: self.w * o.y - self.x * o.z + self.y * o.w + self.z * o.x,
+            z: self.w * o.z + self.x * o.y - self.y * o.x + self.z * o.w,
+            w: self.w * o.w - self.x * o.x - self.y * o.y - self.z * o.z,
+        )
+    }
+
+    fn inverse(self) -> Quaternion { return Quaternion(x: -self.x, y: -self.y, z: -self.z, w: self.w) }
+    fn dot(self, o: Quaternion) -> float { return self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w }
+
+    fn normalized(self) -> Quaternion {
+        let size = math.sqrt(self.dot(self))
+        if size == 0.0 { return Quaternion() }
+        return Quaternion(x: self.x / size, y: self.y / size, z: self.z / size, w: self.w / size)
+    }
+
+    // Hacia dónde queda un vector girado.
+    fn rotate(self, v: Vec3) -> Vec3 {
+        let q = Vec3(x: self.x, y: self.y, z: self.z)
+        let t = q.cross(v) * 2
+        return v + t * self.w + q.cross(t)
+    }
+
+    fn forward(self) -> Vec3 { return self.rotate(Vec3(z: -1)) }
+    fn right(self) -> Vec3 { return self.rotate(Vec3(x: 1)) }
+    fn up(self) -> Vec3 { return self.rotate(Vec3(y: 1)) }
+
+    // Cuánto giro hay entre los dos.
+    fn angle_to(self, o: Quaternion) -> float { return 2.0 * math.acos(min(abs(self.dot(o)), 1.0)) }
+
+    // Un giro intermedio, a velocidad pareja y por el lado corto.
+    fn slerp(self, o: Quaternion, t: float) -> Quaternion {
+        var end = o
+        var d = self.dot(o)
+        if d < 0.0 {
+            d = -d
+            end = Quaternion(x: -o.x, y: -o.y, z: -o.z, w: -o.w)
+        }
+        var a = 1.0 - t
+        var b = t
+        if d < 0.9995 {
+            let angle = math.acos(d)
+            a = math.sin(angle * (1.0 - t)) / math.sin(angle)
+            b = math.sin(angle * t) / math.sin(angle)
+        }
+        return Quaternion(
+            x: self.x * a + end.x * b,
+            y: self.y * a + end.y * b,
+            z: self.z * a + end.z * b,
+            w: self.w * a + end.w * b,
+        ).normalized()
+    }
+
+    // Gira hacia el otro como mucho `step` radianes.
+    fn toward(self, o: Quaternion, step: float) -> Quaternion {
+        let far = self.angle_to(o)
+        if far <= step or far == 0.0 { return o }
+        return self.slerp(o, step / far)
+    }
+
+    // Cabeceo (x), giro (y) y ladeo (z), en radianes; lo contrario de `from_euler`.
+    fn euler(self) -> Vec3 {
+        let s = math.clamp(2.0 * (self.w * self.x - self.y * self.z), -1.0, 1.0)
+        return Vec3(
+            x: math.asin(s),
+            y: math.atan2(2.0 * (self.x * self.z + self.w * self.y), 1.0 - 2.0 * (self.x * self.x + self.y * self.y)),
+            z: math.atan2(2.0 * (self.x * self.y + self.w * self.z), 1.0 - 2.0 * (self.x * self.x + self.z * self.z)),
+        )
+    }
+}
+
+// Un giro de `angle` alrededor de un eje.
+pub fn from_axis(axis: Vec3, angle: float) -> Quaternion {
+    let a = axis.normalized() * math.sin(angle / 2)
+    return Quaternion(x: a.x, y: a.y, z: a.z, w: math.cos(angle / 2))
+}
+
+// Primero ladea (z), después cabecea (x) y al final gira (y).
+pub fn from_euler(angles: Vec3) -> Quaternion {
+    return from_axis(Vec3(y: 1), angles.y) * from_axis(Vec3(x: 1), angles.x) * from_axis(Vec3(z: 1), angles.z)
+}
+
+// El giro más corto que lleva una dirección a otra.
+pub fn rotation_between(from: Vec3, to: Vec3) -> Quaternion {
+    let a = from.normalized()
+    let b = to.normalized()
+    let d = a.dot(b)
+    if d < -0.999999 {
+        // Son opuestas: sirve cualquier eje de lado.
+        var side = a.cross(Vec3(x: 1))
+        if side.length() < 0.01 { side = a.cross(Vec3(y: 1)) }
+        return from_axis(side, math.PI)
+    }
+    let c = a.cross(b)
+    return Quaternion(x: c.x, y: c.y, z: c.z, w: 1.0 + d).normalized()
+}
+
+// El giro que mira en una dirección. Adelante es `z` negativo.
+pub fn look_rotation(direction: Vec3, up: Vec3) -> Quaternion {
+    let back = direction.normalized() * -1.0
+    var right = up.cross(back)
+    if right.length() < 0.000001 { right = Vec3(x: 1) }
+    right = right.normalized()
+    let top = back.cross(right)
+    let trace = right.x + top.y + back.z
+    if trace > 0.0 {
+        let s = math.sqrt(trace + 1.0) * 2
+        return Quaternion(x: (top.z - back.y) / s, y: (back.x - right.z) / s, z: (right.y - top.x) / s, w: s / 4)
+    }
+    if right.x > top.y and right.x > back.z {
+        let s = math.sqrt(1.0 + right.x - top.y - back.z) * 2
+        return Quaternion(x: s / 4, y: (top.x + right.y) / s, z: (back.x + right.z) / s, w: (top.z - back.y) / s)
+    }
+    if top.y > back.z {
+        let s = math.sqrt(1.0 + top.y - right.x - back.z) * 2
+        return Quaternion(x: (top.x + right.y) / s, y: s / 4, z: (back.y + top.z) / s, w: (back.x - right.z) / s)
+    }
+    let s = math.sqrt(1.0 + back.z - right.x - top.y) * 2
+    return Quaternion(x: (back.x + right.z) / s, y: (back.y + top.z) / s, z: s / 4, w: (right.y - top.x) / s)
+}
+
+// Posición, giro y tamaño en 3D. `a * b` es `b` puesto dentro de `a`.
+pub struct Transform3D {
+    position: Vec3 = Vec3()
+    rotation: Quaternion = Quaternion()
+    scale: Vec3 = Vec3(x: 1, y: 1, z: 1)
+
+    fn mul(self, o: Transform3D) -> Transform3D {
+        return Transform3D(
+            position: self.point(o.position),
+            rotation: self.rotation * o.rotation,
+            scale: self.scale.scaled(o.scale),
+        )
+    }
+
+    fn point(self, p: Vec3) -> Vec3 { return self.position + self.rotation.rotate(p.scaled(self.scale)) }
+    fn direction(self, v: Vec3) -> Vec3 { return self.rotation.rotate(v) }
+
+    fn local(self, p: Vec3) -> Vec3 {
+        let q = self.rotation.inverse().rotate(p - self.position)
+        return Vec3(x: q.x / self.scale.x, y: q.y / self.scale.y, z: q.z / self.scale.z)
+    }
+
+    fn moved(self, by: Vec3) -> Transform3D { return Transform3D(position: self.position + by, rotation: self.rotation, scale: self.scale) }
+
+    // Gira sobre sí mismo.
+    fn turned(self, axis: Vec3, angle: float) -> Transform3D {
+        return Transform3D(position: self.position, rotation: (from_axis(axis, angle) * self.rotation).normalized(), scale: self.scale)
+    }
+
+    fn look_at(self, target: Vec3, up: Vec3) -> Transform3D {
+        return Transform3D(position: self.position, rotation: look_rotation(target - self.position, up), scale: self.scale)
+    }
+
+    fn lerp(self, o: Transform3D, t: float) -> Transform3D {
+        return Transform3D(
+            position: self.position.lerp(o.position, t),
+            rotation: self.rotation.slerp(o.rotation, t),
+            scale: self.scale.lerp(o.scale, t),
+        )
+    }
+
+    fn matrix(self) -> Matrix {
+        let x = self.rotation.rotate(Vec3(x: self.scale.x))
+        let y = self.rotation.rotate(Vec3(y: self.scale.y))
+        let z = self.rotation.rotate(Vec3(z: self.scale.z))
+        let p = self.position
+        return Matrix(cells: [x.x, y.x, z.x, p.x, x.y, y.y, z.y, p.y, x.z, y.z, z.z, p.z, 0, 0, 0, 1])
+    }
+}
+
+// Una matriz de 4 por 4 para 3D. `a * b` aplica primero `b`. `z` negativo es
+// adelante.
+pub struct Matrix {
+    // Cuatro filas de cuatro.
+    cells: list[float]
+
+    fn mul(self, o: Matrix) -> Matrix {
+        var out: list[float] = []
+        for r in 0..4 {
+            for c in 0..4 {
+                var n = 0.0
+                for k in 0..4 { n += self.cells[r * 4 + k] * o.cells[k * 4 + c] }
+                out.push(n)
+            }
+        }
+        return Matrix(cells: out)
+    }
+
+    // Dónde queda un punto. Con una proyección, ya dividido por la distancia.
+    fn point(self, p: Vec3) -> Vec3 {
+        let out = self.direction(p) + Vec3(x: self.cells[3], y: self.cells[7], z: self.cells[11])
+        let w = self.cells[12] * p.x + self.cells[13] * p.y + self.cells[14] * p.z + self.cells[15]
+        if w == 0.0 or w == 1.0 { return out }
+        return out / w
+    }
+
+    // Hacia dónde queda una dirección: no la afecta mover.
+    fn direction(self, p: Vec3) -> Vec3 {
+        let m = self.cells
+        return Vec3(
+            x: m[0] * p.x + m[1] * p.y + m[2] * p.z,
+            y: m[4] * p.x + m[5] * p.y + m[6] * p.z,
+            z: m[8] * p.x + m[9] * p.y + m[10] * p.z,
+        )
+    }
+
+    fn transposed(self) -> Matrix {
+        var out: list[float] = []
+        for r in 0..4 {
+            for c in 0..4 { out.push(self.cells[c * 4 + r]) }
+        }
+        return Matrix(cells: out)
+    }
+
+    // La que deshace lo que hace esta, si existe.
+    fn inverse(self) -> Matrix? {
+        var a = self.cells
+        var b = identity().cells
+        for c in 0..4 {
+            // La fila con el número más grande, para perder menos exactitud.
+            var best = c
+            for r in c..4 {
+                if abs(a[r * 4 + c]) > abs(a[best * 4 + c]) { best = r }
+            }
+            let size = a[best * 4 + c]
+            if abs(size) < 0.000000000001 { return none }
+            for k in 0..4 {
+                let x = a[c * 4 + k]
+                a[c * 4 + k] = a[best * 4 + k] / size
+                if best != c { a[best * 4 + k] = x }
+                let y = b[c * 4 + k]
+                b[c * 4 + k] = b[best * 4 + k] / size
+                if best != c { b[best * 4 + k] = y }
+            }
+            for r in 0..4 {
+                let n = a[r * 4 + c]
+                if r == c or n == 0.0 { continue }
+                for k in 0..4 {
+                    a[r * 4 + k] -= n * a[c * 4 + k]
+                    b[r * 4 + k] -= n * b[c * 4 + k]
+                }
+            }
+        }
+        return Matrix(cells: b)
+    }
+}
+
+pub fn identity() -> Matrix { return scaling(Vec3(x: 1, y: 1, z: 1)) }
+
+pub fn scaling(v: Vec3) -> Matrix {
+    return Matrix(cells: [v.x, 0, 0, 0, 0, v.y, 0, 0, 0, 0, v.z, 0, 0, 0, 0, 1])
+}
+
+pub fn translation(v: Vec3) -> Matrix {
+    return Matrix(cells: [1, 0, 0, v.x, 0, 1, 0, v.y, 0, 0, 1, v.z, 0, 0, 0, 1])
+}
+
+// Gira alrededor de un eje.
+pub fn rotation(axis: Vec3, angle: float) -> Matrix {
+    let a = axis.normalized()
+    let c = math.cos(angle)
+    let s = math.sin(angle)
+    let k = 1.0 - c
+    return Matrix(cells: [
+        c + a.x * a.x * k, a.x * a.y * k - a.z * s, a.x * a.z * k + a.y * s, 0,
+        a.y * a.x * k + a.z * s, c + a.y * a.y * k, a.y * a.z * k - a.x * s, 0,
+        a.z * a.x * k - a.y * s, a.z * a.y * k + a.x * s, c + a.z * a.z * k, 0,
+        0, 0, 0, 1,
+    ])
+}
+
+// Una cámara en `eye` que mira hacia `target`. `up` es hacia arriba.
+pub fn look_at(eye: Vec3, target: Vec3, up: Vec3) -> Matrix {
+    let back = (eye - target).normalized()
+    let right = up.cross(back).normalized()
+    let top = back.cross(right)
+    return Matrix(cells: [
+        right.x, right.y, right.z, -right.dot(eye),
+        top.x, top.y, top.z, -top.dot(eye),
+        back.x, back.y, back.z, -back.dot(eye),
+        0, 0, 0, 1,
+    ])
+}
+
+// Lo lejano se ve más chico. `angle` es cuánto se ve de arriba a abajo y
+// `aspect`, el ancho dividido por el alto. El resultado va de -1 a 1.
+pub fn perspective(angle: float, aspect: float, near: float, far: float) -> Matrix {
+    let f = math.cos(angle / 2) / math.sin(angle / 2)
+    return Matrix(cells: [
+        f / aspect, 0, 0, 0,
+        0, f, 0, 0,
+        0, 0, (far + near) / (near - far), 2.0 * far * near / (near - far),
+        0, 0, -1, 0,
+    ])
+}
+
+// Sin perspectiva: lo lejano se ve igual de grande.
+pub fn orthographic(width: float, height: float, near: float, far: float) -> Matrix {
+    return Matrix(cells: [
+        2.0 / width, 0, 0, 0,
+        0, 2.0 / height, 0, 0,
+        0, 0, 2.0 / (near - far), (far + near) / (near - far),
+        0, 0, 0, 1,
+    ])
+}
+
+// Una caja sin girar, en 3D.
+pub struct Box3 {
+    low: Vec3 = Vec3()
+    high: Vec3 = Vec3()
+
+    fn center(self) -> Vec3 { return (self.low + self.high) / 2 }
+    fn size(self) -> Vec3 { return self.high - self.low }
+
+    fn contains(self, p: Vec3) -> bool {
+        return p.x >= self.low.x and p.y >= self.low.y and p.z >= self.low.z and
+            p.x <= self.high.x and p.y <= self.high.y and p.z <= self.high.z
+    }
+
+    fn touches(self, o: Box3) -> bool {
+        return self.low.x <= o.high.x and o.low.x <= self.high.x and self.low.y <= o.high.y and
+            o.low.y <= self.high.y and self.low.z <= o.high.z and o.low.z <= self.high.z
+    }
+
+    fn union(self, o: Box3) -> Box3 { return Box3(low: self.low.min(o.low), high: self.high.max(o.high)) }
+    fn including(self, p: Vec3) -> Box3 { return Box3(low: self.low.min(p), high: self.high.max(p)) }
+    fn grown(self, n: float) -> Box3 { return Box3(low: self.low - Vec3(x: n, y: n, z: n), high: self.high + Vec3(x: n, y: n, z: n)) }
+    fn closest(self, p: Vec3) -> Vec3 { return p.max(self.low).min(self.high) }
+}
+
+// Un plano: los puntos donde `normal · p` es `distance`.
+pub struct Plane {
+    normal: Vec3
+    distance: float = 0
+
+    // A qué distancia queda un punto; negativo si está detrás.
+    fn distance_to(self, p: Vec3) -> float { return self.normal.dot(p) - self.distance }
+    fn closest(self, p: Vec3) -> Vec3 { return p - self.normal * self.distance_to(p) }
+}
+
+pub fn plane_from_points(a: Vec3, b: Vec3, c: Vec3) -> Plane {
+    let n = (b - a).cross(c - a).normalized()
+    return Plane(normal: n, distance: n.dot(a))
+}
+
+// Una línea que sale de un punto. `direction` mide 1.
+pub struct Ray {
+    origin: Vec3
+    direction: Vec3
+
+    fn at(self, distance: float) -> Vec3 { return self.origin + self.direction * distance }
+
+    // A qué distancia toca algo, si lo toca.
+    fn hit_plane(self, p: Plane) -> float? {
+        let speed = p.normal.dot(self.direction)
+        if abs(speed) < 0.0000001 { return none }
+        let t = -p.distance_to(self.origin) / speed
+        if t < 0.0 { return none }
+        return t
+    }
+
+    fn hit_sphere(self, center: Vec3, radius: float) -> float? {
+        let gap = center - self.origin
+        let along = gap.dot(self.direction)
+        let away = gap.dot(gap) - along * along
+        if away > radius * radius { return none }
+        let half = math.sqrt(radius * radius - away)
+        if along - half >= 0.0 { return along - half }
+        if along + half >= 0.0 { return along + half }
+        return none
+    }
+
+    fn hit_box(self, b: Box3) -> float? {
+        let o = [self.origin.x, self.origin.y, self.origin.z]
+        let d = [self.direction.x, self.direction.y, self.direction.z]
+        let low = [b.low.x, b.low.y, b.low.z]
+        let high = [b.high.x, b.high.y, b.high.z]
+        var enter = 0.0
+        var leave = 1000000000000.0
+        for i in 0..3 {
+            if abs(d[i]) < 0.0000001 {
+                if o[i] < low[i] or o[i] > high[i] { return none }
+                continue
+            }
+            let a = (low[i] - o[i]) / d[i]
+            let c = (high[i] - o[i]) / d[i]
+            enter = max(enter, min(a, c))
+            leave = min(leave, max(a, c))
+        }
+        if enter > leave { return none }
+        return enter
+    }
+
+    fn hit_triangle(self, a: Vec3, b: Vec3, c: Vec3) -> float? {
+        let ab = b - a
+        let ac = c - a
+        let p = self.direction.cross(ac)
+        let size = ab.dot(p)
+        if abs(size) < 0.0000001 { return none }
+        let s = self.origin - a
+        let u = s.dot(p) / size
+        let q = s.cross(ab)
+        let v = self.direction.dot(q) / size
+        if u < 0.0 or v < 0.0 or u + v > 1.0 { return none }
+        let t = ac.dot(q) / size
+        if t < 0.0 { return none }
+        return t
+    }
+}
+
+// ---- Líneas y polígonos ----
+
+// Dónde se cruzan dos segmentos, si se cruzan.
+pub fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> Vec2? {
+    let r = b - a
+    let s = d - c
+    let size = r.cross(s)
+    if size == 0.0 { return none }
+    let t = (c - a).cross(s) / size
+    let u = (c - a).cross(r) / size
+    if t < 0.0 or t > 1.0 or u < 0.0 or u > 1.0 { return none }
+    return a + r * t
+}
+
+// El punto del segmento más cercano a `p`.
+pub fn closest_on_segment(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
+    let way = b - a
+    let size = way.dot(way)
+    if size == 0.0 { return a }
+    return a + way * math.clamp((p - a).dot(way) / size, 0.0, 1.0)
+}
+
+pub fn closest_on_segment3(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+    let way = b - a
+    let size = way.dot(way)
+    if size == 0.0 { return a }
+    return a + way * math.clamp((p - a).dot(way) / size, 0.0, 1.0)
+}
+
+pub fn segment_touches_circle(a: Vec2, b: Vec2, center: Vec2, radius: float) -> bool {
+    return closest_on_segment(center, a, b).distance(center) <= radius
+}
+
+pub fn point_in_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let x = (b - a).cross(p - a)
+    let y = (c - b).cross(p - b)
+    let z = (a - c).cross(p - c)
+    return (x >= 0.0 and y >= 0.0 and z >= 0.0) or (x <= 0.0 and y <= 0.0 and z <= 0.0)
+}
+
+// El área de un polígono. Positiva si sus puntos van en el sentido del reloj en
+// pantalla.
+pub fn polygon_area(points: list[Vec2]) -> float {
+    var out = 0.0
+    for i in 0..len(points) { out += points[i].cross(points[(i + 1) % len(points)]) }
+    return out / 2
+}
+
+pub fn point_in_polygon(p: Vec2, points: list[Vec2]) -> bool {
+    var inside = false
+    for i in 0..len(points) {
+        let a = points[i]
+        let b = points[(i + 1) % len(points)]
+        if (a.y > p.y) != (b.y > p.y) and p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x { inside = not inside }
+    }
+    return inside
+}
+
+// El centro de peso.
+pub fn polygon_center(points: list[Vec2]) -> Vec2 {
+    let area = polygon_area(points)
+    var out = Vec2()
+    if area == 0.0 {
+        for p in points { out += p }
+        return out / float(max(len(points), 1))
+    }
+    for i in 0..len(points) {
+        let a = points[i]
+        let b = points[(i + 1) % len(points)]
+        out += (a + b) * a.cross(b)
+    }
+    return out / (6.0 * area)
+}
+
+pub fn is_convex(points: list[Vec2]) -> bool {
+    var sign = 0.0
+    for i in 0..len(points) {
+        let a = points[i]
+        let b = points[(i + 1) % len(points)]
+        let turn = (b - a).cross(points[(i + 2) % len(points)] - b)
+        if turn != 0.0 {
+            if sign != 0.0 and (turn > 0.0) != (sign > 0.0) { return false }
+            sign = turn
+        }
+    }
+    return true
+}
+
+// La envoltura: como poner un elástico alrededor de los puntos.
+pub fn convex_hull(points: list[Vec2]) -> list[Vec2] {
+    let sorted = points.sorted_by((p) => p.y).sorted_by((p) => p.x)
+    if len(sorted) < 3 { return sorted }
+    let half = (all: list[Vec2]) => {
+        var out: list[Vec2] = []
+        for p in all {
+            while len(out) >= 2 and (out[len(out) - 1] - out[len(out) - 2]).cross(p - out[len(out) - 1]) <= 0.0 { out.pop() }
+            out.push(p)
+        }
+        out.pop()
+        return out
+    }
+    return half(sorted) + half(sorted.reversed())
+}
+
+// Lo divide en triángulos: de a tres posiciones de la lista. Vacío si el polígono
+// se cruza consigo mismo.
+pub fn triangulate(points: list[Vec2]) -> list[int] {
+    var left: list[int] = []
+    for i in 0..len(points) { left.push(i) }
+    if polygon_area(points) < 0.0 { left = left.reversed() }
+    var out: list[int] = []
+    var tries = 0
+    while len(left) > 3 {
+        let n = len(left)
+        var cut = -1
+        for i in 0..n {
+            let a = points[left[(i + n - 1) % n]]
+            let b = points[left[i]]
+            let c = points[left[(i + 1) % n]]
+            if (b - a).cross(c - b) <= 0.0 { continue }
+            var empty = true
+            for k in 0..n {
+                let q = points[left[k]]
+                if k != i and k != (i + 1) % n and k != (i + n - 1) % n and point_in_triangle(q, a, b, c) { empty = false }
+            }
+            if empty {
+                cut = i
+                break
+            }
+        }
+        if cut < 0 { return [] }
+        out += [left[(cut + n - 1) % n], left[cut], left[(cut + 1) % n]]
+        left.remove(cut)
+    }
+    if len(left) == 3 { out += left }
+    return out
+}
+
+// La parte de `points` que queda dentro de un polígono convexo.
+pub fn clip_polygon(points: list[Vec2], convex: list[Vec2]) -> list[Vec2] {
+    var edge = convex
+    if polygon_area(convex) < 0.0 { edge = convex.reversed() }
+    var out = points
+    for i in 0..len(edge) {
+        let a = edge[i]
+        let way = edge[(i + 1) % len(edge)] - a
+        let from = out
+        out = []
+        for k in 0..len(from) {
+            let p = from[k]
+            let q = from[(k + 1) % len(from)]
+            let dp = way.cross(p - a)
+            let dq = way.cross(q - a)
+            if dp >= 0.0 { out.push(p) }
+            if (dp > 0.0 and dq < 0.0) or (dp < 0.0 and dq > 0.0) { out.push(p + (q - p) * (dp / (dp - dq))) }
+        }
+    }
+    return out
+}
+
+// Menos puntos, sin alejarse más de `tolerance` del original.
+pub fn simplify(points: list[Vec2], tolerance: float) -> list[Vec2] {
+    if len(points) < 3 { return points }
+    let a = points[0]
+    let b = points[len(points) - 1]
+    var far = 0.0
+    var at = 0
+    for i in 1..len(points) - 1 {
+        let d = points[i].distance(closest_on_segment(points[i], a, b))
+        if d > far {
+            far = d
+            at = i
+        }
+    }
+    if far <= tolerance { return [a, b] }
+    var out = simplify(points.slice(0, at + 1), tolerance)
+    out.pop()
+    return out + simplify(points.slice(at, len(points)), tolerance)
+}
+
+pub fn regular_polygon(sides: int, radius: float) -> list[Vec2] {
+    var out: list[Vec2] = []
+    for i in 0..sides { out.push(from_angle(float(i) * math.TAU / float(sides)) * radius) }
+    return out
+}
+
+// ---- Curvas ----
+
+// Un punto de una curva suave que sale de `a` hacia `b` y llega a `d` desde `c`.
+pub fn bezier(a: Vec2, b: Vec2, c: Vec2, d: Vec2, t: float) -> Vec2 {
+    let u = 1.0 - t
+    return a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t)
+}
+
+// Un camino suave que pasa por todos sus puntos: para patrullas, cámaras y rieles.
+pub struct Path2D {
+    points: list[Vec2]
+    closed: bool = false
+
+    // Cuántos tramos tiene.
+    fn parts(self) -> int {
+        if self.closed { return len(self.points) }
+        return max(len(self.points) - 1, 0)
+    }
+
+    // `t` va de 0 al final, 1 por cada tramo.
+    fn at(self, t: float) -> Vec2 {
+        let n = len(self.points)
+        if n == 0 { panic("un camino necesita al menos un punto") }
+        if n == 1 { return self.points[0] }
+        let x = math.clamp(t, 0.0, float(self.parts()))
+        let i = min(math.floor(x), self.parts() - 1)
+        let u = x - float(i)
+        let p0 = self.near(i - 1)
+        let p1 = self.near(i)
+        let p2 = self.near(i + 1)
+        let p3 = self.near(i + 2)
+        return (p1 * 2 + (p2 - p0) * u + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (u * u) + (p1 * 3 - p0 - p2 * 3 + p3) * (u * u * u)) * 0.5
+    }
+
+    fn near(self, i: int) -> Vec2 {
+        let n = len(self.points)
+        if self.closed { return self.points[(i + n) % n] }
+        return self.points[max(0, min(i, n - 1))]
+    }
+
+    // El camino en puntos separados más o menos `step`.
+    fn sampled(self, step: float) -> list[Vec2] {
+        var out: list[Vec2] = []
+        for i in 0..self.parts() {
+            let count = max(math.ceil(self.near(i).distance(self.near(i + 1)) / max(step, 0.001)), 1)
+            for k in 0..count { out.push(self.at(float(i) + float(k) / float(count))) }
+        }
+        out.push(self.at(float(self.parts())))
+        return out
+    }
+
+    fn length(self) -> float {
+        let all = self.sampled(self.fine())
+        var out = 0.0
+        for i in 1..len(all) { out += all[i - 1].distance(all[i]) }
+        return out
+    }
+
+    // El punto que está a cierta distancia del comienzo: para avanzar parejo.
+    fn at_distance(self, distance: float) -> Vec2 {
+        let all = self.sampled(self.fine())
+        var left = distance
+        for i in 1..len(all) {
+            let size = all[i - 1].distance(all[i])
+            if left <= size and size > 0.0 { return all[i - 1].lerp(all[i], max(left, 0.0) / size) }
+            left -= size
+        }
+        return all[len(all) - 1]
+    }
+
+    // El punto del camino más cercano a otro.
+    fn closest(self, p: Vec2) -> Vec2 {
+        let all = self.sampled(self.fine())
+        var best = all[0]
+        for i in 1..len(all) {
+            let q = closest_on_segment(p, all[i - 1], all[i])
+            if q.distance(p) < best.distance(p) { best = q }
+        }
+        return best
+    }
+
+    fn fine(self) -> float {
+        var size = 0.0
+        for i in 0..self.parts() { size += self.near(i).distance(self.near(i + 1)) }
+        return max(size / 200, 0.0001)
+    }
+}

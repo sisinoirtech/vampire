@@ -1,0 +1,234 @@
+---
+import geometry, math, tween
+---
+
+// Animaciones hechas con momentos clave, mezclas entre ellas y esqueletos.
+//
+//   let wave = animation.Clip(length: 1, tracks: ["arm": animation.Track(keys: [
+//       animation.Key(time: 0, pose: geometry.Transform2D()),
+//       animation.Key(time: 0.5, pose: geometry.Transform2D(rotation: 1.2)),
+//       animation.Key(time: 1, pose: geometry.Transform2D()),
+//   ])])
+//   var player = animation.Player(clips: ["wave": wave])
+//   player.play("wave", 0.2)
+//   player.update(w.dt)
+//   player.pose()["arm"]
+
+pub struct Key {
+    time: float
+    pose: geometry.Transform2D
+    // Cómo llega a la clave siguiente.
+    ease: tween.Ease = tween.Ease.Linear
+}
+
+// Lo que hace una parte.
+pub struct Track {
+    // En orden de tiempo.
+    keys: list[Key]
+
+    fn at(self, time: float) -> geometry.Transform2D {
+        if len(self.keys) == 0 { return geometry.Transform2D() }
+        if time <= self.keys[0].time { return self.keys[0].pose }
+        for i in 1..len(self.keys) {
+            let b = self.keys[i]
+            if time < b.time {
+                let a = self.keys[i - 1]
+                return a.pose.lerp(b.pose, tween.ease(a.ease, math.part(a.time, b.time, time)))
+            }
+        }
+        return self.keys[len(self.keys) - 1].pose
+    }
+}
+
+// Una animación completa: varias partes a la vez, y avisos en ciertos momentos.
+pub struct Clip {
+    length: float
+    tracks: dict[text, Track]
+    repeat: bool = true
+    // Avisos, como "step" al apoyar el pie: el nombre y su segundo.
+    events: dict[text, float] = []
+
+    fn pose(self, time: float) -> dict[text, geometry.Transform2D] {
+        var out: dict[text, geometry.Transform2D] = []
+        for name, t in self.tracks { out[name] = t.at(time) }
+        return out
+    }
+}
+
+// Mezcla dos poses: 0 es la primera y 1 la segunda. Lo que falta en una queda como
+// en la otra.
+pub fn blend(a: dict[text, geometry.Transform2D], b: dict[text, geometry.Transform2D], t: float) -> dict[text, geometry.Transform2D] {
+    var out = a
+    for name, p in b {
+        if let q = a[name] { out[name] = q.lerp(p, t) } else { out[name] = p }
+    }
+    return out
+}
+
+// Suma una pose a otra, para gestos encima de lo que ya hace: apuntar corriendo.
+pub fn layer(base: dict[text, geometry.Transform2D], extra: dict[text, geometry.Transform2D], amount: float) -> dict[text, geometry.Transform2D] {
+    var out = base
+    for name, p in extra {
+        let q = base[name] ?? geometry.Transform2D()
+        out[name] = geometry.Transform2D(
+            position: q.position + p.position * amount,
+            rotation: q.rotation + p.rotation * amount,
+            scale: q.scale,
+        )
+    }
+    return out
+}
+
+// Mezcla varias según un número: quieto en 0, caminar en 1, correr en 3.
+pub fn blend_space(clips: list[Clip], points: list[float], value: float, time: float) -> dict[text, geometry.Transform2D] {
+    if len(clips) == 0 or len(clips) != len(points) { panic("cada animación necesita su punto") }
+    // Cada una avanza según su largo, para que los pasos calcen.
+    let pose = (i: int) => clips[i].pose(math.wrap(time, 0, 1) * clips[i].length)
+    if value <= points[0] { return pose(0) }
+    for i in 1..len(points) {
+        if value < points[i] { return blend(pose(i - 1), pose(i), math.part(points[i - 1], points[i], value)) }
+    }
+    return pose(len(points) - 1)
+}
+
+pub struct Player {
+    clips: dict[text, Clip]
+    current: text = ""
+    time: float = 0
+    speed: float = 1
+    playing: bool = false
+    // La que se está yendo, mientras se mezclan.
+    before: text = ""
+    before_time: float = 0
+    fade: float = 0
+    fade_left: float = 0
+    // Los avisos que pasaron en el último `update`.
+    events: list[text] = []
+
+    // Empieza una animación, mezclándola `fade` segundos con la anterior. Si ya
+    // es la actual, sigue como iba.
+    fn play(var self, name: text, fade: float) {
+        if not self.clips.contains(name) { panic("no existe la animación `{name}`; hay: {self.clips.keys().join(", ")}") }
+        if self.current == name and self.playing { return }
+        self.before = self.current
+        self.before_time = self.time
+        self.fade = fade
+        self.fade_left = fade
+        if self.before == "" { self.fade_left = 0 }
+        self.current = name
+        self.time = 0
+        self.playing = true
+    }
+
+    fn stop(var self) { self.playing = false }
+    fn seek(var self, time: float) { self.time = time }
+
+    fn update(var self, dt: float) {
+        self.events = []
+        if not self.playing { return }
+        if let c = self.clips[self.current] {
+            let from = self.time
+            self.time += dt * self.speed
+            for name, at in c.events { if passed(from, self.time, at, c) { self.events.push(name) } }
+            if c.repeat {
+                self.time = math.wrap(self.time, 0, max(c.length, 0.0001))
+            } elif self.time >= c.length {
+                self.time = c.length
+                self.playing = false
+            }
+        }
+        if let b = self.clips[self.before] {
+            self.before_time += dt * self.speed
+            if b.repeat { self.before_time = math.wrap(self.before_time, 0, max(b.length, 0.0001)) }
+        }
+        self.fade_left = max(self.fade_left - dt, 0.0)
+    }
+
+    fn is_done(self) -> bool { return not self.playing }
+
+    fn pose(self) -> dict[text, geometry.Transform2D] {
+        if let c = self.clips[self.current] {
+            let now = c.pose(self.time)
+            if self.fade_left > 0.0 {
+                if let b = self.clips[self.before] { return blend(b.pose(self.before_time), now, 1.0 - self.fade_left / self.fade) }
+            }
+            return now
+        }
+        return []
+    }
+}
+
+fn passed(from: float, to: float, at: float, c: Clip) -> bool {
+    if at >= from and at < to { return true }
+    return c.repeat and to >= c.length and at + c.length >= from and at + c.length < to
+}
+
+// ---- Esqueletos ----
+
+pub struct Bone {
+    name: text
+    // "" si no cuelga de otro.
+    parent: text = ""
+    // Cómo está en reposo, respecto de su padre.
+    rest: geometry.Transform2D = geometry.Transform2D()
+    length: float = 0
+}
+
+pub struct Skeleton {
+    // Los padres van antes que sus hijos.
+    bones: list[Bone]
+
+    // Dónde queda cada hueso en el mundo con una pose. `at` es el lugar del
+    // personaje.
+    fn solve(self, pose: dict[text, geometry.Transform2D], at: geometry.Transform2D) -> dict[text, geometry.Transform2D] {
+        var out: dict[text, geometry.Transform2D] = []
+        for b in self.bones {
+            let mine = b.rest * (pose[b.name] ?? geometry.Transform2D())
+            out[b.name] = (out[b.parent] ?? at) * mine
+        }
+        return out
+    }
+
+    // La punta de un hueso.
+    fn tip(self, solved: dict[text, geometry.Transform2D], name: text) -> geometry.Vec2 {
+        let b = self.bones.find((x) => x.name == name)
+        if let bone = b { return (solved[name] ?? geometry.Transform2D()).point(geometry.vec2(bone.length, 0)) }
+        panic("no existe el hueso `{name}`")
+    }
+}
+
+// Los dos ángulos para que un brazo de dos partes llegue a un punto. `flip` elige
+// hacia qué lado dobla el codo. Son ángulos del mundo.
+pub fn two_bone(shoulder: geometry.Vec2, target: geometry.Vec2, upper: float, lower: float, flip: bool) -> list[float] {
+    let gap = target - shoulder
+    let far = math.clamp(gap.length(), abs(upper - lower) + 0.0001, upper + lower - 0.0001)
+    let a = math.acos(math.clamp((upper * upper + far * far - lower * lower) / (2.0 * upper * far), -1.0, 1.0))
+    var side = 1.0
+    if flip { side = -1 }
+    let first = gap.angle() + a * side
+    let elbow = shoulder + geometry.from_angle(first) * upper
+    let hand = shoulder + gap.normalized() * far
+    return [first, (hand - elbow).angle()]
+}
+
+// Una cadena de cualquier largo que intenta llegar a un punto: colas, tentáculos,
+// cuerdas. El primer punto no se mueve.
+pub fn reach(points: list[geometry.Vec2], target: geometry.Vec2, rounds: int) -> list[geometry.Vec2] {
+    var out = points
+    let n = len(points)
+    if n < 2 { return out }
+    var sizes: list[float] = []
+    for i in 1..n { sizes.push(points[i - 1].distance(points[i])) }
+    for _ in 0..rounds {
+        out[n - 1] = target
+        var i = n - 1
+        while i > 0 {
+            i -= 1
+            out[i] = out[i + 1] + (out[i] - out[i + 1]).normalized() * sizes[i]
+        }
+        out[0] = points[0]
+        for k in 1..n { out[k] = out[k - 1] + (out[k] - out[k - 1]).normalized() * sizes[k - 1] }
+        if out[n - 1].distance(target) < 0.01 { break }
+    }
+    return out
+}

@@ -243,8 +243,11 @@ fn declare<'a>(
     for (m, module) in modules.iter().enumerate() {
         let mut scope = Scope { names: HashMap::default(), uses: vec![], bundled: module.bundled };
         let mut add = |n: &Name, item, public, diags: &mut Vec<Diag>| {
+            // Una biblioteca puede llamarse como una función: `input.x` e `input()`
+            // no se confunden.
+            let is_module = matches!(item, Item::Module(_));
             let own = TYPE_NAMES.contains(&n.text)
-                || FUNCTIONS.contains(&n.text)
+                || (FUNCTIONS.contains(&n.text) && !is_module)
                 || PERMISSIONS.iter().any(|p| p.0 == n.text);
             if own {
                 diags.push(Diag::error(format!("`{}` ya es parte de Vampire", n.text), n.span));

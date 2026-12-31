@@ -1,0 +1,109 @@
+---
+use files
+import window, geometry, image, font, audio, format
+---
+
+fn n(x: float) -> text { return format.decimals(x, 2) }
+
+molly {
+    // Editar puntos no necesita ventana.
+    var b = image.blank(8, 6)
+    let rojo = window.rgb(255, 0, 0)
+    b.fill_rect(1, 1, 4, 3, rojo)
+    b.set(7, 5, window.WHITE)
+    b.flood(0, 0, window.rgb(0, 0, 255))
+    print("{b.get(1, 1)} {b.get(0, 0)} {b.get(7, 5)} {b.get(-1, 0).a}")
+    print("{b.flipped_x().get(3, 1)} {b.turned().width}x{b.turned().height} {b.turned().get(4, 1)} {b.resized(16, 12).get(3, 3)} {b.crop(1, 1, 2, 2).pixels.distinct()}")
+    print("{b.grayscale().get(1, 1)} {b.inverted().get(1, 1)} {b.blurred(1).get(1, 1)} {b.smooth_resized(16, 12).get(2, 2)}")
+    var capa = image.blank(3, 3)
+    capa.set(1, 1, window.WHITE)
+    print("{capa.outlined(rojo).get(2, 1)} {capa.outlined(rojo).get(2, 2)}")
+    var medio = image.build(1, 1, (x, y) => window.rgb(0, 0, 0))
+    medio.paste(image.build(1, 1, (x, y) => window.WHITE.fade(128)), 0, 0)
+    print(medio.get(0, 0))
+    let ruta = "prueba-imagen-vampire.png"
+    let grande = image.build(300, 200, (x, y) => window.Color(r: x % 256, g: y, b: (x * y) % 256, a: 255 - x % 100))
+    try grande.save_png(ruta)
+    print("{(try image.read(ruta)) == grande} {try files.size(ruta) > 1000}")
+    try files.delete(ruta)
+    print(grande.save_png("no/existe/x.png").error() != none)
+
+    var w = window.Window(width: 1, height: 1)
+    if let abierta = window.open("Prueba", 320, 200) { w = abierta } else {
+        print("sin SDL")
+        return
+    }
+    w.next_frame()
+
+    // Lienzos, mezclas, recortes y triángulos.
+    let lienzo = try w.canvas(50, 40)
+    w.draw_on(lienzo)
+    w.clear_with(window.Color(r: 0, g: 0, b: 0, a: 0))
+    w.rect(10, 10, 20, 10, window.rgb(100, 0, 0))
+    w.draw_on_window()
+    w.clear(window.rgb(0, 50, 0))
+    w.image(lienzo, geometry.vec2(100, 100))
+    lienzo.set_blend(window.Blend.Add)
+    w.image(lienzo, geometry.vec2(200, 100))
+    w.clip(geometry.Rect(x: 0, y: 0, width: 10, height: 10))
+    w.rect(0, 0, 50, 50, window.WHITE)
+    w.clip_none()
+    w.gradient(geometry.Rect(x: 0, y: 150, width: 20, height: 40), window.BLACK, window.WHITE)
+    w.ring(geometry.vec2(280, 40), 20, 4, rojo)
+    print("{w.pixel(115, 115)} {w.pixel(101, 101)} {w.pixel(215, 115)} {w.pixel(5, 5)} {w.pixel(20, 5)}")
+    print("{w.pixel(280, 20)} {w.pixel(280, 40)}")
+    if let c = w.pixel(10, 170) { print(abs(c.r - 128) < 12) }
+    let foto = try image.screenshot()
+    print("{foto.width}x{foto.height} {foto.get(115, 115)}")
+    let puesta = try b.to_image()
+    b.fill(window.rgb(9, 8, 7))
+    print("{b.update(puesta)}")
+    w.image(puesta, geometry.vec2(0, 60))
+    print(w.pixel(3, 63))
+
+    // Letras.
+    let letra = try font.load("archivos/letras.ttf", 32)
+    let ancho = letra.measure("Ñandú").x
+    print("{ancho > 60.0 and ancho < 140.0} {letra.measure("a\na").y == letra.line_height * 2} {letra.width("ii") < letra.width("MM")} {n(letra.width(""))}")
+    print(letra.wrap("Hola que tal estas", 130))
+    w.clear(window.BLACK)
+    letra.draw(w, geometry.vec2(10, 10), "Miau", window.rgb(0, 255, 0))
+    var verdes = 0
+    for y in 0..60 { for x in 0..120 { if let c = w.pixel(x, y) { if c.g > 200 and c.r < 50 { verdes += 1 } } } }
+    print(verdes > 150)
+    print(font.load("archivos/mapa.json", 20).error())
+    print(font.load("archivos/no.ttf", 20).error())
+
+    // La ventana.
+    w.set_title("Otra")
+    w.set_cursor(window.Cursor.Hand)
+    w.copy("hola ñ")
+    print("{w.typed() == ""} {w.dropped_files()} {w.touches()} {w.wheel()} {w.paste()} {w.open_url("file:///x")}")
+
+    // Sonido: se mezcla sin parlantes y se mira qué sale.
+    let tono = try audio.from_samples([0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5].flat_map((x) => [x, -x, x, -x, x, -x, x, -x, x, -x]), 44100)
+    let suave = try audio.synth(audio.Synth(seconds: 1, frequency: 200, volume: 0.8))
+    audio.stop_all()
+    let der = suave.play_with(audio.Playback(pan: 1))
+    if der.id > 0 {
+        let v = audio.measure(0.05)
+        print("{v.x < 0.02} {v.y > 0.3} {der.is_playing()}")
+        audio.stop_all()
+        let ogg = try audio.load("archivos/tono.ogg")
+        print("{n(ogg.seconds)}")
+        let voz = ogg.play_with(audio.Playback(repeat: true))
+        let o = audio.measure(0.2)
+        print("{o.x > 0.4} {o.y < 0.05} {voz.position() > 0.15}")
+        audio.bus(audio.EFFECTS).low_pass(60)
+        audio.measure(0.2)
+        print(audio.measure(0.1).x < 0.2)
+        audio.bus(audio.EFFECTS).clear_effects()
+        voz.fade_out(0.1)
+        audio.measure(0.3)
+        print("{voz.is_playing()} {audio.measure(0.1).x < 0.01}")
+        let oye = audio.Listener(at: geometry.vec2(0, 0), near: 10, far: 100)
+        print("{oye.volume(geometry.vec2(5, 0))} {oye.volume(geometry.vec2(200, 0))} {oye.pan(geometry.vec2(50, 0)) > 0.0} {oye.doppler(geometry.vec2(10, 0), geometry.vec2(-50, 0), 340) > 1.0}")
+    }
+    print("listo {tono.seconds > 0.0}")
+    w.close()
+}

@@ -1,11 +1,11 @@
 ---
-import vuelo, laberinto, destino
+import geometry, grid, random
 ---
 
 // Parecido a un juego: mil bichos que se mueven, orden por vida y búsqueda de
 // caminos en un laberinto.
 
-struct Bicho { pos: vuelo.Vec2, vel: vuelo.Vec2, vida: float }
+struct Bicho { pos: geometry.Vec2, vel: geometry.Vec2, vida: float }
 let DT = 0.016
 fn mover(b: Bicho) -> Bicho {
     var n = b
@@ -14,21 +14,21 @@ fn mover(b: Bicho) -> Bicho {
     return n
 }
 molly {
-    var azar = destino.from_seed(1)
+    var azar = random.from_seed(1)
     var bichos: list[Bicho] = []
     for _ in 0..1000 {
-        bichos.push(Bicho(pos: vuelo.Vec2(x: azar.float() * 40, y: 0), vel: vuelo.Vec2(x: azar.float() * 9, y: azar.float() * 9), vida: azar.float()))
+        bichos.push(Bicho(pos: geometry.Vec2(x: azar.float() * 40, y: 0), vel: geometry.Vec2(x: azar.float() * 9, y: azar.float() * 9), vida: azar.float()))
     }
     for _ in 0..600 { bichos = bichos.map(mover) }
-    var total = vuelo.Vec2()
+    var total = geometry.Vec2()
     for b in bichos { total += b.pos }
     print(total)
     print(bichos.filter((b) => b.vida > 0.5).sorted_by((b) => b.vida).first())
-    var mapa = laberinto.filled(200, 200, true)
+    var mapa = grid.filled(200, 200, true)
     for i in 0..199 {
-        if i % 2 == 1 { for y in 0..199 { mapa.set(laberinto.Cell(x: i, y: y + i / 2 % 2), false) } }
+        if i % 2 == 1 { for y in 0..199 { mapa.set(grid.Cell(x: i, y: y + i / 2 % 2), false) } }
     }
     var pasos = 0
-    for _ in 0..20 { pasos += len(mapa.path(laberinto.Cell(x: 0, y: 0), laberinto.Cell(x: 199, y: 199), (l) => l) ?? []) }
+    for _ in 0..20 { pasos += len(mapa.path(grid.Cell(x: 0, y: 0), grid.Cell(x: 199, y: 199), (l) => l) ?? []) }
     print(pasos)
 }

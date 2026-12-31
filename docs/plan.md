@@ -25,7 +25,7 @@ Dos reglas valen para todos:
 - [x] Funciones como valores
 - [x] Valores fijos fuera de las funciones
 - [x] Operadores para `struct`
-- [x] Primeras bibliotecas: `alquimia`, `vuelo`, `destino`, `linaje` y `laberinto`
+- [x] Primeras bibliotecas: `math`, `geometry`, `random`, `priority_queue` y `grid`
 
 ## 2. Puente con C
 
@@ -41,10 +41,13 @@ Dos reglas valen para todos:
 - [x] Imágenes PNG, láminas, animaciones y cámara
 - [x] Efectos y música en WAV
 - [x] Letras simples con tildes
-- [ ] Tipografías propias
-- [ ] Música en OGG, que pesa diez veces menos
+- [x] Tipografías TTF y OTF
+- [x] Música en OGG, canales y efectos de sonido
+- [x] Luces y sombras, lienzos y edición de imágenes
 - [x] Física: choques, gravedad, rebotes y empujes
-- [ ] Física: cuerpos que giran y uniones
+- [x] Física: cuerpos que giran, uniones y personajes
+- [x] Caminos por zonas, árbol de objetos, momentos clave y esqueletos
+- [ ] 3D: mallas, luces, materiales y física
 - [x] Guardar y cargar partidas
 - [x] Mapas hechos con Tiled
 - [x] Menús, partículas, transiciones e idiomas
@@ -68,16 +71,21 @@ Dos reglas valen para todos:
 
 - [x] Permiso `net` y peticiones a internet
 - [x] JSON y fechas
-- [ ] Conexiones directas, para partidas en línea
+- [x] Conexiones directas, para partidas en línea
 - [x] Tareas en paralelo
 
 ## 9. `noir`, el motor
 
 Un programa para crear videojuegos, hecho en Vampire, con las bibliotecas que ya existen. [Aquí](motores.md) está lo que tiene Unity y Godot, y qué parte le toca.
 
-- [ ] Escenas y objetos
-- [ ] Editor visual de mapas y personajes
-- [ ] 3D
+Será **modular**: un núcleo pequeño, y cada parte aparte. Cada módulo se podrá usar, cambiar o quitar sin tocar los demás, y un juego solo llevará los que usa.
+
+- [ ] Núcleo: abrir un proyecto, cargar módulos y avisarles lo que pasa
+- [ ] Módulo de escenas, sobre `scene`
+- [ ] Módulo de mapas, sobre `tilemap`
+- [ ] Módulo de personajes, sobre `npc` y `behavior`
+- [ ] Módulo de animación, sobre `animation`
+- [ ] Módulo 3D
 
 ## Pendientes sin módulo
 

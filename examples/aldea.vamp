@@ -1,6 +1,6 @@
 ---
 use files
-import castillo, vuelo, retrato, aleteo, garra, grimorio, acecho, destino, tormenta, medianoche, alma, instinto, alquimia, cenizas
+import window, geometry, image, sprite, input, ui, camera, random, noise, timer, npc, behavior, math, particles
 ---
 
 // Un pueblo donde cada habitante tiene su personalidad. Pasean, conversan, se
@@ -17,11 +17,11 @@ let LADO = 32.0
 let YO = "Luna"
 
 struct Habitante {
-    alma: alma.Soul
-    cuerpo: instinto.Mover
+    alma: npc.Personality
+    cuerpo: behavior.Mover
     // Qué fila de la lámina usa.
     ropa: int
-    casa: vuelo.Vec2
+    casa: geometry.Vec2
     hace: text = "pasear"
     paso: float = 0
     al_reves: bool = false
@@ -38,31 +38,31 @@ struct Habitante {
 
 struct Pueblo {
     suelo: list[int]
-    arboles: list[vuelo.Vec2]
-    casas: list[vuelo.Vec2]
+    arboles: list[geometry.Vec2]
+    casas: list[geometry.Vec2]
     gente: list[Habitante]
-    dado: destino.Random
+    dado: random.Random
 
     // Dos vecinos se cruzan. Según cómo se lleven, se tratan bien o mal.
     fn conversar(var self, i: int, j: int) {
         let a = self.gente[i].alma
         let b = self.gente[j].alma
-        let trato = alma.match_of(a, b) + a.bond(b.name).affection * 0.5 + (self.dado.float() - 0.5) * 0.3
-        var que = alma.Event.Greeting
-        if trato > 0.75 { que = alma.Event.Praise } elif trato > 0.6 { que = alma.Event.Joke } elif trato < 0.38 { que = alma.Event.Insult }
+        let trato = npc.match_of(a, b) + a.bond(b.name).affection * 0.5 + (self.dado.float() - 0.5) * 0.3
+        var que = npc.Event.Greeting
+        if trato > 0.75 { que = npc.Event.Praise } elif trato > 0.6 { que = npc.Event.Joke } elif trato < 0.38 { que = npc.Event.Insult }
         self.gente[j].alma.live(que, a.name)
-        self.gente[i].alma.live(alma.Event.Greeting, b.name)
-        var tema = "saludo"
-        if trato < 0.38 { tema = "amenaza" } elif trato > 0.6 { tema = "chiste" }
+        self.gente[i].alma.live(npc.Event.Greeting, b.name)
+        var tema = "greeting"
+        if trato < 0.38 { tema = "threat" } elif trato > 0.6 { tema = "joke" }
         self.gente[i].decir(self.gente[i].alma.say(tema, b.name))
         self.gente[i].pausa = 9
         self.gente[j].pausa = 6
     }
 
-    fn mover(var self, jugador: instinto.Mover, dt: float) {
+    fn mover(var self, jugador: behavior.Mover, dt: float) {
         let todos = self.gente.map((h) => h.cuerpo)
-        let troncos = self.arboles.map((a) => instinto.Obstacle(at: a, radius: 16)) +
-            self.casas.map((c) => instinto.Obstacle(at: c - vuelo.Vec2(y: 20), radius: 50))
+        let troncos = self.arboles.map((a) => behavior.Obstacle(at: a, radius: 16)) +
+            self.casas.map((c) => behavior.Obstacle(at: c - geometry.Vec2(y: 20), radius: 50))
         for i in 0..len(self.gente) {
             var h = self.gente[i]
             h.habla = max(h.habla - dt, 0.0)
@@ -75,12 +75,12 @@ struct Pueblo {
             h.hace = h.alma.decide(frente, h.hace)
             var fuerza = h.cuerpo.wander(self.dado.float(), dt)
             match h.hace {
-                "huir": fuerza = h.cuerpo.escape(jugador.at, jugador.velocity)
-                "atacar": fuerza = h.cuerpo.arrive(jugador.at, 30)
-                "conversar": fuerza = h.cuerpo.arrive(jugador.at + (h.cuerpo.at - jugador.at).normalized() * 46.0, 40)
-                "dormir": fuerza = h.cuerpo.arrive(h.casa, 40)
-                "comer": fuerza = h.cuerpo.arrive(h.casa, 40)
-                "buscar compañía": {
+                "flee": fuerza = h.cuerpo.escape(jugador.at, jugador.velocity)
+                "attack": fuerza = h.cuerpo.arrive(jugador.at, 30)
+                "talk": fuerza = h.cuerpo.arrive(jugador.at + (h.cuerpo.at - jugador.at).normalized() * 46.0, 40)
+                "sleep": fuerza = h.cuerpo.arrive(h.casa, 40)
+                "eat": fuerza = h.cuerpo.arrive(h.casa, 40)
+                "find_company": {
                     if let otro = todos.filter((o) => o.at != h.cuerpo.at).min_by((o) => o.at.distance(h.cuerpo.at)) {
                         fuerza = h.cuerpo.arrive(otro.at, 60)
                     }
@@ -89,12 +89,12 @@ struct Pueblo {
             }
             // En casa se recupera.
             if h.cuerpo.at.distance(h.casa) < 50.0 {
-                if h.hace == "comer" { h.alma.needs.hunger = 0 }
-                if h.hace == "dormir" { h.alma.needs.sleep = 0 }
+                if h.hace == "eat" { h.alma.needs.hunger = 0 }
+                if h.hace == "sleep" { h.alma.needs.sleep = 0 }
             }
-            if h.habla > 0.0 and h.hace != "huir" { fuerza = vuelo.Vec2() }
+            if h.habla > 0.0 and h.hace != "flee" { fuerza = geometry.Vec2() }
             h.cuerpo.speed = 45
-            if h.hace == "huir" or h.hace == "atacar" { h.cuerpo.speed = 105 }
+            if h.hace == "flee" or h.hace == "attack" { h.cuerpo.speed = 105 }
             h.cuerpo.push(fuerza + h.cuerpo.avoid(troncos, 60) + h.cuerpo.keep_apart(todos, 36), dt)
             h.cuerpo.at = adentro(h.cuerpo.at)
             h.paso += h.cuerpo.velocity.length() * dt
@@ -111,7 +111,7 @@ struct Pueblo {
     }
 
     // El habitante que está a mano, si hay.
-    fn cercano(self, p: vuelo.Vec2) -> int? {
+    fn cercano(self, p: geometry.Vec2) -> int? {
         var mejor: int? = none
         var distancia = 80.0
         for i in 0..len(self.gente) {
@@ -125,22 +125,22 @@ struct Pueblo {
     }
 }
 
-fn adentro(p: vuelo.Vec2) -> vuelo.Vec2 {
-    return vuelo.Vec2(
-        x: alquimia.clamp(p.x, 30.0, float(ANCHO) * LADO - 30.0),
-        y: alquimia.clamp(p.y, 60.0, float(ALTO) * LADO - 20.0),
+fn adentro(p: geometry.Vec2) -> geometry.Vec2 {
+    return geometry.Vec2(
+        x: math.clamp(p.x, 30.0, float(ANCHO) * LADO - 30.0),
+        y: math.clamp(p.y, 60.0, float(ALTO) * LADO - 20.0),
     )
 }
 
 fn crear(semilla: int) -> Pueblo {
-    var dado = destino.from_seed(semilla)
-    let ruido = tormenta.from_seed(semilla)
+    var dado = random.from_seed(semilla)
+    let ruido = noise.from_seed(semilla)
     var suelo: list[int] = []
-    var arboles: list[vuelo.Vec2] = []
-    let plaza = vuelo.Vec2(x: float(ANCHO) * LADO / 2, y: float(ALTO) * LADO / 2)
+    var arboles: list[geometry.Vec2] = []
+    let plaza = geometry.Vec2(x: float(ANCHO) * LADO / 2, y: float(ALTO) * LADO / 2)
     for y in 0..ALTO {
         for x in 0..ANCHO {
-            let p = vuelo.Vec2(x: (float(x) + 0.5) * LADO, y: (float(y) + 0.5) * LADO)
+            let p = geometry.Vec2(x: (float(x) + 0.5) * LADO, y: (float(y) + 0.5) * LADO)
             let altura = ruido.layers(float(x) * 0.11, float(y) * 0.11, 3)
             let lejos = p.distance(plaza)
             if lejos < 130.0 + altura * 60.0 or abs(p.y - plaza.y + altura * 60.0) < 22.0 {
@@ -153,16 +153,16 @@ fn crear(semilla: int) -> Pueblo {
             }
         }
     }
-    var casas: list[vuelo.Vec2] = []
+    var casas: list[geometry.Vec2] = []
     var gente: list[Habitante] = []
     for i in 0..8 {
-        let casa = plaza + vuelo.from_angle(float(i) * alquimia.TAU / 8 + 0.3) * 265.0
+        let casa = plaza + geometry.from_angle(float(i) * math.TAU / 8 + 0.3) * 265.0
         casas.push(casa)
         gente.push(Habitante(
-            alma: alma.invent(destino.from_seed(semilla * 100 + i)),
-            cuerpo: instinto.Mover(at: casa + vuelo.Vec2(y: 30), whim: dado.float() * 6),
+            alma: npc.invent(random.from_seed(semilla * 100 + i)),
+            cuerpo: behavior.Mover(at: casa + geometry.Vec2(y: 30), whim: dado.float() * 6),
             ropa: i,
-            casa: casa + vuelo.Vec2(y: 16),
+            casa: casa + geometry.Vec2(y: 16),
             pausa: dado.float() * 4,
         ))
     }
@@ -171,110 +171,117 @@ fn crear(semilla: int) -> Pueblo {
 }
 
 struct Dibujos {
-    gente: aleteo.Sheet
-    suelo: aleteo.Sheet
-    arbol: aleteo.Sheet
-    casa: aleteo.Sheet
-    luna: aleteo.Sheet
+    gente: sprite.Sheet
+    suelo: sprite.Sheet
+    arbol: sprite.Sheet
+    casa: sprite.Sheet
+    luna: sprite.Sheet
 }
 
 // Algo que se dibuja de atrás hacia adelante.
 struct Cosa {
     y: float
-    lamina: aleteo.Sheet
+    lamina: sprite.Sheet
     cuadro: int
-    at: vuelo.Vec2
+    at: geometry.Vec2
     al_reves: bool = false
 }
 
-fn dibujar(w: castillo.Window, pueblo: Pueblo, d: Dibujos, camara: acecho.Camera, jugador: instinto.Mover, paso: float) {
+fn dibujar(w: window.Window, pueblo: Pueblo, d: Dibujos, camara: camera.Camera, jugador: behavior.Mover, paso: float) {
     let ve = camara.visible()
-    for y in max(alquimia.floor(ve.y / LADO), 0)..min(alquimia.ceil((ve.y + ve.height) / LADO), ALTO) {
-        for x in max(alquimia.floor(ve.x / LADO), 0)..min(alquimia.ceil((ve.x + ve.width) / LADO), ANCHO) {
-            let at = camara.to_screen(vuelo.Vec2(x: float(x), y: float(y)) * LADO)
-            d.suelo.draw_with(w, pueblo.suelo[y * ANCHO + x], at, castillo.Look(scale: 2))
+    for y in max(math.floor(ve.y / LADO), 0)..min(math.ceil((ve.y + ve.height) / LADO), ALTO) {
+        for x in max(math.floor(ve.x / LADO), 0)..min(math.ceil((ve.x + ve.width) / LADO), ANCHO) {
+            let at = camara.to_screen(geometry.Vec2(x: float(x), y: float(y)) * LADO)
+            d.suelo.draw_with(w, pueblo.suelo[y * ANCHO + x], at, window.Look(scale: 2))
         }
     }
     var cosas: list[Cosa] = []
     for a in pueblo.arboles { cosas.push(Cosa(y: a.y, lamina: d.arbol, cuadro: 0, at: a)) }
     for c in pueblo.casas { cosas.push(Cosa(y: c.y, lamina: d.casa, cuadro: 0, at: c)) }
     for h in pueblo.gente {
-        let cuadro = h.ropa * 4 + alquimia.floor(h.paso / 9) % 4
+        let cuadro = h.ropa * 4 + math.floor(h.paso / 9) % 4
         cosas.push(Cosa(y: h.cuerpo.at.y, lamina: d.gente, cuadro: cuadro, at: h.cuerpo.at, al_reves: h.al_reves))
     }
-    var mio = alquimia.floor(paso / 11) % 4
+    var mio = math.floor(paso / 11) % 4
     if jugador.velocity.y < -8.0 { mio += 4 }
     cosas.push(Cosa(y: jugador.at.y, lamina: d.luna, cuadro: mio, at: jugador.at, al_reves: jugador.velocity.x < -4.0))
     for c in cosas.sorted_by((c) => c.y) {
         if not ve.grown(120).contains(c.at) { continue }
         let at = camara.to_screen(c.at)
-        w.circle(at, 11, castillo.BLACK.fade(50))
-        c.lamina.draw_with(w, c.cuadro, at + vuelo.Vec2(y: 4), castillo.Look(
+        w.circle(at, 11, window.BLACK.fade(50))
+        c.lamina.draw_with(w, c.cuadro, at + geometry.Vec2(y: 4), window.Look(
             scale: 2,
             flip: c.al_reves,
-            pivot: vuelo.Vec2(x: 0.5, y: 1),
+            pivot: geometry.Vec2(x: 0.5, y: 1),
         ))
     }
 }
 
+let HUMOR = [
+    npc.Mood.Happy: "alegre",
+    npc.Mood.Angry: "furioso",
+    npc.Mood.Afraid: "asustado",
+    npc.Mood.Sad: "triste",
+    npc.Mood.Calm: "tranquilo",
+]
 let COLOR = [
-    "alegre": castillo.rgb(250, 206, 80),
-    "furioso": castillo.rgb(220, 60, 50),
-    "asustado": castillo.rgb(150, 110, 220),
-    "triste": castillo.rgb(90, 140, 220),
-    "tranquilo": castillo.rgb(150, 200, 140),
+    npc.Mood.Happy: window.rgb(250, 206, 80),
+    npc.Mood.Angry: window.rgb(220, 60, 50),
+    npc.Mood.Afraid: window.rgb(150, 110, 220),
+    npc.Mood.Sad: window.rgb(90, 140, 220),
+    npc.Mood.Calm: window.rgb(150, 200, 140),
 ]
 
-fn ficha(base: grimorio.Ui, s: alma.Soul) {
+fn ficha(base: ui.Ui, s: npc.Personality) {
     var ui = base
-    ui.panel(vuelo.Rect(x: 548, y: 14, width: 238, height: 222), s.name)
+    ui.panel(geometry.Rect(x: 548, y: 14, width: 238, height: 222), s.name)
     ui.label(s.role)
     for c in s.character() { ui.label("- " + c) }
-    ui.label("Humor: " + s.mood())
-    ui.bar(max(max(s.feelings.joy, s.feelings.anger), max(s.feelings.fear, s.feelings.sadness)), COLOR[s.mood()] ?? castillo.WHITE)
+    ui.label("Humor: " + (HUMOR[s.mood()] ?? ""))
+    ui.bar(max(max(s.feelings.joy, s.feelings.anger), max(s.feelings.fear, s.feelings.sadness)), COLOR[s.mood()] ?? window.WHITE)
     ui.label("Cariño por ti")
-    ui.bar(s.bond(YO).affection / 2 + 0.5, castillo.rgb(214, 70, 100))
+    ui.bar(s.bond(YO).affection / 2 + 0.5, window.rgb(214, 70, 100))
 }
 
 test "un insulto se recuerda y un regalo ayuda" {
     var p = crear(5)
     let antes = p.gente[0].alma.bond(YO).affection
-    p.gente[0].alma.live(alma.Event.Insult, YO)
+    p.gente[0].alma.live(npc.Event.Insult, YO)
     let peor = p.gente[0].alma.bond(YO).affection
     assert peor < antes
-    p.gente[0].alma.live(alma.Event.Gift(80), YO)
+    p.gente[0].alma.live(npc.Event.Gift(80), YO)
     assert p.gente[0].alma.bond(YO).affection > peor
 }
 
 test "el pueblo vive solo" {
     var p = crear(5)
-    let lejos = instinto.Mover(at: vuelo.Vec2(x: -5000))
+    let lejos = behavior.Mover(at: geometry.Vec2(x: -5000))
     for _ in 0..1800 { p.mover(lejos, 1.0 / 30.0) }
     assert p.gente.any((h) => len(h.alma.bonds) > 1)
     assert p.gente.all((h) => h.cuerpo.at.x > 0.0)
 }
 
 molly {
-    var w = try castillo.open("La aldea", 800, 500)
+    var w = try window.open("La aldea", 800, 500)
     let d = Dibujos(
-        gente: aleteo.Sheet(image: try retrato.load("aldea/gente.png"), columns: 4, rows: 8),
-        suelo: aleteo.Sheet(image: try retrato.load("aldea/suelo.png"), columns: 6),
-        arbol: aleteo.Sheet(image: try retrato.load("aldea/arbol.png")),
-        casa: aleteo.Sheet(image: try retrato.load("aldea/casa.png")),
-        luna: aleteo.Sheet(image: try retrato.load("isometrico/luna.png"), columns: 4, rows: 2),
+        gente: sprite.Sheet(image: try image.load("aldea/gente.png"), columns: 4, rows: 8),
+        suelo: sprite.Sheet(image: try image.load("aldea/suelo.png"), columns: 6),
+        arbol: sprite.Sheet(image: try image.load("aldea/arbol.png")),
+        casa: sprite.Sheet(image: try image.load("aldea/casa.png")),
+        luna: sprite.Sheet(image: try image.load("isometrico/luna.png"), columns: 4, rows: 2),
     )
-    var controles = garra.movement()
+    var controles = input.movement()
     controles.bind("conversar", ["e", "pad:a"])
     controles.bind("regalar", ["r", "pad:y"])
     controles.bind("insultar", ["q", "pad:x"])
     controles.bind("empujar", ["f", "pad:b"])
 
     var pueblo = crear(5)
-    var luna = instinto.Mover(at: vuelo.Vec2(x: float(ANCHO), y: float(ALTO)) * (LADO / 2), speed: 150, agility: 12)
-    var camara = acecho.Camera(view: vuelo.Vec2(x: 800, y: 500), center: luna.at)
-    var ui = grimorio.Ui(theme: grimorio.Theme(letters: 12, row: 24, gap: 7))
+    var luna = behavior.Mover(at: geometry.Vec2(x: float(ANCHO), y: float(ALTO)) * (LADO / 2), speed: 150, agility: 12)
+    var camara = camera.Camera(view: geometry.Vec2(x: 800, y: 500), center: luna.at)
+    var ui = ui.Ui(theme: ui.Theme(letters: 12, row: 24, gap: 7))
     var paso = 0.0
-    var chispas = cenizas.sparks()
+    var chispas = particles.sparks()
 
     while w.next_frame() {
         luna.push(controles.direction(w, "left", "right", "up", "down"), w.dt)
@@ -286,42 +293,42 @@ molly {
         if let i = quien {
             var tema = ""
             if controles.pressed(w, "conversar") {
-                pueblo.gente[i].alma.live(alma.Event.Greeting, YO)
-                tema = pueblo.dado.pick(["saludo", "recuerdo", "sueño", "miedo", "chiste", "secreto"]) ?? "saludo"
+                pueblo.gente[i].alma.live(npc.Event.Greeting, YO)
+                tema = pueblo.dado.pick(["greeting", "memory", "dream", "fear", "joke", "secret"]) ?? "greeting"
             }
             if controles.pressed(w, "regalar") {
-                pueblo.gente[i].alma.live(alma.Event.Gift(60), YO)
-                tema = "gracias"
+                pueblo.gente[i].alma.live(npc.Event.Gift(60), YO)
+                tema = "thanks"
             }
             if controles.pressed(w, "insultar") {
-                pueblo.gente[i].alma.live(alma.Event.Insult, YO)
-                tema = "amenaza"
+                pueblo.gente[i].alma.live(npc.Event.Insult, YO)
+                tema = "threat"
             }
             if controles.pressed(w, "empujar") {
-                pueblo.gente[i].alma.live(alma.Event.Attack(35), YO)
+                pueblo.gente[i].alma.live(npc.Event.Attack(35), YO)
                 pueblo.gente[i].cuerpo.velocity = (pueblo.gente[i].cuerpo.at - luna.at).normalized() * 320.0
                 camara.shake(7)
-                chispas.at = pueblo.gente[i].cuerpo.at - vuelo.Vec2(y: 20)
+                chispas.at = pueblo.gente[i].cuerpo.at - geometry.Vec2(y: 20)
                 chispas.burst(24)
-                tema = "amenaza"
+                tema = "threat"
             }
             if tema != "" { pueblo.gente[i].decir(pueblo.gente[i].alma.say(tema, YO)) }
         }
 
         camara.follow(luna.at, 5, w.dt)
-        camara.keep_inside(vuelo.Vec2(), vuelo.Vec2(x: float(ANCHO), y: float(ALTO)) * LADO)
+        camara.keep_inside(geometry.Vec2(), geometry.Vec2(x: float(ANCHO), y: float(ALTO)) * LADO)
         camara.update_shake(w.dt)
         chispas.update(w.dt)
 
-        w.clear(castillo.rgb(60, 100, 60))
+        w.clear(window.rgb(60, 100, 60))
         dibujar(w, pueblo, d, camara, luna, paso)
-        chispas.draw_from(w, camara.to_screen(vuelo.Vec2()), 1)
+        chispas.draw_from(w, camara.to_screen(geometry.Vec2()), 1)
         ui.begin(w)
         for h in pueblo.gente {
-            if h.habla > 0.0 { ui.bubble(w, camara.to_screen(h.cuerpo.at) - vuelo.Vec2(y: 48), h.frase, 10) }
+            if h.habla > 0.0 { ui.bubble(w, camara.to_screen(h.cuerpo.at) - geometry.Vec2(y: 48), h.frase, 10) }
         }
         if let i = quien { ficha(ui, pueblo.gente[i].alma) }
-        w.rect(0, 476, 800, 24, castillo.BLACK.fade(150))
-        w.text(12, 483, "E conversar  R regalar  Q insultar  F empujar", 11, castillo.WHITE)
+        w.rect(0, 476, 800, 24, window.BLACK.fade(150))
+        w.text(12, 483, "E conversar  R regalar  Q insultar  F empujar", 11, window.WHITE)
     }
 }

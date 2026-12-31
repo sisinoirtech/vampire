@@ -1,0 +1,78 @@
+// Varias cosas a la vez, para que el juego siga mientras algo tarda.
+//
+//   let mapa = parallel.start(() => crear_mapa(500))
+//   ...
+//   if let m = mapa.get() { ... }       // solo si ya terminó
+//   let m = mapa.wait()                 // espera
+//
+// Cada tarea trabaja con su propia copia de lo que usa: nada de lo que haga
+// cambia tus variables, y no hay forma de que dos se estorben.
+
+pub struct Task[T] {
+    ask: fn(bool) -> T?
+
+    fn is_done(self) -> bool { return self.ask(false) != none }
+
+    // El resultado, si ya está.
+    fn get(self) -> T? { return self.ask(false) }
+
+    // Espera el resultado.
+    fn wait(self) -> T {
+        if let v = self.ask(true) { return v }
+        panic("la tarea terminó sin resultado")
+    }
+}
+
+// Empieza a calcular `f` en otro núcleo.
+pub fn start[T](f: fn() -> T) -> Task[T] { return Task(ask: native_start(f)) }
+
+// Cuántas cosas puede hacer de verdad a la vez este equipo.
+pub fn cores() -> int { return native_cores() }
+
+// Como `xs.map(f)`, repartido entre todos los núcleos. Conviene cuando `f`
+// tarda: repartir también cuesta algo.
+pub fn map[T, U](xs: list[T], f: fn(T) -> U) -> list[U] {
+    if len(xs) < 2 or cores() == 1 { return xs.map(f) }
+    // Más partes que núcleos, por si algunas tardan más que otras.
+    let size = max(len(xs) / (cores() * 4), 1)
+    var tasks: list[Task[list[U]]] = []
+    for part in xs.chunks(size) { tasks.push(start(() => part.map(f))) }
+    var out: list[U] = []
+    for t in tasks { out += t.wait() }
+    return out
+}
+
+// Una fila por la que las tareas se mandan valores.
+//
+//   let avisos: parallel.Channel[text] = parallel.channel()
+//   parallel.start(() => trabajar(avisos))
+//   if let a = avisos.take() { print(a) }
+pub struct Channel[T] {
+    use_it: fn(int, T?) -> T?
+
+    // Envía una copia. `false` si el canal ya se cerró.
+    fn send(self, value: T) -> bool { return self.use_it(0, value) != none }
+
+    // El próximo valor, si hay.
+    fn take(self) -> T? { return self.use_it(1, none) }
+
+    // Espera el próximo valor. `none` si el canal se cerró, o si ya nadie más
+    // lo tiene para enviar.
+    fn wait(self) -> T? { return self.use_it(2, none) }
+
+    // Todo lo que llegó hasta ahora.
+    fn all(self) -> list[T] {
+        var out: list[T] = []
+        while true {
+            if let v = self.take() { out.push(v) } else { return out }
+        }
+        return out
+    }
+
+    fn close(self) { self.use_it(3, none) }
+}
+
+pub fn channel[T]() -> Channel[T] {
+    let use_it: fn(int, T?) -> T? = native_channel()
+    return Channel(use_it: use_it)
+}

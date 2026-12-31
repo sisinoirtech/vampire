@@ -1,97 +1,121 @@
-//! Los nombres de las bibliotecas incluidas, y con qué nombre se las suele
+//! Los nombres de las bibliotecas incluidas, y con qué otros nombres se las suele
 //! buscar.
 
-/// Grupo, y sus bibliotecas: nombre, nombre común y qué hace.
+/// Grupo, y sus bibliotecas: nombre, otros nombres (los comunes y los que tuvo
+/// antes) y qué hace.
 type Group = (&'static str, &'static [(&'static str, &'static str, &'static str)]);
 
 pub const GROUPS: &[Group] = &[
     (
-        "Juegos",
+        "Ventana y dibujo",
         &[
-            ("castillo", "window", "ventana, dibujo, teclado y ratón"),
-            ("retrato", "image", "imágenes PNG"),
-            ("aleteo", "sprite", "láminas y animaciones"),
-            ("aullido", "sound", "efectos y música"),
-            ("acecho", "camera", "la cámara que sigue al personaje"),
-            ("golem", "physics", "física: gravedad, choques y rebotes"),
-            ("laberinto", "grid", "mapas de casillas y caminos"),
-            ("vuelo", "vec", "posiciones y direcciones en 2D y 3D"),
-            ("espejo", "matrix", "giros y proyecciones en 3D"),
-            ("destino", "random", "números al azar"),
-            ("garra", "input", "acciones con teclado, ratón y mandos"),
-            ("cripta", "tilemap", "mapas de casillas hechos con Tiled"),
-            ("grimorio", "ui", "menús, botones y barras"),
-            ("bruma", "tween", "transiciones suaves"),
-            ("medianoche", "timer", "avisos después de un rato"),
-            ("metamorfosis", "states", "estados de un personaje"),
-            ("cenizas", "particles", "partículas: fuego, humo y chispas"),
-            ("vitral", "color", "mezclas y degradados de color"),
-            ("tormenta", "noise", "ruido para crear mundos"),
-            ("reliquia", "save", "guardar y cargar partidas"),
-            ("lenguas", "translate", "el juego en varios idiomas"),
+            (
+                "window",
+                "display screen graphics canvas castillo",
+                "ventana, dibujo, teclado, ratón, pantalla táctil y lienzos",
+            ),
+            ("image", "texture bitmap png retrato", "imágenes PNG: cargar, editar puntos y guardar"),
+            ("sprite", "spritesheet atlas aleteo", "láminas y animaciones por cuadros"),
+            ("font", "ttf label fonts", "letras de cualquier tipografía TTF u OTF"),
+            ("camera", "viewport acecho", "la cámara que sigue al personaje"),
+            ("lighting2d", "light shadow lights", "luces y sombras en 2D"),
+            ("particles", "particle vfx cenizas", "partículas: fuego, humo y chispas"),
+            ("color", "colors gradient vitral", "mezclas y degradados de color"),
+            ("ui", "gui button menu grimorio", "menús, botones y barras"),
+        ],
+    ),
+    ("Sonido", &[("audio", "sound music mixer aullido", "efectos y música WAV y OGG, canales, eco y sala")]),
+    (
+        "Mundo y movimiento",
+        &[
+            ("scene", "node tree gameobject", "árbol de objetos: padres, hijos y grupos"),
+            ("physics2d", "physics rigidbody collision golem", "física 2D: choques, uniones y rayos"),
+            ("navigation", "navmesh pathfinding agent", "caminos por zonas y campos de flechas"),
+            ("animation", "animator skeleton ik", "momentos clave, mezclas y esqueletos"),
+            ("tween", "ease easing bruma", "transiciones suaves"),
+            (
+                "geometry",
+                "vec vector vector2 vector3 transform quaternion matrix rect vuelo espejo",
+                "posiciones, figuras, giros y matrices en 2D y 3D",
+            ),
+            ("grid", "astar map laberinto", "mapas de casillas y caminos"),
+            ("tilemap", "tiled tiles cripta", "mapas de casillas hechos con Tiled"),
+            ("noise", "perlin simplex tormenta", "ruido para crear mundos"),
+        ],
+    ),
+    (
+        "Juego",
+        &[
+            ("input", "controls gamepad joystick garra", "acciones con teclado, ratón y mandos"),
+            ("timer", "timers cooldown medianoche", "avisos después de un rato"),
+            ("state_machine", "states fsm statemachine metamorfosis", "estados de un personaje"),
+            ("random", "rand destino", "números al azar"),
+            ("savegame", "save playerprefs reliquia", "guardar y cargar partidas"),
+            ("localization", "translate i18n lenguas", "el juego en varios idiomas"),
+            ("network", "socket sockets multiplayer udp tcp", "partidas en línea, TCP y UDP"),
         ],
     ),
     (
         "Personajes",
         &[
-            ("alma", "npc", "personalidad, emociones, recuerdos y diálogo"),
-            ("instinto", "steering", "moverse, percibir y decidir"),
+            ("npc", "character dialogue personality alma", "personalidad, emociones, recuerdos y diálogo"),
+            ("behavior", "steering ai behaviortree instinto", "moverse, percibir y decidir"),
         ],
     ),
     (
         "Datos",
         &[
-            ("pergamino", "json", "leer y escribir JSON"),
-            ("catacumba", "csv", "tablas CSV"),
-            ("dinastia", "xml", "leer y escribir XML"),
-            ("ritual", "config", "archivos de configuración"),
-            ("ataud", "zip", "comprimir, y archivos ZIP"),
-            ("disfraz", "encoding", "base64, hexadecimal, direcciones web y HTML"),
-            ("aquelarre", "set", "conjuntos, sin repetidos"),
-            ("cortejo", "deque", "filas por los dos lados"),
-            ("linaje", "queue", "filas con prioridad"),
-            ("guarida", "cache", "recordar lo que cuesta calcular"),
+            ("json", "pergamino", "leer y escribir JSON"),
+            ("csv", "catacumba", "tablas CSV"),
+            ("xml", "html dinastia", "leer y escribir XML"),
+            ("config", "ini settings ritual", "archivos de configuración"),
+            ("compression", "zip gzip deflate ataud", "comprimir, y archivos ZIP"),
+            ("encoding", "base64 hex url disfraz", "base64, hexadecimal, direcciones web y HTML"),
+            ("set", "hashset aquelarre", "conjuntos, sin repetidos"),
+            ("deque", "stack cortejo", "filas por los dos lados"),
+            ("priority_queue", "queue heap linaje", "filas con prioridad"),
+            ("cache", "memoize guarida", "recordar lo que cuesta calcular"),
         ],
     ),
     (
         "Textos y números",
         &[
-            ("olfato", "regex", "buscar con patrones"),
-            ("gala", "format", "números para mostrar"),
-            ("alquimia", "math", "raíces, ángulos y redondeo"),
-            ("tesoro", "decimal", "decimales exactos, para dinero"),
-            ("leviatan", "bigint", "enteros gigantes"),
-            ("quimera", "complex", "números complejos"),
+            ("regex", "re olfato", "buscar con patrones"),
+            ("format", "fmt gala", "números para mostrar"),
+            ("math", "maths alquimia", "raíces, ángulos y redondeo"),
+            ("decimal", "money tesoro", "decimales exactos, para dinero"),
+            ("bigint", "big leviatan", "enteros gigantes"),
+            ("complex", "quimera", "números complejos"),
         ],
     ),
     (
         "Sistema",
         &[
-            ("eternidad", "dates", "fechas, horas y cronómetros"),
-            ("sendero", "path", "rutas de archivos"),
-            ("mausoleo", "folders", "carpetas completas"),
-            ("conjuro", "options", "opciones con que se abre el programa"),
-            ("cronica", "log", "registro de lo que pasa"),
-            ("legion", "tasks", "hacer varias cosas a la vez"),
-            ("esbirro", "process", "abrir otros programas"),
-            ("cuervo", "http", "pedir y enviar por internet"),
-            ("sangre", "hash", "huellas de datos"),
-            ("sombra", "secret", "claves y códigos secretos"),
+            ("datetime", "dates date stopwatch eternidad", "fechas, horas y cronómetros"),
+            ("path", "paths sendero", "rutas de archivos"),
+            ("filesystem", "folders fs directory mausoleo", "carpetas completas"),
+            ("arguments", "options argparse cli conjuro", "opciones con que se abre el programa"),
+            ("logging", "log logger cronica", "registro de lo que pasa"),
+            ("parallel", "tasks threads async thread legion", "hacer varias cosas a la vez"),
+            ("process", "subprocess esbirro", "abrir otros programas"),
+            ("http", "requests fetch cuervo", "pedir y enviar por internet"),
+            ("hashing", "hash sha256 crypto sangre", "huellas de datos"),
+            ("secrets", "secret password sombra", "claves y códigos secretos"),
         ],
     ),
 ];
 
 /// La biblioteca que se suele llamar `common` en otros lenguajes.
 pub fn find(common: &str) -> Option<&'static str> {
-    GROUPS.iter().flat_map(|g| g.1).find(|l| l.1 == common).map(|l| l.0)
+    GROUPS.iter().flat_map(|g| g.1).find(|l| l.1.split(' ').any(|n| n == common)).map(|l| l.0)
 }
 
 pub fn list() -> String {
     let mut out = String::from("Bibliotecas incluidas. Se usan con `import`:\n");
     for (group, libraries) in GROUPS {
         out += &format!("\n{group}\n");
-        for (name, common, about) in *libraries {
-            out += &format!("  {name:<11}{about}  ({common})\n");
+        for (name, _, about) in *libraries {
+            out += &format!("  {name:<16}{about}\n");
         }
     }
     out

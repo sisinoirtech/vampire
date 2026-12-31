@@ -1,0 +1,228 @@
+---
+use files
+import camera, sprite, window, grid, filesystem, json, image, geometry
+---
+
+// Mapas dibujados en Tiled, el editor gratuito de mapeditor.org. Se guardan
+// como JSON, con las láminas adentro del mapa ("embed in map").
+//
+//   let mapa = try tilemap.load("mapas/pueblo.json")
+//   mapa.draw(w, camara)
+//   if mapa.is_solid(mapa.cell_at(jugador)) { ... }
+
+pub struct Layer {
+    name: text
+    // El dibujo de cada casilla; 0 es nada.
+    tiles: grid.Grid[int]
+    visible: bool
+}
+
+// Una marca puesta en el mapa: dónde nace el jugador, una puerta, un cofre.
+pub struct Mark {
+    name: text
+    kind: text
+    area: geometry.Rect
+    fields: dict[text, json.Json]
+}
+
+struct Tiles {
+    first: int
+    count: int
+    sheet: sprite.Sheet
+}
+
+pub struct Map {
+    width: int
+    height: int
+    tile: geometry.Vec2
+    layers: list[Layer]
+    marks: list[Mark]
+    sheets: list[Tiles]
+    // Dibujos por los que no se puede pasar: los que en Tiled tienen la
+    // propiedad `solid` marcada.
+    solid: dict[int, bool]
+
+    fn layer(self, name: text) -> Layer? { return self.layers.find((l) => l.name == name) }
+    fn mark(self, name: text) -> Mark? { return self.marks.find((m) => m.name == name) }
+    fn marks_of(self, kind: text) -> list[Mark] { return self.marks.filter((m) => m.kind == kind) }
+
+    fn cell_at(self, p: geometry.Vec2) -> grid.Cell {
+        return grid.Cell(x: floor(p.x / self.tile.x), y: floor(p.y / self.tile.y))
+    }
+
+    // El centro de una casilla, en puntos.
+    fn center_of(self, c: grid.Cell) -> geometry.Vec2 {
+        return geometry.Vec2(x: (float(c.x) + 0.5) * self.tile.x, y: (float(c.y) + 0.5) * self.tile.y)
+    }
+
+    // Fuera del mapa también cuenta como muro.
+    fn is_solid(self, c: grid.Cell) -> bool {
+        if c.x < 0 or c.y < 0 or c.x >= self.width or c.y >= self.height { return true }
+        for l in self.layers {
+            if self.solid.contains(l.tiles.get(c) ?? 0) { return true }
+        }
+        return false
+    }
+
+    // Todas las casillas, para `.path`: `true` donde se puede pasar.
+    fn walkable(self) -> grid.Grid[bool] {
+        var out = grid.filled(self.width, self.height, true)
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let c = grid.Cell(x: x, y: y)
+                out.set(c, not self.is_solid(c))
+            }
+        }
+        return out
+    }
+
+    // Los muros como rectángulos, juntando los que van seguidos. Para `physics2d`.
+    fn walls(self) -> list[geometry.Rect] {
+        var out: list[geometry.Rect] = []
+        for y in 0..self.height {
+            var x = 0
+            while x < self.width {
+                var end = x
+                while end < self.width and self.is_solid(grid.Cell(x: end, y: y)) { end += 1 }
+                if end > x {
+                    out.push(geometry.Rect(
+                        x: float(x) * self.tile.x,
+                        y: float(y) * self.tile.y,
+                        width: float(end - x) * self.tile.x,
+                        height: self.tile.y,
+                    ))
+                }
+                x = end + 1
+            }
+        }
+        return out
+    }
+
+    // Dibuja todas las capas visibles, solo lo que alcanza a ver la cámara.
+    fn draw(self, w: window.Window, camera: camera.Camera) {
+        for l in self.layers { if l.visible { self.draw_layer(w, camera, l) } }
+    }
+
+    // Una sola, para poder poner personajes entre medio.
+    fn draw_layer(self, w: window.Window, camera: camera.Camera, layer: Layer) {
+        let seen = camera.visible()
+        let from = self.cell_at(seen.corner())
+        let to = self.cell_at(seen.corner() + geometry.Vec2(x: seen.width, y: seen.height))
+        for y in max(from.y, 0)..min(to.y + 1, self.height) {
+            for x in max(from.x, 0)..min(to.x + 1, self.width) {
+                let tile = layer.tiles.get(grid.Cell(x: x, y: y)) ?? 0
+                if tile == 0 { continue }
+                for s in self.sheets {
+                    if tile >= s.first and tile < s.first + s.count {
+                        let at = camera.to_screen(geometry.Vec2(x: float(x) * self.tile.x, y: float(y) * self.tile.y))
+                        s.sheet.draw_with(w, tile - s.first, at, window.Look(scale: camera.zoom))
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn floor(x: float) -> int {
+    let n = int(x) ?? 0
+    if x < 0.0 and float(n) != x { return n - 1 }
+    return n
+}
+
+// Una ruta relativa parte de la carpeta del programa.
+pub fn load(path: text) -> Map or Error { return parse(try filesystem.load(path), folder(path)) }
+
+fn folder(path: text) -> text {
+    let parts = path.replace("\\", "/").split("/")
+    return parts.slice(0, len(parts) - 1).map((p) => p + "/").join("")
+}
+
+fn number(j: json.Json, name: text) -> int {
+    if let v = j.get(name) { return v.int() ?? 0 }
+    return 0
+}
+
+fn decimal(j: json.Json, name: text) -> float {
+    if let v = j.get(name) { return v.float() ?? 0.0 }
+    return 0
+}
+
+fn word(j: json.Json, name: text) -> text {
+    if let v = j.get(name) { return v.text() ?? "" }
+    return ""
+}
+
+fn items(j: json.Json, name: text) -> list[json.Json] {
+    if let v = j.get(name) { return v.list() }
+    return []
+}
+
+fn properties(j: json.Json) -> dict[text, json.Json] {
+    var out: dict[text, json.Json] = []
+    for p in items(j, "properties") { out[word(p, "name")] = p.get("value") ?? json.null() }
+    return out
+}
+
+// `from` es la carpeta donde están las láminas, terminada en `/`.
+pub fn parse(content: text, from: text) -> Map or Error {
+    let j = try json.parse(content)
+    let width = number(j, "width")
+    let height = number(j, "height")
+    if width < 1 or height < 1 { return Error("no es un mapa de Tiled guardado como JSON") }
+    if word(j, "orientation") != "orthogonal" { return Error("por ahora solo se leen mapas ortogonales") }
+    var out = Map(
+        width: width,
+        height: height,
+        tile: geometry.Vec2(x: decimal(j, "tilewidth"), y: decimal(j, "tileheight")),
+        layers: [],
+        marks: [],
+        sheets: [],
+        solid: [],
+    )
+    for t in items(j, "tilesets") {
+        if word(t, "source") != "" { return Error("la lámina `{word(t, "source")}` está aparte: elige \"embed in map\" en Tiled") }
+        let first = number(t, "firstgid")
+        let columns = max(number(t, "columns"), 1)
+        let count = number(t, "tilecount")
+        let image = try image.load(from + word(t, "image"))
+        out.sheets.push(Tiles(
+            first: first,
+            count: count,
+            sheet: sprite.Sheet(image: image, columns: columns, rows: max(count / columns, 1)),
+        ))
+        for tile in items(t, "tiles") {
+            if let s = properties(tile)["solid"] { if s.bool() ?? false { out.solid[first + number(tile, "id")] = true } }
+        }
+    }
+    for l in items(j, "layers") {
+        let name = word(l, "name")
+        let shown = l.get("visible") ?? json.from_bool(true)
+        match word(l, "type") {
+            "tilelayer": {
+                let data = items(l, "data").map((n) => n.int() ?? 0)
+                if len(data) != width * height { return Error("la capa `{name}` está comprimida: en Tiled elige el formato CSV") }
+                // Los números enormes son casillas giradas; se dibujan derechas.
+                let tiles = data.map((n) => n % 268435456)
+                out.layers.push(Layer(
+                    name: name,
+                    tiles: grid.Grid(width: width, height: height, items: tiles),
+                    visible: shown.bool() ?? true,
+                ))
+            }
+            "objectgroup": {
+                for o in items(l, "objects") {
+                    var kind = word(o, "type")
+                    if kind == "" { kind = word(o, "class") }
+                    out.marks.push(Mark(
+                        name: word(o, "name"),
+                        kind: kind,
+                        area: geometry.Rect(x: decimal(o, "x"), y: decimal(o, "y"), width: decimal(o, "width"), height: decimal(o, "height")),
+                        fields: properties(o),
+                    ))
+                }
+            }
+            else: {}
+        }
+    }
+    return out
+}

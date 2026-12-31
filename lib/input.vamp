@@ -1,0 +1,115 @@
+---
+import window, geometry
+---
+
+// Acciones en vez de teclas: el juego pregunta por "saltar", y da lo mismo si
+// se aprieta la barra, un botón del ratón o uno del mando.
+//
+//   var g = input.Controls()
+//   g.bind("saltar", ["space", "pad:a"])
+//   g.bind("izquierda", ["left", "a", "stick:left"])
+//   ...
+//   if g.pressed(w, "saltar") { ... }
+//   let rumbo = g.direction(w, "izquierda", "derecha", "arriba", "abajo")
+
+pub struct Controls {
+    // Cada acción y lo que la activa. Se puede guardar y cambiar desde un menú.
+    actions: dict[text, list[text]] = []
+    // Qué mando usa, para juegos de varios. -1 es cualquiera.
+    pad: int = -1
+    // Las palancas nunca quedan justo al centro: menos que esto no cuenta.
+    dead_zone: float = 0.2
+
+    // `inputs` puede llevar teclas ("space", "a"), el ratón ("mouse:left"),
+    // botones de mando ("pad:a", "pad:start"), gatillos ("trigger:left") y
+    // palancas ("stick:left", "stick2:up").
+    fn bind(var self, action: text, inputs: list[text]) { self.actions[action] = inputs }
+
+    // Si la acción está activa ahora.
+    fn down(self, w: window.Window, action: text) -> bool { return self.strength(w, action) > 0.0 }
+
+    // Si se activó en este cuadro. Las palancas y los gatillos no avisan así.
+    fn pressed(self, w: window.Window, action: text) -> bool {
+        for input in self.inputs(action) {
+            let name = input.after(":")
+            match input.before(":") {
+                "mouse": { if w.mouse_pressed(name) { return true } }
+                "pad": { for p in self.pads(w) { if w.pad_pressed(p, name) { return true } } }
+                "stick": {}
+                "stick2": {}
+                "trigger": {}
+                else: { if w.was_pressed(input) { return true } }
+            }
+        }
+        return false
+    }
+
+    // Con cuánta fuerza, de 0 a 1. Una tecla es todo o nada.
+    fn strength(self, w: window.Window, action: text) -> float {
+        var best = 0.0
+        for input in self.inputs(action) { best = max(best, self.force(w, input)) }
+        return best
+    }
+
+    // -1, 1 o algo intermedio, según dos acciones contrarias.
+    fn axis(self, w: window.Window, less: text, more: text) -> float {
+        return self.strength(w, more) - self.strength(w, less)
+    }
+
+    // Hacia dónde va el jugador. Nunca mide más de 1, tampoco en diagonal.
+    fn direction(self, w: window.Window, left: text, right: text, up: text, down: text) -> geometry.Vec2 {
+        return geometry.Vec2(x: self.axis(w, left, right), y: self.axis(w, up, down)).limit(1)
+    }
+
+    fn rumble(self, w: window.Window, strength: float, seconds: float) {
+        for p in self.pads(w) { w.rumble(p, strength, seconds) }
+    }
+
+    fn inputs(self, action: text) -> list[text] {
+        if let list = self.actions[action] { return list }
+        panic("no existe la acción `{action}`; hay: {self.actions.keys().join(", ")}")
+    }
+
+    fn pads(self, w: window.Window) -> list[int] {
+        // Al preguntar se empiezan a usar los mandos.
+        w.pads()
+        if self.pad >= 0 { return [self.pad] }
+        return [0, 1, 2, 3]
+    }
+
+    fn force(self, w: window.Window, input: text) -> float {
+        let name = input.after(":")
+        var out = 0.0
+        match input.before(":") {
+            "mouse": { if w.mouse_down(name) { return 1 } }
+            "pad": { for p in self.pads(w) { if w.pad_down(p, name) { return 1 } } }
+            "trigger": { for p in self.pads(w) { out = max(out, self.clean(w.trigger(p, name))) } }
+            "stick": { for p in self.pads(w) { out = max(out, self.clean(toward(w.stick(p, "left"), name))) } }
+            "stick2": { for p in self.pads(w) { out = max(out, self.clean(toward(w.stick(p, "right"), name))) } }
+            else: { if w.is_down(input) { return 1 } }
+        }
+        return out
+    }
+
+    fn clean(self, x: float) -> float { return max(min((x - self.dead_zone) / (1.0 - self.dead_zone), 1.0), 0.0) }
+}
+
+fn toward(stick: geometry.Vec2, side: text) -> float {
+    match side {
+        "left": return -stick.x
+        "right": return stick.x
+        "up": return -stick.y
+        "down": return stick.y
+        else: panic("una palanca va hacia `left`, `right`, `up` o `down`, no hacia `{side}`")
+    }
+}
+
+// Lo más común para moverse: flechas, WASD, la cruz y la palanca del mando.
+pub fn movement() -> Controls {
+    var c = Controls()
+    c.bind("left", ["left", "a", "pad:left", "stick:left"])
+    c.bind("right", ["right", "d", "pad:right", "stick:right"])
+    c.bind("up", ["up", "w", "pad:up", "stick:up"])
+    c.bind("down", ["down", "s", "pad:down", "stick:down"])
+    return c
+}

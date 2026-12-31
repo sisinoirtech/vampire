@@ -1,11 +1,11 @@
 ---
 use files, time
-import castillo, vuelo, retrato, aullido, aleteo, acecho
+import window, geometry, image, audio, sprite, camera
 ---
 
 // Dibujos y sonidos, sin pantalla ni parlantes. Los archivos se buscan junto a
 // este programa aunque se ejecute desde otra carpeta.
-fn es(w: castillo.Window, x: int, y: int, c: castillo.Color) -> bool { 
+fn es(w: window.Window, x: int, y: int, c: window.Color) -> bool { 
     if let p = w.pixel(x, y) {
         return abs(p.r - c.r) < 8 and abs(p.g - c.g) < 8 and abs(p.b - c.b) < 8
     }
@@ -13,89 +13,89 @@ fn es(w: castillo.Window, x: int, y: int, c: castillo.Color) -> bool {
 }
 
 molly {
-    if let e = retrato.load("archivos/lámina.png").error() {
+    if let e = image.load("archivos/lámina.png").error() {
         if e.message != "abre la ventana antes de cargar imágenes" { panic(e.message) }
     }
-    var w = castillo.Window(width: 1, height: 1)
-    if let abierta = castillo.open("Prueba", 200, 100) { w = abierta } else {
+    var w = window.Window(width: 1, height: 1)
+    if let abierta = window.open("Prueba", 200, 100) { w = abierta } else {
         print("sin SDL")
         return
     }
-    let rojo = castillo.rgb(255, 0, 0)
-    let verde = castillo.rgb(0, 255, 0)
-    let azul = castillo.rgb(0, 0, 255)
-    let amarillo = castillo.rgb(255, 255, 0)
-    let fondo = castillo.rgb(100, 100, 100)
+    let rojo = window.rgb(255, 0, 0)
+    let verde = window.rgb(0, 255, 0)
+    let azul = window.rgb(0, 0, 255)
+    let amarillo = window.rgb(255, 255, 0)
+    let fondo = window.rgb(100, 100, 100)
 
-    let lamina = try retrato.load("archivos/lámina.png")
+    let lamina = try image.load("archivos/lámina.png")
     print("{lamina.width} {lamina.height}")
-    print(retrato.load("archivos/roto.png").error())
-    print(retrato.load("archivos/no.png").error())
-    let punto = try retrato.from_text(["ab", " a"], ["a": rojo, "b": azul.fade(0)])
-    print(retrato.from_text(["ab", "a"], ["a": rojo]).error())
+    print(image.load("archivos/roto.png").error())
+    print(image.load("archivos/no.png").error())
+    let punto = try image.from_text(["ab", " a"], ["a": rojo, "b": azul.fade(0)])
+    print(image.from_text(["ab", "a"], ["a": rojo]).error())
 
     w.next_frame()
     w.clear(fondo)
-    let grande = castillo.Look(scale: 10)
-    let toda = castillo.Part(x: 0, y: 0, width: 4, height: 2)
-    w.image_part(lamina, toda, vuelo.Vec2(), grande)
-    assert es(w, 5, 5, rojo) and es(w, 15, 5, verde) and es(w, 25, 5, azul) and es(w, 35, 5, castillo.WHITE)
-    assert es(w, 5, 15, fondo) and es(w, 15, 15, amarillo) and es(w, 35, 15, castillo.BLACK)
+    let grande = window.Look(scale: 10)
+    let toda = window.Part(x: 0, y: 0, width: 4, height: 2)
+    w.image_part(lamina, toda, geometry.Vec2(), grande)
+    assert es(w, 5, 5, rojo) and es(w, 15, 5, verde) and es(w, 25, 5, azul) and es(w, 35, 5, window.WHITE)
+    assert es(w, 5, 15, fondo) and es(w, 15, 15, amarillo) and es(w, 35, 15, window.BLACK)
     // Medio transparente.
-    assert es(w, 25, 15, castillo.rgb(178, 50, 178))
-    w.image_part(lamina, toda, vuelo.Vec2(x: 50), castillo.Look(scale: 10, flip: true))
-    assert es(w, 85, 5, rojo) and es(w, 55, 5, castillo.WHITE)
-    w.image_part(lamina, toda, vuelo.Vec2(x: 100), castillo.Look(scale: 10, color: castillo.rgb(255, 0, 0)))
-    assert es(w, 135, 5, rojo) and es(w, 115, 5, castillo.BLACK)
+    assert es(w, 25, 15, window.rgb(178, 50, 178))
+    w.image_part(lamina, toda, geometry.Vec2(x: 50), window.Look(scale: 10, flip: true))
+    assert es(w, 85, 5, rojo) and es(w, 55, 5, window.WHITE)
+    w.image_part(lamina, toda, geometry.Vec2(x: 100), window.Look(scale: 10, color: window.rgb(255, 0, 0)))
+    assert es(w, 135, 5, rojo) and es(w, 115, 5, window.BLACK)
     // Media vuelta alrededor del centro.
-    let medio = vuelo.Vec2(x: 0.5, y: 0.5)
-    w.image_part(lamina, toda, vuelo.Vec2(x: 170, y: 50), castillo.Look(scale: 10, angle: 3.14159265, pivot: medio))
-    assert es(w, 185, 55, rojo) and es(w, 155, 55, castillo.WHITE)
-    w.image(punto, vuelo.Vec2(x: 190, y: 90))
+    let medio = geometry.Vec2(x: 0.5, y: 0.5)
+    w.image_part(lamina, toda, geometry.Vec2(x: 170, y: 50), window.Look(scale: 10, angle: 3.14159265, pivot: medio))
+    assert es(w, 185, 55, rojo) and es(w, 155, 55, window.WHITE)
+    w.image(punto, geometry.Vec2(x: 190, y: 90))
     assert es(w, 190, 90, rojo) and es(w, 191, 90, fondo) and es(w, 190, 91, fondo) and es(w, 191, 91, rojo)
 
     // Láminas: el cuadro 5 es el amarillo.
-    let hoja = aleteo.Sheet(image: lamina, columns: 4, rows: 2)
-    hoja.draw_with(w, 5, vuelo.Vec2(x: 0, y: 60), castillo.Look(scale: 20))
+    let hoja = sprite.Sheet(image: lamina, columns: 4, rows: 2)
+    hoja.draw_with(w, 5, geometry.Vec2(x: 0, y: 60), window.Look(scale: 20))
     assert es(w, 10, 70, amarillo) and es(w, 25, 70, fondo)
-    var a = aleteo.Animation(frames: [4, 5, 6], speed: 10)
+    var a = sprite.Animation(frames: [4, 5, 6], speed: 10)
     var vistos: list[int] = []
     for _ in 0..7 {
         vistos.push(a.frame())
         a.update(0.1001)
     }
     print(vistos)
-    var una = aleteo.Animation(frames: [1, 2], speed: 10, repeat: false)
+    var una = sprite.Animation(frames: [1, 2], speed: 10, repeat: false)
     print("{una.frame()} {una.is_done()}")
     una.update(5)
     print("{una.frame()} {una.is_done()}")
 
     // Las letras del español se ven; una letra que no existe se ve distinta.
-    w.clear(castillo.BLACK)
+    w.clear(window.BLACK)
     var puntos: dict[text, int] = []
     for letra in ["n", "ñ", "a", "á", "Ñ", "¿"] {
-        w.clear(castillo.BLACK)
-        w.text(0, 0, letra, 8, castillo.WHITE)
+        w.clear(window.BLACK)
+        w.text(0, 0, letra, 8, window.WHITE)
         var n = 0
-        for y in 0..8 { for x in 0..8 { if es(w, x, y, castillo.WHITE) { n += 1 } } }
+        for y in 0..8 { for x in 0..8 { if es(w, x, y, window.WHITE) { n += 1 } } }
         puntos[letra] = n
     }
     print((puntos["ñ"] ?? 0) > (puntos["n"] ?? 0) and (puntos["á"] ?? 0) > (puntos["a"] ?? 0) and puntos["Ñ"] != puntos["¿"])
 
-    var c = acecho.Camera(view: vuelo.Vec2(x: 200, y: 100), zoom: 2)
-    c.keep_inside(vuelo.Vec2(), vuelo.Vec2(x: 500, y: 30))
-    print("{c.center} {c.to_screen(vuelo.Vec2())} {c.to_world(c.to_screen(vuelo.Vec2(x: 7, y: 9)))}")
-    for _ in 0..100 { c.follow(vuelo.Vec2(x: 300, y: 15), 5, 0.05) }
-    print(c.center.distance(vuelo.Vec2(x: 300, y: 15)) < 0.01)
+    var c = camera.Camera(view: geometry.Vec2(x: 200, y: 100), zoom: 2)
+    c.keep_inside(geometry.Vec2(), geometry.Vec2(x: 500, y: 30))
+    print("{c.center} {c.to_screen(geometry.Vec2())} {c.to_world(c.to_screen(geometry.Vec2(x: 7, y: 9)))}")
+    for _ in 0..100 { c.follow(geometry.Vec2(x: 300, y: 15), 5, 0.05) }
+    print(c.center.distance(geometry.Vec2(x: 300, y: 15)) < 0.01)
 
-    let corto = try aullido.load("archivos/corto.wav")
+    let corto = try audio.load("archivos/corto.wav")
     print(corto.seconds)
-    if let e = aullido.load("archivos/roto.png").error() { print(e.message.starts_with("no se pudo abrir")) }
-    print(aullido.load("archivos/no.wav").error())
-    let tono = try aullido.tone(440, 0.05)
+    if let e = audio.load("archivos/roto.png").error() { print(e.message.starts_with("no se pudo abrir")) }
+    print(audio.load("archivos/no.wav").error())
+    let tono = try audio.tone(440, 0.05)
     let musica = corto.loop(0.5)
     let voz = tono.play()
-    let aguda = corto.play_with(0.2, 4)
+    let aguda = corto.play_with(audio.Playback(volume: 0.2, pitch: 4))
     print("{voz.is_playing()} {musica.is_playing()} {aguda.is_playing()}")
     time.wait(0.6)
     print("{voz.is_playing()} {musica.is_playing()} {aguda.is_playing()}")
@@ -106,15 +106,15 @@ molly {
     otra.set_volume(0)
     otra.stop()
     print(otra.is_playing())
-    aullido.stop_all()
+    audio.stop_all()
 
     // Con otra ventana, las imágenes de la anterior ya no sirven.
     w.close()
-    let segunda = try castillo.open("Otra", 50, 50)
-    let nueva = try retrato.from_text(["a"], ["a": verde])
+    let segunda = try window.open("Otra", 50, 50)
+    let nueva = try image.from_text(["a"], ["a": verde])
     segunda.clear(fondo)
-    segunda.image(lamina, vuelo.Vec2(x: 20, y: 20))
-    segunda.image(nueva, vuelo.Vec2())
+    segunda.image(lamina, geometry.Vec2(x: 20, y: 20))
+    segunda.image(nueva, geometry.Vec2())
     assert es(segunda, 20, 20, fondo) and es(segunda, 0, 0, verde)
     segunda.close()
     print("listo")

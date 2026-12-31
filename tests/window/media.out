@@ -1,0 +1,26 @@
+Color(r: 255, g: 0, b: 0, a: 255) Color(r: 0, g: 0, b: 255, a: 255) Color(r: 255, g: 255, b: 255, a: 255) 0
+Color(r: 255, g: 0, b: 0, a: 255) 6x8 Color(r: 255, g: 0, b: 0, a: 255) Color(r: 255, g: 0, b: 0, a: 255) [4278190335]
+Color(r: 76, g: 76, b: 76, a: 255) Color(r: 0, g: 255, b: 255, a: 255) Color(r: 113, g: 0, b: 141, a: 255) Color(r: 143, g: 0, b: 112, a: 255)
+Color(r: 255, g: 0, b: 0, a: 255) Color(r: 255, g: 255, b: 255, a: 255)
+Color(r: 128, g: 128, b: 128, a: 255)
+true true
+true
+Color(r: 100, g: 0, b: 0, a: 255) Color(r: 0, g: 50, b: 0, a: 255) Color(r: 100, g: 50, b: 0, a: 255) Color(r: 255, g: 255, b: 255, a: 255) Color(r: 0, g: 50, b: 0, a: 255)
+Color(r: 255, g: 0, b: 0, a: 255) Color(r: 0, g: 50, b: 0, a: 255)
+true
+320x200 Color(r: 100, g: 0, b: 0, a: 255)
+true
+Color(r: 9, g: 8, b: 7, a: 255)
+true true true 0.00
+["Hola que", "tal estas"]
+true
+Error("`archivos/mapa.json` no es una tipografía que se pueda usar")
+Error("no se pudo leer `archivos/no.ttf`")
+true [] [] Vec2(x: 0.0, y: 0.0) hola ñ false
+true true true
+1.00
+true true true
+true
+false true
+1.0 0.0 true true
+listo true

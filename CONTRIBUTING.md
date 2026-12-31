@@ -60,3 +60,7 @@ cargo run --release -- check /tmp/grande.vamp
 ```
 
 Al publicar un número, indica en qué equipo se midió.
+
+## Código de otros
+
+`lib/third_party` tiene dos archivos de [stb](https://github.com/nothings/stb), de Sean Barrett, sin cambios: `stb_truetype.h` lee tipografías y `stb_vorbis.h` lee OGG. Se pueden usar con licencia MIT o como dominio público; el texto está al final de cada uno.

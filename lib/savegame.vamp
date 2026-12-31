@@ -1,0 +1,69 @@
+---
+use files
+import json
+---
+
+// Guarda y carga partidas y preferencias, en la carpeta que el sistema tiene
+// para eso.
+//
+//   let r = savegame.new("Mi Juego")
+//   try r.save("partida 1", json.from_fields(["vida": json.from_int(80)]))
+//   let p = try r.load("partida 1")
+//
+// Primero escribe un archivo aparte y después lo cambia por el anterior, que
+// queda como copia: si se corta la luz justo ahí, no se pierde la partida.
+
+extern "system.c" { fn sys_data_folder() -> text }
+
+pub struct Shelf {
+    folder: text
+
+    fn file(self, name: text) -> text or Error {
+        let bad = ["/", "\\", ":", "*", "?", "\"", "<", ">", "|", ".."]
+        if name.trim() == "" or bad.any((b) => name.contains(b)) { return Error("`{name}` no sirve como nombre de partida") }
+        return "{self.folder}/{name}.json"
+    }
+
+    fn save(self, name: text, data: json.Json) -> none or Error {
+        let path = try self.file(name)
+        try files.make_folder(self.folder)
+        try files.write(path + ".nuevo", data.pretty())
+        if files.exists(path) { try files.move(path, path + ".anterior") }
+        try files.move(path + ".nuevo", path)
+    }
+
+    // Si la partida está dañada, entrega la anterior.
+    fn load(self, name: text) -> json.Json or Error {
+        let path = try self.file(name)
+        if let j = read(path) { return j }
+        if let j = read(path + ".anterior") { return j }
+        if not files.exists(path) { return Error("no existe la partida `{name}`") }
+        return read(path)
+    }
+
+    fn has(self, name: text) -> bool { return files.exists((self.file(name)) ?? "") }
+
+    // Los nombres de las guardadas, la más nueva primero.
+    fn list(self) -> list[text] {
+        let names = (files.list(self.folder) ?? []).filter((n) => n.ends_with(".json"))
+        let old = names.sorted_by((n) => -(files.modified("{self.folder}/{n}") ?? 0.0))
+        return old.map((n) => n.slice(0, len(n) - 5))
+    }
+
+    fn delete(self, name: text) -> none or Error {
+        let path = try self.file(name)
+        try files.delete(path)
+        if files.exists(path + ".anterior") { try files.delete(path + ".anterior") }
+    }
+}
+
+fn read(path: text) -> json.Json or Error { return json.parse(try files.read(path)) }
+
+// `game` es el nombre del juego, que da nombre a la carpeta.
+pub fn new(game: text) -> Shelf {
+    unsafe {
+        let base = sys_data_folder()
+        if base == "" { return Shelf(folder: game) }
+        return Shelf(folder: base + "/" + game)
+    }
+}

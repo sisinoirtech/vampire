@@ -1,0 +1,84 @@
+---
+use net, time
+import network
+---
+
+// Un servidor y dos clientes en este mismo equipo.
+
+fn say(e: network.Event) -> text {
+    match e {
+        Joined(id): return "entra {id}"
+        Message(id, content): return "{id} dice {content.slice(0, min(12, len(content)))} ({len(content)})"
+        Left(id): return "sale {id}"
+    }
+}
+
+molly {
+    var server = try network.serve_local(0)
+    var a = try network.connect("127.0.0.1", server.port())
+    a.send("hola ñandú")
+    a.send("")
+    // Uno grande llega entero, aunque viaje en pedazos.
+    var big = "x"
+    while len(big) < 300000 { big = big + big }
+    a.send(big)
+    var log: list[text] = []
+    var heard: list[text] = []
+    var b: network.Client? = none
+    for step in 0..3000 {
+        for e in server.poll() {
+            log.push(say(e))
+            match e {
+                Message(id, content): { if len(content) == 0 { server.send(id, "vacío") } }
+                Joined(id): server.send(id, "hola {id}")
+                Left(id): {}
+            }
+        }
+        heard += a.poll()
+        if len(log) >= 4 and len(heard) >= 2 { break }
+        time.wait(0.001)
+    }
+    log.each((l) => print(l))
+    print(heard)
+    print(server.address(1).starts_with("127.0.0.1:"))
+    a.close()
+    for step in 0..3000 {
+        let events = server.poll()
+        for e in events { print(say(e)) }
+        if len(events) > 0 { break }
+        time.wait(0.001)
+    }
+    let port = server.port()
+    server.close()
+
+    // Nadie escucha ahí.
+    if let late = network.connect("127.0.0.1", port) {
+        var c = late
+        for step in 0..3000 {
+            c.poll()
+            if c.failed { break }
+            time.wait(0.001)
+        }
+        print(c.is_open())
+    } else { print("false") }
+
+    // Mensajes sueltos.
+    let x = try network.udp(0)
+    let y = try network.udp(0)
+    print(x.send("127.0.0.1", y.port(), "ping"))
+    var got: list[network.Packet] = []
+    for step in 0..2000 {
+        got = y.receive()
+        if len(got) > 0 { break }
+        time.wait(0.001)
+    }
+    print("{got[0].text()} {y.reply(got[0], "pong")}")
+    for step in 0..2000 {
+        got = x.receive()
+        if len(got) > 0 { break }
+        time.wait(0.001)
+    }
+    print(got[0].text())
+    x.close()
+    y.close()
+}

@@ -170,65 +170,73 @@ fn run() {
 
 /// Archivos que vienen dentro de la herramienta y se usan con `import`.
 const LIBRARY: &[(&str, &str)] = &[
-    ("acecho", include_str!("../lib/acecho.vamp")),
-    ("aleteo", include_str!("../lib/aleteo.vamp")),
-    ("alma", include_str!("../lib/alma.vamp")),
-    ("alquimia", include_str!("../lib/alquimia.vamp")),
-    ("aquelarre", include_str!("../lib/aquelarre.vamp")),
-    ("ataud", include_str!("../lib/ataud.vamp")),
-    ("aullido", include_str!("../lib/aullido.vamp")),
-    ("bruma", include_str!("../lib/bruma.vamp")),
-    ("castillo", include_str!("../lib/castillo.vamp")),
-    ("catacumba", include_str!("../lib/catacumba.vamp")),
-    ("cenizas", include_str!("../lib/cenizas.vamp")),
-    ("conjuro", include_str!("../lib/conjuro.vamp")),
-    ("cortejo", include_str!("../lib/cortejo.vamp")),
-    ("cripta", include_str!("../lib/cripta.vamp")),
-    ("cronica", include_str!("../lib/cronica.vamp")),
-    ("cuervo", include_str!("../lib/cuervo.vamp")),
-    ("destino", include_str!("../lib/destino.vamp")),
-    ("dinastia", include_str!("../lib/dinastia.vamp")),
-    ("disfraz", include_str!("../lib/disfraz.vamp")),
-    ("esbirro", include_str!("../lib/esbirro.vamp")),
-    ("espejo", include_str!("../lib/espejo.vamp")),
-    ("eternidad", include_str!("../lib/eternidad.vamp")),
-    ("gala", include_str!("../lib/gala.vamp")),
-    ("garra", include_str!("../lib/garra.vamp")),
-    ("golem", include_str!("../lib/golem.vamp")),
-    ("grimorio", include_str!("../lib/grimorio.vamp")),
-    ("guarida", include_str!("../lib/guarida.vamp")),
-    ("instinto", include_str!("../lib/instinto.vamp")),
-    ("laberinto", include_str!("../lib/laberinto.vamp")),
-    ("legion", include_str!("../lib/legion.vamp")),
-    ("lenguas", include_str!("../lib/lenguas.vamp")),
-    ("leviatan", include_str!("../lib/leviatan.vamp")),
-    ("linaje", include_str!("../lib/linaje.vamp")),
-    ("mausoleo", include_str!("../lib/mausoleo.vamp")),
-    ("medianoche", include_str!("../lib/medianoche.vamp")),
-    ("metamorfosis", include_str!("../lib/metamorfosis.vamp")),
-    ("olfato", include_str!("../lib/olfato.vamp")),
-    ("pergamino", include_str!("../lib/pergamino.vamp")),
-    ("quimera", include_str!("../lib/quimera.vamp")),
-    ("reliquia", include_str!("../lib/reliquia.vamp")),
-    ("retrato", include_str!("../lib/retrato.vamp")),
-    ("ritual", include_str!("../lib/ritual.vamp")),
-    ("sangre", include_str!("../lib/sangre.vamp")),
-    ("sendero", include_str!("../lib/sendero.vamp")),
-    ("sombra", include_str!("../lib/sombra.vamp")),
-    ("tesoro", include_str!("../lib/tesoro.vamp")),
-    ("tormenta", include_str!("../lib/tormenta.vamp")),
-    ("vitral", include_str!("../lib/vitral.vamp")),
-    ("vuelo", include_str!("../lib/vuelo.vamp")),
+    ("animation", include_str!("../lib/animation.vamp")),
+    ("arguments", include_str!("../lib/arguments.vamp")),
+    ("audio", include_str!("../lib/audio.vamp")),
+    ("behavior", include_str!("../lib/behavior.vamp")),
+    ("bigint", include_str!("../lib/bigint.vamp")),
+    ("cache", include_str!("../lib/cache.vamp")),
+    ("camera", include_str!("../lib/camera.vamp")),
+    ("color", include_str!("../lib/color.vamp")),
+    ("complex", include_str!("../lib/complex.vamp")),
+    ("compression", include_str!("../lib/compression.vamp")),
+    ("config", include_str!("../lib/config.vamp")),
+    ("csv", include_str!("../lib/csv.vamp")),
+    ("datetime", include_str!("../lib/datetime.vamp")),
+    ("decimal", include_str!("../lib/decimal.vamp")),
+    ("deque", include_str!("../lib/deque.vamp")),
+    ("encoding", include_str!("../lib/encoding.vamp")),
+    ("filesystem", include_str!("../lib/filesystem.vamp")),
+    ("font", include_str!("../lib/font.vamp")),
+    ("format", include_str!("../lib/format.vamp")),
+    ("geometry", include_str!("../lib/geometry.vamp")),
+    ("grid", include_str!("../lib/grid.vamp")),
+    ("hashing", include_str!("../lib/hashing.vamp")),
+    ("http", include_str!("../lib/http.vamp")),
+    ("image", include_str!("../lib/image.vamp")),
+    ("input", include_str!("../lib/input.vamp")),
+    ("json", include_str!("../lib/json.vamp")),
+    ("lighting2d", include_str!("../lib/lighting2d.vamp")),
+    ("localization", include_str!("../lib/localization.vamp")),
+    ("logging", include_str!("../lib/logging.vamp")),
+    ("math", include_str!("../lib/math.vamp")),
+    ("navigation", include_str!("../lib/navigation.vamp")),
+    ("network", include_str!("../lib/network.vamp")),
+    ("noise", include_str!("../lib/noise.vamp")),
+    ("npc", include_str!("../lib/npc.vamp")),
+    ("parallel", include_str!("../lib/parallel.vamp")),
+    ("particles", include_str!("../lib/particles.vamp")),
+    ("path", include_str!("../lib/path.vamp")),
+    ("physics2d", include_str!("../lib/physics2d.vamp")),
+    ("priority_queue", include_str!("../lib/priority_queue.vamp")),
+    ("process", include_str!("../lib/process.vamp")),
+    ("random", include_str!("../lib/random.vamp")),
+    ("regex", include_str!("../lib/regex.vamp")),
+    ("savegame", include_str!("../lib/savegame.vamp")),
+    ("scene", include_str!("../lib/scene.vamp")),
+    ("secrets", include_str!("../lib/secrets.vamp")),
+    ("set", include_str!("../lib/set.vamp")),
+    ("sprite", include_str!("../lib/sprite.vamp")),
+    ("state_machine", include_str!("../lib/state_machine.vamp")),
+    ("tilemap", include_str!("../lib/tilemap.vamp")),
+    ("timer", include_str!("../lib/timer.vamp")),
+    ("tween", include_str!("../lib/tween.vamp")),
+    ("ui", include_str!("../lib/ui.vamp")),
+    ("window", include_str!("../lib/window.vamp")),
+    ("xml", include_str!("../lib/xml.vamp")),
 ];
 /// Archivos de C que usan esas bibliotecas.
 const LIBRARY_C: &[(&str, &str)] = &[
     ("asset.h", include_str!("../lib/asset.h")),
+    ("deflate.h", include_str!("../lib/deflate.h")),
+    ("font.c", include_str!("../lib/font.c")),
     ("font.h", include_str!("../lib/font.h")),
     ("hash.c", include_str!("../lib/hash.c")),
     ("http.c", include_str!("../lib/http.c")),
     ("image.c", include_str!("../lib/image.c")),
     ("inflate.h", include_str!("../lib/inflate.h")),
     ("lock.h", include_str!("../lib/lock.h")),
+    ("network.c", include_str!("../lib/network.c")),
     ("process.c", include_str!("../lib/process.c")),
     ("reader.c", include_str!("../lib/reader.c")),
     ("sdl.h", include_str!("../lib/sdl.h")),
@@ -237,6 +245,8 @@ const LIBRARY_C: &[(&str, &str)] = &[
     ("system.c", include_str!("../lib/system.c")),
     ("window.c", include_str!("../lib/window.c")),
     ("zip.c", include_str!("../lib/zip.c")),
+    ("third_party/stb_truetype.h", include_str!("../lib/third_party/stb_truetype.h")),
+    ("third_party/stb_vorbis.h", include_str!("../lib/third_party/stb_vorbis.h")),
 ];
 const AUTO: [(&str, &str); 2] =
     [("lists", include_str!("../lib/lists.vamp")), ("texts", include_str!("../lib/texts.vamp"))];
@@ -833,14 +843,15 @@ impl Build {
             }
         }
         // Los que vienen con Vampire pueden incluir sus encabezados.
-        let headers = LIBRARY_C.iter().filter(|l| path.is_none() && l.0.ends_with(".h"));
-        headers.clone().for_each(|h| key.add(h.1));
+        let headers = if path.is_none() { bundled_headers(code) } else { vec![] };
+        headers.iter().for_each(|h| key.add(h.1));
         let name = format!("{}.o", key.finish());
         let mut o = self.once(&name, |b, out| {
             let source = b.temp().join(format!("{name}.c"));
             b.write(&source, code);
             for (name, code) in headers {
                 let path = b.temp().join(name);
+                let _ = std::fs::create_dir_all(path.parent().unwrap());
                 b.write(&path, code.as_bytes());
             }
             let mut c = Command::new(&b.cc);
@@ -865,6 +876,22 @@ impl Build {
         self.dir = None;
         fail(msg)
     }
+}
+
+/// Los encabezados que usa un código en C de los que vienen con Vampire, y los
+/// que usan esos.
+fn bundled_headers(code: &[u8]) -> Vec<(&'static str, &'static str)> {
+    let mut found: Vec<(&str, &str)> = vec![];
+    let mut texts = vec![std::str::from_utf8(code).unwrap_or("")];
+    while let Some(text) = texts.pop() {
+        for h in LIBRARY_C.iter().filter(|h| h.0.ends_with(".h")) {
+            if !found.contains(h) && text.contains(&format!("#include \"{}\"", h.0)) {
+                found.push(*h);
+                texts.push(h.1);
+            }
+        }
+    }
+    found
 }
 
 fn run_cc(c: &mut Command) -> Result<(), String> {

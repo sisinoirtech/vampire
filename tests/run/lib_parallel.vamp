@@ -1,0 +1,106 @@
+---
+use time
+import parallel, random, hashing
+---
+
+struct Casa {
+    nombre: text
+    cuartos: list[int] = []
+    dueños: dict[text, float] = []
+    nota: text? = none
+}
+
+enum Cosa {
+    Nada
+    Dos(a: text, b: list[text])
+}
+
+let TABLA = ["uno", "dos", "tres"].map((t) => t.upper())
+
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn trabajar(id: int, salida: parallel.Channel[text], pedidos: parallel.Channel[int]) -> int {
+    var hechos = 0
+    while true {
+        if let p = pedidos.wait() {
+            salida.send("{p * p}")
+            hechos += 1
+        } else {
+            return hechos
+        }
+    }
+    return hechos
+}
+
+fn puede(n: int) -> int or Error {
+    if n > 2 { return Error("muy grande: {n}") }
+    return n
+}
+
+molly {
+    // Lo que hace la tarea no cambia lo de afuera.
+    var casa = Casa(nombre: "cripta", cuartos: [1, 2], dueños: ["Ana": 1.5], nota: "vieja")
+    let t = parallel.start(() => {
+        var c = casa
+        c.cuartos.push(3)
+        c.dueños["Luis"] = 2
+        c.nombre += " grande"
+        return c
+    })
+    casa.cuartos.push(9)
+    let otra = t.wait()
+    print("{otra} {casa.cuartos} {t.is_done()} {t.wait() == otra}")
+    print(parallel.start(() => Cosa.Dos("x", ["y", "z"])).wait())
+    print(parallel.start(() => TABLA.join("-") + "{TABLA}").wait() + TABLA[0])
+    print("{parallel.start(() => puede(1)).wait()} {parallel.start(() => puede(5)).wait()}")
+    print(parallel.start(() => (n: int) => n + len(casa.nombre)).wait()(1))
+    let duerme = parallel.start(() => {
+        time.wait(0.15)
+        return 7
+    })
+    print("{duerme.is_done()} {duerme.get()} {duerme.wait()} {duerme.get()}")
+
+    // A la vez de verdad: diez que duermen no tardan diez veces.
+    let antes = time.now()
+    var varias: list[parallel.Task[int]] = []
+    for i in 0..10 {
+        varias.push(parallel.start(() => {
+            time.wait(0.1)
+            return i
+        }))
+    }
+    print("{varias.map((v) => v.wait())} {time.now() - antes < 0.8}")
+
+    print(parallel.map([20, 21, 22, 23], fib))
+    var azar = random.from_seed(4)
+    let muchos = parallel.map(azar.shuffled(range(5000)), (n) => "{n}")
+    print("{len(muchos)} {parallel.map(range(3000), (n) => n * 2) == range(3000).map((n) => n * 2)} {parallel.cores() > 0}")
+    let huellas = parallel.map(range(200), (n) => hashing.sha256("{n}".bytes()))
+    print(huellas == range(200).map((n) => hashing.sha256("{n}".bytes())))
+
+    // Una tarea puede esperar a otras.
+    print(parallel.start(() => parallel.map([1, 2, 3], (n) => parallel.start(() => n * 10).wait())).wait())
+
+    // Canales.
+    let pedidos: parallel.Channel[int] = parallel.channel()
+    let salida: parallel.Channel[text] = parallel.channel()
+    let equipo = [1, 2, 3].map((id) => parallel.start(() => trabajar(id, salida, pedidos)))
+    for i in 0..100 { pedidos.send(i) }
+    pedidos.close()
+    print("{pedidos.send(5)} {equipo.map((e) => e.wait()).sum()}")
+    let todo = salida.all().map((x) => int(x) ?? 0).sorted()
+    print("{len(todo)} {todo.sum()} {salida.take()} {salida.wait()}")
+
+    // Se puede olvidar una tarea sin esperarla.
+    for i in 0..50 { parallel.start(() => [i, i]) }
+    print("listo")
+}
+
+fn range(n: int) -> list[int] {
+    var out: list[int] = []
+    for i in 0..n { out.push(i) }
+    return out
+}

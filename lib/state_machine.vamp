@@ -1,0 +1,53 @@
+// Estados: quieto, caminando, saltando. En cada momento hay uno solo, y se dice
+// a cuáles puede pasar.
+//
+//   var m = state_machine.new("quieto")
+//   m.allow("quieto", ["camina", "salta"])
+//   m.go("salta")
+//   if m.just_entered() { ... }
+
+pub struct Machine[S: key] {
+    state: S
+    previous: S
+    // Segundos en el estado actual.
+    time: float = 0
+    fresh: bool = true
+    rules: dict[S, list[S]] = []
+
+    // Desde `from` solo se puede pasar a `to`. Lo que no tiene reglas pasa a
+    // cualquiera.
+    fn allow(var self, from: S, to: list[S]) { self.rules[from] = to }
+
+    fn can(self, next: S) -> bool {
+        if let list = self.rules[self.state] { return list.contains(next) }
+        return true
+    }
+
+    // Cambia de estado. `false` si ya estaba en ese o si no se puede.
+    fn go(var self, next: S) -> bool {
+        if next == self.state or not self.can(next) { return false }
+        self.force(next)
+        return true
+    }
+
+    // Cambia aunque no esté permitido: para golpes, caídas y muertes.
+    fn force(var self, next: S) {
+        self.previous = self.state
+        self.state = next
+        self.time = 0
+        self.fresh = true
+    }
+
+    fn is_in(self, s: S) -> bool { return self.state == s }
+
+    // Si el cambio pasó en este cuadro.
+    fn just_entered(self) -> bool { return self.fresh }
+
+    // Va al final de cada cuadro.
+    fn update(var self, dt: float) {
+        self.time += dt
+        self.fresh = false
+    }
+}
+
+pub fn new[S: key](state: S) -> Machine[S] { return Machine(state: state, previous: state) }

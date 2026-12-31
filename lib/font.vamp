@@ -1,0 +1,153 @@
+---
+use files
+import geometry, math, window
+---
+
+// Letras de cualquier tipografía TTF u OTF.
+//
+//   let title = try font.load("fonts/gothic.ttf", 48)
+//   title.draw(w, geometry.vec2(40, 40), "Capítulo I", window.WHITE)
+
+extern "font.c" {
+    fn fnt_load(path: text, size: float) -> pointer?
+    fn fnt_error() -> text
+    fn fnt_height(font: pointer) -> float
+    fn fnt_ascent(font: pointer) -> float
+    fn fnt_kern(font: pointer, a: int, b: int) -> float
+    fn fnt_glyph(font: pointer, code: int, what: int) -> float
+    fn fnt_image(font: pointer) -> int
+}
+
+extern "window.c" { fn vw_is_open() -> bool }
+
+pub enum Align {
+    Left
+    Center
+    Right
+}
+
+pub struct Font {
+    data: pointer
+    // Alto de las letras, en puntos.
+    size: float
+    // Cuánto baja cada línea.
+    line_height: float
+    // Espacio extra entre letras.
+    spacing: float = 0
+
+    // Cuánto ocupa un texto.
+    fn measure(self, content: text) -> geometry.Vec2 {
+        var widest = 0.0
+        let lines = content.split("\n")
+        for l in lines { widest = max(widest, self.width(l)) }
+        return geometry.vec2(widest, self.line_height * float(len(lines)))
+    }
+
+    fn width(self, line: text) -> float {
+        var x = 0.0
+        var before = 0
+        unsafe {
+            for c in line.codes() {
+                if before != 0 { x += fnt_kern(self.data, before, c) + self.spacing }
+                x += fnt_glyph(self.data, c, 6)
+                before = c
+            }
+        }
+        return x
+    }
+
+    // `at` es la esquina de arriba a la izquierda.
+    fn draw(self, w: window.Window, at: geometry.Vec2, content: text, color: window.Color) {
+        unsafe {
+            // Primero se piden todas, para que la imagen ya las tenga.
+            let codes = content.codes()
+            for c in codes { fnt_glyph(self.data, c, 6) }
+            let image = window.Image(id: fnt_image(self.data), width: 1024, height: 1024)
+            var x = at.x
+            var y = at.y + fnt_ascent(self.data)
+            var before = 0
+            for c in codes {
+                if c == 10 {
+                    x = at.x
+                    y += self.line_height
+                    before = 0
+                    continue
+                }
+                if before != 0 { x += fnt_kern(self.data, before, c) + self.spacing }
+                before = c
+                let part = window.Part(
+                    x: fnt_glyph(self.data, c, 0),
+                    y: fnt_glyph(self.data, c, 1),
+                    width: fnt_glyph(self.data, c, 2),
+                    height: fnt_glyph(self.data, c, 3),
+                )
+                if part.width > 0.0 {
+                    let place = geometry.vec2(round(x + fnt_glyph(self.data, c, 4)), round(y + fnt_glyph(self.data, c, 5)))
+                    w.image_part(image, part, place, window.Look(color: color))
+                }
+                x += fnt_glyph(self.data, c, 6)
+            }
+        }
+    }
+
+    // Con un borde alrededor, para que se lea sobre cualquier fondo.
+    fn draw_outlined(self, w: window.Window, at: geometry.Vec2, content: text, color: window.Color, border: window.Color, thickness: float) {
+        for i in 0..8 { self.draw(w, at + geometry.from_angle(float(i) * math.TAU / 8) * thickness, content, border) }
+        self.draw(w, at, content, color)
+    }
+
+    fn draw_shadowed(self, w: window.Window, at: geometry.Vec2, content: text, color: window.Color, offset: geometry.Vec2) {
+        self.draw(w, at + offset, content, window.BLACK.fade(150))
+        self.draw(w, at, content, color)
+    }
+
+    // Dentro de un rectángulo: reparte las palabras en líneas y las acomoda.
+    // Entrega cuánto alto ocupó.
+    fn draw_box(self, w: window.Window, r: geometry.Rect, content: text, align: Align, color: window.Color) -> float {
+        var y = r.y
+        for line in self.wrap(content, r.width) {
+            var x = r.x
+            match align {
+                Left: {}
+                Center: x += (r.width - self.width(line)) / 2
+                Right: x += r.width - self.width(line)
+            }
+            self.draw(w, geometry.vec2(x, y), line, color)
+            y += self.line_height
+        }
+        return y - r.y
+    }
+
+    // Reparte un texto en líneas que no pasan de `width` puntos.
+    fn wrap(self, content: text, width: float) -> list[text] {
+        var out: list[text] = []
+        for paragraph in content.split("\n") {
+            var line = ""
+            for word in paragraph.words() {
+                var longer = word
+                if line != "" { longer = line + " " + word }
+                if line != "" and self.width(longer) > width {
+                    out.push(line)
+                    line = word
+                } else {
+                    line = longer
+                }
+            }
+            out.push(line)
+        }
+        return out
+    }
+}
+
+fn round(x: float) -> float { return float(math.round(x)) }
+
+// `size` es el alto en puntos. Una ruta relativa parte de la carpeta del
+// programa.
+pub fn load(path: text, size: float) -> Font or Error {
+    if size < 4.0 or size > 400.0 { return Error("el tamaño de las letras va de 4 a 400") }
+    unsafe {
+        vw_is_open()
+        if let f = fnt_load(path, size) { return Font(data: f, size: size, line_height: fnt_height(f)) }
+        return Error(fnt_error())
+    }
+}

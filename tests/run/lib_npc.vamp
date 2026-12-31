@@ -1,0 +1,113 @@
+---
+import npc, random, behavior, json, geometry
+---
+
+fn promedio(xs: list[float]) -> float { return xs.sum() / float(len(xs)) }
+
+molly {
+    // Los moldes se notan.
+    let g = npc.create("Ana", npc.Archetype.Guardian, true)
+    let c = npc.create("Beto", npc.Archetype.Coward, false)
+    print("{g.role} {g.character()} | {c.role} {c.character()}")
+    print("{npc.create("Ana", npc.Archetype.Guardian, true) == g}")
+
+    // El mismo golpe, dos reacciones.
+    for quien in [g, c] {
+        var s = quien
+        print("{s.mood()} {s.relation("Luna")}")
+        s.live(npc.Event.Attack(70), "Luna")
+        print("{s.mood()} {s.relation("Luna")} {s.decide("Luna", "")} {s.agrees("Luna", 0.5)}")
+        s.pass(72)
+        print("{s.mood()} {s.relation("Luna")} {s.best_memory("Luna") != none} {s.price("Luna") > 1.0}")
+    }
+
+    // Se puede ganar su cariño, y duele más si después se rompe.
+    var h = npc.create("Hilda", npc.Archetype.Hero, true)
+    for _ in 0..4 { h.live(npc.Event.Help, "Bruno") }
+    print("{h.relation("Bruno")} {h.mood()} {h.agrees("Bruno", 0.7)} {h.price("Bruno") < 1.0}")
+    h.live(npc.Event.Betrayal, "Bruno")
+    print("{h.relation("Bruno")} {h.mood()}")
+    h.live(npc.Event.Custom("vio un fantasma", 0, 0, 0.9, 0, 0), "")
+    print("{h.feelings.fear > 0.3} {h.memories.map((m) => m.what)}")
+    var olvida = h
+    olvida.pass(9600)
+    print("{len(olvida.memories) < len(h.memories)} {olvida.mood()} {olvida.needs.hunger}")
+
+    // Hablar.
+    h.phrases["greeting"] = ["Soy \{yo\}, y tú \{tú\}."]
+    print("{h.say("greeting", "Bruno")} {h.say("memory", "Bruno")} {len(h.say("trade", "Bruno")) > 3}")
+    h.secret = "sé volar"
+    print("{h.say("secret", "Bruno")}")
+    for _ in 0..5 { h.live(npc.Event.Help, "Nora") }
+    print("{h.say("secret", "Nora")}")
+
+    // Al azar: la misma semilla, el mismo; y variados.
+    print(npc.invent(random.from_seed(9)) == npc.invent(random.from_seed(9)))
+    var valor: list[float] = []
+    var nombres: list[text] = []
+    var suenos: list[text] = []
+    for i in 0..300 {
+        let s = npc.invent(random.from_seed(i))
+        valor.push(s.traits.courage)
+        nombres.push(s.name)
+        suenos.push(s.dream)
+    }
+    print("{abs(promedio(valor) - 0.5) < 0.05} {len(nombres.distinct()) > 200} {len(suenos.distinct())}")
+    print("{suenos.group_by((s) => s).values().map((g) => len(g)).sorted()[0] > 15}")
+
+    // Guardar y leer.
+    let copia = try npc.from_json(try json.parse(h.to_json().write()))
+    print("{copia.describe() == h.describe()} {copia.bonds == h.bonds} {copia.memories == h.memories}")
+    print(npc.from_json(json.null()).error())
+    print("{npc.match_of(g, g) > npc.match_of(g, npc.create("V", npc.Archetype.Villain, false))}")
+
+    // instinto: moverse
+    var m = behavior.Mover(speed: 100)
+    for _ in 0..240 { m.push(m.arrive(geometry.Vec2(x: 200, y: 50), 40), 1.0 / 60.0) }
+    print("{m.at.distance(geometry.Vec2(x: 200, y: 50)) < 3.0} {m.velocity.length() < 5.0}")
+    var r = behavior.Mover(speed: 100)
+    var cerca = 1000.0
+    let piedra = behavior.Obstacle(at: geometry.Vec2(x: 100, y: 4), radius: 25)
+    for _ in 0..200 {
+        r.push(r.seek(geometry.Vec2(x: 200)) + r.avoid([piedra], 80) * 2, 1.0 / 60.0)
+        cerca = min(cerca, r.at.distance(piedra.at))
+    }
+    print("{cerca > 18.0} {r.at.distance(geometry.Vec2(x: 200)) < 40.0}")
+    var bandada: list[behavior.Mover] = []
+    var dado = random.from_seed(5)
+    for _ in 0..20 { bandada.push(behavior.Mover(at: geometry.Vec2(x: dado.float() * 150, y: dado.float() * 150), velocity: geometry.from_angle(dado.float() * 6) * 50)) }
+    for _ in 0..300 {
+        let antes = bandada
+        for i in 0..len(bandada) { bandada[i].push(bandada[i].flock(antes, 90), 1.0 / 60.0) }
+    }
+    let rumbo = bandada[0].velocity.normalized()
+    print(bandada.count((b) => b.velocity.normalized().dot(rumbo) > 0.7) > 12)
+
+    // percibir
+    let ojos = behavior.Senses(sight: 100, view: 1.57)
+    print([geometry.Vec2(x: 50), geometry.Vec2(x: 150), geometry.Vec2(x: -50), geometry.Vec2(x: 50, y: 40), geometry.Vec2(y: 50)].map((p) => ojos.sees(geometry.Vec2(), 0, p)))
+    print("{ojos.sees(geometry.Vec2(), 3.1, geometry.Vec2(x: -50, y: -5))} {ojos.hears(geometry.Vec2(), geometry.Vec2(x: 150), 1)} {ojos.hears(geometry.Vec2(), geometry.Vec2(x: 150), 0.5)}")
+    let muro = (x: int, y: int) => not (x == 3 and y < 5)
+    print("{behavior.line_is_free(0, 0, 6, 2, muro)} {behavior.line_is_free(0, 6, 6, 8, muro)} {behavior.line_is_free(6, 8, 0, 6, muro)}")
+
+    // decidir
+    let guardia = behavior.first([
+        behavior.all([behavior.when("ve"), behavior.first([behavior.all([behavior.when("herido"), behavior.act("huir")]), behavior.act("atacar")])]),
+        behavior.all([behavior.when("oye"), behavior.when_not("cansado"), behavior.act("investigar")]),
+        behavior.act("patrullar"),
+    ])
+    for sabe in [["ve"], ["ve", "herido"], ["oye"], ["oye", "cansado"], []] { print(guardia.decide((x) => sabe.contains(x))) }
+    let ganas = [behavior.Wish(name: "comer", score: 0.5), behavior.Wish(name: "dormir", score: 0.55)]
+    print("{behavior.choose(ganas, "", 0.1)} {behavior.choose(ganas, "comer", 0.1)}")
+    let pasos = [
+        behavior.Step(name: "buscar llave", gives: ["llave": true], cost: 4),
+        behavior.Step(name: "abrir puerta", needs: ["llave": true], gives: ["abierta": true]),
+        behavior.Step(name: "romper puerta", needs: ["hacha": true], gives: ["abierta": true, "ruido": true], cost: 2),
+        behavior.Step(name: "comprar hacha", needs: ["oro": true], gives: ["hacha": true, "oro": false]),
+        behavior.Step(name: "entrar", needs: ["abierta": true], gives: ["adentro": true]),
+    ]
+    print(behavior.plan([], ["adentro": true], pasos))
+    print(behavior.plan(["oro": true], ["adentro": true], pasos))
+    print(behavior.plan(["oro": true], ["adentro": true, "ruido": false], pasos))
+    print(behavior.plan([], ["oro": true], pasos))
+}

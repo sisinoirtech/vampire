@@ -1,0 +1,320 @@
+---
+import geometry, grid, math, priority_queue
+---
+
+// Encontrar caminos sin casillas, por zonas donde se puede caminar.
+//
+//   let zone = navigation.NavMesh(...)      // o navigation.from_walls(...)
+//   if let path = zone.path(enemy, player) { ... }
+
+struct Area {
+    points: list[geometry.Vec2]
+    center: geometry.Vec2
+    // Zonas vecinas, y el borde que comparten.
+    links: list[Link] = []
+}
+
+struct Link {
+    to: int
+    a: geometry.Vec2
+    b: geometry.Vec2
+    // Cuánto más cuesta pasar por ahí.
+    cost: float = 0
+    // En un salto, desde dónde se sale; `a` y `b` son donde se llega.
+    jump: geometry.Vec2? = none
+
+    // Dónde se cruza viniendo de `p`, y cuánto se camina hasta ahí.
+    fn cross(self, p: geometry.Vec2) -> geometry.Vec2 { return geometry.closest_on_segment(p, self.a, self.b) }
+    fn price(self, p: geometry.Vec2) -> float {
+        if let j = self.jump { return p.distance(j) + self.cost }
+        return p.distance(self.cross(p)) + self.cost
+    }
+}
+
+// Un paso entre dos zonas, visto por quien lo cruza.
+struct Gate {
+    left: geometry.Vec2
+    right: geometry.Vec2
+}
+
+pub struct NavMesh {
+    areas: list[Area]
+
+    fn is_walkable(self, p: geometry.Vec2) -> bool { return self.area_at(p) >= 0 }
+
+    fn area_at(self, p: geometry.Vec2) -> int {
+        for i in 0..len(self.areas) {
+            if geometry.point_in_polygon(p, self.areas[i].points) { return i }
+        }
+        return -1
+    }
+
+    // El lugar caminable más cercano.
+    fn closest(self, p: geometry.Vec2) -> geometry.Vec2 {
+        if self.is_walkable(p) { return p }
+        var best = p
+        var near = 1000000000000.0
+        for a in self.areas {
+            for i in 0..len(a.points) {
+                let q = geometry.closest_on_segment(p, a.points[i], a.points[(i + 1) % len(a.points)])
+                if q.distance(p) < near {
+                    near = q.distance(p)
+                    // Un poquito hacia adentro, para que quede en la zona.
+                    best = q.toward(a.center, 0.01)
+                }
+            }
+        }
+        return best
+    }
+
+    // Une dos lugares que no se tocan: un salto, una escalera, un portal. El
+    // camino pasa justo por los dos.
+    fn connect(var self, from: geometry.Vec2, to: geometry.Vec2, cost: float) {
+        let a = self.area_at(from)
+        let b = self.area_at(to)
+        if a >= 0 and b >= 0 { self.areas[a].links.push(Link(to: b, a: to, b: to, cost: cost, jump: from)) }
+    }
+
+    // El camino más corto, doblando justo en las esquinas. `none` si no hay.
+    fn path(self, start: geometry.Vec2, goal: geometry.Vec2) -> list[geometry.Vec2]? {
+        let from = self.closest(start)
+        let to = self.closest(goal)
+        let first = self.area_at(from)
+        let last = self.area_at(to)
+        if first < 0 or last < 0 { return none }
+        if first == last { return [from, to] }
+        var open: priority_queue.Queue[int] = priority_queue.Queue()
+        var cost: list[float] = []
+        var before: list[int] = []
+        var at: list[geometry.Vec2] = []
+        for _ in self.areas {
+            cost.push(1000000000000.0)
+            before.push(-1)
+            at.push(from)
+        }
+        cost[first] = 0
+        open.push(first, 0)
+        while true {
+            if let here = open.pop() {
+                if here == last { break }
+                for k in 0..len(self.areas[here].links) {
+                    let l = self.areas[here].links[k]
+                    let p = l.cross(at[here])
+                    let total = cost[here] + l.price(at[here])
+                    if total < cost[l.to] - 0.0001 {
+                        cost[l.to] = total
+                        before[l.to] = here
+                        at[l.to] = p
+                        open.push(l.to, int((total + p.distance(to)) * 16) ?? 0)
+                    }
+                }
+            } else {
+                return none
+            }
+        }
+        // Los pasos que se cruzan, y el hilo tenso entre ellos.
+        var gates: list[Gate] = []
+        var i = last
+        while i != first {
+            let p = before[i]
+            var best: Link? = none
+            for l in self.areas[p].links {
+                if l.to != i { continue }
+                if let b = best {
+                    if l.price(at[p]) < b.price(at[p]) { best = l }
+                } else {
+                    best = l
+                }
+            }
+            if let b = best {
+                let center = self.areas[p].center
+                // Qué punta queda a la izquierda al salir de la zona.
+                if (b.a - center).cross(b.b - center) > 0.0 {
+                    gates.push(Gate(left: b.a, right: b.b))
+                } else {
+                    gates.push(Gate(left: b.b, right: b.a))
+                }
+                if let j = b.jump { gates.push(Gate(left: j, right: j)) }
+            }
+            i = p
+        }
+        return funnel(from, to, gates.reversed())
+    }
+}
+
+fn funnel(from: geometry.Vec2, to: geometry.Vec2, gates: list[Gate]) -> list[geometry.Vec2] {
+    var lefts: list[geometry.Vec2] = [from]
+    var rights: list[geometry.Vec2] = [from]
+    for g in gates {
+        lefts.push(g.left)
+        rights.push(g.right)
+    }
+    lefts.push(to)
+    rights.push(to)
+    var out = [from]
+    var apex = from
+    var l = from
+    var r = from
+    var li = 0
+    var ri = 0
+    var i = 1
+    var guard = 0
+    while i < len(lefts) and guard < 10000 {
+        guard += 1
+        let nl = lefts[i]
+        let nr = rights[i]
+        if (r - apex).cross(nr - apex) <= 0.0 {
+            if apex.is_near(r) or (l - apex).cross(nr - apex) > 0.0 {
+                r = nr
+                ri = i
+            } else {
+                out.push(l)
+                apex = l
+                i = li + 1
+                r = apex
+                l = apex
+                ri = li
+                continue
+            }
+        }
+        if (l - apex).cross(nl - apex) >= 0.0 {
+            if apex.is_near(l) or (r - apex).cross(nl - apex) < 0.0 {
+                l = nl
+                li = i
+            } else {
+                out.push(r)
+                apex = r
+                i = ri + 1
+                l = apex
+                r = apex
+                li = ri
+                continue
+            }
+        }
+        i += 1
+    }
+    var clean = [out[0]]
+    for p in out + [to] { if not p.is_near(clean[len(clean) - 1]) { clean.push(p) } }
+    return clean
+}
+
+// Zonas a partir de polígonos sin entradas. Los que comparten un borde, o parte
+// de él, quedan conectados.
+pub fn from_polygons(polygons: list[list[geometry.Vec2]]) -> NavMesh {
+    var out = NavMesh(areas: polygons.map((p) => Area(points: p, center: geometry.polygon_center(p))))
+    for i in 0..len(polygons) {
+        for j in 0..len(polygons) {
+            if i == j { continue }
+            if let l = shared(polygons[i], polygons[j]) { out.areas[i].links.push(Link(to: j, a: l[0], b: l[1])) }
+        }
+    }
+    return out
+}
+
+// El tramo que comparten dos polígonos.
+fn shared(a: list[geometry.Vec2], b: list[geometry.Vec2]) -> list[geometry.Vec2]? {
+    for i in 0..len(a) {
+        let p = a[i]
+        let q = a[(i + 1) % len(a)]
+        let way = (q - p).normalized()
+        let size = p.distance(q)
+        for k in 0..len(b) {
+            let r = b[k]
+            let s = b[(k + 1) % len(b)]
+            if abs(way.cross(r - p)) > 0.01 or abs(way.cross(s - p)) > 0.01 { continue }
+            let low = max(min((r - p).dot(way), (s - p).dot(way)), 0.0)
+            let high = min(max((r - p).dot(way), (s - p).dot(way)), size)
+            if high - low > 0.01 { return [p + way * low, p + way * high] }
+        }
+    }
+    return none
+}
+
+// Todo un rectángulo, menos los muros. `radius` es cuánto ocupa quien camina: así
+// no se pega a las paredes.
+pub fn from_walls(area: geometry.Rect, walls: list[geometry.Rect], radius: float) -> NavMesh {
+    let inside = area.grown(-radius)
+    let solid = walls.map((r) => r.grown(radius))
+    // Los cortes que hacen los bordes de los muros, y después las franjas libres
+    // que se pueden juntar hacia abajo.
+    var ys = [inside.y, inside.y + inside.height]
+    for r in solid { ys += [r.y, r.y + r.height] }
+    ys = ys.filter((y) => y >= inside.y and y <= inside.y + inside.height).sorted()
+    var open: list[geometry.Rect] = []
+    var done: list[geometry.Rect] = []
+    for i in 1..len(ys) {
+        if ys[i] - ys[i - 1] < 0.001 { continue }
+        let middle = (ys[i] + ys[i - 1]) / 2
+        var x = inside.x
+        var free: list[geometry.Rect] = []
+        for r in solid.filter((r) => r.y < middle and r.y + r.height > middle).sorted_by((r) => r.x) {
+            if r.x > x { free.push(geometry.Rect(x: x, y: ys[i - 1], width: min(r.x, inside.x + inside.width) - x, height: ys[i] - ys[i - 1])) }
+            x = max(x, r.x + r.width)
+        }
+        if x < inside.x + inside.width { free.push(geometry.Rect(x: x, y: ys[i - 1], width: inside.x + inside.width - x, height: ys[i] - ys[i - 1])) }
+        var next: list[geometry.Rect] = []
+        for f in free {
+            var joined = f
+            for o in open {
+                if o.x == f.x and o.width == f.width { joined = geometry.Rect(x: o.x, y: o.y, width: o.width, height: f.y + f.height - o.y) }
+            }
+            if joined.width > 0.001 { next.push(joined) }
+        }
+        for o in open { if next.all((n) => n.x != o.x or n.y != o.y) { done.push(o) } }
+        open = next
+    }
+    return from_polygons((done + open).map((r) => r.corners()))
+}
+
+// Un mapa de flechas hacia una meta: con uno solo caminan miles de personajes.
+pub struct FlowField {
+    width: int
+    height: int
+    // Pasos hasta la meta; -1 si no se llega.
+    distance: list[int]
+
+    // Hacia dónde ir desde una casilla.
+    fn direction(self, c: grid.Cell) -> geometry.Vec2 {
+        let here = self.steps(c)
+        if here <= 0 { return geometry.Vec2() }
+        var best = geometry.Vec2()
+        var low = here
+        for y in -1..2 {
+            for x in -1..2 {
+                let d = self.steps(grid.Cell(x: c.x + x, y: c.y + y))
+                // En diagonal, solo si no se corta una esquina.
+                if x != 0 and y != 0 and (self.steps(grid.Cell(x: c.x + x, y: c.y)) < 0 or self.steps(grid.Cell(x: c.x, y: c.y + y)) < 0) { continue }
+                if d >= 0 and d < low {
+                    low = d
+                    best = geometry.vec2(float(x), float(y))
+                }
+            }
+        }
+        return best.normalized()
+    }
+
+    fn steps(self, c: grid.Cell) -> int {
+        if c.x < 0 or c.y < 0 or c.x >= self.width or c.y >= self.height { return -1 }
+        return self.distance[c.y * self.width + c.x]
+    }
+}
+
+pub fn flow_field(walkable: grid.Grid[bool], goal: grid.Cell) -> FlowField {
+    var out = FlowField(width: walkable.width, height: walkable.height, distance: walkable.items.map((x) => -1))
+    if not (walkable.get(goal) ?? false) { return out }
+    out.distance[goal.y * out.width + goal.x] = 0
+    var edge = [goal]
+    while len(edge) > 0 {
+        var next: list[grid.Cell] = []
+        for c in edge {
+            for n in c.neighbors() {
+                if (walkable.get(n) ?? false) and out.steps(n) < 0 {
+                    out.distance[n.y * out.width + n.x] = out.steps(c) + 1
+                    next.push(n)
+                }
+            }
+        }
+        edge = next
+    }
+    return out
+}

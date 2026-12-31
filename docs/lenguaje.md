@@ -1,6 +1,6 @@
 # Guía de Vampire
 
-Todo lo que el lenguaje tiene en la versión 0.7. También se ve con `vampire guide`.
+Todo lo que el lenguaje tiene en la versión 0.8. También se ve con `vampire guide`.
 
 ## Un archivo
 
@@ -321,8 +321,8 @@ Una función que no entrega nada pero puede fallar termina en `-> none or Error`
 | `args` | `args.list() -> list[text]` |
 | `c` | Permite declarar funciones con `extern` |
 | `time` | `time.now() -> float`, en segundos; `time.wait(segundos)`; `time.zone() -> int`, minutos de diferencia con la hora universal |
-| `net` | Conectarse a internet, con `cuervo` |
-| `programs` | Abrir otros programas, con `esbirro` |
+| `net` | Conectarse a internet, con `http` |
+| `programs` | Abrir otros programas, con `process` |
 
 Quien importa un archivo que usa un permiso también tiene que declararlo. Así, la cabecera del archivo principal muestra todo lo que el programa puede hacer.
 
@@ -351,110 +351,119 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 
 | Biblioteca | Qué trae |
 |---|---|
-| **Juegos** | |
-| `castillo` | Ventana, dibujo, teclado y ratón |
-| `retrato`, `aleteo` | Imágenes PNG; láminas y animaciones |
-| `aullido` | Efectos y música en WAV |
-| `acecho` | `Camera`, la parte del mundo que se ve |
-| `golem` | Física: `World` con `.add(cuerpo)` `.step(dt)` `.ray(a, b, quien)` `.is_on_ground(i)`; `Body`, `wall` |
-| `laberinto` | `Cell` y `Grid` para mapas de casillas: `.get(c)` `.set(c, x)` `.where(f)` `.path(a, b, f)`; `filled` `from_text` `from_iso` |
-| `vuelo` | `Vec2` y `Vec3`, con `+` `-` `*` `/`, `.length()` `.distance(v)` `.normalized()` `.dot(v)` `.lerp(v, t)`; `from_angle` |
-| `espejo` | `Matrix` para 3D: `move` `rotate` `scale` `look_at` `perspective` |
-| `destino` | `from_seed(n)`, que entrega un `Random` con `.int(a, b)` `.float()` `.chance(p)` `.pick(xs)` `.weighted(pesos)` `.shuffled(xs)` |
-| `garra` | `Controls`: acciones con teclado, ratón y mandos: `.bind(acción, entradas)` `.down(w, a)` `.pressed(w, a)` `.direction(...)` |
-| `cripta` | Mapas de Tiled: `load(ruta)`, con `.draw(w, camara)` `.is_solid(c)` `.mark(nombre)` `.walls()` |
-| `grimorio` | Menús: `Ui` con `.begin(w)` `.panel` `.button` `.toggle` `.slider` `.bar` `.bubble` |
-| `bruma` | Transiciones: `Tween` `Spring` `Curve` y `ease` |
-| `medianoche` | `Clock`, que avisa con `.after(s, x)` y `.every(s, x)`; `Cooldown` |
-| `metamorfosis` | Estados: `new(estado)`, con `.allow(de, a)` `.go(e)` `.just_entered()` |
-| `cenizas` | Partículas: `fire` `smoke` `sparks` `rain`, o un `Emitter` propio |
-| `vitral` | `hsv` `lerp` `from_hex` y `Gradient` |
-| `tormenta` | Ruido para mundos: `from_seed(n)`, con `.at(x, y)` `.layers(x, y, n)` |
-| `reliquia` | Partidas guardadas: `new(juego)`, con `.save(nombre, json)` `.load(nombre)` `.list()` |
-| `lenguas` | Varios idiomas: `load(ruta)`, con `.get(clave)` `.with(clave, valores)` `.count(clave, n)` |
+| **Ventana y dibujo** | |
+| `window` | Ventana, dibujo, teclado, ratón, pantalla táctil, portapapeles y lienzos |
+| `image` | PNG: `load` para dibujar; `read`, `blank` y `screenshot` entregan un `Bitmap` que se edita punto por punto |
+| `sprite` | Láminas y animaciones por cuadros |
+| `font` | `load(ruta, tamaño)`, con `.draw` `.draw_box` `.draw_outlined` `.measure` `.wrap` |
+| `camera` | `Camera`, la parte del mundo que se ve |
+| `lighting2d` | `Lighting` y `Light`: oscuridad, luces de color, linternas y sombras |
+| `particles` | `fire` `smoke` `sparks` `rain`, o un `Emitter` propio |
+| `color` | `hsv` `lerp` `from_hex` y `Gradient` |
+| `ui` | `Ui`, con `.button` `.toggle` `.slider` `.text_field` `.options` `.tabs` `.begin_scroll` `.tooltip` `.bar` `.bubble` |
+| **Sonido** | |
+| `audio` | WAV y OGG; `Playback` para volumen, tono y lado; `bus` con eco, sala y filtros; `Listener` para la distancia; `synth` inventa sonidos |
+| **Mundo y movimiento** | |
+| `scene` | `Scene`: un árbol de objetos, con `.add` `.move_to` `.global` `.find` `.group` `.drawn` |
+| `physics2d` | `World` con `.add(cuerpo)` `.link(unión)` `.step(dt)` `.ray` `.overlap` `.cast` `.move_and_slide`; `circle` `box` `capsule` `polygon` `wall` |
+| `navigation` | `from_walls` y `from_polygons` entregan un `NavMesh` con `.path(a, b)`; `flow_field` guía multitudes |
+| `animation` | `Clip` y `Track` con momentos clave, `Player` que mezcla, `Skeleton`, `two_bone` y `reach` |
+| `tween` | Transiciones: `Tween` `Spring` `Curve` y `ease` |
+| `geometry` | `Vec2` `Vec3` `Rect` `Transform2D` `Transform3D` `Quaternion` `Matrix` `Box3` `Plane` `Ray` `Path2D`, y funciones de polígonos |
+| `grid` | `Cell` y `Grid` para mapas de casillas: `.get(c)` `.set(c, x)` `.where(f)` `.path(a, b, f)`; `filled` `from_text` `from_iso` |
+| `tilemap` | Mapas de Tiled: `load(ruta)`, con `.draw(w, camara)` `.is_solid(c)` `.mark(nombre)` `.walls()` |
+| `noise` | Ruido para mundos: `from_seed(n)`, con `.at(x, y)` `.layers(x, y, n)` |
+| **Juego** | |
+| `input` | `Controls`: acciones con teclado, ratón y mandos: `.bind(acción, entradas)` `.down(w, a)` `.pressed(w, a)` `.direction(...)` |
+| `timer` | `Clock`, que avisa con `.after(s, x)` y `.every(s, x)`; `Cooldown` |
+| `state_machine` | Estados: `new(estado)`, con `.allow(de, a)` `.go(e)` `.just_entered()` |
+| `random` | `from_seed(n)`, que entrega un `Random` con `.int(a, b)` `.float()` `.chance(p)` `.pick(xs)` `.weighted(pesos)` `.shuffled(xs)` |
+| `savegame` | Partidas guardadas: `new(juego)`, con `.save(nombre, json)` `.load(nombre)` `.list()` |
+| `localization` | Varios idiomas: `load(ruta)`, con `.get(clave)` `.with(clave, valores)` `.count(clave, n)` |
+| `network` | Partidas en línea: `serve(puerto)` y `connect(equipo, puerto)`, con `.poll()` y `.send(...)`; `udp` para lo que cambia todo el tiempo |
 | **Personajes** | |
-| `alma` | Personalidad, emociones, recuerdos y diálogo |
-| `instinto` | Moverse con `Mover`, percibir con `Senses` y decidir con `choose`, `first` o `plan` |
+| `npc` | Personalidad, emociones, recuerdos y diálogo |
+| `behavior` | Moverse con `Mover`, percibir con `Senses` y decidir con `choose`, `first` o `plan` |
 | **Datos** | |
-| `pergamino` | JSON: `parse(t)`, y sobre el resultado `.get(campo)` `.at(i)` `.text()` `.int()` `.list()` `.write()` `.pretty()` |
-| `catacumba` | CSV: `parse(t, ",")` `records(t, ",")` `write(filas, ",")` |
-| `dinastia` | XML: `parse(t)`, con `.child(nombre)` `.all(nombre)` `.get(atributo)` `.text()` |
-| `ritual` | Archivos de configuración: `parse(t)`, con `.get("seccion.nombre")` `.int(...)` `.bool(...)` |
-| `ataud` | `compress` `expand`, y archivos ZIP con `read` y `create` |
-| `disfraz` | `base64` `hex` `url` `query` `html` `utf8`, y sus contrarios `from_...` |
-| `aquelarre` | `Set`: `.add(x)` `.contains(x)` `.union(s)` `.common(s)` `.without(s)` |
-| `cortejo` | `Deque`: `.push_first(x)` `.push_last(x)` `.pop_first()` `.pop_last()` |
-| `linaje` | `Queue`, que entrega primero lo de menor prioridad: `.push(x, prioridad)` `.pop()` |
-| `guarida` | `Cache`, que recuerda lo más usado: `.get(k)` `.set(k, v)` `.get_or(k, f)` |
+| `json` | JSON: `parse(t)`, y sobre el resultado `.get(campo)` `.at(i)` `.text()` `.int()` `.list()` `.write()` `.pretty()` |
+| `csv` | CSV: `parse(t, ",")` `records(t, ",")` `write(filas, ",")` |
+| `xml` | XML: `parse(t)`, con `.child(nombre)` `.all(nombre)` `.get(atributo)` `.text()` |
+| `config` | Archivos de configuración: `parse(t)`, con `.get("seccion.nombre")` `.int(...)` `.bool(...)` |
+| `compression` | `compress` `expand`, y archivos ZIP con `read` y `create` |
+| `encoding` | `base64` `hex` `url` `query` `html` `utf8`, y sus contrarios `from_...` |
+| `set` | `Set`: `.add(x)` `.contains(x)` `.union(s)` `.common(s)` `.without(s)` |
+| `deque` | `Deque`: `.push_first(x)` `.push_last(x)` `.pop_first()` `.pop_last()` |
+| `priority_queue` | `Queue`, que entrega primero lo de menor prioridad: `.push(x, prioridad)` `.pop()` |
+| `cache` | `Cache`, que recuerda lo más usado: `.get(k)` `.set(k, v)` `.get_or(k, f)` |
 | **Textos y números** | |
-| `olfato` | Expresiones regulares: `compile(p)`, con `.find(t)` `.find_all(t)` `.replace(t, con)` `.split(t)` |
-| `gala` | `decimals(x, 2)` `thousands(n, ".")` `percent` `size` `clock` `base` |
-| `alquimia` | `PI` `TAU` `sqrt` `sin` `cos` `atan2` `pow` `floor` `ceil` `round` `clamp` `lerp` `approach` |
-| `tesoro` | `Decimal`, con decimales exactos para dinero: `parse("19.90")` `.divided(x, 2)` `.round(2)` |
-| `leviatan` | `BigInt`, enteros de cualquier tamaño |
-| `quimera` | `Complex` |
+| `regex` | Expresiones regulares: `compile(p)`, con `.find(t)` `.find_all(t)` `.replace(t, con)` `.split(t)` |
+| `format` | `decimals(x, 2)` `thousands(n, ".")` `percent` `size` `clock` `base` |
+| `math` | `PI` `TAU` `sqrt` `sin` `cos` `atan2` `pow` `floor` `ceil` `round` `clamp` `lerp` `approach` |
+| `decimal` | `Decimal`, con decimales exactos para dinero: `parse("19.90")` `.divided(x, 2)` `.round(2)` |
+| `bigint` | `BigInt`, enteros de cualquier tamaño |
+| `complex` | `Complex` |
 | **Sistema** | |
-| `eternidad` | `now()` `parse(t)`, y `Date` con `.add_days(n)` `.days_until(d)` `.format("dd/MM/yyyy")`; `timer()` |
-| `sendero` | Rutas: `join` `name` `folder` `extension` `matches` |
-| `mausoleo` | Carpetas completas: `walk` `find` `copy` |
-| `conjuro` | Las opciones del programa: `parse(args.list())` |
-| `cronica` | `Log`, con `.info(t)` `.warning(t)` `.problem(t)` |
-| `legion` | Tareas en paralelo: `start` `map` `channel` |
-| `esbirro` | Abre otros programas: `run("git", ["status"])` |
-| `cuervo` | Internet: `get(url)` `post_json(url, datos)` `Request` |
-| `sangre` | Huellas: `sha256` `crc32` `sign` |
-| `sombra` | Lo que nadie puede adivinar: `token(n)` `uuid()` `hash_password(t)` `check_password(t, h)` |
+| `datetime` | `now()` `parse(t)`, y `Date` con `.add_days(n)` `.days_until(d)` `.format("dd/MM/yyyy")`; `timer()` |
+| `path` | Rutas: `join` `name` `folder` `extension` `matches` |
+| `filesystem` | Carpetas completas: `walk` `find` `copy` |
+| `arguments` | Las opciones del programa: `parse(args.list())` |
+| `logging` | `Log`, con `.info(t)` `.warning(t)` `.problem(t)` |
+| `parallel` | Tareas en paralelo: `start` `map` `channel` |
+| `process` | Abre otros programas: `run("git", ["status"])` |
+| `http` | Internet: `get(url)` `post_json(url, datos)` `Request` |
+| `hashing` | Huellas: `sha256` `crc32` `sign` |
+| `secrets` | Lo que nadie puede adivinar: `token(n)` `uuid()` `hash_password(t)` `check_password(t, h)` |
 
 `vampire libs` muestra la lista. [De C# a Vampire](bibliotecas.md) y [De Unity y Godot a Vampire](motores.md) dicen cuál corresponde a cada cosa.
 
 ```vampire
 ---
 use net, time
-import cuervo, eternidad
+import http, datetime
 ---
 
 molly {
-    let r = try cuervo.get("https://ejemplo.com/puntajes.json")
+    let r = try http.get("https://ejemplo.com/puntajes.json")
     let datos = try r.json()
     for fila in datos.list() {
         if let nombre = fila.get("nombre") { print(nombre.text() ?? "sin nombre") }
     }
-    print(eternidad.now().format("d 'de' MMMM"))
+    print(datetime.now().format("d 'de' MMMM"))
 }
 ```
 
 ```vampire
 ---
-import laberinto, destino, vuelo
+import grid, random, geometry
 ---
 
 molly {
-    let mapa = try laberinto.from_text(["....", ".##.", "...."])
-    let inicio = laberinto.Cell(x: 0, y: 1)
-    let meta = laberinto.Cell(x: 3, y: 1)
+    let mapa = try grid.from_text(["....", ".##.", "...."])
+    let inicio = grid.Cell(x: 0, y: 1)
+    let meta = grid.Cell(x: 3, y: 1)
     if let camino = mapa.path(inicio, meta, (casilla) => casilla == ".") {
         print("{len(camino) - 1} pasos")
         print(meta.to_iso(64, 32))
     }
 
-    var dado = destino.from_seed(42)
+    var dado = random.from_seed(42)
     print(dado.int(1, 6))
 
-    var lugar = vuelo.Vec2(x: 1, y: 2)
-    lugar += vuelo.Vec2(x: 3) * 0.5
+    var lugar = geometry.Vec2(x: 1, y: 2)
+    lugar += geometry.Vec2(x: 3) * 0.5
     print(lugar.length())
 }
 ```
 
-`vampire map lib/laberinto.vamp`, desde el repositorio, muestra todo lo que trae una biblioteca.
+`vampire map lib/grid.vamp`, desde el repositorio, muestra todo lo que trae una biblioteca.
 
 ## Varias cosas a la vez
 
-`legion` hace cálculos en otros núcleos mientras el programa sigue.
+`parallel` hace cálculos en otros núcleos mientras el programa sigue.
 
 ```vampire
 ---
-import legion
+import parallel
 ---
 
 fn crear_mundo(tamaño: int) -> list[int] {
@@ -464,76 +473,76 @@ fn crear_mundo(tamaño: int) -> list[int] {
 }
 
 molly {
-    let mundo = legion.start(() => crear_mundo(100_000))
+    let mundo = parallel.start(() => crear_mundo(100_000))
     // Aquí el juego puede seguir dibujando.
     if let m = mundo.get() { print("ya está: {len(m)}") }
     print(len(mundo.wait()))                       // espera hasta que termine
 
-    print(legion.map([1, 2, 3], (n) => n * n))     // reparte una lista
+    print(parallel.map([1, 2, 3], (n) => n * n))     // reparte una lista
 }
 ```
 
-Cada tarea trabaja con una copia de lo que usa. Lo que haga no cambia tus variables, y dos tareas nunca pueden estorbarse. Para ir recibiendo resultados de a poco está `legion.channel()`, una fila en la que unas envían y otras reciben.
+Cada tarea trabaja con una copia de lo que usa. Lo que haga no cambia tus variables, y dos tareas nunca pueden estorbarse. Para ir recibiendo resultados de a poco está `parallel.channel()`, una fila en la que unas envían y otras reciben.
 
 La ventana, los dibujos y el sonido son solo del programa principal: usarlos dentro de una tarea lo detiene con un mensaje.
 
 ## Personajes con personalidad
 
-Con `alma` cada personaje tiene carácter, emociones, necesidades, opiniones y memoria. Lo que le pasa le afecta según cómo es: el mismo golpe enoja a un valiente y espanta a un cobarde.
+Con `npc` cada personaje tiene carácter, emociones, necesidades, opiniones y memoria. Lo que le pasa le afecta según cómo es: el mismo golpe enoja a un valiente y espanta a un cobarde.
 
 ```vampire
 ---
-import alma, destino
+import npc, random
 ---
 
 molly {
-    var ana = try alma.create("Ana", "guardian", true)   // de un molde
-    var alguien = alma.invent(destino.from_seed(7))      // al azar
+    var ana = npc.create("Ana", npc.Archetype.Guardian, true)   // de un molde
+    var alguien = npc.invent(random.from_seed(7))      // al azar
     print(alguien.describe())
 
-    ana.live(alma.Event.Gift(60), "Luna")       // Luna le hizo un regalo
-    ana.live(alma.Event.Insult, "Bruno")
+    ana.live(npc.Event.Gift(60), "Luna")       // Luna le hizo un regalo
+    ana.live(npc.Event.Insult, "Bruno")
     print("{ana.mood()} {ana.relation("Luna")} {ana.relation("Bruno")}")
-    print(ana.say("saludo", "Luna"))
+    print(ana.say("greeting", "Luna"))
     print(ana.decide("Bruno", ""))              // qué quiere hacer ahora
 
     ana.pass(48)                                // pasan dos días
-    print(ana.say("recuerdo", "Bruno"))
+    print(ana.say("memory", "Bruno"))
 }
 ```
 
 | | |
 |---|---|
-| Moldes | `guardian` `mercader` `sabio` `bromista` `ermitaño` `héroe` `villano` `ladrón` `niño` `chismoso` `cobarde` |
+| Moldes | `Archetype`: `Guardian` `Merchant` `Sage` `Joker` `Hermit` `Hero` `Villain` `Thief` `Child` `Gossip` `Coward` |
 | Carácter | `Traits`: `courage` `kindness` `curiosity` `calm` `warmth` `honesty` `greed` `humor`, de 0 a 1 |
 | Lo que le pasa | `Event`: `Greeting` `Gift` `Praise` `Joke` `Help` `Insult` `Threat` `Attack` `Theft` `Betrayal` `GoodNews` `BadNews` `Danger` y `Custom` |
 | Preguntarle | `.mood()` `.relation(quién)` `.decide(quién, actual)` `.agrees(quién, costo)` `.price(quién)` `.best_memory(quién)` |
-| Hablar | `.say(tema, quién)`: `saludo` `despedida` `ayuda` `comercio` `amenaza` `gracias` `chiste` `recuerdo` `sueño` `miedo` `secreto`. Con `phrases` se le dan frases propias |
-| Guardarlo | `.to_json()` y `alma.from_json(j)` |
+| Hablar | `.say(tema, quién)`: `greeting` `farewell` `help` `trade` `threat` `thanks` `joke` `memory` `dream` `fear` `secret`. Con `phrases` se le dan frases propias |
+| Guardarlo | `.to_json()` y `npc.from_json(j)` |
 
 [`examples/aldea.vamp`](../examples/aldea.vamp) es un pueblo completo hecho con esto.
 
 ## Una ventana
 
-`import castillo` abre una ventana, dibuja y lee el teclado y el ratón.
+`import window` abre una ventana, dibuja y lee el teclado y el ratón.
 
 ```vampire
 ---
-import castillo, vuelo
+import window, geometry
 ---
 
 molly {
-    var w = try castillo.open("Mi juego", 640, 360)
-    var lugar = vuelo.Vec2(x: 320, y: 180)
+    var w = try window.open("Mi juego", 640, 360)
+    var lugar = geometry.Vec2(x: 320, y: 180)
     while w.next_frame() {
-        var paso = vuelo.Vec2()
+        var paso = geometry.Vec2()
         if w.is_down("left") { paso.x -= 1 }
         if w.is_down("right") { paso.x += 1 }
         lugar += paso * 200 * w.dt
 
-        w.clear(castillo.rgb(28, 20, 32))
-        w.circle(lugar, 20, castillo.rgb(200, 40, 66))
-        w.text(10, 10, "Usa las flechas", 16, castillo.WHITE)
+        w.clear(window.rgb(28, 20, 32))
+        w.circle(lugar, 20, window.rgb(200, 40, 66))
+        w.text(10, 10, "Usa las flechas", 16, window.WHITE)
     }
 }
 ```
@@ -545,62 +554,67 @@ molly {
 | Dibujar | `.clear(color)` `.rect(x, y, ancho, alto, color)` `.line(a, b, color)` `.circle(centro, radio, color)` `.polygon(puntos, color)` `.text(x, y, texto, tamaño, color)` |
 | Teclado | `.is_down(tecla)` `.was_pressed(tecla)`, con nombres como `"left"`, `"space"`, `"return"` o `"a"` |
 | Ratón | `.mouse()` `.mouse_down(botón)` `.mouse_pressed(botón)`, con `"left"`, `"middle"` o `"right"` |
-| Colores | `castillo.rgb(r, g, b)`, `WHITE`, `BLACK`, `.shade(k)` para aclarar u oscurecer, `.fade(a)` para transparentar |
+| Colores | `window.rgb(r, g, b)`, `WHITE`, `BLACK`, `.shade(k)` para aclarar u oscurecer, `.fade(a)` para transparentar |
+| Más figuras | `.polyline` `.outline` `.ring` `.arc` `.gradient` `.nine_patch` `.mesh`, y `.clip(rect)` para dibujar solo adentro |
+| Pantalla táctil y texto | `.touches()`; `.type_text(true)` y luego `.typed()`; `.dropped_files()` `.copy(t)` `.paste()` |
+| La ventana | `.fullscreen(true)` `.set_title` `.set_size` `.set_cursor` `.capture_mouse` `.is_focused()` `.maximize()` |
+| Lienzos | `.canvas(ancho, alto)` crea una imagen; entre `.draw_on(lienzo)` y `.draw_on_window()` se dibuja en ella |
 | Otros | `.width` `.height` `.dt` `.time` `.pixel(x, y)` `.close()` |
 
-`polygon` dibuja figuras sin entradas, como un triángulo o un rombo. `text` usa letras simples, con tildes y signos del español.
+`polygon` dibuja figuras sin entradas, como un triángulo o un rombo. `text` usa letras simples, con tildes y signos del español; para otras está `font`.
 
 ### Imágenes y animaciones
 
 ```vampire
 ---
 use files
-import castillo, vuelo, retrato, aleteo
+import window, geometry, image, sprite
 ---
 
 molly {
-    var w = try castillo.open("Luna", 640, 360)
-    let fondo = try retrato.load("dibujos/fondo.png")
-    let luna = aleteo.Sheet(image: try retrato.load("dibujos/luna.png"), columns: 4, rows: 2)
-    var caminar = aleteo.Animation(frames: [0, 1, 2, 3], speed: 9)
+    var w = try window.open("Luna", 640, 360)
+    let fondo = try image.load("dibujos/fondo.png")
+    let luna = sprite.Sheet(image: try image.load("dibujos/luna.png"), columns: 4, rows: 2)
+    var caminar = sprite.Animation(frames: [0, 1, 2, 3], speed: 9)
 
     while w.next_frame() {
         caminar.update(w.dt)
-        w.image(fondo, vuelo.Vec2())
-        luna.draw(w, caminar.frame(), vuelo.Vec2(x: 320, y: 300))
+        w.image(fondo, geometry.Vec2())
+        luna.draw(w, caminar.frame(), geometry.Vec2(x: 320, y: 300))
     }
 }
 ```
 
-`retrato.load` abre archivos PNG y pide el permiso `files`, porque los lee. Una ruta como `"dibujos/luna.png"` parte de la carpeta de tu programa: la del `.vamp` mientras lo desarrollas, y la del ejecutable cuando lo compartes. También se puede dibujar con letras, usando `retrato.from_text(filas, colores)`.
+`image.load` abre archivos PNG y pide el permiso `files`, porque los lee. Una ruta como `"dibujos/luna.png"` parte de la carpeta de tu programa: la del `.vamp` mientras lo desarrollas, y la del ejecutable cuando lo compartes. También se puede dibujar con letras, usando `image.from_text(filas, colores)`.
 
 | | |
 |---|---|
-| `aleteo.Sheet` | Una lámina con varios cuadros: `.draw(w, cuadro, pie)` `.draw_with(w, cuadro, lugar, look)` `.size()` |
-| `aleteo.Animation` | `.update(dt)` `.frame()` `.is_done()` `.restart()`; con `repeat: false` se muestra una vez |
-| `castillo.Look` | Cómo se dibuja: `scale`, `flip`, `angle`, `color` y `pivot`, el punto del dibujo que queda en el lugar pedido |
-| `w.image_part` | Dibuja un rectángulo de una imagen, `castillo.Part`, con un `Look` |
-| `acecho.Camera` | `.follow(punto, velocidad, dt)` `.to_screen(p)` `.to_world(p)` `.keep_inside(a, b)`, y `zoom` |
+| `sprite.Sheet` | Una lámina con varios cuadros: `.draw(w, cuadro, pie)` `.draw_with(w, cuadro, lugar, look)` `.size()` |
+| `sprite.Animation` | `.update(dt)` `.frame()` `.is_done()` `.restart()`; con `repeat: false` se muestra una vez |
+| `window.Look` | Cómo se dibuja: `scale`, `flip`, `angle`, `color` y `pivot`, el punto del dibujo que queda en el lugar pedido |
+| `w.image_part` | Dibuja un rectángulo de una imagen, `window.Part`, con un `Look` |
+| `camera.Camera` | `.follow(punto, velocidad, dt)` `.to_screen(p)` `.to_world(p)` `.keep_inside(a, b)`, y `zoom` |
 
 ### Sonido
 
 ```vampire
 ---
 use files
-import aullido
+import audio
 ---
 
 molly {
-    let moneda = try aullido.load("sonidos/moneda.wav")
-    let musica = (try aullido.load("sonidos/tema.wav")).loop(0.5)
+    let moneda = try audio.load("sonidos/moneda.wav")
+    let musica = (try audio.load("sonidos/tema.ogg")).loop(0.5)
     moneda.play()
-    moneda.play_with(0.8, 1.2)      // volumen y tono
+    moneda.play_with(audio.Playback(volume: 0.8, pitch: 1.2, pan: -0.5))   // más a la izquierda
+    audio.bus(audio.MUSIC).reverb(0.8, 0.4)                                // como en una catedral
     musica.set_volume(0.2)
-    musica.stop()
+    musica.fade_out(2)
 }
 ```
 
-Los archivos son WAV. `aullido.tone(440, 0.2)` y `aullido.from_samples(valores, 44100)` crean sonidos sin archivos. Si el equipo no tiene salida de audio, el juego sigue en silencio.
+Los archivos son WAV u OGG, que pesa unas diez veces menos. Todo pasa por un mezclador propio con 16 canales: `EFFECTS`, `MUSIC` y `VOICES` ya tienen nombre, y a cada uno se le puede poner eco, sala, filtros o distorsión. `audio.tone(440, 0.2)`, `audio.synth(...)` y `audio.from_samples(valores, 44100)` crean sonidos sin archivos. Si el equipo no tiene salida de audio, el juego sigue en silencio.
 
 ### SDL
 

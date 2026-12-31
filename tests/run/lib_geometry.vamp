@@ -1,0 +1,63 @@
+---
+import geometry, math, format, random
+---
+
+fn n(x: float) -> text { return format.decimals(x, 3) }
+fn p(v: geometry.Vec2) -> text { return "{n(v.x)},{n(v.y)}" }
+fn q(v: geometry.Vec3) -> text { return "{n(v.x)},{n(v.y)},{n(v.z)}" }
+fn near(a: geometry.Vec3, b: geometry.Vec3) -> bool { return a.distance(b) < 0.00001 }
+
+molly {
+    let a = geometry.vec2(3, 4)
+    print("{p(a.project(geometry.vec2(1, 0)))} {p(a.slide(geometry.vec2(0, 1)))} {n(geometry.vec2(1, 0).angle_to(geometry.vec2(0, 1)))} {a.cross(geometry.vec2(1, 1))} {p(a.snapped(2))} {a.is_near(geometry.vec2(3, 4.0000001))}")
+    let r = geometry.Rect(x: 0, y: 0, width: 10, height: 4)
+    print("{r.union(geometry.Rect(x: 20, y: -1, width: 1, height: 1))} {r.encloses(geometry.Rect(x: 1, y: 1, width: 2, height: 2))} {p(r.closest(geometry.vec2(50, 2)))} {r.area()} {geometry.rect_from_points([a, geometry.vec2(-1, 9)])}")
+
+    // Transformaciones: ir y volver.
+    let t = geometry.Transform2D(position: geometry.vec2(5, 6), rotation: 0.7, scale: geometry.vec2(2, 2))
+    let hijo = geometry.Transform2D(position: geometry.vec2(1, 0), rotation: 0.2)
+    print("{p(t.local(t.point(a)))} {p((t * hijo).point(a))} {p(t.point(hijo.point(a)))} {n(t.look_at(geometry.vec2(5, 9)).rotation)}")
+
+    // Giros en 3D.
+    var dice = random.from_seed(4)
+    var ok = [true, true, true, true, true]
+    for _ in 0..200 {
+        let v = geometry.vec3(dice.float() - 0.5, dice.float() - 0.5, dice.float() - 0.5)
+        let e = geometry.vec3((dice.float() - 0.5) * 2.9, (dice.float() - 0.5) * 6, (dice.float() - 0.5) * 6)
+        let g = geometry.from_euler(e)
+        if not near(g.euler(), e) { ok[0] = false }
+        if not near(g.inverse().rotate(g.rotate(v)), v) { ok[1] = false }
+        let m = geometry.Transform3D(position: e, rotation: g, scale: geometry.vec3(1, 2, 3))
+        if not near(m.matrix().point(v), m.point(v)) or not near(m.local(m.point(v)), v) { ok[2] = false }
+        if not near(geometry.look_rotation(v, geometry.vec3(0, 1, 0)).forward(), v.normalized()) { ok[3] = false }
+        if not near(geometry.rotation_between(v, e).rotate(v).normalized(), e.normalized()) { ok[4] = false }
+    }
+    print(ok)
+    let eje = geometry.vec3(0, 1, 0)
+    let cero = geometry.from_axis(eje, 0)
+    let medio = geometry.from_axis(eje, 2)
+    print("{n(cero.angle_to(medio))} {n(cero.slerp(medio, 0.25).angle_to(cero))} {n(cero.toward(medio, 0.3).angle_to(medio))} {q(geometry.from_axis(eje, math.PI / 2).rotate(geometry.vec3(1, 0, 0)))}")
+
+    // Rayos.
+    let rayo = geometry.Ray(origin: geometry.vec3(0, 0, 5), direction: geometry.vec3(0, 0, -1))
+    let caja = geometry.Box3(low: geometry.vec3(-1, -1, -1), high: geometry.vec3(1, 1, 1))
+    print("{rayo.hit_sphere(geometry.Vec3(), 2)} {rayo.hit_box(caja)} {rayo.hit_plane(geometry.Plane(normal: geometry.vec3(0, 0, 1)))} {rayo.hit_triangle(geometry.vec3(-1, -1, 1), geometry.vec3(1, -1, 1), geometry.vec3(0, 2, 1))} {rayo.hit_sphere(geometry.vec3(9, 0, 0), 1)} {rayo.hit_box(caja.grown(-3))}")
+    print("{caja.contains(geometry.vec3(0, 1, 0))} {caja.touches(geometry.Box3(low: geometry.vec3(2, 0, 0), high: geometry.vec3(3, 1, 1)))} {q(geometry.plane_from_points(geometry.vec3(0, 2, 0), geometry.vec3(0, 2, 1), geometry.vec3(1, 2, 0)).closest(geometry.vec3(4, 9, 4)))}")
+
+    // Polígonos.
+    let ele = [[0, 0], [4, 0], [4, 2], [2, 2], [2, 4], [0, 4]].map((c) => geometry.vec2(float(c[0]), float(c[1])))
+    let tri = geometry.triangulate(ele)
+    var suma = 0.0
+    for i in 0..len(tri) / 3 { suma += abs(geometry.polygon_area([ele[tri[i * 3]], ele[tri[i * 3 + 1]], ele[tri[i * 3 + 2]]])) }
+    print("{geometry.polygon_area(ele)} {len(tri)} {suma} {len(geometry.triangulate(ele.reversed()))} {geometry.is_convex(ele)} {p(geometry.polygon_center(ele))}")
+    print("{geometry.point_in_polygon(geometry.vec2(1, 3), ele)} {geometry.point_in_polygon(geometry.vec2(3, 3), ele)} {len(geometry.convex_hull(ele))} {geometry.polygon_area(geometry.convex_hull(ele))}")
+    let cuadro = geometry.Rect(x: 1, y: 1, width: 2, height: 2).corners()
+    print("{abs(geometry.polygon_area(geometry.clip_polygon(ele, cuadro)))} {geometry.is_convex(cuadro)} {n(geometry.polygon_area(geometry.regular_polygon(200, 1)))}")
+    print("{geometry.segments_cross(geometry.vec2(0, 0), geometry.vec2(4, 4), geometry.vec2(0, 4), geometry.vec2(4, 0))} {geometry.segments_cross(geometry.vec2(0, 0), geometry.vec2(1, 0), geometry.vec2(0, 1), geometry.vec2(1, 1))} {p(geometry.closest_on_segment(geometry.vec2(9, 5), geometry.vec2(0, 0), geometry.vec2(4, 0)))}")
+    print(geometry.simplify([0, 1, 2, 3, 4].map((x) => geometry.vec2(float(x), float(x % 2) * 0.01)) + [geometry.vec2(4, 5)], 0.1).map((v) => p(v)))
+
+    // Caminos.
+    let c = geometry.Path2D(points: [geometry.vec2(0, 0), geometry.vec2(10, 0), geometry.vec2(10, 10), geometry.vec2(0, 10)], closed: true)
+    print("{p(c.at(1))} {p(c.at(4))} {c.length() > 40.0 and c.length() < 48.0} {p(c.at_distance(0))} {n(c.closest(geometry.vec2(5, -9)).x)}")
+    print("{p(geometry.Path2D(points: [geometry.vec2(0, 0), geometry.vec2(3, 4)]).at_distance(2.5))}")
+}
