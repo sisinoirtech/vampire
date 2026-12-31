@@ -444,10 +444,16 @@ pub fn tube(path: list[geometry.Vec3], radius: float, sides: int) -> Mesh {
 
 // Lee el contenido de un OBJ: `mesh.parse_obj(try files.read("roca.obj"))`. Para
 // personajes y escenas completas está `model3d`.
-pub fn parse_obj(content: text) -> Mesh or Error {
+pub fn parse_obj(content: text) -> Mesh or Error { return join((try parse_obj_parts(content)).map((p) => p.1)) }
+
+// Lo mismo, separado por material: cada parte con el nombre del suyo, o "".
+pub fn parse_obj_parts(content: text) -> list[(text, Mesh)] or Error {
     var points: list[geometry.Vec3] = []
     var normals: list[geometry.Vec3] = []
     var uvs: list[geometry.Vec2] = []
+    var parts_: dict[text, Mesh] = []
+    var flats: dict[text, bool] = []
+    var now = ""
     var out = Mesh()
     var known: dict[text, int] = []
     var flat = false
@@ -463,6 +469,17 @@ pub fn parse_obj(content: text) -> Mesh or Error {
         if w[0] == "v" { points.push(geometry.vec3(n(1), n(2), n(3))) }
         if w[0] == "vn" { normals.push(geometry.vec3(n(1), n(2), n(3))) }
         if w[0] == "vt" { uvs.push(geometry.vec2(n(1), 1.0 - n(2))) }
+        if w[0] == "usemtl" {
+            // Guarda lo que llevaba y sigue con la parte de ese material.
+            if len(out.order) > 0 {
+                parts_[now] = join([parts_[now] ?? Mesh(), out])
+                flats[now] = (flats[now] ?? false) or flat
+            }
+            now = line.trim().after(" ").trim()
+            out = Mesh()
+            known = []
+            flat = false
+        }
         if w[0] != "f" { continue }
         var corners: list[int] = []
         for c in w.skip(1) {
@@ -491,7 +508,12 @@ pub fn parse_obj(content: text) -> Mesh or Error {
         }
         for i in 2..len(corners) { out.add_triangle(corners[0], corners[i - 1], corners[i]) }
     }
-    if len(out.order) == 0 { return Error("no tiene caras") }
-    if flat { return out.smooth() }
-    return out
+    if len(out.order) > 0 {
+        parts_[now] = join([parts_[now] ?? Mesh(), out])
+        flats[now] = (flats[now] ?? false) or flat
+    }
+    if len(parts_) == 0 { return Error("no tiene caras") }
+    var all: list[(text, Mesh)] = []
+    for name, m in parts_ { all.push((name, if flats[name] ?? false { m.smooth() } else { m })) }
+    return all
 }

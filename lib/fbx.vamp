@@ -1,0 +1,183 @@
+---
+use files
+import geometry, image, math, mesh, model3d, render3d, window
+---
+
+// Modelos FBX, de Maya, 3ds Max, Mixamo o la tienda de Unity. Queda igual que uno de
+// `model3d`: con sus materiales, esqueletos, animaciones y caras.
+//
+//   let hero = try fbx.load("hero.fbx")
+//   var motion = model3d.Animator(model: hero)
+//
+// La primera vez que compilas tarda unos segundos más. Para el juego final conviene pasarlos a
+// `.glb`, que se abre más rápido.
+
+extern "fbx.c" {
+    fn fbx_problem() -> text
+    fn fbx_open(path: text) -> pointer?
+    fn fbx_free(file: pointer)
+    fn fbx_count(file: pointer, what: int) -> int
+    fn fbx_name(file: pointer, what: int, i: int) -> text
+    fn fbx_inside(file: pointer, material: int, relief: bool) -> int
+    fn fbx_inside_at(file: pointer, material: int, relief: bool, i: int) -> int
+    fn fbx_node(file: pointer, i: int, k: int) -> float
+    fn fbx_piece(file: pointer, i: int, what: int, turn: int) -> int
+    fn fbx_material(file: pointer, i: int, k: int) -> float
+    fn fbx_mesh(file: pointer, i: int) -> int
+    fn fbx_corner(file: pointer, i: int, k: int) -> float
+    fn fbx_order(file: pointer, i: int) -> int
+    fn fbx_shape(file: pointer, piece: int, i: int) -> text?
+    fn fbx_shape_at(file: pointer, piece: int, i: int, corner: int, k: int) -> float
+    fn fbx_bone(file: pointer, skin: int, i: int, k: int) -> float
+    fn fbx_clip(file: pointer, i: int) -> float
+    fn fbx_key(file: pointer, node: int, track: int, at: int, k: int) -> float
+    fn fbx_shape_in(file: pointer, piece: int, i: int, time: float) -> float
+}
+
+// Necesita la ventana abierta, como `model3d.load`.
+pub fn load(path: text) -> model3d.Model or Error {
+    unsafe {
+        if let f = fbx_open(path) {
+            defer fbx_free(f)
+            return read(f, path)
+        }
+        return Error(fbx_problem())
+    }
+}
+fn whole(x: float) -> int { return math.round(x) }
+
+fn read(f: pointer, path: text) -> model3d.Model or Error {
+    unsafe {
+        var looks: list[render3d.Material] = []
+        for i in 0..fbx_count(f, 4) {
+            let k = (n: int) => fbx_material(f, i, n)
+            let paint = (n: int) => window.rgb(shade(k(n)), shade(k(n + 1)), shade(k(n + 2)))
+            let alpha = math.clamp(k(3), 0.0, 1.0)
+            var m = render3d.Material(color: paint(0).fade(whole(alpha * 255)), roughness: math.clamp(k(4), 0.05, 1.0), metallic: math.clamp(k(5), 0.0, 1.0), glow: paint(6), two_sided: k(9) > 0.5, transparent: alpha < 0.99)
+            m.image = picture(f, path, i, false)
+            m.normal_map = picture(f, path, i, true)
+            looks.push(m)
+        }
+        var nodes: list[model3d.Node] = []
+        for i in 0..fbx_count(f, 0) {
+            let k = (n: int) => fbx_node(f, i, n)
+            nodes.push(model3d.Node(name: fbx_name(f, 0, i), parent: whole(k(10)), rest: geometry.Transform3D(position: geometry.vec3(k(0), k(1), k(2)), rotation: geometry.Quaternion(x: k(3), y: k(4), z: k(5), w: k(6)), scale: geometry.vec3(k(7), k(8), k(9)))))
+        }
+        // Los padres siempre vienen antes que sus hijos.
+        var order: list[int] = []
+        for i in 0..len(nodes) {
+            order.push(i)
+            if nodes[i].parent >= 0 { nodes[nodes[i].parent].children.push(i) }
+        }
+        var pieces: list[model3d.Piece] = []
+        for i in 0..fbx_count(f, 1) {
+            let skin = fbx_piece(f, i, 2, 0)
+            let n = fbx_mesh(f, i)
+            var m = mesh.Mesh()
+            for c in 0..n {
+                m.add_point(geometry.vec3(fbx_corner(f, c, 0), fbx_corner(f, c, 1), fbx_corner(f, c, 2)), geometry.vec3(fbx_corner(f, c, 3), fbx_corner(f, c, 4), fbx_corner(f, c, 5)), geometry.vec2(fbx_corner(f, c, 6), fbx_corner(f, c, 7)))
+                m.colors[c] = window.rgb(shade(fbx_corner(f, c, 8)), shade(fbx_corner(f, c, 9)), shade(fbx_corner(f, c, 10)))
+                if skin >= 0 { for e in 0..4 {
+                    m.joints.push(whole(fbx_corner(f, c, 12 + e)))
+                    m.weights.push(fbx_corner(f, c, 16 + e))
+                } }
+            }
+            for c in 0..fbx_order(f, -1) { m.order.push(fbx_order(f, c)) }
+            var shapes: list[model3d.Shape] = []
+            while true {
+                let name = fbx_shape(f, i, len(shapes)) ?? ""
+                if fbx_shape(f, i, len(shapes)) == none { break }
+                var s = model3d.Shape(name: name, points: [])
+                for c in 0..n { s.points.push(geometry.vec3(fbx_shape_at(f, i, len(shapes), c, 0), fbx_shape_at(f, i, len(shapes), c, 1), fbx_shape_at(f, i, len(shapes), c, 2))) }
+                shapes.push(s)
+            }
+            let look = fbx_piece(f, i, 1, 0)
+            pieces.push(model3d.Piece(model: try render3d.upload(m), material: if look >= 0 { looks[look] } else { render3d.Material() }, mesh: m, shapes: shapes))
+            var turn = 0
+            while fbx_piece(f, i, 0, turn) >= 0 {
+                let at = fbx_piece(f, i, 0, turn)
+                nodes[at].pieces.push(i)
+                nodes[at].skin = skin
+                turn += 1
+            }
+        }
+        var skins: list[model3d.Skin] = []
+        for s in 0..fbx_count(f, 2) {
+            var joints: list[int] = []
+            var inverse: list[geometry.Matrix] = []
+            let n = whole(fbx_bone(f, s, -1, 0))
+            if n > 96 { return Error("un esqueleto puede tener hasta 96 huesos, y este tiene {n}") }
+            for b in 0..n {
+                joints.push(max(whole(fbx_bone(f, s, b, -1)), 0))
+                var cells: list[float] = []
+                for k in 0..12 { cells.push(fbx_bone(f, s, b, k)) }
+                inverse.push(geometry.Matrix(cells: cells + [0.0, 0.0, 0.0, 1.0]))
+            }
+            skins.push(model3d.Skin(joints: joints, inverse: inverse))
+        }
+        var clips: dict[text, model3d.Clip] = []
+        for c in 0..fbx_count(f, 3) {
+            let length = fbx_clip(f, c)
+            if length < 0.0 { return Error("no se pudo leer la animación `{fbx_name(f, 1, c)}` de `{path}`") }
+            var channels: list[model3d.Channel] = []
+            for n in 0..whole(fbx_key(f, 0, 0, 0, -2)) {
+                let node = whole(fbx_key(f, n, 0, 0, -1))
+                for (t, way) in [(0, model3d.Path.Move), (1, model3d.Path.Turn), (2, model3d.Path.Scale)] {
+                    var times: list[float] = []
+                    var values: list[geometry.Quaternion] = []
+                    for k in 0..whole(fbx_key(f, n, t, 0, 0)) {
+                        times.push(fbx_key(f, n, t, k, 1))
+                        values.push(geometry.Quaternion(x: fbx_key(f, n, t, k, 2), y: fbx_key(f, n, t, k, 3), z: fbx_key(f, n, t, k, 4), w: if t == 1 { fbx_key(f, n, t, k, 5) } else { 1 }))
+                    }
+                    if len(times) > 0 { channels.push(model3d.Channel(node: node, path: way, times: times, values: values, steps: false)) }
+                }
+            }
+            // Las caras, a treinta cuadros por segundo.
+            var bends: list[model3d.Bend] = []
+            for i in 0..len(nodes) {
+                if len(nodes[i].pieces) == 0 { continue }
+                let p = nodes[i].pieces[0]
+                let many = len(pieces[p].shapes)
+                if many == 0 { continue }
+                var times: list[float] = []
+                var values: list[float] = []
+                for k in 0..math.ceil(length * 30) + 1 {
+                    times.push(float(k) / 30)
+                    for s in 0..many { values.push(fbx_shape_in(f, p, s, float(k) / 30)) }
+                }
+                if values.any((v) => v != 0.0) { bends.push(model3d.Bend(node: i, times: times, values: values, each: many, steps: false)) }
+            }
+            var name = fbx_name(f, 1, c)
+            if name == "" or clips.contains(name) { name = "{c}" }
+            clips[name] = model3d.Clip(name: name, length: length, channels: channels, bends: bends)
+        }
+        return model3d.Model(nodes: nodes, order: order, pieces: pieces, skins: skins, clips: clips)
+    }
+}
+// En el archivo los colores están en escala de luz; en pantalla, no.
+fn shade(x: float) -> int { return whole(math.sqrt(math.clamp(x, 0.0, 1.0)) * 255) }
+
+// El dibujo que trae adentro, o el que está al lado con ese nombre.
+fn picture(f: pointer, path: text, material: int, relief: bool) -> window.Image? {
+    unsafe {
+        let n = fbx_inside(f, material, relief)
+        if n > 0 {
+            var bytes: list[int] = []
+            for i in 0..n { bytes.push(fbx_inside_at(f, material, relief, i)) }
+            if let b = image.from_bytes(bytes) { return soft(b) }
+        }
+        let name = fbx_name(f, if relief { 3 } else { 2 }, material).replace("\\", "/")
+        if name == "" { return none }
+        let folder = path.slice(0, len(path) - len(path.split("/").last() ?? ""))
+        // Suelen llevar la ruta del equipo donde se hicieron: se prueba también solo el nombre.
+        for p in [folder + name, folder + (name.split("/").last() ?? ""), folder + "textures/" + (name.split("/").last() ?? "")] { if files.exists(p) { if let b = image.read(p) { return soft(b) } } }
+        return none
+    }
+}
+fn soft(b: image.Bitmap) -> window.Image? {
+    if let made = b.to_image() {
+        made.set_smooth(true)
+        return made
+    }
+    return none
+}

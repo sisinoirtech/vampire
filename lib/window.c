@@ -161,6 +161,8 @@ static double relative_x, relative_y;
 /* Una imagen se reconoce por su posición y por cuántas ventanas se habían
  * abierto: así, las de una ventana cerrada no se confunden con las de otra. */
 static void **textures;
+/* De cada imagen: 1 es suave, 2 ya tiene sus copias chicas y 4 es un lienzo. */
+static uint8_t *traits;
 static int64_t texture_count, texture_cap, windows_opened;
 static uint64_t last_frame;
 /* Cuadros por segundo como máximo (0 es sin límite), cuántas veces se mandó a
@@ -818,9 +820,13 @@ static int64_t keep(void *t) {
         int64_t cap = texture_cap ? texture_cap * 2 : 16;
         void **more = realloc(textures, (size_t)cap * sizeof *more);
         if (!more) return 0;
-        textures = more, texture_cap = cap;
+        textures = more;
+        uint8_t *also = realloc(traits, (size_t)cap);
+        if (!also) return 0;
+        traits = also, texture_cap = cap;
     }
     sdl.SetTextureBlendMode(t, BLEND);
+    traits[texture_count] = 0;
     textures[texture_count++] = t;
     return windows_opened << 32 | texture_count;
 }
@@ -940,7 +946,7 @@ int64_t vw_canvas(int64_t width, int64_t height) {
     void *t = sdl.CreateTexture(renderer, *(const uint8_t *)&one ? 0x16762004 : 0x16462004, TEXTURE_TARGET, (int)width, (int)height);
     if (!t) return 0;
     sdl.DestroyTexture(texture_at(id));
-    textures[(id & 0xFFFFFFFF) - 1] = t;
+    textures[(id & 0xFFFFFFFF) - 1] = t, traits[(id & 0xFFFFFFFF) - 1] = 4;
     sdl.SetTextureBlendMode(t, BLEND);
     sdl.SetTextureScaleMode(t, SCALE_NEAREST);
     return id;
@@ -969,12 +975,23 @@ void vw_blend(int64_t id, int64_t mode) {
 void vw_draw_blend(int64_t mode) { if (window) sdl.SetRenderDrawBlendMode(renderer, blend_mode(mode)); }
 void vw_smooth(int64_t id, bool on) {
     void *t = texture_at(id);
-    if (t) sdl.SetTextureScaleMode(t, on);
+    if (!t) return;
+    uint8_t *k = &traits[(id & 0xFFFFFFFF) - 1];
+    *k = (uint8_t)((*k & ~1) | on);
+    sdl.SetTextureScaleMode(t, on);
+}
+/* Sus rasgos. El que pregunta hace las copias chicas, así que quedan anotadas. */
+int vw_traits(int64_t id) {
+    if (!texture_at(id)) return 0;
+    uint8_t *k = &traits[(id & 0xFFFFFFFF) - 1], was = *k;
+    *k |= 2;
+    return was;
 }
 /* Cambia el contenido de una imagen: colores 0xRRGGBBAA. */
 bool vw_update(int64_t id, const int64_t *colors, int64_t count, int64_t width, int64_t height) {
     void *t = texture_at(id);
     if (!t || count != width * height) return false;
+    traits[(id & 0xFFFFFFFF) - 1] &= ~2;
     uint8_t *pixels = malloc((size_t)count * 4 + 1);
     if (!pixels) return false;
     for (int64_t i = 0; i < count; i++)
@@ -986,6 +1003,7 @@ bool vw_update(int64_t id, const int64_t *colors, int64_t count, int64_t width, 
 /* Cambia una imagen cuadrada entera; `false` si ya no existe. */
 bool vw_replace(int64_t id, const void *pixels, int64_t width) {
     void *t = texture_at(id);
+    if (t) traits[(id & 0xFFFFFFFF) - 1] &= ~2;
     return t && sdl.UpdateTexture(t, NULL, pixels, (int)width * 4);
 }
 void vw_free(int64_t id) {

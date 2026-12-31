@@ -47,6 +47,9 @@ pub struct SoftBody {
     friction: float = 0.4
     // Grosor, para que no se meta en lo que toca.
     skin: float = 0.02
+    // Para que la tela no se atraviese a sí misma: a qué distancia se empujan sus partes. 0 es
+    // no revisar, que es más rápido.
+    thickness: float = 0
     colliders: list[Collider] = []
     // En un cuerpo blando, su forma en reposo y cuánto insiste en volver a ella.
     rest: list[geometry.Vec3] = []
@@ -55,6 +58,8 @@ pub struct SoftBody {
     // Una unión que se estira más veces que esto se rompe; 0 es nunca.
     strength: float = 0
     time: float = 0
+    // El ancho y alto de una tela.
+    private spread: list[float] = []
 
     fn points(self) -> list[geometry.Vec3] { return self.dots.map((d) => d.at) }
     fn at(self, i: int) -> geometry.Vec3 { return self.dots[i].at }
@@ -146,6 +151,7 @@ pub struct SoftBody {
             self.dots[t.a].at += move * a.give
             self.dots[t.b].at -= move * b.give
         }
+        if self.thickness > 0.0 { self.push_apart() }
         if self.firmness > 0.0 { self.keep_shape(h) }
         for i in 0..len(self.dots) {
             if self.dots[i].give == 0.0 { continue }
@@ -161,6 +167,57 @@ pub struct SoftBody {
             self.dots[i].at = p
             self.dots[i].velocity = (p - before[i]) / h
         }
+    }
+
+    // Separa los puntos que se acercaron demasiado y no son vecinos.
+    private fn push_apart(var self) {
+        let size = self.thickness
+        var cells: dict[(int, int, int), list[int]] = []
+        let cell = (p: geometry.Vec3) => (math.floor(p.x / size), math.floor(p.y / size), math.floor(p.z / size))
+        for i in 0..len(self.dots) {
+            let (x, y, z) = cell(self.dots[i].at)
+            for dx in -1..2 { for dy in -1..2 { for dz in -1..2 {
+                for k in cells[(x + dx, y + dy, z + dz)] ?? [] {
+                    let a = self.dots[i]
+                    let b = self.dots[k]
+                    let give = a.give + b.give
+                    if give == 0.0 { continue }
+                    let gap = a.at - b.at
+                    let far = gap.length()
+                    // Los que en reposo ya están así de cerca son vecinos.
+                    if far >= size or far == 0.0 or self.is_near(i, k, size) { continue }
+                    let move = gap / far * ((size - far) / give * 0.5)
+                    self.dots[i].at += move * a.give
+                    self.dots[k].at -= move * b.give
+                }
+            } } }
+            let key = (x, y, z)
+            if cells.contains(key) { cells[key].push(i) } else { cells[key] = [i] }
+        }
+    }
+    // Qué tan lejos estaban al empezar, según su lugar en la tela.
+    private fn is_near(self, a: int, b: int, size: float) -> bool {
+        if len(self.uvs) != len(self.dots) or len(self.spread) == 0 { return abs(a - b) <= 1 }
+        let d = self.uvs[a] - self.uvs[b]
+        return geometry.vec2(d.x * self.spread[0], d.y * self.spread[1]).length() < size * 1.5
+    }
+
+    // Una cuerda o un cable con grosor, con las curvas suaves.
+    fn to_tube(self, radius: float, sides: int = 8, smooth: int = 3) -> mesh.Mesh {
+        let p = self.points()
+        if len(p) < 3 or smooth < 2 { return mesh.tube(p, radius, sides) }
+        var path: list[geometry.Vec3] = []
+        for i in 0..len(p) - 1 {
+            let a = p[max(i - 1, 0)]
+            let d = p[min(i + 2, len(p) - 1)]
+            for k in 0..smooth {
+                let t = float(k) / float(smooth)
+                // La curva que pasa por todos los puntos.
+                path.push((p[i] * 2 + (p[i + 1] - a) * t + (a * 2 - p[i] * 5 + p[i + 1] * 4 - d) * (t * t) + (p[i] * 3 - a - p[i + 1] * 3 + d) * (t * t * t)) * 0.5)
+            }
+        }
+        path.push(p[len(p) - 1])
+        return mesh.tube(path, radius, sides)
     }
 
     // El viento empuja según cómo le da a cada triángulo.
@@ -278,7 +335,7 @@ fn round(center: geometry.Vec3, radius: float, p: geometry.Vec3) -> Touch? {
 pub fn cloth(width: float, height: float, parts: int) -> SoftBody {
     let n = max(parts, 1)
     let rows = max(math.round(float(n) * height / width), 1)
-    var out = SoftBody(dots: [])
+    var out = SoftBody(dots: [], spread: [width, height])
     let w = n + 1
     for j in 0..rows + 1 {
         for i in 0..w {

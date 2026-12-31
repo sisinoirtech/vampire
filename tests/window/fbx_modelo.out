@@ -1,0 +1,7 @@
+error: `w` no puede cambiar
+ --> fbx_modelo.vamp:6:51
+  |
+6 |     if let w = render3d.open("Prueba", 100, 80) { w.next_frame() } else {
+  |                                                   ^
+  = ayuda: haz una copia que pueda cambiar: `var copia = w`
+

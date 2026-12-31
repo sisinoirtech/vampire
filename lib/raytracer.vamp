@@ -1,0 +1,205 @@
+---
+use files
+import geometry, image, light_baker, math, mesh, parallel, random, render3d, window
+---
+
+// Luz calculada rayo por rayo, como en el cine: espejos, vidrio, sombras suaves y luz que
+// rebota, sin trucos. No es para cada cuadro: es para portadas, fondos y ver cómo debería quedar
+// una escena.
+//
+//   var scene = raytracer.Scene()
+//   scene.add(mesh.sphere(1, 32), raytracer.glass())
+//   scene.add(room, raytracer.Surface(roughness: 1))
+//   var shot = scene.start(320, 240)
+//   for _ in 0..16 { shot = scene.refine(shot, camera) }      // cada vez con menos grano
+//   try shot.picture().save_png("portada.png")
+//
+// Usa todos los núcleos. El color de cada cosa sale de los colores de su malla.
+
+pub struct Surface {
+    // 0 es un espejo y 1 es opaco.
+    roughness: float = 1
+    metallic: float = 0
+    // Luz propia: una lámpara. (2, 2, 2) es el doble que el blanco.
+    glow: geometry.Vec3 = geometry.Vec3()
+    // Deja pasar la luz, y cuánto la dobla: 1.5 es vidrio y 1.33 es agua.
+    clear: bool = false
+    bend: float = 1.5
+}
+pub fn glass() -> Surface { return Surface(roughness: 0, clear: true) }
+pub fn mirror() -> Surface { return Surface(roughness: 0, metallic: 1) }
+pub fn lamp(c: window.Color, power: float) -> Surface { return Surface(glow: light_baker.light_of(c) * power) }
+
+pub struct Scene {
+    // La luz del cielo, abajo y arriba.
+    sky_low: geometry.Vec3 = geometry.vec3(0.8, 0.9, 1)
+    sky_top: geometry.Vec3 = geometry.vec3(0.25, 0.45, 0.9)
+    // Hacia dónde va el sol, y su fuerza. `softness` es qué tan grande se ve.
+    sun: geometry.Vec3 = geometry.vec3(-0.5, -1, -0.4)
+    sun_power: float = 0
+    softness: float = 0.02
+    // Cuántas veces rebota la luz.
+    bounces: int = 6
+    // Desenfoque de cámara: el tamaño del lente, y a qué distancia ve bien.
+    lens: float = 0
+    focus: float = 5
+    private all: mesh.Mesh = mesh.Mesh()
+    private surfaces: list[Surface] = []
+    // De qué superficie es cada triángulo.
+    private kinds: list[int] = []
+    private baker: light_baker.Baker? = none
+
+    fn add(var self, m: mesh.Mesh, s: Surface = Surface()) {
+        self.surfaces.push(s)
+        for _ in 0..m.triangles() { self.kinds.push(len(self.surfaces) - 1) }
+        self.all = mesh.join([self.all, m])
+        self.baker = none
+    }
+    fn start(self, width: int, height: int) -> Shot { return Shot(width: width, height: height, sums: [geometry.Vec3(); width * height]) }
+
+    // Suma un rayo más por punto. Mientras más veces, menos grano.
+    fn refine(var self, shot: Shot, camera: render3d.Camera) -> Shot {
+        let tree = self.baker ?? light_baker.from_mesh(self.all)
+        self.baker = tree
+        let me = self
+        var rows: list[int] = []
+        for y in 0..shot.height { rows.push(y) }
+        let size = geometry.vec2(float(shot.width), float(shot.height))
+        let lines = parallel.map(rows, (y) => {
+            var line: list[geometry.Vec3] = []
+            var dice = random.from_seed(shot.count * 7919 + y * 104729 + 1)
+            for x in 0..shot.width {
+                var ray = camera.ray(geometry.vec2(float(x) + dice.float(), float(y) + dice.float()), size)
+                if me.lens > 0.0 {
+                    let at = ray.origin + ray.direction * (me.focus / max(ray.direction.dot(camera.forward()), 0.01))
+                    let p = dice.in_circle(me.lens)
+                    let from = ray.origin + camera.right() * p.x + camera.right().cross(camera.forward()) * p.y
+                    ray = geometry.Ray(origin: from, direction: (at - from).normalized())
+                }
+                let (c, d) = me.trace(tree, ray, dice)
+                dice = d
+                // Un punto rarísimamente brillante ensucia toda la foto: se recorta.
+                line.push(geometry.vec3(min(c.x, 12.0), min(c.y, 12.0), min(c.z, 12.0)))
+            }
+            return line
+        })
+        var out = shot
+        out.count += 1
+        for y, line in lines { for x, c in line { out.sums[y * shot.width + x] += c } }
+        return out
+    }
+
+    fn sky(self, way: geometry.Vec3) -> geometry.Vec3 { return self.sky_low.lerp(self.sky_top, math.sqrt(math.clamp(way.y, 0.0, 1.0))) }
+
+    private fn trace(self, tree: light_baker.Baker, first: geometry.Ray, start: random.Random) -> (geometry.Vec3, random.Random) {
+        var dice = start
+        var ray = first
+        var light = geometry.Vec3()
+        var left = geometry.vec3(1, 1, 1)
+        for depth in 0..self.bounces + 1 {
+            let h = tree.hit(ray, 100000) ?? light_baker.Hit(triangle: -1, distance: 0)
+            if h.triangle < 0 {
+                light += left.scaled(self.sky(ray.direction))
+                break
+            }
+            let t = h.triangle
+            let s = self.surfaces[self.kinds[t]]
+            let p = ray.origin + ray.direction * h.distance
+            // El color y la normal, suaves entre las tres esquinas.
+            let a = self.all.points[self.all.order[t * 3]]
+            let ab = self.all.points[self.all.order[t * 3 + 1]] - a
+            let ac = self.all.points[self.all.order[t * 3 + 2]] - a
+            let up = ab.cross(ac)
+            let v = (p - a).cross(ac).dot(up) / up.dot(up)
+            let w = ab.cross(p - a).dot(up) / up.dot(up)
+            let u = 1.0 - v - w
+            let i = [self.all.order[t * 3], self.all.order[t * 3 + 1], self.all.order[t * 3 + 2]]
+            let dye = light_baker.light_of(self.all.colors[i[0]]) * u + light_baker.light_of(self.all.colors[i[1]]) * v + light_baker.light_of(self.all.colors[i[2]]) * w
+            let true_face = up.normalized()
+            let entering = true_face.dot(ray.direction) < 0.0
+            var n = (self.all.normals[i[0]] * u + self.all.normals[i[1]] * v + self.all.normals[i[2]] * w).normalized()
+            if n.length() < 0.5 { n = true_face }
+            if not entering { n = n * -1 }
+            if n.dot(ray.direction) > 0.0 { n = if entering { true_face } else { true_face * -1 } }
+            let face = if entering { true_face } else { true_face * -1 }
+            light += left.scaled(s.glow)
+            // De costado todo refleja un poco.
+            let slant = math.clamp(-n.dot(ray.direction), 0.0, 1.0)
+            if s.clear {
+                let k = if entering { 1.0 / s.bend } else { s.bend }
+                let inside = 1.0 - k * k * (1.0 - slant * slant)
+                let base = math.pow((1.0 - s.bend) / (1.0 + s.bend), 2)
+                let shine = base + (1.0 - base) * math.pow(1.0 - slant, 5)
+                if inside <= 0.0 or dice.float() < shine {
+                    ray = geometry.Ray(origin: p + face * 0.001, direction: (ray.direction - n * (2.0 * n.dot(ray.direction))).normalized())
+                } else {
+                    left = left.scaled(dye)
+                    ray = geometry.Ray(origin: p - face * 0.001, direction: (ray.direction * k + n * (k * slant - math.sqrt(inside))).normalized())
+                }
+                continue
+            }
+            let shine = math.lerp(0.04, 1, s.metallic) + (1.0 - math.lerp(0.04, 1, s.metallic)) * math.pow(1.0 - slant, 5) * (1.0 - s.roughness * 0.8)
+            if dice.float() < shine {
+                // Refleja, más borroso mientras más áspero.
+                let way = (ray.direction - n * (2.0 * n.dot(ray.direction)) + dice.in_sphere(1) * (s.roughness * s.roughness)).normalized()
+                if way.dot(face) <= 0.0 { break }
+                if s.metallic > 0.0 { left = left.scaled(geometry.vec3(1, 1, 1).lerp(dye, s.metallic)) }
+                ray = geometry.Ray(origin: p + face * 0.001, direction: way)
+                continue
+            }
+            left = left.scaled(dye)
+            if self.sun_power > 0.0 {
+                let to = (self.sun.normalized() * -1 + dice.in_sphere(1) * self.softness).normalized()
+                let facing = n.dot(to)
+                if facing > 0.0 and tree.hit(geometry.Ray(origin: p + face * 0.001, direction: to), 100000) == none { light += left * (facing * self.sun_power) }
+            }
+            var way = n + dice.on_sphere(1)
+            way = if way.length() < 0.001 { n } else { way.normalized() }
+            if way.dot(face) <= 0.0 { way = (way - face * (2.0 * way.dot(face))).normalized() }
+            // Los rayos que ya casi no aportan se dejan al azar.
+            let bright = max(max(left.x, left.y), left.z)
+            if depth > 2 {
+                if dice.float() > bright { break }
+                left = left / max(bright, 0.001)
+            }
+            ray = geometry.Ray(origin: p + face * 0.001, direction: way)
+        }
+        return (light, dice)
+    }
+}
+
+pub struct Shot {
+    width: int
+    height: int
+    // Cuántos rayos por punto lleva.
+    count: int = 0
+    private sums: list[geometry.Vec3]
+
+    fn light(self, x: int, y: int) -> geometry.Vec3 { return self.sums[y * self.width + x] / float(max(self.count, 1)) }
+    // La foto. Con `clean` borra el grano sin perder los bordes.
+    fn picture(self, exposure: float = 1, clean: int = 0) -> image.Bitmap {
+        let me = self
+        return image.build(self.width, self.height, (x, y) => {
+            var c = me.light(x, y)
+            if clean > 0 {
+                let middle = c
+                var whole = 1.0
+                for dy in -clean..clean + 1 { for dx in -clean..clean + 1 {
+                    if (dx == 0 and dy == 0) or x + dx < 0 or y + dy < 0 or x + dx >= me.width or y + dy >= me.height { continue }
+                    let o = me.light(x + dx, y + dy)
+                    let gap = (o - middle).length() / (middle.length() + 0.15)
+                    let k = math.exp(-gap * gap * 4.0 - float(dx * dx + dy * dy) / float(clean * clean + 1))
+                    c += o * k
+                    whole += k
+                } }
+                c = c / whole
+            }
+            // Lo muy brillante se acerca al blanco sin cortarse de golpe.
+            let film = (v: float) => {
+                let z = max(v * exposure, 0.0)
+                return z * (2.51 * z + 0.03) / (z * (2.43 * z + 0.59) + 0.14)
+            }
+            return light_baker.color_of(geometry.vec3(film(c.x), film(c.y), film(c.z)))
+        })
+    }
+}

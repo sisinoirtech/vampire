@@ -113,36 +113,45 @@ pub struct Baker {
         return out
     }
 
+    // Toda la luz que llega a un punto que mira hacia `n`. `turn` cambia los rayos de un punto a
+    // otro, para que no se noten franjas.
+    fn light_at(self, p: geometry.Vec3, n: geometry.Vec3, s: Settings, turn: int = 0) -> geometry.Vec3 {
+        var light = self.direct(p, n, s)
+        // Rayos hacia todos lados: los que escapan traen luz del cielo, y los
+        // que chocan, la que rebota.
+        let side = any_side(n)
+        let other = n.cross(side)
+        var around = geometry.Vec3()
+        for k in 0..s.rays {
+            // Repartidos parejo, y más hacia el frente.
+            let u = (float(k) + 0.5) / float(s.rays)
+            let angle = float(k) * 2.399963 + float(turn) * 0.7
+            let flat = math.sqrt(u)
+            let way = side * (math.cos(angle) * flat) + other * (math.sin(angle) * flat) + n * math.sqrt(1.0 - u)
+            if let h = self.hit(geometry.Ray(origin: p + n * 0.002, direction: way), s.reach) {
+                if s.bounce > 0.0 {
+                    let face = self.facing(h.triangle, way)
+                    around += self.direct(p + n * 0.002 + way * h.distance, face, s).scaled(light_of(self.colors[self.order[h.triangle * 3]])) * s.bounce
+                }
+            } else {
+                around += light_of(s.sky)
+            }
+        }
+        if s.rays > 0 { light += around / float(s.rays) }
+        return light
+    }
+    // Hacia dónde mira un triángulo, del lado por el que llega el rayo.
+    fn facing(self, t: int, way: geometry.Vec3) -> geometry.Vec3 {
+        let a = self.points[self.order[t * 3]]
+        let n = (self.points[self.order[t * 3 + 1]] - a).cross(self.points[self.order[t * 3 + 2]] - a).normalized()
+        return if n.dot(way) > 0.0 { n * -1 } else { n }
+    }
+
     // Pinta la luz en los colores de una malla.
     fn bake(self, m: mesh.Mesh, s: Settings) -> mesh.Mesh {
         var out = m
         for i in 0..len(m.points) {
-            let p = m.points[i]
-            let n = m.normals[i]
-            var light = self.direct(p, n, s)
-            // Rayos hacia todos lados: los que escapan traen luz del cielo, y los
-            // que chocan, la que rebota.
-            let side = any_side(n)
-            let other = n.cross(side)
-            var around = geometry.Vec3()
-            for k in 0..s.rays {
-                // Repartidos parejo, y más hacia el frente.
-                let u = (float(k) + 0.5) / float(s.rays)
-                let turn = float(k) * 2.399963 + float(i) * 0.7
-                let flat = math.sqrt(u)
-                let way = side * (math.cos(turn) * flat) + other * (math.sin(turn) * flat) + n * math.sqrt(1.0 - u)
-                if let h = self.hit(geometry.Ray(origin: p + n * 0.002, direction: way), s.reach) {
-                    if s.bounce > 0.0 {
-                        let a = self.points[self.order[h.triangle * 3]]
-                        var face = (self.points[self.order[h.triangle * 3 + 1]] - a).cross(self.points[self.order[h.triangle * 3 + 2]] - a).normalized()
-                        if face.dot(way) > 0.0 { face = face * -1 }
-                        around += self.direct(p + n * 0.002 + way * h.distance, face, s).scaled(light_of(self.colors[self.order[h.triangle * 3]])) * s.bounce
-                    }
-                } else {
-                    around += light_of(s.sky)
-                }
-            }
-            if s.rays > 0 { light += around / float(s.rays) }
+            let light = self.light_at(m.points[i], m.normals[i], s, i)
             let c = m.colors[i]
             let seen = light_of(c).scaled(light)
             out.colors[i] = window.Color(r: shown(seen.x), g: shown(seen.y), b: shown(seen.z), a: c.a)
@@ -215,8 +224,9 @@ fn any_side(n: geometry.Vec3) -> geometry.Vec3 {
 }
 
 // Los colores de pantalla no son cantidades de luz: se suman mal.
-fn light_of(c: window.Color) -> geometry.Vec3 {
+pub fn light_of(c: window.Color) -> geometry.Vec3 {
     let k = (n: int) => float(n) * float(n) / 65025
     return geometry.vec3(k(c.r), k(c.g), k(c.b))
 }
+pub fn color_of(v: geometry.Vec3) -> window.Color { return window.rgb(shown(v.x), shown(v.y), shown(v.z)) }
 fn shown(x: float) -> int { return int(math.sqrt(math.clamp(x, 0.0, 1.0)) * 255 + 0.5) ?? 0 }

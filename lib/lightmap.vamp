@@ -1,0 +1,93 @@
+---
+use files
+import geometry, image, light_baker, math, mesh, mesh_tools, parallel, window
+---
+
+// La luz calculada de antemano, guardada en una imagen: sombras finas aunque el piso sea un solo
+// cuadrado. (`light_baker` a secas la guarda en las esquinas, que es más rápido.)
+//
+//   let baker = light_baker.from_mesh(level)
+//   let lit = lightmap.bake(baker, room, 256, light_baker.Settings(lights: [torch]))
+//   try lit.picture.save_png("room.png")
+//   frame.draw(try render3d.upload(lit.mesh), place, render3d.Material(unlit: true, image: try lit.picture.to_image()))
+
+pub struct Baked {
+    // La malla desdoblada: su dibujo es `picture`.
+    mesh: mesh.Mesh
+    picture: image.Bitmap
+}
+
+// `size` es el lado de la imagen. `paint` es el dibujo que ya tenía la malla: queda junto con la
+// luz. Usa todos los núcleos.
+pub fn bake(baker: light_baker.Baker, m: mesh.Mesh, size: int, s: light_baker.Settings, paint: image.Bitmap? = none) -> Baked {
+    let flat = mesh_tools.unwrap(m, 3.0 / float(size))
+    // Qué triángulo cubre cada punto de la imagen, y dónde le toca.
+    var owner = [-1; size * size]
+    for t in 0..flat.triangles() {
+        let a = flat.uvs[flat.order[t * 3]] * float(size)
+        let b = flat.uvs[flat.order[t * 3 + 1]] * float(size)
+        let c = flat.uvs[flat.order[t * 3 + 2]] * float(size)
+        for y in max(math.floor(min(min(a.y, b.y), c.y)) - 1, 0)..min(math.ceil(max(max(a.y, b.y), c.y)) + 1, size) {
+            for x in max(math.floor(min(min(a.x, b.x), c.x)) - 1, 0)..min(math.ceil(max(max(a.x, b.x), c.x)) + 1, size) {
+                let (u, v, w) = parts_of(geometry.vec2(float(x) + 0.5, float(y) + 0.5), a, b, c)
+                // Un poquito más allá del borde: así no se cuela el fondo al suavizar.
+                let inside = u >= 0 and v >= 0 and w >= 0
+                if inside or (owner[y * size + x] < 0 and min(min(u, v), w) > -0.08) { owner[y * size + x] = t }
+            }
+        }
+    }
+    var rows: list[int] = []
+    for y in 0..size { rows.push(y) }
+    let lines = parallel.map(rows, (y) => {
+        var line: list[window.Color] = []
+        for x in 0..size {
+            let t = owner[y * size + x]
+            if t < 0 {
+                line.push(window.Color(r: 0, g: 0, b: 0, a: 0))
+                continue
+            }
+            let i = [flat.order[t * 3], flat.order[t * 3 + 1], flat.order[t * 3 + 2]]
+            let (u0, v0, w0) = parts_of(geometry.vec2(float(x) + 0.5, float(y) + 0.5), flat.uvs[i[0]] * float(size), flat.uvs[i[1]] * float(size), flat.uvs[i[2]] * float(size))
+            let u = math.clamp(u0, 0.0, 1.0)
+            let v = math.clamp(v0, 0.0, 1.0 - u)
+            let w = 1.0 - u - v
+            let p = flat.points[i[0]] * u + flat.points[i[1]] * v + flat.points[i[2]] * w
+            // Las normales de la malla original: una esfera se ve redonda.
+            let o = [m.order[t * 3], m.order[t * 3 + 1], m.order[t * 3 + 2]]
+            let n = (m.normals[o[0]] * u + m.normals[o[1]] * v + m.normals[o[2]] * w).normalized()
+            var dye = light_baker.light_of(m.colors[o[0]]) * u + light_baker.light_of(m.colors[o[1]]) * v + light_baker.light_of(m.colors[o[2]]) * w
+            if let b = paint {
+                let at = m.uvs[o[0]] * u + m.uvs[o[1]] * v + m.uvs[o[2]] * w
+                dye = dye.scaled(light_baker.light_of(b.get(math.floor((at.x - float(math.floor(at.x))) * float(b.width)) % b.width, math.floor((at.y - float(math.floor(at.y))) * float(b.height)) % b.height)))
+            }
+            line.push(light_baker.color_of(baker.light_at(p, n, s, y * size + x).scaled(dye)))
+        }
+        return line
+    })
+    var picture = image.blank(size, size)
+    for y, line in lines { for x, c in line { picture.set(x, y, c) } }
+    // Lo vacío toma el color del vecino, por si la tarjeta lee justo en el borde.
+    for _ in 0..2 {
+        let before = picture
+        for y in 0..size { for x in 0..size {
+            if before.get(x, y).a > 0 { continue }
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if before.contains(x + dx, y + dy) and before.get(x + dx, y + dy).a > 0 {
+                    picture.set(x, y, before.get(x + dx, y + dy))
+                    break
+                }
+            }
+        } }
+    }
+    var out = flat
+    out.colors = flat.colors.map((c) => window.WHITE)
+    return Baked(mesh: out, picture: picture)
+}
+// Cuánto pesa cada esquina en un punto.
+fn parts_of(p: geometry.Vec2, a: geometry.Vec2, b: geometry.Vec2, c: geometry.Vec2) -> (float, float, float) {
+    let whole = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y)
+    if abs(whole) < 0.0000001 { return (-1, -1, -1) }
+    let u = ((b.y - c.y) * (p.x - c.x) + (c.x - b.x) * (p.y - c.y)) / whole
+    let v = ((c.y - a.y) * (p.x - c.x) + (a.x - c.x) * (p.y - c.y)) / whole
+    return (u, v, 1 - u - v)
+}

@@ -1,0 +1,186 @@
+---
+use files
+import binary, geometry, image, json, math, mesh, model3d, window
+---
+
+// Guarda modelos en glTF (`.glb`), para abrirlos en Blender, Unity, Godot o en una página.
+//
+//   var out = gltf_export.Scene()
+//   let house = out.add("casa", mesh.box(geometry.vec3(4, 3, 5)))
+//   out.add("puerta", door, gltf_export.Finish(roughness: 0.4), geometry.Transform3D(position: ...), house)
+//   try files.write_bytes("casa.glb", out.to_glb())
+//
+// Con `move` se le agrega una animación, y con `shapes` caras y formas que cambian.
+
+pub struct Finish {
+    color: window.Color = window.WHITE
+    picture: image.Bitmap? = none
+    roughness: float = 0.8
+    metallic: float = 0
+    glow: window.Color = window.BLACK
+    two_sided: bool = false
+    unlit: bool = false
+}
+struct Object {
+    name: text
+    mesh: mesh.Mesh
+    finish: Finish
+    at: geometry.Transform3D
+    parent: int
+    shapes: list[model3d.Shape]
+}
+struct Motion {
+    clip: text
+    object: int
+    times: list[float]
+    places: list[geometry.Transform3D]
+}
+
+pub struct Scene {
+    private objects: list[Object] = []
+    private motions: list[Motion] = []
+
+    // Entrega su número, para poner otros adentro. Sin malla es solo un grupo.
+    fn add(var self, name: text, m: mesh.Mesh, finish: Finish = Finish(), at: geometry.Transform3D = geometry.Transform3D(), parent: int = -1, shapes: list[model3d.Shape] = []) -> int {
+        self.objects.push(Object(name: name, mesh: m, finish: finish, at: at, parent: parent, shapes: shapes))
+        return len(self.objects) - 1
+    }
+    // Dónde está un objeto en cada momento, dentro de la animación `clip`.
+    fn move(var self, clip: text, object: int, times: list[float], places: list[geometry.Transform3D]) {
+        if len(times) != len(places) { panic("cada momento necesita su lugar: hay {len(times)} momentos y {len(places)} lugares") }
+        self.motions.push(Motion(clip: clip, object: object, times: times, places: places))
+    }
+
+    fn to_glb(self) -> list[int] {
+        var b = Builder()
+        var nodes: list[json.Json] = []
+        var meshes: list[json.Json] = []
+        var materials: list[json.Json] = []
+        var images: list[json.Json] = []
+        var textures: list[json.Json] = []
+        for i, o in self.objects {
+            var n = ["name": json.from_text(o.name), "translation": numbers([o.at.position.x, o.at.position.y, o.at.position.z]), "rotation": numbers([o.at.rotation.x, o.at.rotation.y, o.at.rotation.z, o.at.rotation.w]), "scale": numbers([o.at.scale.x, o.at.scale.y, o.at.scale.z])]
+            var children: list[json.Json] = []
+            for k, c in self.objects { if c.parent == i { children.push(json.from_int(k)) } }
+            if len(children) > 0 { n["children"] = json.from_list(children) }
+            if len(o.mesh.order) > 0 {
+                n["mesh"] = json.from_int(len(meshes))
+                let m = o.mesh
+                let box = m.bounds()
+                var a = [
+                    "POSITION": b.floats(m.points.flat_map((p) => [p.x, p.y, p.z]), "VEC3", [numbers([box.low.x, box.low.y, box.low.z]), numbers([box.high.x, box.high.y, box.high.z])]),
+                    "NORMAL": b.floats(m.normals.flat_map((p) => [p.x, p.y, p.z]), "VEC3"),
+                    "TEXCOORD_0": b.floats(m.uvs.flat_map((p) => [p.x, p.y]), "VEC2"),
+                ]
+                if m.colors.any((c) => c != window.WHITE) { a["COLOR_0"] = b.floats(m.colors.flat_map((c) => [light(c.r), light(c.g), light(c.b), float(c.a) / 255]), "VEC4") }
+                var part = ["attributes": json.from_fields(a), "indices": b.whole(m.order), "material": json.from_int(len(materials))]
+                var extras: dict[text, json.Json] = []
+                if len(o.shapes) > 0 {
+                    var targets: list[json.Json] = []
+                    for s in o.shapes {
+                        let low = s.points.reduce(geometry.Vec3(), (x, p) => x.min(p))
+                        let high = s.points.reduce(geometry.Vec3(), (x, p) => x.max(p))
+                        var t = ["POSITION": b.floats(s.points.flat_map((p) => [p.x, p.y, p.z]), "VEC3", [numbers([low.x, low.y, low.z]), numbers([high.x, high.y, high.z])])]
+                        if len(s.normals) > 0 { t["NORMAL"] = b.floats(s.normals.flat_map((p) => [p.x, p.y, p.z]), "VEC3") }
+                        targets.push(json.from_fields(t))
+                    }
+                    part["targets"] = json.from_list(targets)
+                    extras["targetNames"] = json.from_list(o.shapes.map((s) => json.from_text(s.name)))
+                }
+                meshes.push(json.from_fields(["name": json.from_text(o.name), "primitives": json.from_list([json.from_fields(part)]), "extras": json.from_fields(extras)]))
+                let f = o.finish
+                var pbr = ["baseColorFactor": numbers([light(f.color.r), light(f.color.g), light(f.color.b), float(f.color.a) / 255]), "roughnessFactor": json.from_float(f.roughness), "metallicFactor": json.from_float(f.metallic)]
+                if let p = f.picture {
+                    pbr["baseColorTexture"] = json.from_fields(["index": json.from_int(len(textures))])
+                    textures.push(json.from_fields(["source": json.from_int(len(images))]))
+                    images.push(json.from_fields(["bufferView": json.from_int(b.view(p.to_png().map((x) => int(x)))), "mimeType": json.from_text("image/png")]))
+                }
+                var look = ["name": json.from_text(o.name), "pbrMetallicRoughness": json.from_fields(pbr), "emissiveFactor": numbers([light(f.glow.r), light(f.glow.g), light(f.glow.b)]), "doubleSided": json.from_bool(f.two_sided)]
+                if f.color.a < 255 { look["alphaMode"] = json.from_text("BLEND") }
+                if f.unlit { look["extensions"] = json.from_fields(["KHR_materials_unlit": json.from_fields([])]) }
+                materials.push(json.from_fields(look))
+            }
+            nodes.push(json.from_fields(n))
+        }
+        var clips: list[json.Json] = []
+        for name in self.motions.map((m) => m.clip).distinct() {
+            var channels: list[json.Json] = []
+            var samplers: list[json.Json] = []
+            for m in self.motions {
+                if m.clip != name { continue }
+                let last = m.times.max_by((t) => t) ?? 0
+                let when = b.floats(m.times, "SCALAR", [numbers([m.times.min_by((t) => t) ?? 0]), numbers([last])])
+                for (path, kind, values) in [
+                    ("translation", "VEC3", m.places.flat_map((p) => [p.position.x, p.position.y, p.position.z])),
+                    ("rotation", "VEC4", m.places.flat_map((p) => [p.rotation.x, p.rotation.y, p.rotation.z, p.rotation.w])),
+                    ("scale", "VEC3", m.places.flat_map((p) => [p.scale.x, p.scale.y, p.scale.z])),
+                ] {
+                    channels.push(json.from_fields(["sampler": json.from_int(len(samplers)), "target": json.from_fields(["node": json.from_int(m.object), "path": json.from_text(path)])]))
+                    samplers.push(json.from_fields(["input": when, "output": b.floats(values, kind), "interpolation": json.from_text("LINEAR")]))
+                }
+            }
+            clips.push(json.from_fields(["name": json.from_text(name), "channels": json.from_list(channels), "samplers": json.from_list(samplers)]))
+        }
+        var top: list[json.Json] = []
+        for i, o in self.objects { if o.parent < 0 { top.push(json.from_int(i)) } }
+        var root = ["asset": json.from_fields(["version": json.from_text("2.0"), "generator": json.from_text("Vampire")]), "scene": json.from_int(0), "scenes": json.from_list([json.from_fields(["nodes": json.from_list(top)])]), "nodes": json.from_list(nodes)]
+        // El formato no acepta listas vacías.
+        for name, all in ["meshes": meshes, "materials": materials, "images": images, "textures": textures, "animations": clips, "accessors": b.accessors, "bufferViews": b.views] { if len(all) > 0 { root[name] = json.from_list(all) } }
+        if len(b.data.bytes) > 0 { root["buffers"] = json.from_list([json.from_fields(["byteLength": json.from_int(len(b.data.bytes))])]) }
+        if self.objects.any((o) => o.finish.unlit) { root["extensionsUsed"] = json.from_list([json.from_text("KHR_materials_unlit")]) }
+        var head = json.from_fields(root).write().bytes()
+        while len(head) % 4 != 0 { head.push(32) }
+        var w = binary.Writer()
+        w.uint32(0x46546C67)
+        w.uint32(2)
+        w.uint32(12 + 8 + len(head) + if len(b.data.bytes) > 0 { 8 + len(b.data.bytes) } else { 0 })
+        w.uint32(len(head))
+        w.uint32(0x4E4F534A)
+        w.bytes += head
+        if len(b.data.bytes) > 0 {
+            w.uint32(len(b.data.bytes))
+            w.uint32(0x004E4942)
+            w.bytes += b.data.bytes
+        }
+        return w.bytes
+    }
+}
+struct Builder {
+    data: binary.Writer = binary.Writer()
+    views: list[json.Json] = []
+    accessors: list[json.Json] = []
+
+    fn view(var self, bytes: list[int]) -> int {
+        let at = len(self.data.bytes)
+        self.data.bytes += bytes
+        while len(self.data.bytes) % 4 != 0 { self.data.bytes.push(0) }
+        self.views.push(json.from_fields(["buffer": json.from_int(0), "byteOffset": json.from_int(at), "byteLength": json.from_int(len(bytes))]))
+        return len(self.views) - 1
+    }
+    fn floats(var self, values: list[float], kind: text, limits: list[json.Json] = []) -> json.Json {
+        let each = match kind {
+            "SCALAR": 1
+            "VEC2": 2
+            "VEC3": 3
+            else: 4
+        }
+        var w = binary.Writer()
+        for v in values { w.float32(v) }
+        var a = ["bufferView": json.from_int(self.view(w.bytes)), "componentType": json.from_int(5126), "count": json.from_int(len(values) / each), "type": json.from_text(kind)]
+        if len(limits) == 2 {
+            a["min"] = limits[0]
+            a["max"] = limits[1]
+        }
+        self.accessors.push(json.from_fields(a))
+        return json.from_int(len(self.accessors) - 1)
+    }
+    fn whole(var self, values: list[int]) -> json.Json {
+        var w = binary.Writer()
+        for v in values { w.uint32(v) }
+        self.accessors.push(json.from_fields(["bufferView": json.from_int(self.view(w.bytes)), "componentType": json.from_int(5125), "count": json.from_int(len(values)), "type": json.from_text("SCALAR")]))
+        return json.from_int(len(self.accessors) - 1)
+    }
+}
+fn numbers(xs: list[float]) -> json.Json { return json.from_list(xs.map((x) => json.from_float(x))) }
+// En el archivo los colores están en escala de luz.
+fn light(n: int) -> float { return float(n) * float(n) / 65025 }

@@ -76,6 +76,7 @@ enum {
 void *vw_renderer(void);
 int64_t vw_adopt(void *texture);
 void *vw_texture(int64_t id);
+int vw_traits(int64_t id);
 int64_t vw_generation(void);
 
 /* Cada esquina: lugar, normal, dibujo y color. */
@@ -796,6 +797,24 @@ static U image_of(int64_t id) {
     void *t = id ? vw_texture(id) : NULL;
     return t ? (U)sdl.GetNumberProperty(sdl.GetTextureProperties(t), "SDL.texture.opengl.texture", 0) : 0;
 }
+/* Repite el dibujo, y de lejos usa copias más chicas: sin ellas lo que está lejos
+ * hierve de puntitos. De costado lee varias, si la tarjeta sabe. */
+static void tiled(int64_t id) {
+    static float most = -1;
+    gl.TexParameteri(TEX2D, WRAP_S, REPEAT), gl.TexParameteri(TEX2D, WRAP_T, REPEAT);
+    int k = vw_traits(id);
+    if (k & 4) return;
+    if (!(k & 2)) gl.GenerateMipmap(TEX2D);
+    gl.TexParameteri(TEX2D, MIN, k & 1 ? MIPMAPS : 0x2702), gl.TexParameteri(TEX2D, MAG, k & 1 ? LINEAR_ : NEAREST_);
+    if (most < 0) {
+        int n = 0;
+        gl.GetIntegerv(0x84FF, &n);
+        /* Las que no saben dejan un error anotado. */
+        while (gl.GetError()) n = 0;
+        most = n > 8 ? 8 : (float)n;
+    }
+    if (most > 1) gl.TexParameteri(TEX2D, 0x84FE, (int)most);
+}
 
 static void draw_item(const Program *p, const Item *it, int *mesh) {
     const Mesh *m = &meshes[it->mesh];
@@ -812,8 +831,7 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
         for (U i = 0; i < 5; i++) {
             U t = image_of(more->extra[i]);
             if (!t) continue;
-            put_image(i ? 2 + i : 15, TEX2D, t);
-            gl.TexParameteri(TEX2D, WRAP_S, REPEAT), gl.TexParameteri(TEX2D, WRAP_T, REPEAT);
+            put_image(i ? 2 + i : 15, TEX2D, t), tiled(more->extra[i]);
         }
     }
     if (!(p->key & DARK)) {
@@ -831,7 +849,7 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
             for (U i = 0; i < 4; i++) {
                 U t = image_of(more->maps[i]);
                 has[i] = t != 0;
-                if (t) put_image(3 + i, TEX2D, t), gl.TexParameteri(TEX2D, WRAP_S, REPEAT), gl.TexParameteri(TEX2D, WRAP_T, REPEAT);
+                if (t) put_image(3 + i, TEX2D, t), tiled(more->maps[i]);
             }
             gl.Uniform4fv(w[at_has_maps], 1, has);
             gl.Uniform1f(w[at_bump], more->bump), gl.Uniform1f(w[at_height_amount], more->height), gl.Uniform1f(w[at_triplanar], more->triplanar);
@@ -850,7 +868,7 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
     if (it->bones >= 0) gl.Uniform4fv(w[at_bones], BONES * 3, bones + it->bones);
     U image = image_of(it->image);
     put_image(0, TEX2D, image ? image : white);
-    if (image) gl.TexParameteri(TEX2D, WRAP_S, REPEAT), gl.TexParameteri(TEX2D, WRAP_T, REPEAT);
+    if (image) tiled(it->image);
     it->two_sided ? gl.Disable(CULL) : gl.Enable(CULL);
     if (*mesh != it->mesh) {
         *mesh = it->mesh;

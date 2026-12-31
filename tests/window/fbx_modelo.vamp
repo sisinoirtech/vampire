@@ -1,0 +1,13 @@
+---
+use files
+import render3d, fbx
+---
+molly {
+    if let w = render3d.open("Prueba", 100, 80) { w.next_frame() } else {
+        print("sin OpenGL")
+        return
+    }
+    let m = try fbx.load("archivos/triangulo.fbx")
+    print("{m.nodes.map((n) => n.name)} {m.bounds()} {m.pieces[0].mesh.triangles()} {len(m.pieces[0].mesh.points)} {m.pieces[0].material.color}")
+    print("{fbx.load("nada.fbx").error()?.message} {fbx.load("archivos/mapa.json").error() != none}")
+}

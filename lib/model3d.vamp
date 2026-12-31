@@ -1,6 +1,6 @@
 ---
 use files
-import geometry, image, json, math, mesh, render3d, window
+import filesystem, geometry, image, json, math, mesh, render3d, window
 ---
 
 // Personajes y objetos hechos en Blender y otros programas, en archivos glTF:
@@ -51,21 +51,50 @@ pub struct Piece {
     material: render3d.Material
     // Para choques y rayos.
     mesh: mesh.Mesh
+    // Las formas a las que puede cambiar: sonrisa, ojo cerrado.
+    shapes: list[Shape] = []
+
+    // La malla con sus formas mezcladas.
+    fn shaped(self, amounts: dict[text, float]) -> mesh.Mesh {
+        var out = self.mesh
+        for s in self.shapes {
+            let k = amounts[s.name] ?? 0
+            if k == 0.0 { continue }
+            for i in 0..len(s.points) { out.points[i] += s.points[i] * k }
+            for i in 0..len(s.normals) { out.normals[i] += s.normals[i] * k }
+        }
+        return out
+    }
 }
 
-struct Skin {
+// Cuánto se mueve cada punto, y su normal.
+pub struct Shape {
+    name: text
+    points: list[geometry.Vec3]
+    normals: list[geometry.Vec3] = []
+}
+pub struct Bend {
+    node: int
+    times: list[float]
+    // Todas las formas de un momento, después las del siguiente.
+    values: list[float]
+    each: int
+    steps: bool
+}
+
+pub struct Skin {
     joints: list[int]
     // Lleva del lugar de la malla al de cada hueso.
     inverse: list[geometry.Matrix]
 }
 
-enum Path {
+pub enum Path {
     Move
     Turn
     Scale
 }
 
-struct Channel {
+pub struct Channel {
     node: int
     path: Path
     times: list[float]
@@ -97,6 +126,8 @@ pub struct Clip {
     name: text
     length: float
     channels: list[Channel]
+    // Los cambios de forma.
+    bends: list[Bend] = []
 }
 
 pub struct Model {
@@ -123,6 +154,40 @@ pub struct Model {
                     Turn: out[k.node].rotation = v
                     Scale: out[k.node].scale = geometry.vec3(v.x, v.y, v.z)
                 }
+            }
+        }
+        return out
+    }
+
+    // ---- Caras y formas que cambian ----
+
+    // Los nombres de las formas: "smile", "blink_left".
+    fn shapes(self) -> list[text] {
+        var out: list[text] = []
+        for p in self.pieces { for s in p.shapes { if not out.contains(s.name) { out.push(s.name) } } }
+        return out
+    }
+    // Cambia la forma: cada nombre de 0 (nada) a 1 (entera). Lo que no se nombra vuelve a 0.
+    // Se ve en todos los que usan este modelo; para que cada uno tenga su cara está `own_copy`.
+    fn set_shapes(self, amounts: dict[text, float]) -> none or Error {
+        for p in self.pieces { if len(p.shapes) > 0 { try p.model.update(p.shaped(amounts)) } }
+    }
+    fn own_copy(self) -> Model or Error {
+        var out = self
+        for i in 0..len(out.pieces) { if len(out.pieces[i].shapes) > 0 { out.pieces[i].model = try render3d.upload(out.pieces[i].mesh) } }
+        return out
+    }
+    // Las formas de una animación en un momento, para `set_shapes`.
+    fn shapes_at(self, clip: text, time: float) -> dict[text, float] {
+        var out: dict[text, float] = []
+        for b in self.clips[clip]?.bends ?? [] {
+            let n = len(b.times)
+            var i = 0
+            while i + 1 < n and b.times[i + 1] <= time { i += 1 }
+            let next = min(i + 1, n - 1)
+            let t = if b.steps or next == i { 0.0 } else { math.clamp(math.part(b.times[i], b.times[next], time), 0.0, 1.0) }
+            for p in self.nodes[b.node].pieces {
+                for k, s in self.pieces[p].shapes { if k < b.each { out[s.name] = math.lerp(b.values[i * b.each + k], b.values[next * b.each + k], t) } }
             }
         }
         return out
@@ -334,11 +399,32 @@ struct Reader {
             "MAT4": each = 16
             else: {}
         }
-        if a.get("sparse") != none { return Error("usa datos dispersos, que todavía no se leen") }
         var size = 1
         if kind == 5122 or kind == 5123 { size = 2 }
         if kind == 5125 or kind == 5126 { size = 4 }
         let v = whole(a, "bufferView", -1)
+        // Algunos parten en cero y solo dicen lo que cambia.
+        if let few = a.get("sparse") {
+            if count < 0 or count > 50000000 { return Error("está dañado") }
+            var base = Numbers(values: [], each: each, count: count)
+            if v >= 0 { base = try Reader(file: self.file, root: self.root, views: self.views, accessors: [plain_part(a)]).numbers(0) } else { base.values = [0.0; count * each] }
+            let n = whole(few, "count", 0)
+            let where = few.get("indices") ?? json.null()
+            let what = few.get("values") ?? json.null()
+            let made = [
+                json.from_fields(["bufferView": where.get("bufferView") ?? json.null(), "byteOffset": where.get("byteOffset") ?? json.from_int(0), "componentType": where.get("componentType") ?? json.null(), "count": json.from_int(n), "type": json.from_text("SCALAR")]),
+                json.from_fields(["bufferView": what.get("bufferView") ?? json.null(), "byteOffset": what.get("byteOffset") ?? json.from_int(0), "componentType": json.from_int(kind), "count": json.from_int(n), "type": json.from_text(word(a, "type"))]),
+            ]
+            let r = Reader(file: self.file, root: self.root, views: self.views, accessors: made)
+            let at = try r.numbers(0)
+            let values = try r.numbers(1)
+            for i in 0..n {
+                let k = int(at.values[i]) ?? -1
+                if k < 0 or k >= count { return Error("está dañado") }
+                for c in 0..each { base.values[k * each + c] = values.values[i * each + c] }
+            }
+            return base
+        }
         if v < 0 or v >= len(self.views) or count < 0 or count > 50000000 { return Error("está dañado") }
         let start = whole(self.views[v], "byteOffset", 0) + whole(a, "byteOffset", 0)
         let step = whole(self.views[v], "byteStride", size * each)
@@ -366,6 +452,12 @@ struct Numbers {
 
     fn v2(self, i: int) -> geometry.Vec2 { return geometry.vec2(self.values[i * self.each], self.values[i * self.each + 1]) }
     fn v3(self, i: int) -> geometry.Vec3 { return geometry.vec3(self.values[i * self.each], self.values[i * self.each + 1], self.values[i * self.each + 2]) }
+}
+
+fn plain_part(a: json.Json) -> json.Json {
+    var f = a.fields()
+    f.remove("sparse")
+    return json.from_fields(f)
 }
 
 fn whole(j: json.Json, name: text, other: int) -> int {
@@ -403,6 +495,8 @@ fn paint(c: list[float]) -> window.Color {
 // Abre un modelo y lo deja listo para dibujar. Una ruta relativa parte de la
 // carpeta del programa.
 pub fn load(path: text) -> Model or Error {
+    if path.lower().ends_with(".obj") { return load_obj(path) }
+    if path.lower().ends_with(".fbx") { return Error("los FBX se abren con `fbx.load`") }
     unsafe {
         if let file = mdl_open(path) {
             let made = read(file, path)
@@ -414,6 +508,59 @@ pub fn load(path: text) -> Model or Error {
         }
         return Error(mdl_problem())
     }
+}
+
+// Un OBJ, con los colores y dibujos de su archivo MTL si lo encuentra al lado.
+fn load_obj(path: text) -> Model or Error {
+    let content = try filesystem.load(path)
+    var looks: dict[text, render3d.Material] = []
+    for line in content.lines() {
+        if line.starts_with("mtllib ") { if let t = filesystem.load(folder(path) + line.after(" ").trim()) { for name, m in read_mtl(t, folder(path)) { looks[name] = m } } }
+    }
+    var pieces: list[Piece] = []
+    for (name, m) in try mesh.parse_obj_parts(content) { pieces.push(Piece(model: try render3d.upload(m), material: looks[name] ?? render3d.Material(), mesh: m)) }
+    var mine: list[int] = []
+    for i in 0..len(pieces) { mine.push(i) }
+    return Model(nodes: [Node(name: path.split("/").last() ?? "", pieces: mine)], order: [0], pieces: pieces, skins: [], clips: [])
+}
+fn read_mtl(content: text, base: text) -> dict[text, render3d.Material] {
+    var out: dict[text, render3d.Material] = []
+    var name = ""
+    for line in content.lines() {
+        let w = line.words()
+        if len(w) < 2 { continue }
+        let n = (i: int) => if i < len(w) { float(w[i]) ?? 0.0 } else { 0.0 }
+        // Los dibujos pueden llevar opciones antes del nombre; el nombre va al final.
+        let picture = () => {
+            let made = image.load(base + (w.last() ?? "").replace("\\", "/"))
+            if let i = made { i.set_smooth(true) }
+            return made
+        }
+        if w[0] == "newmtl" {
+            name = line.trim().after(" ").trim()
+            out[name] = render3d.Material(roughness: 0.8)
+            continue
+        }
+        if not out.contains(name) { continue }
+        match w[0].lower() {
+            "kd": out[name].color = window.rgb(math.round(n(1) * 255), math.round(n(2) * 255), math.round(n(3) * 255)).fade(out[name]?.color.a ?? 255)
+            "ke": out[name].glow = window.rgb(math.round(n(1) * 255), math.round(n(2) * 255), math.round(n(3) * 255))
+            // El brillo de antes, llevado a aspereza.
+            "ns": out[name].roughness = math.clamp(math.sqrt(2.0 / (max(n(1), 0.0) + 2.0)), 0.05, 1.0)
+            "pr": out[name].roughness = n(1)
+            "pm": out[name].metallic = n(1)
+            "d", "tr": {
+                let a = if w[0].lower() == "d" { n(1) } else { 1.0 - n(1) }
+                out[name].color = (out[name]?.color ?? window.WHITE).fade(math.round(a * 255))
+                out[name].transparent = a < 0.99
+            }
+            "map_kd": if let i = picture() { out[name].image = i }
+            "map_ke": if let i = picture() { out[name].glow_map = i }
+            "norm", "map_bump", "bump": if let i = picture() { out[name].normal_map = i }
+            else: {}
+        }
+    }
+    return out
 }
 
 fn read(file: pointer, path: text) -> Model or Error {
@@ -446,7 +593,7 @@ fn read(file: pointer, path: text) -> Model or Error {
             var material = render3d.Material()
             if k >= 0 and k < len(materials) { material = materials[k] }
             group.push(len(pieces))
-            pieces.push(Piece(model: try render3d.upload(shape), material: material, mesh: shape))
+            pieces.push(Piece(model: try render3d.upload(shape), material: material, mesh: shape, shapes: try read_shapes(r, m, p, len(shape.points))))
         }
         groups.push(group)
     }
@@ -506,6 +653,7 @@ fn read(file: pointer, path: text) -> Model or Error {
     var clips: dict[text, Clip] = []
     for a in r.list("animations") {
         var channels: list[Channel] = []
+        var bends: list[Bend] = []
         var length = 0.0
         let samplers = items(a, "samplers")
         for c in items(a, "channels") {
@@ -515,6 +663,23 @@ fn read(file: pointer, path: text) -> Model or Error {
             let node = whole(target, "node", -1)
             var kind = Path.Move
             match word(target, "path") {
+                "weights": {
+                    if node < 0 or node >= len(nodes) { continue }
+                    let times = (try r.numbers(whole(samplers[k], "input", -1))).values
+                    let v = try r.numbers(whole(samplers[k], "output", -1))
+                    let how = word(samplers[k], "interpolation")
+                    let sets = len(times) * if how == "CUBICSPLINE" { 3 } else { 1 }
+                    if len(times) == 0 or len(v.values) % sets != 0 { return Error("está dañado") }
+                    let each = len(v.values) / sets
+                    var values = v.values
+                    if how == "CUBICSPLINE" {
+                        values = []
+                        for i in 0..len(times) { values += v.values.slice((i * 3 + 1) * each, (i * 3 + 2) * each) }
+                    }
+                    length = max(length, times[len(times) - 1])
+                    bends.push(Bend(node: node, times: times, values: values, each: each, steps: how == "STEP"))
+                    continue
+                }
                 "translation": {}
                 "rotation": kind = Path.Turn
                 "scale": kind = Path.Scale
@@ -544,7 +709,7 @@ fn read(file: pointer, path: text) -> Model or Error {
         }
         var name = word(a, "name")
         if name == "" { name = "{len(clips)}" }
-        clips[name] = Clip(name: name, length: length, channels: channels)
+        clips[name] = Clip(name: name, length: length, channels: channels, bends: bends)
     }
     return Model(nodes: nodes, order: order, pieces: pieces, skins: skins, clips: clips)
 }
@@ -633,19 +798,37 @@ fn read_materials(r: Reader, images: list[window.Image]) -> list[render3d.Materi
             metallic: number(p, "metallicFactor", 1),
             glow: paint(floats(m, "emissiveFactor", [0, 0, 0]) + [1.0]),
         )
-        if let t = p.get("baseColorTexture") {
-            let k = whole(t, "index", -1)
-            if k >= 0 and k < len(textures) {
-                let s = whole(textures[k], "source", -1)
-                if s >= 0 and s < len(images) { made.image = images[s] }
+        let picture = (where: json.Json, name: text) => {
+            let k = whole(where.get(name) ?? json.null(), "index", -1)
+            if k < 0 or k >= len(textures) { return -1 }
+            let s = whole(textures[k], "source", -1)
+            return if s < len(images) { s } else { -1 }
+        }
+        let base = picture(p, "baseColorTexture")
+        if base >= 0 { made.image = images[base] }
+        let surface = picture(p, "metallicRoughnessTexture")
+        if surface >= 0 { made.surface_map = images[surface] }
+        let relief = picture(m, "normalTexture")
+        if relief >= 0 {
+            made.normal_map = images[relief]
+            made.bump = number(m.get("normalTexture") ?? json.null(), "scale", 1)
+        }
+        let glow = picture(m, "emissiveTexture")
+        if glow >= 0 { made.glow_map = images[glow] }
+        let more = m.get("extensions") ?? json.null()
+        if more.get("KHR_materials_unlit") != none { made.unlit = true }
+        if let c = more.get("KHR_materials_clearcoat") {
+            made.clearcoat = number(c, "clearcoatFactor", 0)
+            made.clearcoat_roughness = number(c, "clearcoatRoughnessFactor", 0)
+        }
+        if let c = more.get("KHR_materials_transmission") {
+            if number(c, "transmissionFactor", 0) > 0.0 {
+                made.transparent = true
+                made.refraction = 0.1
+                made.color = made.color.fade(math.round(255.0 * (1.0 - number(c, "transmissionFactor", 0) * 0.9)))
+                made.frosted = made.roughness
             }
         }
-        // Con un mapa de metal, que no se lee, se usa un valor intermedio.
-        if p.get("metallicRoughnessTexture") != none {
-            made.metallic = min(made.metallic, 0.3)
-            made.roughness = min(made.roughness, 0.6)
-        }
-        if m.get("emissiveTexture") != none { made.glow = window.BLACK }
         if let d = m.get("doubleSided") { made.two_sided = d.bool() ?? false }
         match word(m, "alphaMode") {
             "BLEND": made.transparent = true
@@ -653,6 +836,26 @@ fn read_materials(r: Reader, images: list[window.Image]) -> list[render3d.Materi
             else: {}
         }
         out.push(made)
+    }
+    return out
+}
+
+fn read_shapes(r: Reader, m: json.Json, p: json.Json, n: int) -> list[Shape] or Error {
+    let names = items(m.get("extras") ?? json.null(), "targetNames").map((x) => x.text() ?? "")
+    var out: list[Shape] = []
+    for i, t in items(p, "targets") {
+        var s = Shape(name: if i < len(names) and names[i] != "" { names[i] } else { "{i}" }, points: [geometry.Vec3(); n])
+        if whole(t, "POSITION", -1) >= 0 {
+            let v = try r.numbers(whole(t, "POSITION", -1))
+            if v.count < n or v.each != 3 { return Error("está dañado") }
+            for k in 0..n { s.points[k] = v.v3(k) }
+        }
+        if whole(t, "NORMAL", -1) >= 0 {
+            let v = try r.numbers(whole(t, "NORMAL", -1))
+            if v.count < n or v.each != 3 { return Error("está dañado") }
+            for k in 0..n { s.normals.push(v.v3(k)) }
+        }
+        out.push(s)
     }
     return out
 }
