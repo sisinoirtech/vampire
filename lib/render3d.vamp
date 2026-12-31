@@ -348,6 +348,8 @@ pub struct World {
     sky_low: window.Color = window.rgb(190, 215, 240)
     // `false` deja de fondo el color de la niebla.
     sky: bool = true
+    // Sin nada atrás: la imagen queda transparente donde no hay nada, para ponerla sobre otra.
+    hollow: bool = false
     fog: window.Color = window.rgb(190, 215, 240)
     // 0 es sin niebla; 0.02 ya se nota.
     fog_density: float = 0
@@ -724,7 +726,7 @@ fn submit(f: Frame, aspect: float) {
         var probe = 0
         if let p = f.probe { probe = p.id }
         r3_world([s.x, s.y, s.z] + rgb(w.sun_color, w.sun_power) + rgb(w.ambient, 1) + rgb(w.ground, 1) + rgb(w.fog, 1) + rgb(w.sky_top, 1) + rgb(w.sky_low, 1) + [
-            w.fog_density, w.shadow_distance, w.shadows, w.exposure, yes(w.sky), w.fog_height, f.time, float(sky_image), float(probe),
+            w.fog_density, w.shadow_distance, w.shadows, w.exposure, if w.hollow { 2 } else { yes(w.sky) }, w.fog_height, f.time, float(sky_image), float(probe),
             float(w.cascades), w.shadow_softness, yes(w.atmosphere), w.clouds, w.stars,
         ] + (if let m = w.moon { axis(m.normalized()) } else { [0.0, 0.0, 0.0] }) + rgb(w.cloud_color, 1))
         var lights = f.lights

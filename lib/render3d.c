@@ -33,7 +33,7 @@ typedef unsigned int U;
 #define GL_FUNCTIONS(F) \
     F(void, Enable, (U)) F(void, Disable, (U)) F(void, Viewport, (int, int, int, int)) F(void, ClearColor, (float, float, float, float)) \
     F(void, Clear, (U)) F(void, DepthMask, (uint8_t)) F(void, DepthFunc, (U)) F(void, CullFace, (U)) F(void, FrontFace, (U)) \
-    F(void, BlendFunc, (U, U)) F(void, ColorMask, (uint8_t, uint8_t, uint8_t, uint8_t)) F(void, PolygonOffset, (float, float)) \
+    F(void, BlendFunc, (U, U)) F(void, BlendFuncSeparate, (U, U, U, U)) F(void, ColorMask, (uint8_t, uint8_t, uint8_t, uint8_t)) F(void, PolygonOffset, (float, float)) \
     F(void, PolygonMode, (U, U)) F(void, GetIntegerv, (U, int *)) F(U, GetError, (void)) F(void, LineWidth, (float)) \
     F(void, GenTextures, (int, U *)) F(void, DeleteTextures, (int, const U *)) F(void, BindTexture, (U, U)) F(void, TexParameteri, (U, U, int)) \
     F(void, TexImage2D, (U, int, int, int, int, int, U, U, const void *)) F(void, ActiveTexture, (U)) F(void, GenerateMipmap, (U)) \
@@ -145,7 +145,7 @@ static struct {
     int64_t cookies[2];
     float fog_top, time, lens[2], shadow_soft, air, clouds, stars, moon[3], cloud_color[3], spots[4][16];
     int64_t panorama, probe;
-    bool sky;
+    bool sky, hollow;
 } scene;
 
 const char *r3_problem(void) { return problem; }
@@ -543,7 +543,7 @@ void r3_world(const double *v, int64_t n) {
     float *to[8] = {scene.sun_way, scene.sun_color, scene.ambient, scene.ground, scene.fog, scene.sky_top, scene.sky_low};
     for (int k = 0; k < 7; k++)
         for (int i = 0; i < 3; i++) to[k][i] = (float)v[k * 3 + i];
-    scene.fog_density = (float)v[21], scene.shadow_size = (float)v[22], scene.shadow_strength = (float)v[23], scene.exposure = (float)v[24], scene.sky = v[25] != 0;
+    scene.fog_density = (float)v[21], scene.shadow_size = (float)v[22], scene.shadow_strength = (float)v[23], scene.exposure = (float)v[24], scene.sky = v[25] == 1, scene.hollow = v[25] == 2;
     scene.fog_top = (float)v[26], scene.time = (float)v[27], scene.panorama = (int64_t)v[28], scene.probe = (int64_t)v[29];
     scene.cascades = (int)v[30], scene.shadow_soft = (float)v[31], scene.air = (float)v[32], scene.clouds = (float)v[33], scene.stars = (float)v[34];
     for (int i = 0; i < 3; i++) scene.moon[i] = (float)v[35 + i], scene.cloud_color[i] = (float)v[38 + i];
@@ -1004,7 +1004,7 @@ static int64_t pass(const Pass *q) {
         if (!q->shadows && it.see_through && !blending) {
             blending = true;
             if (q->canvas) keep_behind(q->canvas);
-            gl.Enable(BLENDING), gl.BlendFunc(0x0302, 0x0303), gl.DepthMask(0);
+            gl.Enable(BLENDING), gl.BlendFuncSeparate(0x0302, 0x0303, 1, 0x0303), gl.DepthMask(0);
         }
         int key = q->shadows ? (it.kind & ~(MAPS | EXTRA)) | DARK : it.kind;
         if (!now || now->key != key) {
@@ -1073,8 +1073,8 @@ static int64_t paint(View *v, U frame, int width, int height, bool cube) {
     gl.FrontFace(cube != (turned_ < 0) ? 0x0901 : 0x0900);
     gl.BindFramebuffer(FRAMEBUFFER, frame), gl.Viewport(0, 0, width, height);
     const float *f = scene.fog;
-    raw == 1 ? gl.ClearColor(f[0] * f[0], f[1] * f[1], f[2] * f[2], 1) : gl.ClearColor(f[0], f[1], f[2], 1);
-    gl.Clear(0x4100), gl.ColorMask(1, 1, 1, 0);
+    scene.hollow ? gl.ClearColor(0, 0, 0, 0) : raw == 1 ? gl.ClearColor(f[0] * f[0], f[1] * f[1], f[2] * f[2], 1) : gl.ClearColor(f[0], f[1], f[2], 1);
+    gl.Clear(0x4100), gl.ColorMask(1, 1, 1, scene.hollow);
     if (scene.sky && invert(back, see)) {
         const int *w = sky.where;
         gl.UseProgram(sky.program), gl.DepthMask(0), gl.Disable(CULL);

@@ -112,7 +112,7 @@ void vid_close(Movie *m) {
 
 /* ---- Cámara web ---- */
 
-typedef struct { void *camera; int64_t image; int width, height; } Webcam;
+typedef struct { void *camera; int64_t image; int width, height; uint8_t *pixels; } Webcam;
 
 static uint32_t *cameras(int *count) {
     *count = 0;
@@ -170,12 +170,14 @@ bool cam_show(Webcam *c) {
         c->image = vw_image(pixels, w, h), c->width = w, c->height = h;
         if (c->image) vw_smooth(c->image, true);
     }
-    free(pixels);
+    /* Se guarda para quien quiera mirar los puntos. */
+    free(c->pixels), c->pixels = pixels;
     return c->image != 0;
 }
+const uint8_t *cam_pixels(Webcam *c) { return c->pixels; }
 int64_t cam_info(Webcam *c, int64_t what) { return what == 0 ? c->image : what == 1 ? c->width : c->height; }
 void cam_close(Webcam *c) {
     sdl.CloseCamera(c->camera);
     if (c->image) vw_free(c->image);
-    free(c);
+    free(c->pixels), free(c);
 }

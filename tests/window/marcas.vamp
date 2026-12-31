@@ -1,0 +1,50 @@
+---
+use files
+import window, render3d, augmented, geometry, mesh, image, math
+---
+// Se dibujan hojas con marcas en 3D, se saca una foto, y el buscador tiene que decir dónde están.
+molly {
+    var w = window.Window(width: 1, height: 1)
+    if let abierta = render3d.open("Prueba", 640, 480) { w = abierta } else {
+        print("sin OpenGL")
+        return
+    }
+    w.next_frame()
+    let v = try render3d.view(640, 480, 4)
+    let hoja = try render3d.upload(mesh.plane(9.0 / 7, 9.0 / 7, 1))
+    var f = render3d.Frame(camera: augmented.camera(), world: render3d.World(hollow: true))
+    let lugares = [
+        geometry.Transform3D(position: geometry.vec3(-0.9, 0.2, -4), rotation: geometry.from_axis(geometry.vec3(1, 0, 0), 1.2)),
+        geometry.Transform3D(position: geometry.vec3(0.9, -0.3, -5), rotation: geometry.from_axis(geometry.vec3(0, 0, 1), 0.5) * geometry.from_axis(geometry.vec3(1, 0, 0), 0.8)),
+        geometry.Transform3D(position: geometry.vec3(0.3, 0.9, -4.5), rotation: geometry.from_axis(geometry.vec3(0, 1, 0), -0.6) * geometry.from_axis(geometry.vec3(1, 0, 0), 1.9)),
+    ]
+    for i, l in lugares {
+        let dibujo = try augmented.marker(i * 40 + 3).to_image()
+        dibujo.set_smooth(true)
+        f.draw(hoja, l, render3d.Material(unlit: true, image: dibujo, two_sided: true))
+    }
+    w.next_frame()
+    let pared = try image.build(640, 480, (x, y) => window.rgb(130 + x / 8, 150, 140 - y / 8)).to_image()
+    augmented.show(w, pared, v, f)
+    let foto = try image.screenshot()
+    let marcas = augmented.find(foto, 1).sorted_by((m) => m.id)
+    for m in marcas {
+        let l = lugares[(m.id - 3) / 40]
+        // Hacia dónde apuntan los ejes de la hoja: el error, en grados.
+        let gira = (e: geometry.Vec3) => math.to_degrees(math.acos(math.clamp(m.at.rotation.rotate(e).dot(l.rotation.rotate(e)), -1.0, 1.0)))
+        print("{m.id} lugar {m.at.position.distance(l.position) < 0.01} giro {max(gira(geometry.vec3(0, 1, 0)), gira(geometry.vec3(1, 0, 0))) < 3}")
+    }
+    print(len(augmented.find(image.build(200, 200, (x, y) => window.rgb((x * 7 + y * 13) % 255, x, y)), 1)))
+    // Un cubo parado sobre la primera marca.
+    var g = render3d.Frame(camera: augmented.camera(), world: render3d.World(hollow: true))
+    g.draw(try render3d.upload(mesh.box(geometry.vec3(0.5, 0.5, 0.5)).moved(geometry.vec3(0, 0.25, 0)).painted(window.rgb(220, 60, 40))), marcas[0].at, render3d.Material())
+    w.next_frame()
+    augmented.show(w, try foto.to_image(), v, g)
+    let p = marcas[0].at.position
+    let c = augmented.camera().to_screen(p + marcas[0].at.rotation.rotate(geometry.vec3(0, 0.3, 0)), geometry.vec2(640, 480)) ?? geometry.Vec2()
+    let rojo = w.pixel(math.round(c.x), math.round(c.y)) ?? window.BLACK
+    print("{rojo.r > rojo.g + 60} {w.pixel(5, 5)}")
+    // Sostiene una marca tapada un momento.
+    var s = augmented.Steady()
+    print("{len(s.update(marcas, 0.016))} {len(s.update([], 0.1))} {len(s.update([], 0.4))}")
+}

@@ -1,0 +1,120 @@
+---
+use files
+import geometry, image, math, render3d, video, window
+---
+
+// Realidad aumentada: cosas en 3D pegadas a una hoja impresa que ve la cámara.
+//
+//   try augmented.marker(7).save_png("marca-7.png")        // para imprimir
+//   let cam = try video.webcam(0)
+//   ...
+//   cam.update()
+//   for m in augmented.look(cam, 0.08) {                   // la marca mide 8 cm
+//       frame.draw(castle, m.at, stone)
+//   }
+//   augmented.show(w, cam.image(), view, frame)
+//
+// Con varias marcas (del 0 al 99) cada una puede llevar algo distinto. Encuentra marcas
+// impresas; no reconoce pisos ni caras, que necesitan las bibliotecas de cada teléfono.
+
+extern "markers.c" {
+    fn mk_code(id: int) -> int
+    fn mk_look(colors: list[int], width: int, height: int, size: float, angle: float) -> int
+    fn mk_look_at(pixels: pointer, width: int, height: int, size: float, angle: float) -> int
+    fn mk_id(i: int) -> int
+    fn mk_at(i: int, k: int) -> float
+}
+extern "video.c", "window.c", "sound.c" {
+    fn cam_pixels(camera: pointer) -> pointer?
+    fn vw_blend(id: int, mode: int)
+}
+
+// Cuánto abre la cámara de arriba a abajo. Casi todas las webcams andan por aquí.
+pub let CAMERA_ANGLE = 0.85
+
+pub struct Marker {
+    id: int
+    // Sus esquinas en la foto, en el sentido del reloj desde arriba a la izquierda.
+    corners: list[geometry.Vec2]
+    // Dónde está, visto desde la cámara: acostado sobre la hoja, `y` sale hacia afuera.
+    at: geometry.Transform3D
+
+    fn distance(self) -> float { return self.at.position.length() }
+}
+
+// El dibujo de una marca, del 0 al 99. Se imprime con su borde blanco.
+pub fn marker(id: int, cell: int = 40) -> image.Bitmap {
+    if id < 0 or id > 99 { panic("las marcas van del 0 al 99, y se pidió la {id}") }
+    var code = 0
+    unsafe { code = mk_code(id) }
+    return image.build(cell * 9, cell * 9, (x, y) => {
+        let cx = x / cell - 1
+        let cy = y / cell - 1
+        if cx < 0 or cy < 0 or cx > 6 or cy > 6 { return window.WHITE }
+        if cx == 0 or cy == 0 or cx == 6 or cy == 6 { return window.BLACK }
+        return if code >> ((cy - 1) * 5 + cx - 1) & 1 == 1 { window.WHITE } else { window.BLACK }
+    })
+}
+
+fn results(count: int) -> list[Marker] {
+    var out: list[Marker] = []
+    unsafe {
+        for i in 0..count {
+            let k = (n: int) => mk_at(i, n)
+            var corners: list[geometry.Vec2] = []
+            for c in 0..4 { corners.push(geometry.vec2(k(c * 2), k(c * 2 + 1))) }
+            // Columnas: la derecha de la hoja, su arriba y lo que sale de ella.
+            let right = geometry.vec3(k(8), k(12), k(16))
+            let up = geometry.vec3(k(9), k(13), k(17))
+            let out_ = right.cross(up)
+            // De pie sobre la hoja: lo que sale es `y`, y el arriba de la hoja queda al fondo.
+            let turn = geometry.look_rotation(up, out_)
+            out.push(Marker(id: mk_id(i), corners: corners, at: geometry.Transform3D(position: geometry.vec3(k(11), k(15), k(19)), rotation: turn)))
+        }
+    }
+    return out
+}
+// Las marcas de una foto. `size` es cuánto mide el lado negro de la marca, en metros.
+pub fn find(b: image.Bitmap, size: float, angle: float = CAMERA_ANGLE) -> list[Marker] { unsafe { return results(mk_look(b.pixels, b.width, b.height, size, angle)) } }
+// Las de una cámara web, después de su `update`.
+pub fn look(cam: video.Webcam, size: float, angle: float = CAMERA_ANGLE) -> list[Marker] {
+    unsafe {
+        let i = cam.image()
+        if let p = cam_pixels(cam.data) { return results(mk_look_at(p, i.width, i.height, size, angle)) }
+        return []
+    }
+}
+// La cámara de `render3d` que ve igual que la de verdad.
+pub fn camera(angle: float = CAMERA_ANGLE) -> render3d.Camera { return render3d.Camera(at: geometry.Vec3(), target: geometry.vec3(0, 0, -1), angle: angle, near: 0.01, far: 50) }
+
+// La marca tiembla un poco de un cuadro a otro: esto la suaviza, y la sostiene un momento
+// cuando algo la tapa.
+pub struct Steady {
+    // Más alto sigue más de cerca; más bajo tiembla menos.
+    speed: float = 14
+    // Segundos que se queda después de perderla.
+    hold: float = 0.35
+    private seen: dict[int, (Marker, float)] = []
+
+    fn update(var self, found: list[Marker], dt: float) -> list[Marker] {
+        for id, (m, lost) in self.seen { self.seen[id] = (m, lost + dt) }
+        for m in found {
+            if let (old, lost) = self.seen[m.id] {
+                var now = m
+                now.at = old.at.lerp(m.at, 1.0 - math.exp(-self.speed * dt))
+                self.seen[m.id] = (now, 0.0)
+            } else { self.seen[m.id] = (m, 0.0) }
+        }
+        for id, (m, lost) in self.seen { if lost > self.hold { self.seen.remove(id) } }
+        return self.seen.values().map((s) => s.0)
+    }
+}
+
+// Pinta la cámara y encima el 3D. `frame` tiene que usar `augmented.camera()` y un mundo
+// hueco: `render3d.World(hollow: true)`.
+pub fn show(w: window.Window, back: window.Image, v: render3d.View, f: render3d.Frame) {
+    let s = back.size()
+    w.image_part(back, window.Part(x: 0, y: 0, width: s.x, height: s.y), geometry.Vec2(), window.Look(scale: w.size().y / max(s.y, 1.0)))
+    unsafe { vw_blend(v.image().id, 7) }
+    v.show(w, f)
+}

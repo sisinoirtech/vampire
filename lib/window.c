@@ -965,6 +965,8 @@ static uint32_t blend_mode(int64_t mode) {
     if (mode >= 0 && mode < 4) return modes[mode];
     /* 1 es cero, 2 uno, 4 uno menos el color, 5 la opacidad y 6 uno menos ella. */
     if (mode == 4) return sdl.ComposeCustomBlendMode(1, 5, 1, 1, 5, 1);
+    /* Lo que ya viene multiplicado por su opacidad. */
+    if (mode == 7) return 0x10;
     if (mode == 5) return sdl.ComposeCustomBlendMode(2, 4, 1, 2, 6, 1);
     return sdl.ComposeCustomBlendMode(1, 6, 1, 1, 6, 1);
 }
