@@ -170,6 +170,12 @@ pub const GROUPS: &[Group] = &[
             ("priority_queue", "queue heap linaje", "filas con prioridad"),
             ("cache", "memoize guarida", "recordar lo que cuesta calcular"),
             ("binary", "bytebuffer streampeer bitstream", "datos en pocos bytes"),
+            ("serialize", "serde jsonutility pickle", "guardar y leer cualquier valor solo"),
+            ("settings", "playerprefs preferences options", "los ajustes del jugador, que se guardan solos"),
+            ("assets", "resources addressables resourceloader", "cargar cada archivo una vez, de a poco, y ver sus cambios"),
+            ("yaml", "yml toml", "leer y escribir YAML y TOML"),
+            ("database", "sqlite sql", "bases de datos SQLite"),
+            ("mods", "modding workshop addons", "que otros agreguen cosas al juego"),
         ],
     ),
     (

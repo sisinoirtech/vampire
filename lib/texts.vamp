@@ -65,3 +65,17 @@ pub fn without_accents(t: text) -> text {
     }
     return out
 }
+
+// Sin los espacios de un solo lado.
+pub fn trim_start(t: text) -> text {
+    let c = t.chars()
+    var i = 0
+    while i < len(c) and c[i].trim() == "" { i += 1 }
+    return t.slice(i, len(c))
+}
+pub fn trim_end(t: text) -> text {
+    let c = t.chars()
+    var i = len(c)
+    while i > 0 and c[i - 1].trim() == "" { i -= 1 }
+    return t.slice(0, i)
+}

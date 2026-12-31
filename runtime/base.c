@@ -984,6 +984,12 @@ static bool vp_file_stat(VpText *path, int64_t *size, double *modified, bool *fo
     bool ok = vp_stat(p, &s) == 0;
     free(p);
     if (ok) *size = s.st_size, *modified = (double)s.st_mtime, *folder = (s.st_mode & S_IFMT) == S_IFDIR;
+    /* La fracción de segundo: sin ella, dos cambios seguidos parecen uno. */
+#ifdef __APPLE__
+    if (ok) *modified += (double)s.st_mtimespec.tv_nsec / 1e9;
+#elif !defined(_WIN32)
+    if (ok) *modified += (double)s.st_mtim.tv_nsec / 1e9;
+#endif
     return ok;
 }
 

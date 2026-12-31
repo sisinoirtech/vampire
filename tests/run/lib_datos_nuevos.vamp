@@ -1,0 +1,118 @@
+---
+use files, time
+import yaml, json, assets, localization, database, mods, geometry
+---
+
+molly {
+    let y = try yaml.parse("""
+        # un nivel
+        nombre: "Cueva: 1"   # con comentario
+        oscuro: yes
+        gravedad: -9.8
+        enemigos:
+          - tipo: rata
+            vida: 5
+            botin: [oro, \{cuenta: 3, raro: false\}]
+          - tipo: 'araña'
+        vacio:
+        lista:
+        - 1
+        - dos
+        texto: |
+          primera
+            segunda
+
+          tercera
+        seguido: >-
+          uno
+          dos
+        ultimo: a#b
+        """)
+    print(y.write())
+    print(yaml.write(y))
+    print((try yaml.parse(yaml.write(y))).write() == y.write())
+    for malo in ["a: 1\n   b: 2", "a: [1, 2", "a: \"x", "\ta: 1", "a: 1\nb"] { print(yaml.parse(malo).error()?.message ?? "bien") }
+
+    let t = try yaml.parse_toml("""
+        titulo = "Juego" # nota
+        pi = 3.14
+        largo = 1_000
+        [dueño]
+        nombre = "Ana"
+        casa.color = 'rojo'
+        [[armas]]
+        nombre = "arco"
+        [[armas]]
+        nombre = "hacha"
+        filos = [1,
+          2]
+        [armas.dueño]
+        x = \{ a = 1, b = [true] \}
+        """)
+    print(t.write())
+    print(yaml.parse_toml("a 3").error()?.message ?? "bien")
+
+    // Un almacén que lee una vez, suelta y vuelve a leer lo que cambió.
+    try files.write("prueba_a.txt", "uno")
+    var s = assets.Store(load: (p: text) => files.read(p), missing: "?")
+    print("{try s.get("prueba_a.txt")} {try s.get("nada.txt")} {s.count()} {len(s.problems)}")
+    try s.take("prueba_a.txt")
+    print("{s.clean()} {s.count()}")
+    s.drop("prueba_a.txt")
+    var mira = assets.Watcher(paths: ["prueba_a.txt"], every: 0)
+    print(mira.update())
+    time.wait(0.02)
+    try files.write("prueba_a.txt", "dos!")
+    print("{mira.update()} {s.update()} {try s.get("prueba_a.txt")} {s.clean()} {s.count()}")
+    try files.delete("prueba_a.txt")
+    print(mira.update())
+
+    // Cargar de a poco.
+    var carga = assets.Loader()
+    carga.add("a", () => none, 3)
+    carga.add("b", () => Error("no está"))
+    carga.run(0)
+    print("{carga.progress()} {carga.current()} {carga.is_done()}")
+    carga.run(1)
+    print("{carga.progress()} {carga.problems} {carga.is_done()}")
+
+    // Voces por idioma.
+    let l = localization.Tongue(texts: ["es": []], language: "es", usual: "en")
+    let hay = (p: text) => ["a.es.ogg", "en/b.ogg"].contains(p)
+    print("{l.file("a.ogg", hay)} {l.file("b.ogg", hay)} {l.file("c.ogg", hay)}")
+
+    // Mods: orden, lo que falta, y datos mezclados.
+    let escribe = (ruta: text, que: text) => files.write("prueba_mods/{ruta}", que).error()
+    for c in ["a", "b", "c", "d"] { try files.make_folder("prueba_mods/{c}") }
+    escribe("a/mod.json", "\{\"id\": \"zeta\", \"needs\": [\"beta\"]\}")
+    escribe("b/mod.yaml", "id: beta\nname: Base")
+    escribe("c/mod.json", "\{\"id\": \"gama\", \"needs\": [\"nadie\"]\}")
+    escribe("a/cosas.json", "\{\"espada\": \{\"filo\": 9\}, \"pan\": null, \"lista\": [3]\}")
+    escribe("b/cosas.json", "\{\"espada\": \{\"filo\": 1, \"oro\": 5\}, \"pan\": 1, \"lista\": [1]\}")
+    var m = try mods.find("prueba_mods")
+    print(m.all.map((x) => "{x.id}:{x.problem}"))
+    print("{m.merged("cosas.json").0.write()} {m.file("cosas.json")} {m.file("../x")}")
+    m.disable("beta")
+    print(m.active().map((x) => x.id))
+    for f in ["a/mod.json", "b/mod.yaml", "c/mod.json", "a/cosas.json", "b/cosas.json", "a", "b", "c", "d"] { try files.delete("prueba_mods/{f}") }
+    try files.delete("prueba_mods")
+
+    // Una base de datos en memoria, si el equipo tiene SQLite.
+    if let db = database.open(":memory:") {
+        try db.run("create table items (name text, price int, weight real)")
+        for (n, p) in [("espada", 30), ("pan", 2), ("'; drop table items; --", 7)] { try db.run("insert into items values (?, ?, ?)", [database.word(n), database.whole(p), database.Value.Empty]) }
+        let r = try db.query("select * from items where price > ? order by price", [database.whole(5)])
+        print("{len(r)} {r[0].write()} {r[1].get("price")?.int()} {db.last_id()}")
+        try db.put("lugares", "casa", geometry.vec2(3, 4))
+        try db.put("lugares", "casa", geometry.vec2(5, 6))
+        let casa: geometry.Vec2 = try db.find("lugares", "casa")
+        print(casa)
+        let falla = db.together(() => {
+            db.run("delete from items").error()
+            return Error("me arrepentí")
+        })
+        print("{falla.error()?.message} {len(try db.query("select * from items"))}")
+        print("{db.query("select * from items; delete from items").error() != none} {db.run("insert into items values (?)", []).error() != none} {db.put("mala tabla", "a", 1).error() != none}")
+        db.close()
+    } else { print("sin SQLite") }
+}

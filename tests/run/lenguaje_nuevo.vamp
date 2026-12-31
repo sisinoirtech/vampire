@@ -273,7 +273,17 @@ molly {
     print("{nada.sum()} {[1, 2, 3].sum()} {[0.5, 1].sum()}")
 }
 
+fn lado(a: int) -> int or Error { return if a > 0 { a * 2 } else { Error("negativo") } }
+fn cual(a: int) -> int or Error {
+    return match a {
+        1: lado(5)
+        2: lado(-5)
+        else: 0
+    }
+}
+
 fn pares_de_pares() {
+    print("{cual(1) ?? 0} {cual(2).error()?.message} {cual(3) ?? 9}")
     let mapa = [(1, 2): ("a", true), (3, 4): ("b", false)]
     for (x, y), (nombre, vale) in mapa { print("{x + y} {nombre} {vale}") }
     for (x, _), v in mapa { print("{x} {v.0}") }

@@ -1,0 +1,43 @@
+{"nombre":"Cueva: 1","oscuro":true,"gravedad":-9.8,"enemigos":[{"tipo":"rata","vida":5,"botin":["oro",{"cuenta":3,"raro":false}]},{"tipo":"araña"}],"vacio":null,"lista":[1,"dos"],"texto":"primera\n  segunda\n\ntercera\n","seguido":"uno dos","ultimo":"a#b"}
+nombre: "Cueva: 1"
+oscuro: true
+gravedad: -9.8
+enemigos:
+  - tipo: rata
+    vida: 5
+    botin:
+      - oro
+      - cuenta: 3
+        raro: false
+  - tipo: araña
+vacio: null
+lista:
+  - 1
+  - dos
+texto: "primera\n  segunda\n\ntercera\n"
+seguido: uno dos
+ultimo: "a#b"
+
+true
+línea 2: los espacios del comienzo no calzan
+línea 1: falta `,` o `]`
+línea 1: el texto "x no está bien escrito
+línea 1: se usan espacios, no tabuladores
+línea 2: falta `:`
+{"titulo":"Juego","pi":3.14,"largo":1000,"dueño":{"nombre":"Ana","casa":{"color":"rojo"}},"armas":[{"nombre":"arco"},{"nombre":"hacha","filos":[1,2],"dueño":{"x":{"a":1,"b":[true]}}}]}
+línea 1: falta `=`
+uno ? 1 1
+0 1
+[]
+["prueba_a.txt"] ["prueba_a.txt"] dos! 1 0
+["prueba_a.txt"]
+0.75 b false
+1.0 ["b: no está"] true
+a.es.ogg en/b.ogg c.ogg
+["beta:", "d:le falta `mod.json`", "gama:necesita nadie", "zeta:"]
+{"espada":{"filo":9,"oro":5},"lista":[1,3]} prueba_mods/a/cosas.json ../x
+[]
+2 {"name":"'; drop table items; --","price":7,"weight":null} 30 3
+Vec2(x: 5.0, y: 6.0)
+"me arrepentí" 3
+true true true

@@ -1,0 +1,144 @@
+---
+use files
+import json, yaml
+---
+
+// Que otras personas agreguen cosas al juego: niveles, dibujos, objetos y textos. Cada mod es
+// una carpeta con un archivo `mod.json` o `mod.yaml`:
+//
+//   {"id": "mas-espadas", "name": "Más espadas", "version": "1.2", "needs": ["base"]}
+//
+//   var all = try mods.find("mods")
+//   all.disable("ruidoso")
+//   let path = all.file("art/hero.png")           // el del último mod que lo trae, o el original
+//   let items = all.merged("items.json")          // junta los objetos de todos
+//
+// Un mod solo trae datos, nunca código: no puede hacer nada malo en el equipo del jugador.
+
+pub struct Mod {
+    id: text
+    name: text
+    version: text = "1.0"
+    author: text = ""
+    about: text = ""
+    // Los que tienen que ir antes.
+    needs: list[text] = []
+    // Los que, si están, van antes.
+    after: list[text] = []
+    folder: text
+    enabled: bool = true
+    // Por qué no se puede usar, o "".
+    problem: text = ""
+    // Lo que tiene malo su ficha, que no se arregla cambiando los demás.
+    broken: text = ""
+}
+pub struct Mods {
+    // En el orden en que se aplican.
+    all: list[Mod] = []
+
+    fn active(self) -> list[Mod] { return self.all.filter((m) => m.enabled and m.problem == "") }
+    fn enable(var self, id: text) { self.set(id, true) }
+    fn disable(var self, id: text) { self.set(id, false) }
+    private fn set(var self, id: text, on: bool) {
+        for i in 0..len(self.all) { if self.all[i].id == id { self.all[i].enabled = on } }
+        self.sort()
+    }
+    // Cada uno después de los que necesita.
+    fn sort(var self) {
+        var left = self.all.sorted_by((m) => m.id)
+        var out: list[Mod] = []
+        while len(left) > 0 {
+            var moved = false
+            for i, m in left {
+                let waits = left.any((o) => o.id != m.id and (m.needs.contains(o.id) or m.after.contains(o.id)))
+                if waits { continue }
+                var n = m
+                let lost = m.needs.filter((id) => not out.any((o) => o.id == id and o.enabled and o.problem == ""))
+                n.problem = if n.broken != "" { n.broken } elif len(lost) > 0 { "necesita {lost.join(", ")}" } else { "" }
+                out.push(n)
+                left.remove(i)
+                moved = true
+                break
+            }
+            if not moved {
+                // Se necesitan entre ellos en círculo.
+                for m in left {
+                    var n = m
+                    n.problem = "se necesita en círculo con {left.filter((o) => o.id != m.id).map((o) => o.id).join(", ")}"
+                    out.push(n)
+                }
+                break
+            }
+        }
+        self.all = out
+    }
+
+    // El archivo que hay que usar: el del último mod que lo trae, o el del juego.
+    fn file(self, path: text) -> text {
+        if not is_safe(path) { return path }
+        for m in self.active().reversed() {
+            let p = "{m.folder}/{path}"
+            if files.exists(p) { return p }
+        }
+        return path
+    }
+    // Todos los que traen ese archivo, en orden, empezando por el del juego.
+    fn files_of(self, path: text) -> list[text] {
+        if not is_safe(path) { return [] }
+        var out: list[text] = []
+        if files.exists(path) { out.push(path) }
+        for m in self.active() { if files.exists("{m.folder}/{path}") { out.push("{m.folder}/{path}") } }
+        return out
+    }
+    // Un JSON o YAML con lo de todos: las fichas se mezclan y las listas se suman. `null` quita
+    // algo. Lo que está mal escrito se salta y queda en `problems`.
+    fn merged(self, path: text) -> (json.Json, list[text]) {
+        var out = json.null()
+        var problems: list[text] = []
+        for p in self.files_of(path) {
+            let r = read(p)
+            if let j = r { out = if out.is_null() { j } else { merge(out, j) } } else { problems.push("{p}: {r.error()?.message ?? ""}") }
+        }
+        return (out, problems)
+    }
+}
+// Un mod no puede salir de su carpeta.
+fn is_safe(path: text) -> bool { return not path.contains("..") and not path.starts_with("/") and not path.contains(":") and not path.contains("\\") }
+fn read(path: text) -> json.Json or Error {
+    let t = try files.read(path)
+    return if path.ends_with(".yaml") or path.ends_with(".yml") { yaml.parse(t) } else { json.parse(t) }
+}
+fn merge(a: json.Json, b: json.Json) -> json.Json {
+    let x = a.fields()
+    let y = b.fields()
+    if len(x) > 0 and len(y) > 0 {
+        var out = x
+        for k, v in y { if v.is_null() { out.remove(k) } else { out[k] = if let old = x[k] { merge(old, v) } else { v } } }
+        return json.from_fields(out)
+    }
+    if len(a.list()) > 0 and len(b.list()) > 0 { return json.from_list(a.list() + b.list()) }
+    return b
+}
+
+// Busca los mods de una carpeta. Los que están mal hechos quedan con su `problem`.
+pub fn find(folder: text) -> Mods or Error {
+    var out = Mods()
+    for name in try files.list(folder) {
+        let base = "{folder}/{name}"
+        if not files.is_folder(base) or name.starts_with(".") { continue }
+        var card: json.Json? = none
+        var problem = "le falta `mod.json`"
+        for f in ["mod.json", "mod.yaml"] {
+            if files.exists("{base}/{f}") {
+                let r = read("{base}/{f}")
+                if let j = r { card = j } else { problem = "`{f}`: {r.error()?.message ?? ""}" }
+            }
+        }
+        let j = card ?? json.null()
+        let word = (k: text, other: text) => j.get(k)?.text() ?? other
+        let words = (k: text) => (j.get(k)?.list() ?? []).map((x) => x.text() ?? "").filter((x) => x != "")
+        out.all.push(Mod(id: word("id", name), name: word("name", name), version: word("version", "1.0"), author: word("author", ""), about: word("about", ""), needs: words("needs"), after: words("after"), folder: base, broken: if card == none { problem } else { "" }))
+    }
+    out.sort()
+    return out
+}

@@ -46,6 +46,18 @@ pub struct Tongue {
         return self.with(name, ["n": "{n}"])
     }
 
+    // El archivo de este idioma: voces y dibujos con letras. Para "voces/hola.ogg" busca
+    // "voces/hola.es.ogg", después "es/voces/hola.ogg", lo mismo en el idioma de siempre, y al
+    // final el original. `exists` dice si está: `(p) => files.exists(p)`.
+    fn file(self, path: text, exists: fn(text) -> bool) -> text {
+        let end = path.split(".").last() ?? ""
+        let base = if path.contains(".") { path.slice(0, len(path) - len(end) - 1) } else { path }
+        for l in [self.language, self.usual] {
+            for p in ["{base}.{l}.{end}", "{l}/{path}"] { if exists(p) { return p } }
+        }
+        return path
+    }
+
     // Cambia de idioma. `false` si no lo tiene.
     fn choose(var self, language: text) -> bool {
         // Si pide `es-CL` y solo hay `es`, sirve igual.

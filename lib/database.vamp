@@ -1,0 +1,125 @@
+---
+use files
+import json, serialize
+---
+
+// Bases de datos SQLite: miles de fichas en un archivo, con búsquedas rápidas. Usa la SQLite
+// del sistema.
+//
+//   let db = try database.open("mundo.db")
+//   try db.run("create table if not exists items (name text, price int)")
+//   try db.run("insert into items values (?, ?)", [database.word("espada"), database.whole(30)])
+//   for r in try db.query("select * from items where price > ?", [database.whole(10)]) {
+//       print(r.get("name")?.text())
+//   }
+//
+// Los valores van siempre aparte, en lugar de cada `?`: nunca se pegan dentro de la orden.
+
+extern "database.c" {
+    fn db_problem() -> text
+    fn db_open(path: text) -> pointer?
+    fn db_close(db: pointer)
+    fn db_prepare(db: pointer, order: text) -> pointer?
+    fn db_wants(row: pointer) -> int
+    fn db_int(row: pointer, i: int, v: int)
+    fn db_float(row: pointer, i: int, v: float)
+    fn db_none(row: pointer, i: int)
+    fn db_text(row: pointer, i: int, v: text)
+    fn db_step(db: pointer, row: pointer) -> int
+    fn db_finish(row: pointer)
+    fn db_columns(row: pointer) -> int
+    fn db_name(row: pointer, i: int) -> text
+    fn db_kind(row: pointer, i: int) -> int
+    fn db_get_int(row: pointer, i: int) -> int
+    fn db_get_float(row: pointer, i: int) -> float
+    fn db_get_text(row: pointer, i: int) -> text
+    fn db_last(db: pointer) -> int
+    fn db_changes(db: pointer) -> int
+}
+
+pub enum Value { Word(t: text), Whole(n: int), Real(x: float), Empty }
+pub fn word(t: text) -> Value { return Value.Word(t) }
+pub fn whole(n: int) -> Value { return Value.Whole(n) }
+pub fn real(x: float) -> Value { return Value.Real(x) }
+
+pub struct Database {
+    private data: pointer
+
+    // Las filas, cada una con sus columnas por nombre.
+    fn query(self, order: text, values: list[Value] = []) -> list[json.Json] or Error {
+        unsafe {
+            if let r = db_prepare(self.data, order) {
+                defer db_finish(r)
+                if db_wants(r) != len(values) { return Error("la orden tiene {db_wants(r)} `?` y llegaron {len(values)} valores") }
+                for i, v in values { match v {
+                    Word(t): db_text(r, i + 1, t)
+                    Whole(n): db_int(r, i + 1, n)
+                    Real(x): db_float(r, i + 1, x)
+                    Empty: db_none(r, i + 1)
+                } }
+                var out: list[json.Json] = []
+                while true {
+                    let s = db_step(self.data, r)
+                    if s < 0 { return Error(db_problem()) }
+                    if s == 0 { return out }
+                    var fields: dict[text, json.Json] = []
+                    for i in 0..db_columns(r) {
+                        fields[db_name(r, i)] = match db_kind(r, i) {
+                            1: json.from_int(db_get_int(r, i))
+                            2: json.from_float(db_get_float(r, i))
+                            5: json.null()
+                            else: json.from_text(db_get_text(r, i))
+                        }
+                    }
+                    out.push(json.from_fields(fields))
+                }
+            }
+            return Error(db_problem())
+        }
+    }
+    // Una orden que no entrega filas. Dice cuántas cambió.
+    fn run(self, order: text, values: list[Value] = []) -> int or Error {
+        try self.query(order, values)
+        unsafe { return db_changes(self.data) }
+    }
+    // El número de la última ficha agregada.
+    fn last_id(self) -> int { unsafe { return db_last(self.data) } }
+
+    // Hace varias cosas juntas: o quedan todas, o ninguna. También es mucho más rápido.
+    fn together(self, what: fn() -> Error?) -> none or Error {
+        try self.run("begin")
+        if let e = what() {
+            self.run("rollback").error()
+            return e
+        }
+        try self.run("commit")
+    }
+
+    // ---- Guardar un `struct` cualquiera ----
+
+    // Lo guarda con un nombre, reemplazando el anterior.
+    fn put[T](self, table: text, key: text, value: T) -> none or Error {
+        let t = try name_of(table)
+        try self.run("create table if not exists {t} (key text primary key, data text)")
+        try self.run("insert into {t} values (?, ?) on conflict(key) do update set data = excluded.data", [word(key), word(serialize.to_text(value))])
+    }
+    fn find[T](self, table: text, key: text) -> T or Error {
+        let rows = try self.query("select data from {try name_of(table)} where key = ?", [word(key)])
+        if len(rows) == 0 { return Error("no existe `{key}` en `{table}`") }
+        return serialize.from_text(rows[0].get("data")?.text() ?? "")
+    }
+    fn close(self) { unsafe { db_close(self.data) } }
+}
+// El nombre de una tabla sí va dentro de la orden, así que solo puede tener letras y números.
+fn name_of(t: text) -> text or Error {
+    if t == "" or not t.chars().all((c) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_".contains(c)) { return Error("`{t}` no sirve como nombre de tabla: usa letras, números y `_`") }
+    return "\"{t}\""
+}
+
+// Abre el archivo, o lo crea. ":memory:" no guarda nada en el disco.
+pub fn open(path: text) -> Database or Error {
+    unsafe {
+        if let d = db_open(path) { return Database(data: d) }
+        return Error(db_problem())
+    }
+}

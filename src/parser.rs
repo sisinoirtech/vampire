@@ -75,6 +75,8 @@ pub const TEXT_FUNCTIONS: &[&str] = &[
     "pad_left",
     "pad_right",
     "repeat",
+    "trim_end",
+    "trim_start",
     "without_accents",
     "words",
 ];

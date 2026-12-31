@@ -1,0 +1,174 @@
+---
+use files, time
+---
+
+// Carga cada archivo una sola vez, lo suelta cuando nadie lo usa, y lo vuelve a leer si
+// cambia. Sirve para imágenes, sonidos, modelos o lo que sea.
+//
+//   var images = assets.Store(load: (path) => image.load(path), free: (i) => i.free())
+//   let hero = try images.get("art/hero.png")     // la segunda vez no lee nada
+//   images.update()                               // en desarrollo: ve los cambios
+
+struct Entry[T] {
+    value: T
+    // Cuántos lo pidieron con `take`, y la última vez que se usó.
+    users: int = 0
+    used: int = 0
+    stamp: float = 0
+}
+
+pub struct Store[T] {
+    load: fn(text) -> T or Error
+    // Cómo se suelta, si hace falta.
+    free: (fn(T))? = none
+    // Lo que se muestra mientras falta un archivo, para no detener el juego.
+    missing: T? = none
+    // De dónde salen: ["textures"] busca "a.png" y después "textures/a.png".
+    folders: list[text] = [""]
+    // Lo que falló, con su motivo.
+    problems: dict[text, text] = []
+    private all: dict[text, Entry[T]] = []
+    private turn: int = 0
+    private checked: float = 0
+
+    fn get(var self, path: text) -> T or Error {
+        self.turn += 1
+        if let e = self.all[path] {
+            self.all[path].used = self.turn
+            return e.value
+        }
+        if self.problems.contains(path) { if let m = self.missing { return m } }
+        let load = self.load
+        var last = "no hay carpetas donde buscar"
+        for f in self.folders {
+            let full = if f == "" { path } else { "{f}/{path}" }
+            let r = load(full)
+            if let v = r {
+                self.all[path] = Entry(value: v, used: self.turn, stamp: files.modified(full) ?? 0)
+                return v
+            }
+            last = r.error()?.message ?? ""
+        }
+        self.problems[path] = last
+        if let m = self.missing { return m }
+        return Error(last)
+    }
+    // Pide y avisa que lo está usando: no se suelta hasta que se llame a `drop`.
+    fn take(var self, path: text) -> T or Error {
+        let v = try self.get(path)
+        if self.all.contains(path) { self.all[path].users += 1 }
+        return v
+    }
+    fn drop(var self, path: text) { if let e = self.all[path] { self.all[path].users = max(e.users - 1, 0) } }
+
+    fn has(self, path: text) -> bool { return self.all.contains(path) }
+    fn count(self) -> int { return len(self.all) }
+    // Suelta lo que nadie usa, dejando los `keep` más recientes. Al cambiar de nivel.
+    fn clean(var self, keep: int = 0) -> int {
+        let idle = self.all.keys().filter((k) => self.all[k]?.users == 0).sorted_by((k) => -(self.all[k]?.used ?? 0)).skip(keep)
+        for k in idle { self.forget(k) }
+        return len(idle)
+    }
+    fn clear(var self) { for k in self.all.keys() { self.forget(k) } }
+    private fn forget(var self, path: text) { if let e = self.all.remove(path) { if let f = self.free { f(e.value) } } }
+
+    // Vuelve a leer lo que cambió en el disco, mirando dos veces por segundo. Entrega qué
+    // archivos: así se ve un dibujo nuevo sin cerrar el juego.
+    fn update(var self) -> list[text] {
+        var out: list[text] = []
+        if time.now() - self.checked < 0.5 { return out }
+        self.checked = time.now()
+        for path in self.all.keys() {
+            for f in self.folders {
+                let full = if f == "" { path } else { "{f}/{path}" }
+                let stamp = files.modified(full) ?? 0
+                if stamp <= 0 { continue }
+                if stamp != self.all[path]?.stamp {
+                    let load = self.load
+                    if let v = load(full) {
+                        if let free = self.free { if let old = self.all[path] { free(old.value) } }
+                        self.all[path].value = v
+                        out.push(path)
+                    }
+                    if self.all.contains(path) { self.all[path].stamp = stamp }
+                }
+                break
+            }
+        }
+        return out
+    }
+}
+
+// ---- Cargar mientras se ve algo ----
+
+// Una lista de tareas que se hacen de a poco, para que la pantalla de espera no se congele.
+//
+//   var load = assets.Loader()
+//   for p in paths { load.add(p, () => images.get(p).error()) }
+//   while w.next_frame() and not load.is_done() {
+//       load.run(0.01)
+//       bar.update(load.progress(), w.dt)
+//   }
+pub struct Loader {
+    // El nombre y la tarea, que entrega el error si algo salió mal.
+    private steps: list[(text, fn() -> Error?, float)] = []
+    private done: int = 0
+    private weight: float = 0
+    private whole: float = 0
+    problems: list[text] = []
+
+    // `weight` es cuánto pesa para la barra: un modelo grande, 10.
+    fn add(var self, name: text, step: fn() -> Error?, weight: float = 1) {
+        self.steps.push((name, step, weight))
+        self.whole += weight
+    }
+    // Trabaja hasta `seconds` segundos, y al menos una tarea.
+    fn run(var self, seconds: float = 0.012) {
+        let start = time.now()
+        while self.done < len(self.steps) {
+            let (name, step, weight) = self.steps[self.done]
+            if let e = step() { self.problems.push("{name}: {e.message}") }
+            self.done += 1
+            self.weight += weight
+            if time.now() - start >= seconds { return }
+        }
+    }
+    fn is_done(self) -> bool { return self.done >= len(self.steps) }
+    fn progress(self) -> float { return if self.whole <= 0 { 1 } else { self.weight / self.whole } }
+    // Lo que viene ahora, para mostrarlo.
+    fn current(self) -> text { return if self.is_done() { "" } else { self.steps[self.done].0 } }
+}
+
+// ---- Avisos de cambios ----
+
+// Mira archivos o carpetas y dice cuáles cambiaron, aparecieron o se borraron.
+pub struct Watcher {
+    paths: list[text]
+    // Cada cuántos segundos mira.
+    every: float = 0.5
+    private seen: dict[text, float]? = none
+    private checked: float = 0
+
+    fn update(var self) -> list[text] {
+        if time.now() - self.checked < self.every and self.seen != none { return [] }
+        self.checked = time.now()
+        var now: dict[text, float] = []
+        for p in self.paths { for (f, t) in stamps(p, 0) { now[f] = t } }
+        let before = self.seen ?? now
+        self.seen = now
+        var out: list[text] = []
+        for f, t in now { if before[f] != t { out.push(f) } }
+        for f in before.keys() { if not now.contains(f) { out.push(f) } }
+        return out
+    }
+}
+fn stamps(path: text, deep: int) -> list[(text, float)] {
+    if not files.is_folder(path) {
+        if let t = files.modified(path) { return [(path, t)] }
+        return []
+    }
+    var out: list[(text, float)] = []
+    if deep > 12 { return out }
+    for n in files.list(path) ?? [] { if not n.starts_with(".") { out += stamps("{path}/{n}", deep + 1) } }
+    return out
+}

@@ -1,0 +1,344 @@
+---
+import json
+---
+
+// Lee y escribe YAML y TOML, los formatos cómodos de escribir a mano. Los dos quedan como
+// `json.Json`, así que después se usan igual que un JSON.
+//
+//   let level = try yaml.parse(try files.read("nivel.yaml"))
+//   level.path(["jugador", "vida"])?.int()
+//
+// De YAML entiende lo que se usa en la práctica: listas, claves, textos de varias líneas,
+// comentarios y las formas cortas `[a, b]` y `{a: 1}`. No entiende anclas ni etiquetas.
+
+struct Row {
+    number: int
+    // Cuántos espacios tiene al comienzo.
+    deep: int
+    content: text
+}
+
+pub fn parse(content: text) -> json.Json or Error {
+    var rows: list[Row] = []
+    var raw = content.replace("\r", "").split("\n")
+    for i, line in raw {
+        let deep = len(line) - len(line.trim_start())
+        let t = strip_comment(line).trim()
+        if line.slice(0, deep).contains("\t") { return Error("línea {i + 1}: se usan espacios, no tabuladores") }
+        if t == "" or t == "---" { continue }
+        if t.starts_with("&") or t.starts_with("*") or t.starts_with("!") { return Error("línea {i + 1}: no se entienden anclas ni etiquetas") }
+        rows.push(Row(number: i + 1, deep: deep, content: t))
+    }
+    if len(rows) == 0 { return json.null() }
+    var p = Yaml(rows: rows, raw: raw)
+    let out = try p.block(rows[0].deep)
+    if p.at < len(rows) { return Error("línea {rows[p.at].number}: los espacios del comienzo no calzan") }
+    return out
+}
+struct Yaml {
+    rows: list[Row]
+    raw: list[text]
+    at: int = 0
+
+    // Todo lo que está a esta profundidad.
+    fn block(var self, deep: int) -> json.Json or Error {
+        let first = self.rows[self.at]
+        if first.content == "-" or first.content.starts_with("- ") { return self.items(deep) }
+        if colon(first.content) < 0 {
+            self.at += 1
+            return value(first.content, first.number)
+        }
+        var out: dict[text, json.Json] = []
+        while self.at < len(self.rows) and self.rows[self.at].deep == deep {
+            let r = self.rows[self.at]
+            let k = colon(r.content)
+            if k < 0 { return Error("línea {r.number}: falta `:`") }
+            let name = plain(r.content.slice(0, k).trim())
+            let rest = r.content.slice(k + 1, len(r.content)).trim()
+            self.at += 1
+            out[name] = try self.after(rest, deep, r.number)
+        }
+        return json.from_fields(out)
+    }
+    fn items(var self, deep: int) -> json.Json or Error {
+        var out: list[json.Json] = []
+        while self.at < len(self.rows) and self.rows[self.at].deep == deep and (self.rows[self.at].content == "-" or self.rows[self.at].content.starts_with("- ")) {
+            let r = self.rows[self.at]
+            let rest = r.content.slice(1, len(r.content))
+            let inner = rest.trim()
+            if inner != "" and (colon(inner) >= 0 or inner.starts_with("- ")) and not "[\{\"'|>".contains(inner.slice(0, 1)) {
+                // `- nombre: Ana` empieza una ficha: lo que sigue va a su altura.
+                let d = deep + 1 + len(rest) - len(rest.trim_start())
+                self.rows[self.at] = Row(number: r.number, deep: d, content: inner)
+                out.push(try self.block(d))
+            } else {
+                self.at += 1
+                out.push(try self.after(inner, deep, r.number))
+            }
+        }
+        return json.from_list(out)
+    }
+    // Lo que va después de `:` o de `-`.
+    fn after(var self, rest: text, deep: int, number: int) -> json.Json or Error {
+        if rest == "|" or rest == ">" or rest == "|-" or rest == ">-" { return self.long(rest, deep, number) }
+        if rest != "" { return value(rest, number) }
+        if self.at < len(self.rows) {
+            let next = self.rows[self.at]
+            // Una lista puede ir a la misma altura que su clave.
+            if next.deep > deep or (next.deep == deep and (next.content == "-" or next.content.starts_with("- "))) { return self.block(next.deep) }
+        }
+        return json.null()
+    }
+    // Un texto de varias líneas, tal cual (`|`) o seguido (`>`).
+    fn long(var self, kind: text, deep: int, number: int) -> json.Json or Error {
+        var lines: list[text] = []
+        var margin = -1
+        var i = number
+        while i < len(self.raw) {
+            let line = self.raw[i]
+            let d = len(line) - len(line.trim_start())
+            if line.trim() != "" and d <= deep { break }
+            if line.trim() != "" and margin < 0 { margin = d }
+            lines.push(if line.trim() == "" { "" } else { line.slice(min(max(margin, 0), len(line)), len(line)) })
+            i += 1
+        }
+        while self.at < len(self.rows) and self.rows[self.at].number <= i { self.at += 1 }
+        while len(lines) > 0 and lines[len(lines) - 1] == "" { lines.remove(len(lines) - 1) }
+        let end = if kind.ends_with("-") { "" } else { "\n" }
+        return json.from_text(lines.join(if kind.starts_with("|") { "\n" } else { " " }) + end)
+    }
+}
+// Dónde están los `:` que separan la clave, o -1.
+fn colon(t: text) -> int {
+    var quote = ""
+    let c = t.chars()
+    for i, x in c {
+        if quote != "" {
+            if x == quote { quote = "" }
+        } elif x == "\"" or x == "'" { quote = x } elif x == ":" and (i + 1 == len(c) or c[i + 1] == " ") { return i }
+    }
+    return -1
+}
+fn strip_comment(t: text) -> text {
+    if not t.contains("#") { return t }
+    var quote = ""
+    let c = t.chars()
+    for i, x in c {
+        if quote != "" {
+            if x == quote { quote = "" }
+        } elif x == "\"" or x == "'" { quote = x } elif x == "#" and (i == 0 or c[i - 1] == " ") { return t.slice(0, i) }
+    }
+    return t
+}
+fn plain(t: text) -> text {
+    if len(t) > 1 and ((t.starts_with("\"") and t.ends_with("\"")) or (t.starts_with("'") and t.ends_with("'"))) { return t.slice(1, len(t) - 1) }
+    return t
+}
+// Un valor en una sola línea.
+fn value(t: text, number: int) -> json.Json or Error {
+    if t.starts_with("[") or t.starts_with("\{") {
+        var f = Flow(c: t.chars(), number: number)
+        let v = try f.value()
+        f.space()
+        if f.at < len(f.c) { return Error("línea {number}: sobra algo después de `{t.slice(0, f.at)}`") }
+        return v
+    }
+    if t.starts_with("\"") {
+        let r = json.parse(t)
+        if r.error() != none { return Error("línea {number}: el texto {t} no está bien escrito") }
+        return r
+    }
+    if t.starts_with("'") and t.ends_with("'") and len(t) > 1 { return json.from_text(t.slice(1, len(t) - 1).replace("''", "'")) }
+    return simple(t)
+}
+fn simple(t: text) -> json.Json {
+    match t.lower() {
+        "true", "yes", "on": return json.from_bool(true)
+        "false", "no", "off": return json.from_bool(false)
+        "null", "~", "": return json.null()
+        else: {}
+    }
+    if let n = int(t) { return json.from_int(n) }
+    if let x = float(t) { return json.from_float(x) }
+    return json.from_text(t)
+}
+struct Flow {
+    c: list[text]
+    number: int
+    at: int = 0
+
+    fn space(var self) { while self.at < len(self.c) and (self.c[self.at] == " " or self.c[self.at] == "\n") { self.at += 1 } }
+    fn peek(self) -> text { return if self.at < len(self.c) { self.c[self.at] } else { "" } }
+    fn value(var self) -> json.Json or Error {
+        self.space()
+        let open = self.peek()
+        if open == "[" {
+            self.at += 1
+            var out: list[json.Json] = []
+            while true {
+                self.space()
+                if self.peek() == "]" {
+                    self.at += 1
+                    return json.from_list(out)
+                }
+                out.push(try self.value())
+                self.space()
+                if self.peek() == "," { self.at += 1 } elif self.peek() != "]" { return Error("línea {self.number}: falta `,` o `]`") }
+            }
+        }
+        if open == "\{" {
+            self.at += 1
+            var out: dict[text, json.Json] = []
+            while true {
+                self.space()
+                if self.peek() == "\}" {
+                    self.at += 1
+                    return json.from_fields(out)
+                }
+                let k = try self.word(":")
+                if self.peek() != ":" and self.peek() != "=" { return Error("línea {self.number}: falta `:`") }
+                self.at += 1
+                out[k.text() ?? k.write()] = try self.value()
+                self.space()
+                if self.peek() == "," { self.at += 1 } elif self.peek() != "\}" { return Error("línea {self.number}: falta `,` o `\}`") }
+            }
+        }
+        return self.word("")
+    }
+    fn word(var self, stop: text) -> json.Json or Error {
+        self.space()
+        let q = self.peek()
+        if q == "\"" or q == "'" {
+            var t = q
+            self.at += 1
+            while self.at < len(self.c) {
+                let x = self.c[self.at]
+                t += x
+                self.at += 1
+                if x == "\\" and q == "\"" and self.at < len(self.c) {
+                    t += self.c[self.at]
+                    self.at += 1
+                } elif x == q { return value(t, self.number) }
+            }
+            return Error("línea {self.number}: a un texto le falta la comilla de cierre")
+        }
+        var t = ""
+        while self.at < len(self.c) and not ",]\}\n".contains(self.c[self.at]) and not (stop != "" and ":=".contains(self.c[self.at])) {
+            t += self.c[self.at]
+            self.at += 1
+        }
+        if t.trim() == "" { return Error("línea {self.number}: falta un valor") }
+        return simple(t.trim())
+    }
+}
+
+// Lo escribe como YAML.
+pub fn write(j: json.Json) -> text { return write_at(j, 0).trim() + "\n" }
+fn write_at(j: json.Json, deep: int) -> text {
+    let pad = " ".repeat(deep)
+    let fields = j.fields()
+    if len(fields) > 0 {
+        var out = ""
+        for k, v in fields {
+            let name = if simple(k).text() != k or colon(k) >= 0 or k.contains("#") { json.from_text(k).write() } else { k }
+            out += "\n{pad}{name}:" + (if len(v.fields()) > 0 or len(v.list()) > 0 { write_at(v, deep + 2) } else { " " + leaf(v) })
+        }
+        return out
+    }
+    let items = j.list()
+    if len(items) > 0 {
+        var out = ""
+        for v in items {
+            // Una ficha empieza en la misma línea que su guion.
+            out += "\n{pad}- " + if len(v.fields()) > 0 or len(v.list()) > 0 { write_at(v, deep + 2).trim() } else { leaf(v) }
+        }
+        return out
+    }
+    return leaf(j)
+}
+fn leaf(j: json.Json) -> text {
+    if let t = j.text() {
+        let safe = t != "" and simple(t).text() == t and t.trim() == t and not t.contains("\n") and colon(t) < 0 and not t.contains("#") and not "[\{\"'|>-*&!%@`".contains(t.slice(0, 1))
+        return if safe { t } else { json.from_text(t).write() }
+    }
+    return j.write()
+}
+
+// ---- TOML ----
+
+pub fn parse_toml(content: text) -> json.Json or Error {
+    var root = json.from_fields([])
+    var path: list[text] = []
+    let lines = content.replace("\r", "").split("\n")
+    var i = 0
+    while i < len(lines) {
+        let number = i + 1
+        var t = strip_comment(lines[i]).trim()
+        i += 1
+        if t == "" { continue }
+        if t.starts_with("[[") and t.ends_with("]]") {
+            path = keys_of(t.slice(2, len(t) - 2))
+            root = put(root, path + ["+"], json.from_fields([])) ?? root
+            path.push("-")
+            continue
+        }
+        if t.starts_with("[") and t.ends_with("]") and not t.contains("=") {
+            path = keys_of(t.slice(1, len(t) - 1))
+            if find(root, path) == none { root = try put(root, path, json.from_fields([])) }
+            continue
+        }
+        let k = t.index_of("=") ?? -1
+        if k < 0 { return Error("línea {number}: falta `=`") }
+        var rest = t.slice(k + 1, len(t)).trim()
+        // Los textos entre tres comillas y las listas pueden seguir en otras líneas.
+        for q in ["\"\"\"", "'''"] {
+            if rest.starts_with(q) {
+                var body = lines[i - 1].after("=").trim().slice(3, len(lines[i - 1].after("=").trim()))
+                while not body.contains(q) and i < len(lines) {
+                    body += (if body == "" { "" } else { "\n" }) + lines[i]
+                    i += 1
+                }
+                rest = json.from_text(body.before(q)).write()
+            }
+        }
+        while (rest.starts_with("[") and open_marks(rest) > 0) and i < len(lines) {
+            rest += " " + strip_comment(lines[i]).trim()
+            i += 1
+        }
+        let clean = if "0123456789+-".contains(rest.slice(0, 1)) and not rest.contains("-0") { rest.replace("_", "") } else { rest }
+        root = try put(root, path + keys_of(t.slice(0, k).trim()), try value(clean, number))
+    }
+    return root
+}
+fn open_marks(t: text) -> int { return len(t.split("[")) - len(t.split("]")) }
+fn keys_of(t: text) -> list[text] {
+    if t.contains("\"") { return t.split("\"").map((x) => x.trim()).flat_map((x) => if x.starts_with(".") or x.ends_with(".") { x.split(".") } else { [x] }).filter((x) => x != "") }
+    return t.split(".").map((x) => x.trim())
+}
+fn find(j: json.Json, path: list[text]) -> json.Json? {
+    var now = j
+    for p in path {
+        if p == "-" { now = now.list().last() ?? json.null() } else {
+            let all = now.list()
+            if len(all) > 0 { now = all[len(all) - 1] }
+            if let v = now.get(p) { now = v } else { return none }
+        }
+    }
+    return now
+}
+// Pone un valor en su lugar. "+" agrega a una lista, y "-" es su último elemento.
+fn put(j: json.Json, path: list[text], v: json.Json) -> json.Json or Error {
+    if len(path) == 0 { return v }
+    let p = path[0]
+    let rest = path.skip(1)
+    let items = j.list()
+    if p == "+" { return json.from_list(items + [v]) }
+    if len(items) > 0 or p == "-" {
+        if len(items) == 0 { return Error("no hay ninguna tabla donde poner el valor") }
+        let next = if p == "-" { rest } else { path }
+        return json.from_list(items.take(len(items) - 1) + [try put(items[len(items) - 1], next, v)])
+    }
+    var fields = j.fields()
+    fields[p] = try put(fields[p] ?? json.from_fields([]), rest, v)
+    return json.from_fields(fields)
+}

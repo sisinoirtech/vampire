@@ -1292,7 +1292,8 @@ impl<'d> Body<'d> {
         let span = e.span;
         let make = |kind, ty| Expr { kind, ty, span };
         let expected = match expected {
-            Some(Ty::Result(t)) => Some(&**t),
+            // En `return if ... { f() } else { g() }` cada rama puede fallar.
+            Some(Ty::Result(t)) if !matches!(e.kind, ExprKind::If(..) | ExprKind::Match(..)) => Some(&**t),
             t => t,
         };
         match &e.kind {
