@@ -41,7 +41,7 @@ molly {
     for i in 0..3 { break afuera } //! ningún ciclo de los que rodean esto se llama `afuera`
     for i in 0..3 step 0 { } //! no avanzaría nunca
     print(p?.x) //! usa `.` en vez de `?.`
-    let t = if p.x == 1 { 1 } else { "dos" } //! se esperaba `int`, pero esto es `text`
+    let t = if p.x == 1 { 1 } else { "dos" } //! se esperaba `text`, pero esto es `int`
     let m = match p.x { //! le falta `else`
         1, 2: "a"
         2: "b" //! el caso `2` está repetido

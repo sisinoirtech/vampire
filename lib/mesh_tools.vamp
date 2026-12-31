@@ -1,0 +1,584 @@
+---
+import curves, geometry, math, mesh, priority_queue, window
+---
+
+// Herramientas para trabajar mallas: seguir un camino con una forma, quitar triángulos sin
+// que se note, suavizar, biselar bordes y acomodar los dibujos.
+
+// ---- Seguir un camino ----
+
+// Una forma que recorre una curva: caminos, rieles, molduras, toboganes. Los puntos de
+// `shape` van en contra del reloj, con `y` hacia arriba; abierta, es una cinta.
+pub fn sweep(shape: list[geometry.Vec2], path: curves.Curve3D, step: float = 0.5, closed: bool = true, scale: (fn(float) -> float)? = none) -> mesh.Mesh {
+    var out = mesh.Mesh()
+    let whole = path.length()
+    let rows = max(math.ceil(whole / max(step, 0.01)), 1)
+    let n = len(shape)
+    if n < 2 or whole <= 0 { return out }
+    // Cuánto mide el contorno hasta cada punto, para repartir el dibujo.
+    let count = if closed { n + 1 } else { n }
+    var along = [0.0]
+    for i in 1..count { along.push(along[i - 1] + shape[i % n].distance(shape[i - 1])) }
+    for r in 0..=rows {
+        let d = whole * float(r) / float(rows)
+        let f = path.frame(d)
+        let k = if let s = scale { s(d / whole) } else { 1 }
+        for i in 0..count {
+            let p = shape[i % n]
+            // El lado de afuera de la forma en esta esquina.
+            let a = if closed or i > 0 { shape[(i + n - 1) % n] } else { p }
+            let b = if closed or i + 1 < n { shape[(i + 1) % n] } else { p }
+            let t = (b - a).normalized()
+            let normal = (f.right() * t.y - f.up * t.x).normalized()
+            out.add_point(f.position + (f.right() * p.x + f.up * p.y) * k, normal, geometry.vec2(along[i], d))
+        }
+    }
+    for r in 0..rows {
+        for i in 0..count - 1 {
+            let a = r * count + i
+            let b = a + count
+            out.order += [a, b + 1, a + 1, a, b, b + 1]
+        }
+    }
+    if closed and not path.closed {
+        let flat = geometry.triangulate(shape)
+        for end in 0..2 {
+            let start = len(out.points)
+            let f = path.frame(if end == 0 { 0 } else { whole })
+            for i in 0..n { out.add_point(out.points[if end == 0 { i } else { rows * count + i }], if end == 0 { -f.forward } else { f.forward }, shape[i]) }
+            for t in flat.chunks(3) {
+                let turned = (shape[t[1]] - shape[t[0]]).cross(shape[t[2]] - shape[t[0]]) > 0
+                out.order += if turned == (end == 0) { [start + t[0], start + t[1], start + t[2]] } else { [start + t[0], start + t[2], start + t[1]] }
+            }
+        }
+    }
+    return out
+}
+
+// ---- Menos triángulos ----
+
+struct Fold {
+    a: int
+    b: int
+    cost: float
+    at: geometry.Vec3
+    age: int
+}
+
+// Quita triángulos donde menos se nota. `keep` es qué parte queda, de 0 a 1. Junta de a
+// poco las dos puntas de un borde, eligiendo siempre el que menos cambia la forma.
+pub fn simplify(m: mesh.Mesh, keep: float) -> mesh.Mesh {
+    // Las esquinas repetidas por el dibujo cuentan como una sola.
+    var spots: dict[text, int] = []
+    var points: list[geometry.Vec3] = []
+    var first: list[int] = []
+    var whose: list[int] = []
+    for i, p in m.points {
+        let key = "{math.round(p.x * 100000)} {math.round(p.y * 100000)} {math.round(p.z * 100000)}"
+        if let k = spots[key] { whose.push(k) } else {
+            spots[key] = len(points)
+            whose.push(len(points))
+            points.push(p)
+            first.push(i)
+        }
+    }
+    var faces: list[list[int]] = []
+    var touching = points.map((p) => list_of_int())
+    for t in m.order.chunks(3) {
+        let f = t.map((i) => whose[i])
+        if f[0] == f[1] or f[1] == f[2] or f[0] == f[2] { continue }
+        for i in f { touching[i].push(len(faces)) }
+        faces.push(f)
+    }
+    // El error de cada esquina: cuánto se aleja de los planos que la tocaban.
+    var errors = points.map((p) => [0.0; 10])
+    let add = (e: list[float], n: geometry.Vec3, d: float, k: float) => {
+        let v = [n.x * n.x, n.x * n.y, n.x * n.z, n.x * d, n.y * n.y, n.y * n.z, n.y * d, n.z * n.z, n.z * d, d * d]
+        var out = e
+        for i in 0..10 { out[i] += v[i] * k }
+        return out
+    }
+    let edge_name = (a: int, b: int) => (min(a, b), max(a, b))
+    var uses: dict[(int, int), int] = []
+    for f in faces { for k in 0..3 {
+        let e = edge_name(f[k], f[(k + 1) % 3])
+        uses[e] = (uses[e] ?? 0) + 1
+    } }
+    for f in faces {
+        let cross = (points[f[1]] - points[f[0]]).cross(points[f[2]] - points[f[0]])
+        let n = cross.normalized()
+        for i in f { errors[i] = add(errors[i], n, -n.dot(points[i]), cross.length()) }
+        // Las orillas abiertas se cuidan más.
+        for k in 0..3 {
+            if uses[edge_name(f[k], f[(k + 1) % 3])] != 1 { continue }
+            let way = points[f[(k + 1) % 3]] - points[f[k]]
+            let side = way.cross(n).normalized()
+            for i in [f[k], f[(k + 1) % 3]] { errors[i] = add(errors[i], side, -side.dot(points[i]), way.dot(way) * 20) }
+        }
+    }
+    var ages = points.map((p) => 0)
+    var queue: priority_queue.Queue[Fold] = priority_queue.Queue()
+    for e in uses.keys() {
+        let f = fold(points, errors, ages, e.0, e.1)
+        queue.push(f, order_of(f.cost))
+    }
+    var alive = faces.map((f) => true)
+    var left = len(faces)
+    let goal = max(math.round(float(left) * keep), 4)
+    while left > goal and queue.size() > 0 {
+        let f = queue.pop() ?? panic("")
+        if f.age != ages[f.a] + ages[f.b] or len(touching[f.a]) == 0 or len(touching[f.b]) == 0 { continue }
+        // El mejor lugar donde ningún triángulo se dé vuelta, entre los que cuestan parecido.
+        var whole = errors[f.a]
+        for i in 0..10 { whole[i] += errors[f.b][i] }
+        let most = f.cost * 1.5 + 0.0000001
+        var place: geometry.Vec3? = none
+        for p in [f.at, points[f.a], points[f.b], points[f.a].lerp(points[f.b], 0.5)] {
+            if cost_at(whole, p) <= most and not turns(points, faces, alive, touching[f.a] + touching[f.b], f, p) {
+                place = p
+                break
+            }
+        }
+        if place == none { continue }
+        points[f.a] = place ?? f.at
+        for i in 0..10 { errors[f.a][i] += errors[f.b][i] }
+        for t in touching[f.b] {
+            if not alive[t] { continue }
+            if faces[t].contains(f.a) {
+                alive[t] = false
+                left -= 1
+                continue
+            }
+            faces[t] = faces[t].map((k) => if k == f.b { f.a } else { k })
+            touching[f.a].push(t)
+        }
+        touching[f.b] = []
+        touching[f.a] = touching[f.a].filter((t) => alive[t])
+        ages[f.a] += 1
+        ages[f.b] += 1000000
+        var near: dict[int, bool] = []
+        for t in touching[f.a] { for k in faces[t] { if k != f.a { near[k] = true } } }
+        for k in near.keys() {
+            let g = fold(points, errors, ages, f.a, k)
+            queue.push(g, order_of(g.cost))
+        }
+    }
+    var out = mesh.Mesh()
+    var made: dict[int, int] = []
+    for t, f in faces {
+        if not alive[t] { continue }
+        for k in f {
+            if not made.contains(k) {
+                let i = out.add_point(points[k], m.normals[first[k]], m.uvs[first[k]])
+                out.colors[i] = m.colors[first[k]]
+                made[k] = i
+            }
+            out.order.push(made[k] ?? 0)
+        }
+    }
+    return out.smooth()
+}
+// Cuánto cambia la forma si una esquina se mueve ahí.
+fn cost_at(e: list[float], p: geometry.Vec3) -> float {
+    return e[0] * p.x * p.x + 2 * e[1] * p.x * p.y + 2 * e[2] * p.x * p.z + 2 * e[3] * p.x + e[4] * p.y * p.y + 2 * e[5] * p.y * p.z + 2 * e[6] * p.y + e[7] * p.z * p.z + 2 * e[8] * p.z + e[9]
+}
+fn fold(points: list[geometry.Vec3], errors: list[list[float]], ages: list[int], a: int, b: int) -> Fold {
+    var e = errors[a]
+    for i in 0..10 { e[i] += errors[b][i] }
+    var best = points[a]
+    var least = cost_at(e, best)
+    for p in [points[b], points[a].lerp(points[b], 0.5)] {
+        let c = cost_at(e, p)
+        if c < least {
+            least = c
+            best = p
+        }
+    }
+    return Fold(a: a, b: b, cost: max(least, 0.0) + points[a].distance(points[b]) * 0.0000001, at: best, age: ages[a] + ages[b])
+}
+// Si al juntar esas dos esquinas en `at` algún triángulo se da vuelta.
+fn turns(points: list[geometry.Vec3], faces: list[list[int]], alive: list[bool], near: list[int], f: Fold, at: geometry.Vec3) -> bool {
+    for t in near {
+        let face = faces[t]
+        if not alive[t] or (face.contains(f.a) and face.contains(f.b)) { continue }
+        let k = face.index_of(f.a) ?? face.index_of(f.b) ?? 0
+        let b = points[face[(k + 1) % 3]]
+        let c = points[face[(k + 2) % 3]]
+        let old = (b - points[face[k]]).cross(c - points[face[k]]).normalized()
+        if old.dot((b - at).cross(c - at).normalized()) < 0.2 { return true }
+    }
+    return false
+}
+fn order_of(cost: float) -> int { return math.round(min(cost * 1000000000, 1000000000000000)) }
+fn list_of_int() -> list[int] { return [] }
+
+// Varios niveles de detalle para `render3d.Detail`: cada uno con la mitad del anterior.
+pub fn levels(m: mesh.Mesh, count: int) -> list[mesh.Mesh] {
+    var out = [m]
+    for _ in 1..count { out.push(simplify(out[len(out) - 1], 0.5)) }
+    return out
+}
+
+// ---- Más triángulos ----
+
+// Divide cada triángulo en cuatro y redondea la forma.
+pub fn subdivide(m: mesh.Mesh, times: int = 1, round: bool = true) -> mesh.Mesh {
+    var now = m
+    for _ in 0..times { now = divide(now, round) }
+    return now.smooth()
+}
+fn divide(m: mesh.Mesh, round: bool) -> mesh.Mesh {
+    var spots: dict[text, int] = []
+    var points: list[geometry.Vec3] = []
+    let name = (p: geometry.Vec3) => "{math.round(p.x * 100000)} {math.round(p.y * 100000)} {math.round(p.z * 100000)}"
+    var whose: list[int] = []
+    for p in m.points {
+        let key = name(p)
+        if not spots.contains(key) {
+            spots[key] = len(points)
+            points.push(p)
+        }
+        whose.push(spots[key] ?? 0)
+    }
+    // Qué hay al frente de cada borde.
+    var across: dict[(int, int), list[int]] = []
+    var near: dict[int, dict[int, bool]] = []
+    for t in m.order.chunks(3) {
+        for k in 0..3 {
+            let a = whose[t[k]]
+            let b = whose[t[(k + 1) % 3]]
+            let e = (min(a, b), max(a, b))
+            if not across.contains(e) { across[e] = [] }
+            across[e].push(whose[t[(k + 2) % 3]])
+            if not near.contains(a) { near[a] = [] }
+            if not near.contains(b) { near[b] = [] }
+            near[a][b] = true
+            near[b][a] = true
+        }
+    }
+    let edge = (a: int, b: int) => across[(min(a, b), max(a, b))] ?? []
+    let middle = (a: int, b: int) => {
+        let c = edge(a, b)
+        if not round or len(c) != 2 { return points[a].lerp(points[b], 0.5) }
+        return (points[a] + points[b]) * 0.375 + (points[c[0]] + points[c[1]]) * 0.125
+    }
+    var moved = points
+    if round {
+        for i, around in near {
+            let all = around.keys()
+            let rim = all.filter((k) => len(edge(i, k)) == 1)
+            if len(rim) > 0 {
+                if len(rim) == 2 { moved[i] = points[i] * 0.75 + (points[rim[0]] + points[rim[1]]) * 0.125 }
+                continue
+            }
+            let n = float(len(all))
+            let c = 0.375 + math.cos(math.TAU / n) / 4
+            let k = (0.625 - c * c) / n
+            var sum = geometry.Vec3()
+            for j in all { sum += points[j] }
+            moved[i] = points[i] * (1 - n * k) + sum * k
+        }
+    }
+    var out = mesh.Mesh()
+    for i in 0..len(m.points) {
+        out.add_point(moved[whose[i]], m.normals[i], m.uvs[i])
+        out.colors[i] = m.colors[i]
+    }
+    var halves: dict[(int, int), int] = []
+    for t in m.order.chunks(3) {
+        var h: list[int] = []
+        for k in 0..3 {
+            let a = t[k]
+            let b = t[(k + 1) % 3]
+            let e = (min(a, b), max(a, b))
+            if not halves.contains(e) {
+                let i = out.add_point(middle(whose[a], whose[b]), (m.normals[a] + m.normals[b]).normalized(), m.uvs[a].lerp(m.uvs[b], 0.5))
+                out.colors[i] = window.Color(r: (m.colors[a].r + m.colors[b].r) / 2, g: (m.colors[a].g + m.colors[b].g) / 2, b: (m.colors[a].b + m.colors[b].b) / 2, a: (m.colors[a].a + m.colors[b].a) / 2)
+                halves[e] = i
+            }
+            h.push(halves[e] ?? 0)
+        }
+        out.order += [t[0], h[0], h[2], h[0], t[1], h[1], h[2], h[1], t[2], h[0], h[1], h[2]]
+    }
+    return out
+}
+
+// ---- Bordes biselados ----
+
+// Corta los bordes de una figura de caras planas, para que atrapen la luz como en las
+// cosas de verdad. `size` es cuánto se corta.
+pub fn bevel(m: mesh.Mesh, size: float) -> mesh.Mesh {
+    let faces = flat_faces(m)
+    var out = mesh.Mesh()
+    // Dónde queda cada esquina en cada cara, una vez achicada.
+    var inside: list[list[geometry.Vec3]] = []
+    var sides: dict[(text, text), (int, int)] = []
+    let name = (p: geometry.Vec3) => "{math.round(p.x * 10000)} {math.round(p.y * 10000)} {math.round(p.z * 10000)}"
+    var corners: dict[text, list[(int, int)]] = []
+    for f, face in faces {
+        let n = len(face.points)
+        var small: list[geometry.Vec3] = []
+        for i in 0..n {
+            let p = face.points[i]
+            let a = (p - face.points[(i + n - 1) % n]).normalized()
+            let b = (face.points[(i + 1) % n] - p).normalized()
+            // Hacia adentro desde los dos lados a la vez.
+            let x = face.normal.cross(a)
+            let y = face.normal.cross(b)
+            let k = 1 + x.dot(y)
+            small.push(p + (x + y) * (size / max(k, 0.2)))
+            sides[(name(p), name(face.points[(i + 1) % n]))] = (f, i)
+            let key = name(p)
+            if not corners.contains(key) { corners[key] = [] }
+            corners[key].push((f, i))
+        }
+        inside.push(small)
+        out = add_face(out, small, face.normal, face.color)
+    }
+    // Una cara angosta en cada borde.
+    for (a, b), (f, i) in sides {
+        if a > b { continue }
+        if let (g, j) = sides[(b, a)] {
+            let n = len(inside[f])
+            let k = len(inside[g])
+            let quad = [inside[f][(i + 1) % n], inside[f][i], inside[g][(j + 1) % k], inside[g][j]]
+            out = add_face(out, quad, (faces[f].normal + faces[g].normal).normalized(), faces[f].color)
+        }
+    }
+    // Y una en cada esquina.
+    for _, all in corners {
+        if len(all) < 3 { continue }
+        var normal = geometry.Vec3()
+        for (f, _) in all { normal += faces[f].normal }
+        normal = normal.normalized()
+        var points = all.map((c) => inside[c.0][c.1])
+        var middle = geometry.Vec3()
+        for p in points { middle += p }
+        middle = middle / float(len(points))
+        let x = (points[0] - middle).slide(normal).normalized()
+        let y = normal.cross(x)
+        points = points.sorted_by((p) => math.atan2((p - middle).dot(y), (p - middle).dot(x)))
+        out = add_face(out, points, normal, faces[all[0].0].color)
+    }
+    return out
+}
+struct Face {
+    points: list[geometry.Vec3]
+    normal: geometry.Vec3
+    color: window.Color
+}
+fn add_face(m: mesh.Mesh, points: list[geometry.Vec3], normal: geometry.Vec3, color: window.Color) -> mesh.Mesh {
+    var out = m
+    let start = len(out.points)
+    // El dibujo se pone derecho, según hacia dónde mira la cara.
+    var x = geometry.vec3(0, 1, 0).cross(normal)
+    if x.length() < 0.01 { x = geometry.vec3(1, 0, 0) }
+    x = x.normalized()
+    let y = normal.cross(x)
+    for p in points {
+        let i = out.add_point(p, normal, geometry.vec2(p.dot(x), -p.dot(y)))
+        out.colors[i] = color
+    }
+    for i in 2..len(points) { out.order += [start, start + i - 1, start + i] }
+    return out
+}
+// Junta los triángulos que están en el mismo plano y se tocan.
+fn flat_faces(m: mesh.Mesh) -> list[Face] {
+    let name = (p: geometry.Vec3) => "{math.round(p.x * 10000)} {math.round(p.y * 10000)} {math.round(p.z * 10000)}"
+    var groups: dict[text, list[int]] = []
+    for t in 0..m.triangles() {
+        let a = m.points[m.order[t * 3]]
+        let n = (m.points[m.order[t * 3 + 1]] - a).cross(m.points[m.order[t * 3 + 2]] - a)
+        if n.length() < 0.0000001 { continue }
+        let u = n.normalized()
+        let key = "{math.round(u.x * 100)} {math.round(u.y * 100)} {math.round(u.z * 100)} {math.round(u.dot(a) * 1000)}"
+        if not groups.contains(key) { groups[key] = [] }
+        groups[key].push(t)
+    }
+    var out: list[Face] = []
+    for _, all in groups {
+        // Los bordes que nadie comparte dan la vuelta a la cara.
+        var next: dict[text, (text, geometry.Vec3)] = []
+        var seen: dict[(text, text), bool] = []
+        for t in all { for k in 0..3 { seen[(name(m.points[m.order[t * 3 + k]]), name(m.points[m.order[t * 3 + (k + 1) % 3]]))] = true } }
+        for t in all {
+            for k in 0..3 {
+                let p = m.points[m.order[t * 3 + k]]
+                let q = m.points[m.order[t * 3 + (k + 1) % 3]]
+                if not seen.contains((name(q), name(p))) { next[name(p)] = (name(q), p) }
+            }
+        }
+        let i = m.order[all[0] * 3]
+        let a = m.points[i]
+        let normal = (m.points[m.order[all[0] * 3 + 1]] - a).cross(m.points[m.order[all[0] * 3 + 2]] - a).normalized()
+        while len(next) > 0 {
+            var at = next.keys()[0]
+            var points: list[geometry.Vec3] = []
+            while let (to, p) = next.remove(at) {
+                points.push(p)
+                at = to
+            }
+            // Los puntos en medio de un borde derecho sobran.
+            let n = len(points)
+            var clean: list[geometry.Vec3] = []
+            for k in 0..n {
+                let x = points[k] - points[(k + n - 1) % n]
+                let y = points[(k + 1) % n] - points[k]
+                if x.normalized().cross(y.normalized()).length() > 0.001 { clean.push(points[k]) }
+            }
+            if len(clean) > 2 { out.push(Face(points: clean, normal: normal, color: m.colors[i])) }
+        }
+    }
+    return out
+}
+
+// ---- El dibujo ----
+
+// Hacia dónde crece el dibujo en cada esquina, y si está dado vuelta. `render3d` lo
+// calcula solo; sirve para exportar y para código propio.
+pub fn tangents(m: mesh.Mesh) -> list[(geometry.Vec3, float)] {
+    var x = m.points.map((p) => geometry.Vec3())
+    var y = x
+    for t in m.order.chunks(3) {
+        let a = m.points[t[1]] - m.points[t[0]]
+        let b = m.points[t[2]] - m.points[t[0]]
+        let u = m.uvs[t[1]] - m.uvs[t[0]]
+        let v = m.uvs[t[2]] - m.uvs[t[0]]
+        let k = u.x * v.y - v.x * u.y
+        if abs(k) < 0.0000000001 { continue }
+        for i in t {
+            x[i] += (a * v.y - b * u.y) / k
+            y[i] += (b * u.x - a * v.x) / k
+        }
+    }
+    var out: list[(geometry.Vec3, float)] = []
+    for i, n in m.normals {
+        var t = x[i].slide(n)
+        if t.length() < 0.000001 { t = (if abs(n.x) < 0.9 { geometry.vec3(1, 0, 0) } else { geometry.vec3(0, 1, 0) }).slide(n) }
+        t = t.normalized()
+        out.push((t, if n.cross(t).dot(y[i]) < 0 { -1 } else { 1 }))
+    }
+    return out
+}
+
+// Desdobla la malla sobre un cuadrado sin que nada se encime: para pintarla a mano o guardar
+// luces. Las caras que miran parecido van juntas. `gap` es el aire entre partes.
+pub fn unwrap(m: mesh.Mesh, gap: float = 0.01) -> mesh.Mesh {
+    let split = m.faceted()
+    // Triángulos vecinos que miran hacia el mismo de los seis lados forman una isla.
+    let count = split.triangles()
+    let name = (p: geometry.Vec3) => "{math.round(p.x * 10000)} {math.round(p.y * 10000)} {math.round(p.z * 10000)}"
+    var side: list[int] = []
+    var edges: dict[(text, text), int] = []
+    for t in 0..count {
+        let n = split.normals[t * 3]
+        let a = n.abs()
+        side.push(if a.x >= a.y and a.x >= a.z { if n.x > 0 { 0 } else { 1 } } elif a.y >= a.z { if n.y > 0 { 2 } else { 3 } } else { if n.z > 0 { 4 } else { 5 } })
+        for k in 0..3 { edges[(name(split.points[t * 3 + k]), name(split.points[t * 3 + (k + 1) % 3]))] = t }
+    }
+    var island = [-1; count]
+    var islands: list[list[int]] = []
+    for t in 0..count {
+        if island[t] >= 0 { continue }
+        var all = [t]
+        island[t] = len(islands)
+        var i = 0
+        while i < len(all) {
+            let now = all[i]
+            i += 1
+            for k in 0..3 {
+                if let o = edges[(name(split.points[now * 3 + (k + 1) % 3]), name(split.points[now * 3 + k]))] {
+                    if island[o] < 0 and side[o] == side[now] {
+                        island[o] = len(islands)
+                        all.push(o)
+                    }
+                }
+            }
+        }
+        islands.push(all)
+    }
+    // Cada isla se aplasta por su lado, y se acomodan por filas de la más alta a la más baja.
+    var out = split
+    var boxes: list[(int, geometry.Rect)] = []
+    for i, all in islands {
+        var points: list[geometry.Vec2] = []
+        for t in all { for k in 0..3 {
+            let p = split.points[t * 3 + k]
+            let q = match side[t] / 2 {
+                0: geometry.vec2(p.z, p.y)
+                1: geometry.vec2(p.x, p.z)
+                else: geometry.vec2(p.x, p.y)
+            }
+            out.uvs[t * 3 + k] = q
+            points.push(q)
+        } }
+        boxes.push((i, geometry.rect_from_points(points)))
+    }
+    boxes = boxes.sorted_by((b) => -b.1.height)
+    var area = 0.0
+    for (_, r) in boxes { area += r.width * r.height }
+    var wide = max(math.sqrt(area) * 1.1, (boxes.map((b) => b.1.width).max_by((w) => w) ?? 0) * 1.01)
+    var places: list[geometry.Vec2] = []
+    var high = 0.0
+    // Se ensancha hasta que quede cuadrado.
+    for _ in 0..24 {
+        let air = wide * gap
+        places = []
+        var x = 0.0
+        var y = 0.0
+        var row = 0.0
+        for (_, r) in boxes {
+            if x > 0 and x + r.width > wide {
+                x = 0
+                y += row + air
+                row = 0
+            }
+            places.push(geometry.vec2(x, y))
+            x += r.width + air
+            row = max(row, r.height)
+        }
+        high = y + row
+        if high <= wide { break }
+        wide *= 1.08
+    }
+    let k = 1 / max(max(wide, high), 0.000001)
+    for i, (n, r) in boxes {
+        for t in islands[n] { for c in 0..3 { out.uvs[t * 3 + c] = (out.uvs[t * 3 + c] - geometry.vec2(r.x, r.y) + places[i]) * k } }
+    }
+    return out
+}
+// El dibujo se pone desde los lados, como envolver una caja: rápido para muros y rocas.
+pub fn box_mapped(m: mesh.Mesh, size: float = 1) -> mesh.Mesh {
+    var out = m.faceted()
+    for i, p in out.points {
+        let n = out.normals[i].abs()
+        out.uvs[i] = (if n.y >= n.x and n.y >= n.z { geometry.vec2(p.x, p.z) } elif n.x >= n.z { geometry.vec2(p.z, -p.y) } else { geometry.vec2(p.x, -p.y) }) / size
+    }
+    return out
+}
+
+// Separa una malla en varias: `which` dice a qué grupo va cada triángulo, según su centro y
+// su color. Sirve para darle a cada parte su material.
+pub fn split_by(m: mesh.Mesh, which: fn(geometry.Vec3, window.Color) -> int) -> dict[int, mesh.Mesh] {
+    var out: dict[int, mesh.Mesh] = []
+    for t in m.order.chunks(3) {
+        let c = (m.points[t[0]] + m.points[t[1]] + m.points[t[2]]) / 3
+        let g = which(c, m.colors[t[0]])
+        var part = out[g] ?? mesh.Mesh()
+        for i in t {
+            let k = part.add_point(m.points[i], m.normals[i], m.uvs[i])
+            part.colors[k] = m.colors[i]
+            part.order.push(k)
+        }
+        out[g] = part
+    }
+    return out
+}
+// Una malla por cada color.
+pub fn split_by_color(m: mesh.Mesh) -> list[(window.Color, mesh.Mesh)] {
+    var colors: list[window.Color] = []
+    for c in m.colors { if not colors.contains(c) { colors.push(c) } }
+    var out: list[(window.Color, mesh.Mesh)] = []
+    for i, part in split_by(m, (_, c) => colors.index_of(c) ?? 0) { out.push((colors[i], part)) }
+    return out
+}

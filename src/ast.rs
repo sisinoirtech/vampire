@@ -223,8 +223,8 @@ pub struct For {
     /// Recibe el valor al recorrer un diccionario, o el elemento al recorrer
     /// una lista con su posición.
     pub second: Option<Name>,
-    /// `for (a, b) in pares`
-    pub unpack: Option<Vec<Name>>,
+    /// `for (a, b) in pares`, y lo mismo para el segundo nombre
+    pub unpack: [Option<Vec<Name>>; 2],
     pub label: Option<Name>,
     pub iter: Iter,
     pub body: Block,

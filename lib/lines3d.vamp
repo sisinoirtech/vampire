@@ -1,0 +1,122 @@
+---
+import geometry, math, mesh, render3d, window
+---
+
+// Líneas y estelas en 3D que siempre miran a la cámara: rayos láser, cuerdas, caminos, el
+// rastro de una espada.
+//
+//   var trail = lines3d.Trail(life: 0.4, width: 0.3)
+//   trail.add(sword.tip)
+//   trail.update(w.dt)
+//   lines.clear()
+//   lines = trail.add_to(lines, frame.camera.at)
+//   frame = try lines.draw(frame)
+
+// Una cinta por esos puntos. `width` es el ancho en metros; con dos o más valores cambia a
+// lo largo, y los colores igual.
+pub fn ribbon(points: list[geometry.Vec3], width: list[float], colors: list[window.Color], eye: geometry.Vec3) -> mesh.Mesh {
+    var out = mesh.Mesh()
+    let n = len(points)
+    if n < 2 or len(width) == 0 or len(colors) == 0 { return out }
+    let pick = (t: float, count: int) => {
+        let x = t * float(count - 1)
+        let i = min(math.floor(x), max(count - 2, 0))
+        return (i, min(i + 1, count - 1), x - float(i))
+    }
+    for i, p in points {
+        let way = (points[min(i + 1, n - 1)] - points[max(i - 1, 0)]).normalized()
+        var side = way.cross(eye - p)
+        side = if side.length() < 0.00001 { geometry.vec3(0, 1, 0) } else { side.normalized() }
+        let t = float(i) / float(n - 1)
+        let (a, b, k) = pick(t, len(width))
+        let half = math.lerp(width[a], width[b], k) / 2
+        let (c, d, q) = pick(t, len(colors))
+        let mix = (x: int, y: int) => math.round(math.lerp(float(x), float(y), q))
+        let color = window.Color(r: mix(colors[c].r, colors[d].r), g: mix(colors[c].g, colors[d].g), b: mix(colors[c].b, colors[d].b), a: mix(colors[c].a, colors[d].a))
+        let normal = (eye - p).normalized()
+        for s in [-1.0, 1.0] {
+            let k2 = out.add_point(p + side * (half * s), normal, geometry.vec2(t, (s + 1) / 2))
+            out.colors[k2] = color
+        }
+        if i > 0 {
+            let z = i * 2
+            out.order += [z - 2, z, z - 1, z - 1, z, z + 1]
+        }
+    }
+    return out
+}
+
+// Muchas líneas en una sola malla, que se rehace en cada cuadro.
+//   lines.clear()
+//   lines.add([a, b, c], 0.05, window.WHITE, frame.camera.at)
+//   frame = try lines.draw(frame)
+pub struct Lines {
+    material: render3d.Material = render3d.Material(unlit: true, transparent: true, two_sided: true, casts_shadow: false)
+    private mesh_: mesh.Mesh = mesh.Mesh()
+    private model: render3d.Model? = none
+
+    fn clear(var self) { self.mesh_ = mesh.Mesh() }
+    fn add(var self, points: list[geometry.Vec3], width: float, color: window.Color, eye: geometry.Vec3) { self.add_ribbon(points, [width], [color], eye) }
+    fn add_ribbon(var self, points: list[geometry.Vec3], width: list[float], colors: list[window.Color], eye: geometry.Vec3) {
+        self.mesh_ = mesh.join([self.mesh_, ribbon(points, width, colors, eye)])
+    }
+    fn box(var self, b: geometry.Box3, width: float, color: window.Color, eye: geometry.Vec3) {
+        let c = (x: int, y: int, z: int) => geometry.vec3(if x == 1 { b.high.x } else { b.low.x }, if y == 1 { b.high.y } else { b.low.y }, if z == 1 { b.high.z } else { b.low.z })
+        for i in 0..4 {
+            let u = i & 1
+            let v = i >> 1
+            for (p, q) in [(c(0, u, v), c(1, u, v)), (c(u, 0, v), c(u, 1, v)), (c(u, v, 0), c(u, v, 1))] { self.add([p, q], width, color, eye) }
+        }
+    }
+    fn circle(var self, center: geometry.Vec3, normal: geometry.Vec3, radius: float, width: float, color: window.Color, eye: geometry.Vec3) {
+        let x = (if abs(normal.y) < 0.9 { geometry.vec3(0, 1, 0) } else { geometry.vec3(1, 0, 0) }).slide(normal).normalized()
+        let y = normal.cross(x)
+        var points: list[geometry.Vec3] = []
+        for i in 0..=48 { points.push(center + (x * math.cos(math.TAU * float(i) / 48) + y * math.sin(math.TAU * float(i) / 48)) * radius) }
+        self.add(points, width, color, eye)
+    }
+    fn sphere(var self, center: geometry.Vec3, radius: float, width: float, color: window.Color, eye: geometry.Vec3) {
+        for n in [geometry.vec3(1, 0, 0), geometry.vec3(0, 1, 0), geometry.vec3(0, 0, 1)] { self.circle(center, n, radius, width, color, eye) }
+    }
+
+    fn draw(var self, f: render3d.Frame) -> render3d.Frame or Error {
+        var out = f
+        if len(self.mesh_.order) == 0 { return out }
+        if let m = self.model {
+            try m.update(self.mesh_)
+            out.draw(m, geometry.Transform3D(), self.material)
+        } else {
+            let m = try render3d.upload(self.mesh_)
+            self.model = m
+            out.draw(m, geometry.Transform3D(), self.material)
+        }
+        return out
+    }
+}
+
+// El rastro que deja algo al moverse.
+pub struct Trail {
+    // Segundos que dura cada punto.
+    life: float = 0.5
+    width: float = 0.3
+    colors: list[window.Color] = [window.WHITE, window.WHITE.fade(0)]
+    // No agrega puntos más juntos que esto.
+    gap: float = 0.05
+    // Se afina hacia la cola.
+    tapered: bool = true
+    points: list[(geometry.Vec3, float)] = []
+
+    fn add(var self, p: geometry.Vec3) {
+        if len(self.points) == 0 or p.distance(self.points[0].0) >= self.gap { self.points = [(p, 0.0)] + self.points } else { self.points[0] = (p, self.points[0].1) }
+    }
+    fn update(var self, dt: float) {
+        self.points = self.points.map((p) => (p.0, p.1 + dt)).filter((p) => p.1 < self.life)
+    }
+    fn clear(var self) { self.points = [] }
+    // Se dibuja con unas `Lines`, que pueden ser las mismas para muchos rastros.
+    fn add_to(self, lines: Lines, eye: geometry.Vec3) -> Lines {
+        var out = lines
+        out.add_ribbon(self.points.map((p) => p.0), if self.tapered { [self.width, 0] } else { [self.width] }, self.colors, eye)
+        return out
+    }
+}

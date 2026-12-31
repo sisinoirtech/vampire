@@ -80,7 +80,8 @@ pub const TEXT_FUNCTIONS: &[&str] = &[
 ];
 
 pub fn parse(toks: Vec<Token>) -> Res<Module> {
-    Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, prefix: None, yields: None }.module(false)
+    Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, prefix: None, yields: None }
+        .module(false)
 }
 
 fn describe(t: &Tok) -> String {
@@ -720,7 +721,8 @@ fn clear(var self) {{\n{}\n}} }}",
         );
         let mut toks = crate::lexer::lex(code.leak(), of.span.file as usize)?;
         toks.iter_mut().for_each(|t| t.span = of.span);
-        let mut p = Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, prefix: None, yields: None };
+        let mut p =
+            Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, prefix: None, yields: None };
         let empty = |span| Expr { kind: ExprKind::List(vec![]), span };
         let fields: Vec<Param> = from
             .fields
@@ -977,10 +979,10 @@ fn clear(var self) {{\n{}\n}} }}",
     }
 
     fn for_rest(&mut self, label: Option<Name>) -> Res<StmtKind> {
-        let mut unpack = None;
+        let mut unpack = [None, None];
         let start = self.span();
         let name = if self.eat("(") {
-            unpack = Some(self.name_list(")")?);
+            unpack[0] = Some(self.name_list(")")?);
             Name { text: "_", span: start.to(self.prev_span()) }
         } else {
             self.name("nombre de variable")?
@@ -988,7 +990,7 @@ fn clear(var self) {{\n{}\n}} }}",
         let mut second = None;
         if self.eat(",") {
             if self.eat("(") {
-                unpack = Some(self.name_list(")")?);
+                unpack[1] = Some(self.name_list(")")?);
                 second = Some(Name { text: "_", span: self.prev_span() });
             } else {
                 second = Some(self.name("nombre de variable")?);
@@ -1259,7 +1261,8 @@ fn clear(var self) {{\n{}\n}} }}",
                 }
                 p.next();
                 p.skip_lines();
-                let right = p.binary(level + 1)?;
+                // `a ?? b ?? c` prueba uno por uno: `a ?? (b ?? c)`.
+                let right = p.binary(level + u8::from(op != BinOp::Default))?;
                 let span = left.span.to(right.span);
                 left = Expr { kind: ExprKind::Binary(op, Box::new(left), Box::new(right)), span };
             }

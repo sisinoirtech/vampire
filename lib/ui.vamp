@@ -274,7 +274,7 @@ pub struct Ui {
     private fn glow(var self, me: int, on: bool) -> float {
         let goal = if on { 1.0 } else { 0.0 }
         if self.theme.fade <= 0 { return goal }
-        let v = math.approach(self.heat[me] ?? 0, goal, self.on().dt / self.theme.fade)
+        let v = math.approach(self.heat[me] ?? goal, goal, self.on().dt / self.theme.fade)
         self.heat[me] = v
         return v
     }

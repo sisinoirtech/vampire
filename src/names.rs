@@ -29,6 +29,19 @@ pub const GROUPS: &[Group] = &[
             ),
             ("text_editor", "textedit codeedit editor", "campo de texto grande, con selección y colores"),
             ("video", "movie webcam camera_feed", "películas y cámara web"),
+            (
+                "drawing",
+                "shapes vector2d gradient",
+                "figuras suaves, sombras, degradados, estelas y máscaras",
+            ),
+            ("svg", "vector", "dibujos SVG de cualquier tamaño"),
+            ("atlas", "spriteatlas spritesheet aseprite", "juntar dibujos en una lámina y leer Aseprite"),
+            (
+                "desktop",
+                "tray notification clipboard cursor battery",
+                "íconos, avisos, pantallas y lo demás del sistema",
+            ),
+            ("shaping", "bidi arabic harfbuzz", "árabe, hebreo y dónde cortar una línea en cada idioma"),
         ],
     ),
     (
@@ -52,6 +65,22 @@ pub const GROUPS: &[Group] = &[
                 "shaders glsl postprocess effects",
                 "efectos: brillo, desenfoque, pantalla vieja, o propios",
             ),
+            (
+                "post",
+                "postprocessing bloom ssao tonemapping dof",
+                "efectos de cine: brillo, enfoque, reflejos y colores",
+            ),
+            ("sky", "skybox weather daynight", "día y noche, nubes, estrellas y clima"),
+            (
+                "mesh_tools",
+                "decimate simplify uv bevel subdivide",
+                "quitar triángulos, biselar, redondear y desdoblar mallas",
+            ),
+            ("voxel", "minecraft marching_cubes", "mundos de cubos y superficies suaves"),
+            ("lines3d", "linerenderer trailrenderer", "líneas y estelas en 3D"),
+            ("scene3d", "node3d transform", "objetos 3D unos dentro de otros"),
+            ("camera3d", "cinemachine springarm3d", "cámaras que siguen, orbitan y hacen tomas"),
+            ("curves", "spline path3d", "curvas y caminos en 3D"),
         ],
     ),
     (
@@ -103,6 +132,12 @@ pub const GROUPS: &[Group] = &[
         &[
             ("npc", "character dialogue personality alma", "personalidad, emociones, recuerdos y diálogo"),
             ("behavior", "steering ai behaviortree instinto", "moverse, percibir y decidir"),
+            ("behavior_tree", "bt", "árboles de decisiones"),
+            ("behavior3d", "steering3d", "perseguir, huir y rodear en 3D"),
+            ("crowd", "rvo avoidance", "multitudes que no se chocan"),
+            ("tactics", "influence cover", "coberturas y mapas de peligro"),
+            ("schedule", "routine", "rutinas del día"),
+            ("navigation3d", "navmesh navigationagent3d", "caminos en 3D"),
         ],
     ),
     (
@@ -118,6 +153,7 @@ pub const GROUPS: &[Group] = &[
             ("deque", "stack cortejo", "filas por los dos lados"),
             ("priority_queue", "queue heap linaje", "filas con prioridad"),
             ("cache", "memoize guarida", "recordar lo que cuesta calcular"),
+            ("binary", "bytebuffer streampeer bitstream", "datos en pocos bytes"),
         ],
     ),
     (
@@ -147,6 +183,94 @@ pub const GROUPS: &[Group] = &[
             ("secrets", "secret password sombra", "claves y códigos secretos"),
         ],
     ),
+    (
+        "Menús y controles",
+        &[
+            ("layout", "anchors flex grid_container", "filas, columnas y cosas pegadas a una esquina"),
+            ("hud", "healthbar minimap toast", "barras de vida, minimapa, marcas, números de daño y avisos"),
+            ("charts", "plot graph", "gráficos de líneas, barras, tortas y radares"),
+            (
+                "accessibility",
+                "a11y colorblind",
+                "colores para daltónicos, letras grandes y menos movimiento",
+            ),
+            (
+                "input_actions",
+                "combo buffer hold tap",
+                "jugadas de lucha, botones guardados, mantener y tocar dos veces",
+            ),
+            ("input_recording", "replay demo", "grabar lo que se aprieta y repetirlo igual"),
+            ("touch_controls", "joystick gestures mobile", "palancas y botones en pantalla, y gestos"),
+            ("gyro", "gyroscope motion", "apuntar moviendo el mando"),
+            ("local_players", "splitscreen couch", "varios jugadores en la misma pantalla"),
+        ],
+    ),
+    (
+        "Física",
+        &[
+            (
+                "physics2d_kit",
+                "rope2d softbody2d ragdoll2d",
+                "cuerdas, gelatina, muñecos, autos y agua en 2D",
+            ),
+            ("physics3d_kit", "ragdoll fracture", "muñecos con fuerza, cosas que se rompen y varios núcleos"),
+            (
+                "vehicles",
+                "car plane boat wheelcollider",
+                "autos con cambios, motos, barcos, aviones y helicópteros",
+            ),
+            ("fluid", "liquid sph", "líquidos hechos de gotas"),
+        ],
+    ),
+    (
+        "Escenas y objetos",
+        &[
+            ("entities", "ecs", "miles de objetos hechos de datos"),
+            ("blueprint", "prefab packedscene", "moldes de objetos para crear copias"),
+            ("scene_file", "tscn", "escenas guardadas en archivos"),
+            ("scene_manager", "sceneloader", "cambiar de escena"),
+            ("signals", "events delegate", "avisos entre partes del juego"),
+            ("object_pool", "pool", "reutilizar objetos en vez de crearlos"),
+            ("spawner", "waves", "oleadas y aparición de objetos"),
+            ("streaming", "chunks world_partition", "cargar el mundo por pedazos"),
+            ("spatial", "quadtree octree", "encontrar rápido lo que está cerca"),
+            ("game_loop", "fixedupdate", "pasos fijos, pausa y cámara lenta"),
+            ("coroutine", "yield tween_sequence", "acciones que duran varios cuadros"),
+            ("undo", "undoredo", "deshacer y rehacer"),
+        ],
+    ),
+    (
+        "Piezas de juego",
+        &[
+            ("health", "damage hp", "vida, escudos y daño por tipo"),
+            ("combat", "hitbox hurtbox", "golpes, defensas y retrocesos"),
+            ("stats", "attributes buffs", "fuerza, velocidad y efectos que las cambian"),
+            ("ability", "skills spells", "poderes con costo y espera"),
+            ("inventory", "items loot crafting", "mochila, equipo, botín y recetas"),
+            ("quest", "missions objectives", "misiones y objetivos"),
+            ("dialogue", "yarn ink", "conversaciones con opciones"),
+            ("turns", "initiative", "juegos por turnos"),
+            ("cards", "deck", "mazos y cartas"),
+            ("board", "chess match3", "tableros"),
+            ("rhythm", "beat", "juegos de ritmo"),
+            ("building", "placement", "construir en una cuadrícula"),
+            ("racing", "laps", "carreras, vueltas y puestos"),
+            ("platformer", "characterbody2d", "personaje de plataformas"),
+            ("topdown", "rpg", "personaje visto desde arriba"),
+            ("first_person", "fps charactercontroller", "personaje en primera y tercera persona"),
+        ],
+    ),
+    (
+        "Mundos",
+        &[
+            ("worldgen", "procedural dungeon wfc", "islas, mazmorras y ciudades hechas por código"),
+            ("hexgrid", "hexagon", "tableros de hexágonos"),
+            ("autotile", "ruletile terrainset", "casillas que se unen solas"),
+            ("regions", "zones", "zonas y qué toca a qué"),
+            ("polygon", "clipper boolean2d", "unir, cortar y ensanchar figuras"),
+        ],
+    ),
+    ("Números", &[("statistics", "stats_math", "promedios, curvas y pruebas")]),
 ];
 
 /// La biblioteca que se suele llamar `common` en otros lenguajes.

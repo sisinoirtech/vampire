@@ -1,0 +1,279 @@
+---
+import geometry, math, mesh, window
+---
+
+// Mundos de cubos que se construyen y se rompen, y superficies suaves hechas con una
+// función: cuevas, planetas, líquidos.
+//
+//   var piece = voxel.Chunk(size: 16)
+//   piece.fill((x, y, z) => if y < 6 { 1 } else { 0 })
+//   piece.set(4, 6, 4, 2)
+//   let m = piece.to_mesh(1, [stone, wood])
+
+pub struct Chunk {
+    size: int = 16
+    // Qué hay en cada cubo: 0 es aire.
+    cells: list[int] = []
+
+    fn index(self, x: int, y: int, z: int) -> int { return (y * self.size + z) * self.size + x }
+    fn has(self, x: int, y: int, z: int) -> bool { return x >= 0 and y >= 0 and z >= 0 and x < self.size and y < self.size and z < self.size }
+    fn get(self, x: int, y: int, z: int) -> int {
+        if len(self.cells) == 0 or not self.has(x, y, z) { return 0 }
+        return self.cells[self.index(x, y, z)]
+    }
+    fn set(var self, x: int, y: int, z: int, what: int) {
+        if len(self.cells) == 0 { self.cells = [0; self.size * self.size * self.size] }
+        if self.has(x, y, z) { self.cells[self.index(x, y, z)] = what }
+    }
+    fn fill(var self, f: fn(int, int, int) -> int) {
+        self.cells = []
+        for y in 0..self.size { for z in 0..self.size { for x in 0..self.size { self.cells.push(f(x, y, z)) } } }
+    }
+
+    // Solo las caras que se ven, juntando las iguales en una grande. `around` dice qué hay
+    // fuera de este pedazo, para no dibujar caras entre dos pedazos. Los rincones salen más
+    // oscuros.
+    fn to_mesh(self, cube: float, colors: list[window.Color], around: (fn(int, int, int) -> int)? = none) -> mesh.Mesh {
+        var out = mesh.Mesh()
+        let n = self.size
+        let at = (x: int, y: int, z: int) => {
+            if self.has(x, y, z) { return self.cells[self.index(x, y, z)] }
+            if let f = around { return f(x, y, z) }
+            return 0
+        }
+        if len(self.cells) == 0 { return out }
+        for axis in 0..3 {
+            for side in [1, -1] {
+                // Los tres ejes de esta cara: hacia afuera, a lo ancho y a lo alto.
+                let u = (axis + 1) % 3
+                let v = (axis + 2) % 3
+                let spot = (d: int, a: int, b: int) => {
+                    var p = [0, 0, 0]
+                    p[axis] = d
+                    p[u] = a
+                    p[v] = b
+                    return p
+                }
+                for d in 0..n {
+                    // Qué cara va en cada lugar, con la sombra de sus cuatro esquinas.
+                    var mask = [(0, 0); n * n]
+                    for b in 0..n {
+                        for a in 0..n {
+                            let p = spot(d, a, b)
+                            let what = self.cells[self.index(p[0], p[1], p[2])]
+                            if what == 0 { continue }
+                            let q = spot(d + side, a, b)
+                            if at(q[0], q[1], q[2]) != 0 { continue }
+                            let solid = (da: int, db: int) => {
+                                let r = spot(d + side, a + da, b + db)
+                                return if at(r[0], r[1], r[2]) != 0 { 1 } else { 0 }
+                            }
+                            let shade = (da: int, db: int) => {
+                                let s = solid(da, 0)
+                                let t = solid(0, db)
+                                return if s + t == 2 { 3 } else { s + t + solid(da, db) }
+                            }
+                            mask[b * n + a] = (what, shade(-1, -1) | shade(1, -1) << 2 | shade(1, 1) << 4 | shade(-1, 1) << 6)
+                        }
+                    }
+                    for b in 0..n {
+                        var a = 0
+                        while a < n {
+                            let here = mask[b * n + a]
+                            if here.0 == 0 {
+                                a += 1
+                                continue
+                            }
+                            var w = 1
+                            while a + w < n and mask[b * n + a + w] == here { w += 1 }
+                            var h = 1
+                            while b + h < n {
+                                var same = true
+                                for k in 0..w { if mask[(b + h) * n + a + k] != here { same = false } }
+                                if not same { break }
+                                h += 1
+                            }
+                            for j in 0..h { for k in 0..w { mask[(b + j) * n + a + k] = (0, 0) } }
+                            let level = if side > 0 { d + 1 } else { d }
+                            let point = (x: int, y: int) => {
+                                let p = spot(level, x, y)
+                                return geometry.vec3(float(p[0]), float(p[1]), float(p[2])) * cube
+                            }
+                            let way = spot(side, 0, 0)
+                            let normal = geometry.vec3(float(way[0]), float(way[1]), float(way[2]))
+                            let base = colors[(here.0 - 1) % len(colors)]
+                            let first = len(out.points)
+                            for i, (x, y) in [(a, b), (a + w, b), (a + w, b + h), (a, b + h)] {
+                                let k = out.add_point(point(x, y), normal, geometry.vec2(float(if i == 1 or i == 2 { w } else { 0 }), float(if i > 1 { h } else { 0 })))
+                                out.colors[k] = base.shade(1 - float(here.1 >> (i * 2) & 3) * 0.17)
+                            }
+                            out.order += if side > 0 { [first, first + 1, first + 2, first, first + 2, first + 3] } else { [first, first + 2, first + 1, first, first + 3, first + 2] }
+                            a += w
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+}
+
+// Qué cubo toca un rayo, y por qué cara: para poner o sacar bloques.
+pub struct Hit {
+    x: int
+    y: int
+    z: int
+    // El cubo de aire por donde entró: ahí va el bloque nuevo.
+    before: (int, int, int)
+    distance: float
+}
+pub fn hit(r: geometry.Ray, reach: float, cube: float, solid: fn(int, int, int) -> bool) -> Hit? {
+    let o = r.origin / cube
+    let d = r.direction
+    var p = [math.floor(o.x), math.floor(o.y), math.floor(o.z)]
+    let start = [o.x, o.y, o.z]
+    let way = [d.x, d.y, d.z]
+    var step = [0, 0, 0]
+    var next = [1000000000.0, 1000000000.0, 1000000000.0]
+    var each = next
+    for i in 0..3 {
+        if abs(way[i]) < 0.0000001 { continue }
+        step[i] = if way[i] > 0 { 1 } else { -1 }
+        each[i] = 1 / abs(way[i])
+        next[i] = (if way[i] > 0 { float(p[i] + 1) - start[i] } else { start[i] - float(p[i]) }) * each[i]
+    }
+    var before = (p[0], p[1], p[2])
+    var gone = 0.0
+    while gone * cube <= reach {
+        if solid(p[0], p[1], p[2]) { return Hit(x: p[0], y: p[1], z: p[2], before: before, distance: gone * cube) }
+        before = (p[0], p[1], p[2])
+        let i = if next[0] <= next[1] and next[0] <= next[2] { 0 } elif next[1] <= next[2] { 1 } else { 2 }
+        gone = next[i]
+        next[i] += each[i]
+        p[i] += step[i]
+    }
+    return none
+}
+
+// Un mundo entero de pedazos, que se arma solo donde hace falta.
+pub struct World {
+    size: int = 16
+    cube: float = 1
+    colors: list[window.Color]
+    // Qué hay en cada lugar antes de que alguien lo cambie.
+    make: fn(int, int, int) -> int
+    chunks: dict[(int, int, int), Chunk] = []
+    // Los pedazos cuya malla hay que hacer de nuevo.
+    changed: dict[(int, int, int), bool] = []
+
+    fn chunk_of(self, x: int, y: int, z: int) -> (int, int, int) {
+        let k = (v: int) => math.floor(float(v) / float(self.size))
+        return (k(x), k(y), k(z))
+    }
+    // Hace ese pedazo si todavía no existe.
+    fn need(var self, c: (int, int, int)) {
+        if self.chunks.contains(c) { return }
+        var piece = Chunk(size: self.size)
+        let n = self.size
+        let f = self.make
+        piece.fill((x, y, z) => f(c.0 * n + x, c.1 * n + y, c.2 * n + z))
+        self.chunks[c] = piece
+        self.changed[c] = true
+    }
+    fn get(self, x: int, y: int, z: int) -> int {
+        let c = self.chunk_of(x, y, z)
+        if let piece = self.chunks[c] { return piece.get(x - c.0 * self.size, y - c.1 * self.size, z - c.2 * self.size) }
+        let f = self.make
+        return f(x, y, z)
+    }
+    fn set(var self, x: int, y: int, z: int, what: int) {
+        let c = self.chunk_of(x, y, z)
+        self.need(c)
+        let n = self.size
+        self.chunks[c].set(x - c.0 * n, y - c.1 * n, z - c.2 * n, what)
+        // En la orilla, también cambia el pedazo de al lado.
+        for (a, b, d) in [(0, 0, 0), (1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] {
+            let other = self.chunk_of(x + a, y + b, z + d)
+            if self.chunks.contains(other) { self.changed[other] = true }
+        }
+    }
+    // La malla de un pedazo, ya en su lugar del mundo.
+    fn to_mesh(var self, c: (int, int, int)) -> mesh.Mesh {
+        self.need(c)
+        self.changed.remove(c)
+        let n = self.size
+        let piece = self.chunks[c] ?? Chunk()
+        let me = self
+        return piece.to_mesh(self.cube, self.colors, (x, y, z) => me.get(c.0 * n + x, c.1 * n + y, c.2 * n + z)).moved(geometry.vec3(float(c.0), float(c.1), float(c.2)) * (float(n) * self.cube))
+    }
+    fn hit(self, r: geometry.Ray, reach: float) -> Hit? { return hit(r, reach, self.cube, (x, y, z) => self.get(x, y, z) != 0) }
+}
+
+// ---- Superficies suaves ----
+
+// La superficie donde `f` pasa por 0: positivo es adentro. Cuevas, planetas, metaballs y
+// lo que se excava. `cell` es el tamaño de cada cubo donde se busca.
+//   voxel.surface(area, 0.5, (p) => 4 - p.length() + hills.at3(p.x, p.y, p.z))
+pub fn surface(area: geometry.Box3, cell: float, f: fn(geometry.Vec3) -> float, color: (fn(geometry.Vec3) -> window.Color)? = none) -> mesh.Mesh {
+    let s = area.size()
+    let nx = max(math.ceil(s.x / cell), 1)
+    let ny = max(math.ceil(s.y / cell), 1)
+    let nz = max(math.ceil(s.z / cell), 1)
+    let place = (x: int, y: int, z: int) => area.low + geometry.vec3(float(x), float(y), float(z)) * cell
+    let at = (x: int, y: int, z: int) => (y * (nz + 1) + z) * (nx + 1) + x
+    var values: list[float] = []
+    for y in 0..=ny { for z in 0..=nz { for x in 0..=nx { values.push(f(place(x, y, z))) } } }
+    var out = mesh.Mesh()
+    // Un punto en cada cubo por donde pasa la superficie, al medio de donde cruza sus bordes.
+    var made = [-1; nx * ny * nz]
+    let cube = (x: int, y: int, z: int) => (y * nz + z) * nx + x
+    let e = cell * 0.5
+    for y in 0..ny { for z in 0..nz { for x in 0..nx {
+        var sum = geometry.Vec3()
+        var count = 0
+        for axis in 0..3 {
+            for k in 0..4 {
+                var a = [0, 0, 0]
+                a[(axis + 1) % 3] = k & 1
+                a[(axis + 2) % 3] = k >> 1
+                var b = a
+                b[axis] = 1
+                let u = values[at(x + a[0], y + a[1], z + a[2])]
+                let v = values[at(x + b[0], y + b[1], z + b[2])]
+                if (u > 0) == (v > 0) { continue }
+                sum += place(x + a[0], y + a[1], z + a[2]).lerp(place(x + b[0], y + b[1], z + b[2]), u / (u - v))
+                count += 1
+            }
+        }
+        if count == 0 { continue }
+        let p = sum / float(count)
+        // La normal es hacia dónde baja `f` más rápido.
+        let g = geometry.vec3(f(p - geometry.vec3(e, 0, 0)) - f(p + geometry.vec3(e, 0, 0)), f(p - geometry.vec3(0, e, 0)) - f(p + geometry.vec3(0, e, 0)), f(p - geometry.vec3(0, 0, e)) - f(p + geometry.vec3(0, 0, e)))
+        let i = out.add_point(p, if g.length() > 0 { g.normalized() } else { geometry.vec3(0, 1, 0) }, geometry.vec2(p.x, p.z))
+        if let c = color { out.colors[i] = c(p) }
+        made[cube(x, y, z)] = i
+    } } }
+    // Cada borde que cruza la superficie une los cuatro cubos que lo tocan.
+    for y in 0..ny { for z in 0..nz { for x in 0..nx {
+        let here = values[at(x, y, z)] > 0
+        for axis in 0..3 {
+            var b = [x, y, z]
+            b[axis] += 1
+            if here == (values[at(b[0], b[1], b[2])] > 0) { continue }
+            let u = (axis + 1) % 3
+            let v = (axis + 2) % 3
+            var c = [x, y, z]
+            if c[u] == 0 or c[v] == 0 { continue }
+            var four: list[int] = []
+            for (du, dv) in [(1, 1), (0, 1), (0, 0), (1, 0)] {
+                var q = c
+                q[u] -= du
+                q[v] -= dv
+                four.push(made[cube(q[0], q[1], q[2])])
+            }
+            if four.any((i) => i < 0) { continue }
+            out.order += if here { [four[0], four[1], four[2], four[0], four[2], four[3]] } else { [four[0], four[2], four[1], four[0], four[3], four[2]] }
+        }
+    } } }
+    return out
+}

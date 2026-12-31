@@ -268,4 +268,13 @@ molly {
     when debug { print("depurando") }
     let cual = [3, 1, 2].map((x) => if x > 1 { x * 10 } else { x })
     print(cual)
+    pares_de_pares()
+}
+
+fn pares_de_pares() {
+    let mapa = [(1, 2): ("a", true), (3, 4): ("b", false)]
+    for (x, y), (nombre, vale) in mapa { print("{x + y} {nombre} {vale}") }
+    for (x, _), v in mapa { print("{x} {v.0}") }
+    print((mapa[(3, 4)] ?? panic("nada")).0)
+    print((mapa[(9, 9)] ?? mapa[(8, 8)] ?? mapa[(1, 2)] ?? ("nada", false)).0)
 }

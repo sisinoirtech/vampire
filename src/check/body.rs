@@ -545,7 +545,7 @@ impl<'d> Body<'d> {
                 let (from, to, step, inclusive) = match iter {
                     Iter::Range { from, to, step, inclusive } => (from, to, step, inclusive),
                     Iter::Each(e) => {
-                        let s = self.for_each(name, second.as_ref(), unpack.as_deref(), label, e, body);
+                        let s = self.for_each(name, second.as_ref(), unpack, label, e, body);
                         to.push(s);
                         return false;
                     }
@@ -557,7 +557,7 @@ impl<'d> Body<'d> {
                 if let Some(s) = step.as_ref().filter(|s| matches!(s.kind, Kind::Int(0))) {
                     self.error("con `step 0` este ciclo no avanzaría nunca", s.span);
                 }
-                if second.is_some() || unpack.is_some() {
+                if second.is_some() || unpack[0].is_some() {
                     self.error("un rango entrega un solo valor: usa un solo nombre", span);
                 }
                 self.f.scopes.push(vec![]);
@@ -745,7 +745,7 @@ impl<'d> Body<'d> {
         &mut self,
         name: &Name,
         second: Option<&Name>,
-        unpack: Option<&[Name]>,
+        unpack: &[Option<Vec<Name>>; 2],
         label: &Option<Name>,
         e: &ast::Expr,
         body: &ast::Block,
@@ -778,8 +778,10 @@ impl<'d> Body<'d> {
         let first = second.map(|_| self.add_var(name, pair.unwrap_or(Ty::Int), false, false));
         let var = self.add_var(second.unwrap_or(name), item, false, false);
         let mut before = vec![];
-        if let Some(names) = unpack {
-            self.unpack(names, false, false, var, e.span, &mut before);
+        for (names, id) in unpack.iter().zip([first.unwrap_or(var), var]) {
+            if let Some(names) = names {
+                self.unpack(names, false, false, id, e.span, &mut before);
+            }
         }
         let mut body = self.looped(body, label);
         self.f.scopes.pop();
@@ -907,7 +909,8 @@ impl<'d> Body<'d> {
                 }
                 patterns.extend(pattern);
             }
-            let named = |p: &ast::Pattern| matches!(p, ast::Pattern::Case(_, v) if v.iter().any(|n| n.text != "_"));
+            let named =
+                |p: &ast::Pattern| matches!(p, ast::Pattern::Case(_, v) if v.iter().any(|n| n.text != "_"));
             if arm.patterns.len() > 1 {
                 patterns.iter_mut().for_each(|p| {
                     if let Pattern::Case(_, v) = p {

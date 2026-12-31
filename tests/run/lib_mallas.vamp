@@ -1,0 +1,65 @@
+---
+import mesh, mesh_tools, voxel, lines3d, curves, geometry, math, window
+---
+fn v(x: float, y: float, z: float) -> geometry.Vec3 { return geometry.vec3(x, y, z) }
+fn cerca(a: float, b: float, e: float) -> bool { return abs(a - b) < e }
+
+molly {
+    // Una forma que sigue un camino recto es una caja.
+    let recto = curves.through([v(0, 0, 0), v(0, 0, -5), v(0, 0, -10)])
+    let viga = mesh_tools.sweep([geometry.vec2(-0.5, -0.5), geometry.vec2(0.5, -0.5), geometry.vec2(0.5, 0.5), geometry.vec2(-0.5, 0.5)], recto, 1)
+    print("{cerca(viga.volume(), 10, 0.01)} {cerca(viga.area(), 42, 0.05)}")
+
+    // Menos triángulos, casi la misma forma.
+    let bola = mesh.sphere(1, 32)
+    let poca = mesh_tools.simplify(bola, 0.2)
+    print("{poca.triangles() <= bola.triangles() / 4} {cerca(poca.volume(), bola.volume(), 0.4)} {len(mesh_tools.levels(bola, 3))}")
+    let plano = mesh_tools.simplify(mesh.plane(4, 4, 10), 0.02)
+    print("{plano.triangles() < 20} {cerca(plano.area(), 16, 0.01)}")
+
+    // Más triángulos, más redondo.
+    let caja = mesh.box(v(2, 2, 2))
+    let redonda = mesh_tools.subdivide(caja, 2)
+    print("{redonda.triangles()} {redonda.volume() < 6} {redonda.volume() > 2} {cerca(mesh_tools.subdivide(caja, 1, false).volume(), 8, 0.001)}")
+
+    // Bordes cortados.
+    let bisel = mesh_tools.bevel(caja, 0.2)
+    print("{bisel.triangles()} {bisel.volume() < 8} {bisel.volume() > 7.3} {cerca(bisel.bounds().size().x, 2, 0.001)}")
+
+    // Dibujo desdoblado: nada se sale ni se encima.
+    let plana = mesh_tools.unwrap(caja)
+    var suma = 0.0
+    for t in plana.order.chunks(3) { suma += abs((plana.uvs[t[1]] - plana.uvs[t[0]]).cross(plana.uvs[t[2]] - plana.uvs[t[0]])) / 2 }
+    print("{plana.uvs.all((u) => u.x >= -0.001 and u.x <= 1.001 and u.y >= -0.001 and u.y <= 1.001)} {suma > 0.5} {suma <= 1}")
+    let t = mesh_tools.tangents(caja)
+    var derecho = true
+    for i, n in caja.normals { if abs(t[i].0.dot(n)) > 0.001 or not cerca(t[i].0.length(), 1, 0.001) { derecho = false } }
+    print(derecho)
+    print(len(mesh_tools.split_by_color(mesh.join([caja.painted(window.WHITE), bola.painted(window.BLACK)]))))
+
+    // Cubos: solo se dibuja lo de afuera, y juntando caras.
+    var pedazo = voxel.Chunk(size: 8)
+    pedazo.fill((x, y, z) => if y < 3 { 1 } else { 0 })
+    let suelo = pedazo.to_mesh(1, [window.WHITE])
+    print("{suelo.triangles()} {cerca(suelo.volume(), 192, 0.001)}")
+    pedazo.set(4, 3, 4, 2)
+    print("{pedazo.to_mesh(1, [window.WHITE, window.BLACK]).triangles() > 12} {cerca(pedazo.to_mesh(1, [window.WHITE, window.BLACK]).volume(), 193, 0.001)}")
+    if let h = voxel.hit(geometry.Ray(origin: v(4.5, 9, 4.5), direction: v(0, -1, 0)), 20, 1, (x, y, z) => pedazo.get(x, y, z) != 0) { print("{h.x} {h.y} {h.z} {h.before} {h.distance}") }
+    var mundo = voxel.World(colors: [window.WHITE], make: (x, y, z) => if y < 0 { 1 } else { 0 })
+    mundo.set(-1, 0, 5, 1)
+    print("{mundo.get(-1, 0, 5)} {mundo.get(100, -3, 2)} {mundo.get(100, 3, 2)} {len(mundo.changed)} {mundo.to_mesh((-1, 0, 0)).triangles()} {len(mundo.changed)}")
+
+    // Una superficie suave.
+    let gota = voxel.surface(geometry.Box3(low: v(-2, -2, -2), high: v(2, 2, 2)), 0.25, (p) => 1.5 - p.length())
+    print("{cerca(gota.volume(), 14.137, 0.5)} {gota.points.all((p) => cerca(p.length(), 1.5, 0.1))} {gota.normals.all((n) => cerca(n.length(), 1, 0.01))}")
+
+    // Estelas.
+    var estela = lines3d.Trail(life: 1)
+    for i in 0..10 {
+        estela.add(v(float(i), 0, 0))
+        estela.update(0.05)
+    }
+    print("{len(estela.points)} {lines3d.ribbon(estela.points.map((p) => p.0), [1, 0], [window.WHITE], v(0, 5, 5)).triangles()}")
+    estela.update(0.8)
+    print(len(estela.points))
+}
