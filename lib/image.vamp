@@ -327,7 +327,7 @@ pub fn load_film(path: text) -> Film or Error {
     unsafe {
         if not vw_is_open() { return Error(CLOSED) }
         if let f = img_film(path) {
-            defer { unsafe { img_film_free(f) } }
+            defer img_film_free(f)
             let width = img_film_info(f, 1)
             let height = img_film_info(f, 2)
             var out = Film(frames: [], delays: [])

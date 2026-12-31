@@ -1,0 +1,166 @@
+---
+import encoding, geometry, math
+---
+
+// Datos en bytes: archivos chicos y mensajes de red que ocupan lo mínimo. Los números
+// van con el byte menor primero.
+//
+//   var out = binary.Writer()
+//   out.uint16(80)
+//   out.text("Ana")
+//   out.vec3(player.position)
+//   ...
+//   var r = binary.Reader(bytes: data)
+//   let life = try r.uint16()
+
+extern "binary.c" {
+    fn bin_from_float(x: float) -> int
+    fn bin_to_float(n: int) -> float
+    fn bin_from_float32(x: float) -> int
+    fn bin_to_float32(n: int) -> float
+}
+
+pub struct Writer {
+    bytes: list[int] = []
+    private bit: int = 0
+
+    // Un número en `count` bytes.
+    fn number(var self, n: int, count: int) {
+        self.bit = 0
+        for i in 0..count { self.bytes.push(n >> (i * 8) & 255) }
+    }
+    fn byte(var self, n: int) { self.number(n, 1) }
+    fn uint16(var self, n: int) { self.number(n, 2) }
+    fn uint32(var self, n: int) { self.number(n, 4) }
+    fn int64(var self, n: int) { self.number(n, 8) }
+    // Cualquier entero, en menos bytes mientras más chico: hasta 63 cabe en uno.
+    fn int(var self, n: int) {
+        self.bit = 0
+        var z = n << 1 ^ n >> 63
+        while true {
+            let low = z & 127
+            z = z >> 7 & 0x1FFFFFFFFFFFFFF
+            self.bytes.push(if z != 0 { low | 128 } else { low })
+            if z == 0 { return }
+        }
+    }
+    fn bool(var self, b: bool) { self.bits(if b { 1 } else { 0 }, 1) }
+    // Un número que ocupa solo `count` bits. Los que van seguidos comparten bytes.
+    fn bits(var self, n: int, count: int) {
+        for i in 0..count {
+            if self.bit == 0 { self.bytes.push(0) }
+            if n >> i & 1 == 1 { self.bytes[len(self.bytes) - 1] |= 1 << self.bit }
+            self.bit = (self.bit + 1) % 8
+        }
+    }
+    fn float(var self, x: float) { unsafe { self.number(bin_from_float(x), 8) } }
+    fn float32(var self, x: float) { unsafe { self.number(bin_from_float32(x), 4) } }
+    // Un decimal entre `low` y `high` en pocos bits: con 16, el error es de una parte en
+    // 65 mil.
+    fn ranged(var self, x: float, low: float, high: float, count: int = 16) {
+        let top = (1 << count) - 1
+        self.bits(math.round(math.clamp((x - low) / (high - low), 0, 1) * float(top)), count)
+    }
+    fn text(var self, t: text) { self.block(t.bytes()) }
+    // Una lista de bytes con su largo adelante.
+    fn block(var self, data: list[int]) {
+        self.int(len(data))
+        self.bytes += data
+    }
+    fn vec2(var self, v: geometry.Vec2) {
+        self.float32(v.x)
+        self.float32(v.y)
+    }
+    fn vec3(var self, v: geometry.Vec3) {
+        self.float32(v.x)
+        self.float32(v.y)
+        self.float32(v.z)
+    }
+    // Un giro en 4 bytes: la parte más grande se calcula de las otras tres.
+    fn quaternion(var self, q: geometry.Quaternion) {
+        let v = [q.x, q.y, q.z, q.w]
+        var big = 0
+        for i in 1..4 { if abs(v[i]) > abs(v[big]) { big = i } }
+        let sign = if v[big] < 0 { -1.0 } else { 1.0 }
+        self.bit = 0
+        self.bits(big, 2)
+        for i in 0..4 { if i != big { self.ranged(v[i] * sign, -0.7072, 0.7072, 10) } }
+    }
+}
+
+pub struct Reader {
+    bytes: list[int]
+    at: int = 0
+    private bit: int = 0
+
+    fn left(self) -> int { return len(self.bytes) - self.at }
+    fn is_done(self) -> bool { return self.at >= len(self.bytes) }
+
+    fn number(var self, count: int) -> int or Error {
+        self.bit = 0
+        if self.at + count > len(self.bytes) { return Error("los datos están cortados") }
+        var n = 0
+        for i in 0..count { n |= self.bytes[self.at + i] << (i * 8) }
+        self.at += count
+        return n
+    }
+    fn byte(var self) -> int or Error { return self.number(1) }
+    fn uint16(var self) -> int or Error { return self.number(2) }
+    fn uint32(var self) -> int or Error { return self.number(4) }
+    fn int64(var self) -> int or Error { return self.number(8) }
+    fn int(var self) -> int or Error {
+        var z = 0
+        for k in 0..10 {
+            let b = try self.number(1)
+            z |= (b & 127) << (k * 7)
+            if b < 128 { return (z >> 1 & 0x7FFFFFFFFFFFFFFF) ^ -(z & 1) }
+        }
+        return Error("un número no termina")
+    }
+    fn bool(var self) -> bool or Error { return (try self.bits(1)) == 1 }
+    fn bits(var self, count: int) -> int or Error {
+        var n = 0
+        for i in 0..count {
+            if self.bit == 0 {
+                if self.at >= len(self.bytes) { return Error("los datos están cortados") }
+                self.at += 1
+            }
+            n |= (self.bytes[self.at - 1] >> self.bit & 1) << i
+            self.bit = (self.bit + 1) % 8
+        }
+        return n
+    }
+    fn float(var self) -> float or Error {
+        let n = try self.number(8)
+        unsafe { return bin_to_float(n) }
+    }
+    fn float32(var self) -> float or Error {
+        let n = try self.number(4)
+        unsafe { return bin_to_float32(n) }
+    }
+    fn ranged(var self, low: float, high: float, count: int = 16) -> float or Error {
+        return low + (high - low) * float(try self.bits(count)) / float((1 << count) - 1)
+    }
+    fn text(var self) -> text or Error { return encoding.utf8(try self.block()) }
+    fn block(var self) -> list[int] or Error {
+        let n = try self.int()
+        if n < 0 or n > self.left() { return Error("los datos están cortados") }
+        self.at += n
+        return self.bytes.slice(self.at - n, self.at)
+    }
+    fn vec2(var self) -> geometry.Vec2 or Error { return geometry.vec2(try self.float32(), try self.float32()) }
+    fn vec3(var self) -> geometry.Vec3 or Error { return geometry.vec3(try self.float32(), try self.float32(), try self.float32()) }
+    fn quaternion(var self) -> geometry.Quaternion or Error {
+        self.bit = 0
+        let big = try self.bits(2)
+        var v = [0.0, 0.0, 0.0, 0.0]
+        var rest = 1.0
+        for i in 0..4 {
+            if i == big { continue }
+            v[i] = try self.ranged(-0.7072, 0.7072, 10)
+            rest -= v[i] * v[i]
+        }
+        v[big] = math.sqrt(max(rest, 0.0))
+        return geometry.Quaternion(x: v[0], y: v[1], z: v[2], w: v[3]).normalized()
+    }
+}

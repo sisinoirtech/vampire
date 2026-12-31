@@ -1,5 +1,5 @@
 ---
-import math, window, geometry, color
+import color, drawing, geometry, math, window
 ---
 
 // Menús, botones y barras. Se escriben dentro del ciclo del juego, en el orden
@@ -27,6 +27,61 @@ pub struct Theme {
     letters: float = 16
     row: float = 34
     gap: float = 8
+    // Esquinas redondas, y el grosor del borde.
+    radius: float = 0
+    line: float = 2
+    // Imágenes propias para fondos y botones, con los bordes sin estirar.
+    panel_skin: Skin? = none
+    button_skin: Skin? = none
+    chosen_skin: Skin? = none
+    // Segundos que demoran en cambiar de color los botones. 0 es de golpe.
+    fade: float = 0.12
+    // Cuánto crece el botón elegido.
+    grow: float = 0
+
+    // Todo más grande o más chico, para que cada persona lo ajuste.
+    fn scaled(self, k: float) -> Theme {
+        var t = self
+        t.letters *= k
+        t.row *= k
+        t.gap *= k
+        t.radius *= k
+        return t
+    }
+}
+
+pub struct Skin {
+    image: window.Image
+    border: float
+    scale: float = 1
+    color: window.Color = window.WHITE
+}
+
+// Temas listos.
+pub fn dark() -> Theme {
+    return Theme(
+        panel: window.rgb(24, 25, 30).fade(240), border: window.rgb(58, 60, 70), button: window.rgb(44, 46, 55), chosen: window.rgb(64, 112, 220),
+        text: window.rgb(235, 237, 242), faint: window.rgb(145, 149, 160), radius: 8, line: 1,
+    )
+}
+pub fn light() -> Theme {
+    return Theme(
+        panel: window.rgb(250, 250, 252), border: window.rgb(210, 212, 220), button: window.rgb(228, 230, 236), chosen: window.rgb(120, 165, 250),
+        text: window.rgb(30, 32, 40), faint: window.rgb(110, 114, 125), radius: 8, line: 1,
+    )
+}
+pub fn parchment() -> Theme {
+    return Theme(
+        panel: window.rgb(236, 220, 184), border: window.rgb(120, 86, 48), button: window.rgb(214, 190, 142), chosen: window.rgb(188, 116, 58),
+        text: window.rgb(58, 38, 20), faint: window.rgb(128, 100, 66), radius: 3, line: 3,
+    )
+}
+// Colores con el mayor contraste posible, para ver mejor.
+pub fn high_contrast() -> Theme {
+    return Theme(
+        panel: window.BLACK, border: window.WHITE, button: window.BLACK, chosen: window.rgb(0, 90, 200),
+        text: window.WHITE, faint: window.rgb(255, 230, 0), line: 3, fade: 0,
+    )
 }
 
 struct Scroll {
@@ -34,6 +89,9 @@ struct Scroll {
     view: geometry.Rect
     top: float
     offset: float
+    // Para los lados: cuánto se corrió y cuánto mide lo de adentro.
+    side: float = 0
+    wide: float = 0
 }
 
 // Una lista que se abre encima de todo.
@@ -41,6 +99,8 @@ struct Popup {
     name: text
     at: geometry.Vec2
     items: list[text]
+    // Qué submenú está abierto: "Exportar/Imagen".
+    path: text = ""
     // Recién abierta: el clic que la abrió no la cierra.
     fresh: bool = true
 }
@@ -99,6 +159,28 @@ pub struct Ui {
     //   menu.measure = (content) => title.width(content)
     write: (fn(geometry.Vec2, text, window.Color))? = none
     measure: (fn(text) -> float)? = none
+    // Lo que se elige o se activa suena: `menu.sound = (what) => ...`, con "move" o
+    // "accept".
+    sound: (fn(text))? = none
+    // Lee en voz alta lo elegido, para quien no ve la pantalla.
+    speak: (fn(text))? = none
+    // El lugar de cada fila en el cuadro anterior, para moverse para los lados.
+    private places: list[geometry.Rect] = []
+    private now: list[geometry.Rect] = []
+    private heat: dict[int, float] = []
+    private spoken: int = -1
+    private pulling: text = ""
+    // Por qué columna está ordenada cada tabla, y el ancho que se le dio a cada una.
+    private orders: dict[text, (int, bool)] = []
+    private wides: dict[text, list[float]] = []
+    private pushed: geometry.Vec2 = geometry.Vec2()
+    private waiting: float = 0
+    // Dónde está el cursor al escribir, y dónde empezó la selección.
+    private caret: int = 0
+    private mark: int = 0
+    private blink: float = 0
+    // Lo que se corre la pantalla de lado al entrar, por nombre.
+    private shown: dict[text, float] = []
 
     // Va al comienzo de cada cuadro.
     fn begin(var self, w: window.Window) {
@@ -106,15 +188,109 @@ pub struct Ui {
         self.before = self.count
         self.count = 0
         self.area = geometry.Rect(x: 16, y: 16, width: 240)
-        if self.before > 0 {
-            if w.was_pressed("down") { self.chosen = (self.chosen + 1) % self.before }
-            if w.was_pressed("up") { self.chosen = (self.chosen + self.before - 1) % self.before }
+        self.places = self.now
+        self.now = []
+        let way = self.steering(w)
+        self.moved = false
+        if self.before > 0 and self.typing < 0 and way != geometry.Vec2() {
+            let next = self.neighbour(way)
+            if next != self.chosen {
+                self.chosen = next
+                self.moved = true
+                self.noise("move")
+            }
         }
-        self.moved = w.was_pressed("down") or w.was_pressed("up")
-        self.accept = w.was_pressed("return") and self.typing < 0 and self.popup == none and not self.modal
+        var button = false
+        for p in 0..w.pads() { if w.pad_pressed(p, "a") { button = true } }
+        self.blink += w.dt
+        self.accept = (w.was_pressed("return") or button) and self.typing < 0 and self.popup == none and not self.modal
         self.modal = false
         if not w.mouse_down("left") { self.held = -1 }
     }
+
+    // Hacia dónde se mueve la elección: flechas, cruz o palanca. Al mantener, repite.
+    private fn steering(var self, w: window.Window) -> geometry.Vec2 {
+        for (key, x, y) in [("up", 0.0, -1.0), ("down", 0.0, 1.0), ("left", -1.0, 0.0), ("right", 1.0, 0.0)] { if w.was_pressed(key) { return geometry.vec2(x, y) } }
+        var v = geometry.Vec2()
+        for p in 0..w.pads() {
+            for (key, x, y) in [("up", 0.0, -1.0), ("down", 0.0, 1.0), ("left", -1.0, 0.0), ("right", 1.0, 0.0)] { if w.pad_down(p, key) { v = geometry.vec2(x, y) } }
+            let s = w.stick(p, "left")
+            if s.length() > 0.6 { v = if abs(s.x) > abs(s.y) { geometry.vec2(if s.x < 0 { -1 } else { 1 }, 0) } else { geometry.vec2(0, if s.y < 0 { -1 } else { 1 }) } }
+        }
+        if v == geometry.Vec2() {
+            self.pushed = v
+            return v
+        }
+        self.waiting -= w.dt
+        if v == self.pushed and self.waiting > 0 { return geometry.Vec2() }
+        self.waiting = if v == self.pushed { 0.11 } else { 0.4 }
+        self.pushed = v
+        return v
+    }
+    // La fila más cercana hacia ese lado. Al llegar al final vuelve a empezar.
+    private fn neighbour(self, way: geometry.Vec2) -> int {
+        if self.chosen >= len(self.places) { return 0 }
+        let me = self.places[self.chosen]
+        var best = -1
+        var least = 0.0
+        for i, r in self.places {
+            if i == self.chosen { continue }
+            let gap = r.center() - me.center()
+            let ahead = gap.dot(way)
+            // De lado solo cuenta lo que está a la misma altura.
+            let across = abs(gap.x * way.y) + abs(gap.y * way.x)
+            if ahead <= 1 or (way.x != 0 and across > (me.height + r.height) / 2) { continue }
+            let far = ahead + across * 2
+            if best < 0 or far < least {
+                best = i
+                least = far
+            }
+        }
+        if best >= 0 { return best }
+        if way.y > 0 { return 0 }
+        if way.y < 0 { return self.before - 1 }
+        return self.chosen
+    }
+    private fn noise(self, what: text) { if let s = self.sound { s(what) } }
+
+    // Un fondo del tema: redondo, con imagen o liso.
+    private fn box(self, r: geometry.Rect, color: window.Color, skin: Skin?, border: window.Color?) {
+        let w = self.on()
+        if let s = skin {
+            w.nine_patch(s.image, r, s.border, s.scale, s.color)
+            return
+        }
+        let t = self.theme
+        if t.radius <= 0 {
+            if let b = border { w.rect(r.x - t.line, r.y - t.line, r.width + t.line * 2, r.height + t.line * 2, b) }
+            w.rect(r.x, r.y, r.width, r.height, color)
+            return
+        }
+        if let b = border { drawing.rounded_rect(w, r.grown(t.line), t.radius + t.line, b) }
+        drawing.rounded_rect(w, r, min(t.radius, r.height / 2), color)
+    }
+
+    // Cuánto está elegida la fila `me`, de 0 a 1, con el cambio suavizado.
+    private fn glow(var self, me: int, on: bool) -> float {
+        let goal = if on { 1.0 } else { 0.0 }
+        if self.theme.fade <= 0 { return goal }
+        let v = math.approach(self.heat[me] ?? 0, goal, self.on().dt / self.theme.fade)
+        self.heat[me] = v
+        return v
+    }
+
+    // Para que un menú entre deslizándose: cuánto falta, de 1 a 0, desde que se empezó a
+    // mostrar. Si deja de pedirse, vuelve a empezar.
+    //   let k = menu.entering("pausa", 0.25)
+    //   menu.panel(area.moved(vec2(-300 * k, 0)), "Pausa")
+    fn entering(var self, name: text, time: float) -> float {
+        let w = self.on()
+        let since = self.shown[name] ?? w.time
+        self.shown[name] = since
+        let k = 1 - math.clamp((w.time - since) / time, 0, 1)
+        return k * k * k
+    }
+    fn restart_entering(var self, name: text) { self.shown.remove(name) }
 
     fn on(self) -> window.Window {
         if let w = self.window { return w }
@@ -125,8 +301,7 @@ pub struct Ui {
     fn panel(var self, r: geometry.Rect, title: text) {
         let w = self.on()
         let t = self.theme
-        w.rect(r.x - 2, r.y - 2, r.width + 4, r.height + 4, t.border)
-        w.rect(r.x, r.y, r.width, r.height, t.panel)
+        self.box(r, t.panel, t.panel_skin, t.border)
         self.area = r.grown(-t.gap * 2)
         if title != "" {
             self.put(title, self.area.x + (self.area.width - self.wide(title)) / 2, self.area.y, t.text)
@@ -152,7 +327,7 @@ pub struct Ui {
     // Cuánto ocupa un texto.
     fn wide(self, content: text) -> float {
         if let f = self.measure { return f(content) }
-        return float(len(content)) * self.theme.letters
+        return self.on().text_width(content, self.theme.letters)
     }
 
     // Si se hizo clic en ese lugar. Lo que quedó fuera de una lista no cuenta.
@@ -173,6 +348,7 @@ pub struct Ui {
         let w = self.on()
         let me = self.count
         self.count += 1
+        self.now.push(r)
         // Mover el ratón elige lo que toca; si está quieto, manda el teclado.
         var seen = true
         if let s = self.scroll {
@@ -181,6 +357,7 @@ pub struct Ui {
             if self.moved and self.chosen == me { self.scrolls[s.name] = s.offset + min(r.y - s.view.y, 0.0) + max(r.y + r.height - s.view.y - s.view.height, 0.0) }
         }
         if seen and w.mouse() != self.mouse and r.contains(w.mouse()) {
+            if self.chosen != me { self.noise("move") }
             self.chosen = me
             self.mouse = w.mouse()
         }
@@ -195,13 +372,24 @@ pub struct Ui {
 
     // En un lugar cualquiera de la pantalla.
     fn button_at(var self, r: geometry.Rect, title: text) -> bool {
-        let w = self.on()
+        let me = self.count
         let mine = self.choice(r)
-        var color = self.theme.button
-        if mine { color = self.theme.chosen }
-        w.rect(r.x, r.y, r.width, r.height, color)
-        self.put(title, r.x + (r.width - self.wide(title)) / 2, r.y + (r.height - self.theme.letters) / 2, self.theme.text)
-        return (mine and self.accept) or self.clicked(r)
+        let t = self.theme
+        let k = self.glow(me, mine)
+        self.say(me, title)
+        var border: window.Color? = none
+        if t.button == t.panel { border = t.border }
+        self.box(r.grown(t.grow * k), color.lerp(t.button, t.chosen, k), if mine and t.chosen_skin != none { t.chosen_skin } else { t.button_skin }, border)
+        self.put(title, r.x + (r.width - self.wide(title)) / 2, r.y + (r.height - t.letters) / 2, t.text)
+        let out = (mine and self.accept) or self.clicked(r)
+        if out { self.noise("accept") }
+        return out
+    }
+
+    private fn say(var self, me: int, what: text) {
+        if self.chosen != me or self.spoken == me { return }
+        self.spoken = me
+        if let f = self.speak { f(what) }
     }
 
     // Una casilla de sí o no. Entrega el valor nuevo.
@@ -209,7 +397,9 @@ pub struct Ui {
         let r = self.take(self.theme.row)
         let w = self.on()
         let t = self.theme
+        let me = self.count
         let mine = self.choice(r)
+        self.say(me, title + if value { ": sí" } else { ": no" })
         let side = t.letters + 4.0
         let y = r.y + (r.height - side) / 2
         var edge = t.button
@@ -252,31 +442,98 @@ pub struct Ui {
         let t = self.theme
         let me = self.count
         let mine = self.choice(r)
+        self.say(me, title)
         var out = value
+        let left = r.x + 8
+        let room = r.width - 16
         if self.typing == me {
-            out += w.typed()
-            if w.is_down("left ctrl") and w.was_pressed("v") { out += w.paste().replace("\n", " ") }
-            if w.is_down("backspace") { self.erasing += w.dt } else { self.erasing = 0 }
-            // Apretado un rato, borra seguido.
-            if (w.was_pressed("backspace") or self.erasing > 0.45) and len(out) > 0 { out = out.slice(0, len(out) - 1) }
-            if len(out) > limit { out = out.slice(0, limit) }
+            self.caret = min(self.caret, len(out))
+            self.mark = min(self.mark, len(out))
+            out = self.edit(out, limit)
             if w.was_pressed("return") or w.was_pressed("escape") or (w.mouse_pressed("left") and not r.contains(w.mouse())) {
                 self.typing = -1
                 w.type_text(false)
             }
         } elif self.clicked(r) or (mine and self.accept) {
             self.typing = me
+            self.caret = len(out)
+            self.mark = self.caret
             w.type_text(true)
         }
-        var edge = t.button
-        if mine or self.typing == me { edge = t.chosen }
-        w.rect(r.x, r.y, r.width, r.height, edge)
-        w.rect(r.x + 2, r.y + 2, r.width - 4, r.height - 4, t.panel)
-        // Si no cabe, se ve el final.
-        var shown = out
-        if self.typing == me { shown += "_" }
-        while len(shown) > 1 and self.wide(shown) > r.width - 16.0 { shown = shown.slice(1, len(shown)) }
-        self.put(shown, r.x + 8, r.y + (r.height - t.letters) / 2, t.text)
+        let active = self.typing == me
+        // Lo que se ve empieza donde haga falta para que quepa el cursor.
+        var from = 0
+        if active { while from < self.caret and self.wide(out.slice(from, self.caret)) > room { from += 1 } }
+        else { while from < len(out) and self.wide(out.slice(from, len(out))) > room { from += 1 } }
+        var to = len(out)
+        while to > from and self.wide(out.slice(from, to)) > room { to -= 1 }
+        if active and r.contains(w.mouse()) and w.mouse_down("left") {
+            // El ratón pone el cursor en la letra más cercana, y arrastrando selecciona.
+            var k = from
+            while k < to and left + self.wide(out.slice(from, k + 1)) - self.wide(out.slice(k, k + 1)) / 2 < w.mouse().x { k += 1 }
+            self.caret = k
+            if w.mouse_pressed("left") { self.mark = k }
+        }
+        self.box(r, t.panel, none, if mine or active { t.chosen } else { t.button })
+        let y = r.y + (r.height - t.letters) / 2
+        if active and self.caret != self.mark {
+            let a = math.clamp(min(self.caret, self.mark), from, to)
+            let b = math.clamp(max(self.caret, self.mark), from, to)
+            w.rect(left + self.wide(out.slice(from, a)), y - 3, self.wide(out.slice(a, b)), t.letters + 6, t.chosen.fade(150))
+        }
+        self.put(out.slice(from, to), left, y, t.text)
+        if active and math.floor(self.blink * 2) % 2 == 0 { w.rect(left + self.wide(out.slice(from, self.caret)), y - 2, 2, t.letters + 4, t.text) }
+        return out
+    }
+
+    // Lo que hacen las teclas al escribir en una línea.
+    private fn edit(var self, value: text, limit: int) -> text {
+        let w = self.on()
+        var out = value
+        let ctrl = w.is_down("left ctrl") or w.is_down("right ctrl") or w.is_down("left gui")
+        let shift = w.is_down("left shift") or w.is_down("right shift")
+        let before = self.caret
+        if ctrl and w.was_pressed("a") {
+            self.mark = 0
+            self.caret = len(out)
+        }
+        let low = min(self.caret, self.mark)
+        let high = max(self.caret, self.mark)
+        if ctrl and (w.was_pressed("c") or w.was_pressed("x")) and low < high { w.copy(out.slice(low, high)) }
+        var added = if ctrl { "" } else { w.typed() }
+        if ctrl and w.was_pressed("v") { added = w.paste().replace("\n", " ") }
+        let erase = w.is_down("backspace") or w.is_down("delete")
+        self.erasing = if erase { self.erasing + w.dt } else { 0 }
+        // Apretado un rato, repite.
+        let again = self.erasing > 0.45
+        if low < high and (added != "" or (ctrl and w.was_pressed("x")) or w.was_pressed("backspace") or w.was_pressed("delete")) {
+            out = out.slice(0, low) + out.slice(high, len(out))
+            self.caret = low
+            self.mark = low
+        } elif (w.was_pressed("backspace") or (again and w.is_down("backspace"))) and self.caret > 0 {
+            let from = if ctrl { word_edge(out, self.caret, -1) } else { self.caret - 1 }
+            out = out.slice(0, from) + out.slice(self.caret, len(out))
+            self.caret = from
+            self.mark = from
+        } elif (w.was_pressed("delete") or (again and w.is_down("delete"))) and self.caret < len(out) {
+            out = out.slice(0, self.caret) + out.slice(if ctrl { word_edge(out, self.caret, 1) } else { self.caret + 1 }, len(out))
+        }
+        if added != "" {
+            added = added.slice(0, min(len(added), max(limit - len(out), 0)))
+            out = out.slice(0, self.caret) + added + out.slice(self.caret, len(out))
+            self.caret += len(added)
+            self.mark = self.caret
+        }
+        var to = self.caret
+        if w.was_pressed("left") { to = if ctrl { word_edge(out, to, -1) } elif low < high and not shift { low } else { max(to - 1, 0) } }
+        if w.was_pressed("right") { to = if ctrl { word_edge(out, to, 1) } elif low < high and not shift { high } else { min(to + 1, len(out)) } }
+        if w.was_pressed("home") { to = 0 }
+        if w.was_pressed("end") { to = len(out) }
+        if to != self.caret or ((w.was_pressed("left") or w.was_pressed("right")) and not shift) {
+            self.caret = to
+            if not shift { self.mark = to }
+        }
+        if self.caret != before { self.blink = 0 }
         return out
     }
 
@@ -329,13 +586,16 @@ pub struct Ui {
 
     // Una lista más larga que su lugar: se baja con la rueda. Lo que va adentro
     // se escribe entre `begin_scroll` y `end_scroll`. Cada una lleva un nombre.
-    fn begin_scroll(var self, name: text, height: float) {
+    // Con `wide` mayor que el lugar, también se corre hacia los lados.
+    fn begin_scroll(var self, name: text, height: float, wide: float = 0) {
         let r = self.take(height)
         let w = self.on()
         let offset = self.scrolls[name] ?? 0.0
-        self.scroll = Scroll(name: name, view: r, top: self.area.y, offset: offset)
+        let room = r.width - 12
+        let side = if wide > room { math.clamp(self.scrolls[name + "<>"] ?? 0, 0, wide - room) } else { 0 }
+        self.scroll = Scroll(name: name, view: r, top: self.area.y, offset: offset, side: side, wide: wide)
         w.clip(r)
-        self.area = geometry.Rect(x: r.x, y: r.y - offset, width: r.width - 12, height: r.height)
+        self.area = geometry.Rect(x: r.x - side, y: r.y - offset, width: max(room, wide), height: r.height)
     }
 
     fn end_scroll(var self) {
@@ -345,9 +605,22 @@ pub struct Ui {
             let extra = max(size - s.view.height, 0.0)
             var offset = s.offset
             if let next = self.scrolls[s.name] { offset = next }
-            if s.view.contains(w.mouse()) { offset -= w.wheel().y * self.theme.row }
+            let shift = w.is_down("left shift")
+            if s.view.contains(w.mouse()) and not shift { offset -= w.wheel().y * self.theme.row }
+            let track = geometry.Rect(x: s.view.x + s.view.width - 10, y: s.view.y, width: 10, height: s.view.height)
+            if extra > 0 and self.pulls(s.name, track) { offset = (w.mouse().y - s.view.y) / s.view.height * size - s.view.height / 2 }
             self.scrolls[s.name] = math.clamp(offset, 0.0, extra)
             w.clip_none()
+            let room = s.view.width - 12
+            if s.wide > room {
+                var side = s.side
+                if s.view.contains(w.mouse()) { side += (w.wheel().x + if shift { -w.wheel().y } else { 0 }) * self.theme.row }
+                let below = geometry.Rect(x: s.view.x, y: s.view.y + s.view.height - 8, width: room, height: 8)
+                if self.pulls(s.name + "<>", below) { side = (w.mouse().x - s.view.x) / room * s.wide - room / 2 }
+                self.scrolls[s.name + "<>"] = math.clamp(side, 0, s.wide - room)
+                let long = max(room * room / s.wide, 16.0)
+                w.rect(s.view.x + (room - long) * s.side / (s.wide - room), below.y + 2, long, 6, self.theme.border)
+            }
             if extra > 0.0 {
                 let long = max(s.view.height * s.view.height / size, 12.0)
                 let y = s.view.y + (s.view.height - long) * math.clamp(s.offset / extra, 0.0, 1.0)
@@ -356,6 +629,63 @@ pub struct Ui {
             self.area = geometry.Rect(x: s.view.x, y: s.top, width: s.view.width, height: 0)
             self.scroll = none
         }
+    }
+
+    // Si se está arrastrando esa barra.
+    private fn pulls(var self, name: text, r: geometry.Rect) -> bool {
+        let w = self.on()
+        if w.mouse_pressed("left") and r.contains(w.mouse()) { self.pulling = name }
+        if not w.mouse_down("left") { self.pulling = "" }
+        return self.pulling == name
+    }
+
+    // Una lista larguísima: solo se dibujan las filas que se ven, así que da lo mismo si
+    // son diez o un millón. `row` recibe el número de fila y su lugar.
+    //   menu.virtual_list("mundos", 300, len(worlds), 34, (i, r) => ...)
+    // Entrega qué fila se eligió con un clic o Enter, o `none`.
+    fn virtual_list(var self, name: text, height: float, count: int, row: float, draw: fn(int, geometry.Rect, bool)) -> int? {
+        let w = self.on()
+        let view = self.take(height)
+        let whole = float(count) * row
+        let extra = max(whole - height, 0.0)
+        var offset = math.clamp(self.scrolls[name] ?? 0, 0, extra)
+        if view.contains(w.mouse()) { offset -= w.wheel().y * row }
+        let bar = geometry.Rect(x: view.x + view.width - 10, y: view.y, width: 10, height: height)
+        let me = self.count
+        let mine = self.choice(view)
+        // Con el teclado la fila elegida va aparte.
+        let key = "{name}#"
+        var at = math.round(self.scrolls[key] ?? 0)
+        if mine and count > 0 {
+            let step = if w.was_pressed("page down") { 10 } elif w.was_pressed("page up") { -10 } else { 0 }
+            if step != 0 {
+                at = math.clamp(at + step, 0, count - 1)
+                offset = math.clamp(offset, float(at + 1) * row - height, float(at) * row)
+            }
+        }
+        if w.mouse_pressed("left") and bar.contains(w.mouse()) { self.held = me }
+        if self.held == me { offset = (w.mouse().y - view.y) / height * whole - height / 2 }
+        offset = math.clamp(offset, 0, extra)
+        self.scrolls[name] = offset
+        var out: int? = none
+        w.clip(view)
+        for i in max(math.floor(offset / row), 0)..min(math.ceil((offset + height) / row), count) {
+            let r = geometry.Rect(x: view.x, y: view.y + float(i) * row - offset, width: view.width - if extra > 0 { 12 } else { 0 }, height: row)
+            let over = r.contains(w.mouse()) and view.contains(w.mouse())
+            if over and w.mouse_pressed("left") and self.popup == none {
+                out = i
+                at = i
+            }
+            draw(i, r, over or (mine and i == at))
+        }
+        w.clip_none()
+        if mine and self.accept and count > 0 { out = at }
+        self.scrolls[key] = float(at)
+        if extra > 0 {
+            let long = max(height * height / whole, 16.0)
+            w.rect(bar.x + 4, view.y + (height - long) * offset / extra, 6, long, if self.held == me { self.theme.chosen } else { self.theme.border })
+        }
+        return out
     }
 
     // Reparte una fila en partes iguales.
@@ -425,38 +755,86 @@ pub struct Ui {
             if r.contains(w.mouse()) { w.rect(r.x, r.y, r.width, r.height, t.button) }
             self.put(title, x + 8, 6, t.text)
             if self.clicked(r) { self.popup = Popup(name: "bar {title}", at: geometry.vec2(x, tall), items: items) }
-            if let i = self.picked.remove("bar {title}") { out = "{title}/{items[i]}" }
+            if let i = self.picked.remove("bar {title}") { out = "{title}/{items[i].before("\t")}" }
+            // Los atajos funcionan con el menú cerrado.
+            for i in items { if i.contains("\t") and self.typing < 0 and shortcut(w, i.after("\t")) { out = "{title}/{i.before("\t")}" } }
             x += r.width
         }
         return out
     }
 
+    // Los textos con `/` van en un submenú, "-" es una línea que separa, y lo que sigue a un
+    // tabulador es el atajo que se muestra: "Exportar/Imagen\tCtrl+E".
     fn show_popup(var self) {
         if let p = self.popup {
             let w = self.on()
-            let t = self.theme
-            var width = 80.0
-            for i in p.items { width = max(width, self.wide(i) + 24.0) }
-            let tall = t.letters + 12.0
-            let height = tall * float(len(p.items))
-            let x = math.clamp(p.at.x, 0.0, max(float(w.width) - width, 0.0))
-            let y = math.clamp(p.at.y, 0.0, max(float(w.height) - height, 0.0))
-            w.rect(x - 1, y - 1, width + 2, height + 2, t.border)
-            w.rect(x, y, width, height, t.panel)
-            for i in 0..len(p.items) {
-                let r = geometry.Rect(x: x, y: y + tall * float(i), width: width, height: tall)
-                if r.contains(w.mouse()) {
-                    w.rect(r.x, r.y, r.width, r.height, t.chosen)
-                    if w.mouse_pressed("left") and not p.fresh { self.picked[p.name] = i }
-                }
-                self.put(p.items[i], x + 12, r.y + 6, t.text)
+            var q = p
+            q.fresh = false
+            var inside = false
+            var at = p.at
+            var prefix = ""
+            // Una columna por cada nivel abierto.
+            while true {
+                let (box, next) = self.popup_column(q, at, prefix)
+                if box.contains(w.mouse()) { inside = true }
+                if let n = next { q.path = n }
+                if self.picked.contains(p.name) or q.path == "" or not (q.path + "/").starts_with(prefix) or q.path + "/" == prefix { break }
+                let more = (q.path + "/").slice(len(prefix), len(q.path) + 1).before("/")
+                at = geometry.vec2(box.x + box.width + 2, self.row_of(q, prefix, more, box.y))
+                prefix += more + "/"
             }
-            if (w.mouse_pressed("left") and not p.fresh) or w.was_pressed("escape") { self.popup = none } else {
-                var q = p
-                q.fresh = false
-                self.popup = q
-            }
+            let done = self.picked.contains(p.name)
+            if done or (w.mouse_pressed("left") and not p.fresh and not inside) or w.was_pressed("escape") { self.popup = none } else { self.popup = q }
         }
+    }
+    // Lo que se ve en ese nivel, sin repetir los submenús.
+    private fn level(self, p: Popup, prefix: text) -> list[(text, int)] {
+        var out: list[(text, int)] = []
+        for i, t in p.items {
+            if not t.starts_with(prefix) { continue }
+            let rest = t.slice(len(prefix), len(t))
+            let deeper = rest.before("\t").contains("/")
+            let name = if deeper { rest.before("/") } else { rest }
+            if deeper and out.any((o) => o.1 < 0 and o.0 == name) { continue }
+            out.push((name, if deeper { -1 } else { i }))
+        }
+        return out
+    }
+    private fn row_of(self, p: Popup, prefix: text, name: text, top: float) -> float {
+        for i, (n, _) in self.level(p, prefix) { if n == name { return top + float(i) * (self.theme.letters + 12) } }
+        return top
+    }
+    // Dibuja un nivel. Entrega su lugar y qué submenú hay que abrir.
+    private fn popup_column(var self, p: Popup, from: geometry.Vec2, prefix: text) -> (geometry.Rect, text?) {
+        let w = self.on()
+        let t = self.theme
+        let rows = self.level(p, prefix)
+        var width = 80.0
+        for (n, _) in rows { width = max(width, self.wide(n.replace("\t", "   ")) + 40.0) }
+        let tall = t.letters + 12.0
+        let height = tall * float(len(rows))
+        let x = math.clamp(from.x, 0.0, max(float(w.width) - width, 0.0))
+        let y = math.clamp(from.y, 0.0, max(float(w.height) - height, 0.0))
+        let box = geometry.Rect(x: x, y: y, width: width, height: height)
+        self.box(box, t.panel, none, t.border)
+        var next: text? = none
+        for k, (n, i) in rows {
+            let r = geometry.Rect(x: x, y: y + tall * float(k), width: width, height: tall)
+            if n == "-" {
+                w.rect(r.x + 8, r.y + tall / 2, width - 16, 1, t.border)
+                continue
+            }
+            let over = r.contains(w.mouse())
+            if over or (i < 0 and (p.path + "/").starts_with(prefix + n + "/")) { w.rect(r.x, r.y, r.width, r.height, t.chosen) }
+            if over {
+                next = if i < 0 { prefix + n } else { prefix.slice(0, max(len(prefix) - 1, 0)) }
+                if i >= 0 and w.mouse_pressed("left") and not p.fresh { self.picked[p.name] = i }
+            }
+            self.put(n.before("\t"), x + 12, r.y + 6, t.text)
+            if i < 0 { self.put(">", x + width - 10 - self.wide(">"), r.y + 6, t.faint) }
+            elif n.contains("\t") { self.put(n.after("\t"), x + width - 10 - self.wide(n.after("\t")), r.y + 6, t.faint) }
+        }
+        return (box, next)
     }
 
     // Un número que se sube y se baja con botones.
@@ -478,32 +856,63 @@ pub struct Ui {
     }
 
     // Una tabla con títulos. Entrega la fila elegida, o -1. Con muchas filas va
-    // entre `begin_scroll` y `end_scroll`.
+    // entre `begin_scroll` y `end_scroll`. Un clic en un título ordena por esa columna, y
+    // la línea entre dos títulos se arrastra para cambiar el ancho.
     fn table(var self, titles: list[text], rows: list[list[text]], picked: int) -> int {
         let t = self.theme
         let w = self.on()
         let n = max(len(titles), 1)
-        // Cada columna según lo más ancho que tiene.
-        var wides = titles.map((x) => self.wide(x))
-        for r in rows { for i in 0..min(len(r), n) { wides[i] = max(wides[i], self.wide(r[i])) } }
-        let scale = self.area.width / max(wides.sum() + float(n) * 12.0, 1.0)
+        let name = titles.join("|")
+        var wides = self.wides[name] ?? []
+        if len(wides) != n {
+            // Al principio, cada columna según lo más ancho que tiene.
+            wides = titles.map((x) => self.wide(x))
+            for r in rows { for i in 0..min(len(r), n) { wides[i] = max(wides[i], self.wide(r[i])) } }
+            let scale = self.area.width / max(wides.sum() + float(n) * 12.0, 1.0)
+            wides = wides.map((x) => (x + 12) * scale)
+        }
         let tall = t.letters + 12.0
         var out = picked
+        var lines: list[int] = []
+        for i in 0..len(rows) { lines.push(i) }
+        if let (column, down) = self.orders[name] {
+            let cell = (i: int) => if column < len(rows[i]) { rows[i][column] } else { "" }
+            // Los números se ordenan como números.
+            lines = if lines.all((i) => float(cell(i).trim()) != none) { lines.sorted_by((i) => float(cell(i).trim()) ?? 0) } else { lines.sorted_by((i) => cell(i).lower()) }
+            if down { lines = lines.reversed() }
+        }
         for k in -1..len(rows) {
             let r = geometry.Rect(x: self.area.x, y: self.area.y, width: self.area.width, height: tall)
             self.area.y += tall
+            let i = if k < 0 { -1 } else { lines[k] }
             var color = t.panel
-            if k < 0 { color = t.button } elif k == picked { color = t.chosen } elif k % 2 == 1 { color = t.panel.shade(1.25) }
+            if k < 0 { color = t.button } elif i == picked { color = t.chosen } elif k % 2 == 1 { color = t.panel.shade(1.25) }
             w.rect(r.x, r.y, r.width, r.height, color)
-            var cells = titles
-            if k >= 0 { cells = rows[k] }
+            let cells = if k >= 0 { rows[i] } else { titles }
             var x = r.x
-            for i in 0..min(len(cells), n) {
-                self.put(cells[i], x + 6, r.y + 6, t.text)
-                x += (wides[i] + 12.0) * scale
+            for c in 0..min(len(cells), n) {
+                self.put(cells[c], x + 6, r.y + 6, t.text)
+                if k < 0 {
+                    let edge = geometry.Rect(x: x + wides[c] - 4, y: r.y, width: 8, height: tall)
+                    if c + 1 < n {
+                        w.rect(x + wides[c] - 1, r.y + 4, 1, tall - 8, t.border)
+                        if self.pulls("{name}#{c}", edge) {
+                            let wide = max(w.mouse().x - x, 24.0)
+                            wides[c + 1] = max(wides[c + 1] + wides[c] - wide, 24.0)
+                            wides[c] = wide
+                        }
+                    }
+                    if let (column, down) = self.orders[name] { if column == c { self.put(if down { "v" } else { "^" }, x + wides[c] - 14 - self.wide("v") / 2, r.y + 6, t.faint) } }
+                    if self.clicked(geometry.Rect(x: x + 4, y: r.y, width: wides[c] - 8, height: tall)) {
+                        let old = self.orders[name] ?? (-1, false)
+                        self.orders[name] = (c, old.0 == c and not old.1)
+                    }
+                }
+                x += wides[c]
             }
-            if k >= 0 and self.clicked(r) { out = k }
+            if k >= 0 and self.clicked(r) { out = i }
         }
+        self.wides[name] = wides
         self.area.y += t.gap
         return out
     }
@@ -685,4 +1094,26 @@ pub fn wrap(content: text, width: int) -> list[text] {
         out.push(line)
     }
     return out
+}
+
+// Si se apretó un atajo como "Ctrl+Shift+S".
+pub fn shortcut(w: window.Window, keys: text) -> bool {
+    let parts = keys.lower().split("+").map((p) => p.trim())
+    let held = (name: text) => w.is_down("left " + name) or w.is_down("right " + name)
+    for (short, name) in [("ctrl", "ctrl"), ("shift", "shift"), ("alt", "alt")] { if parts.contains(short) != held(name) { return false } }
+    return w.was_pressed(parts[len(parts) - 1])
+}
+
+// Dónde empieza o termina la palabra más cercana hacia ese lado.
+fn word_edge(t: text, from: int, way: int) -> int {
+    let letters = t.chars()
+    var i = from
+    if way < 0 {
+        while i > 0 and letters[i - 1] == " " { i -= 1 }
+        while i > 0 and letters[i - 1] != " " { i -= 1 }
+    } else {
+        while i < len(letters) and letters[i] == " " { i += 1 }
+        while i < len(letters) and letters[i] != " " { i += 1 }
+    }
+    return i
 }

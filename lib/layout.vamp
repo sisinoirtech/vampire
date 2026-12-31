@@ -1,0 +1,162 @@
+---
+import geometry, math
+---
+
+// Repartir la pantalla: filas, columnas, cuadrículas y cosas pegadas a una esquina, que
+// se acomodan solas al cambiar el tamaño.
+//
+//   let screen = desktop.safe_area(w)
+//   let parts = layout.column(screen, [layout.Size.Fixed(60), layout.Size.Share(1)], 8)
+//   let map = layout.anchor(screen, layout.Anchor.TopRight, vec2(180, 180), 16)
+
+pub enum Size {
+    // Puntos justos.
+    Fixed(points: float)
+    // Una parte de lo que sobra, según su peso.
+    Share(weight: float)
+    // Una parte de lo que sobra, pero nunca menos ni más que eso.
+    Between(low: float, high: float)
+}
+
+fn split(whole: float, sizes: list[Size], gap: float) -> list[float] {
+    let n = len(sizes)
+    var out = [0.0; n]
+    var done = [false; n]
+    var free = whole - gap * float(max(n - 1, 0))
+    for i, s in sizes { match s {
+        Fixed(p): {
+            out[i] = p
+            done[i] = true
+            free -= p
+        }
+        else: {}
+    } }
+    // Los que tienen límites se fijan primero, y el resto se vuelve a repartir.
+    while true {
+        var weight = 0.0
+        for i, s in sizes { if not done[i] { weight += match s {
+            Share(k): k
+            else: 1
+        } } }
+        if weight <= 0 { break }
+        let unit = max(free, 0.0) / weight
+        var stuck = false
+        for i, s in sizes {
+            if done[i] { continue }
+            match s {
+                Between(low, high): {
+                    let v = math.clamp(unit, low, max(high, low))
+                    if v != unit {
+                        out[i] = v
+                        done[i] = true
+                        free -= v
+                        stuck = true
+                        break
+                    }
+                    out[i] = v
+                }
+                Share(k): out[i] = unit * k
+                Fixed(_): {}
+            }
+        }
+        if not stuck { break }
+    }
+    return out
+}
+// Parte un lugar de izquierda a derecha.
+pub fn row(r: geometry.Rect, sizes: list[Size], gap: float = 0) -> list[geometry.Rect] {
+    return placed(r, split(r.width, sizes, gap), gap, true)
+}
+// De arriba a abajo.
+pub fn column(r: geometry.Rect, sizes: list[Size], gap: float = 0) -> list[geometry.Rect] {
+    return placed(r, split(r.height, sizes, gap), gap, false)
+}
+fn placed(r: geometry.Rect, sizes: list[float], gap: float, across: bool) -> list[geometry.Rect] {
+    var at = if across { r.x } else { r.y }
+    var out: list[geometry.Rect] = []
+    for s in sizes {
+        out.push(if across { geometry.Rect(x: at, y: r.y, width: s, height: r.height) } else { geometry.Rect(x: r.x, y: at, width: r.width, height: s) })
+        at += s + gap
+    }
+    return out
+}
+// Partes iguales.
+pub fn equal(r: geometry.Rect, count: int, gap: float = 0, across: bool = true) -> list[geometry.Rect] {
+    let sizes = [Size.Share(1); count]
+    return if across { row(r, sizes, gap) } else { column(r, sizes, gap) }
+}
+// Una cuadrícula de `columns` columnas. Con `cell_height` 0, las celdas llenan el lugar.
+pub fn grid(r: geometry.Rect, count: int, columns: int, gap: float = 0, cell_height: float = 0) -> list[geometry.Rect] {
+    let c = max(columns, 1)
+    let rows = max((count + c - 1) / c, 1)
+    let wide = (r.width - gap * float(c - 1)) / float(c)
+    let tall = if cell_height > 0 { cell_height } else { (r.height - gap * float(rows - 1)) / float(rows) }
+    var out: list[geometry.Rect] = []
+    for i in 0..count { out.push(geometry.Rect(x: r.x + float(i % c) * (wide + gap), y: r.y + float(i / c) * (tall + gap), width: wide, height: tall)) }
+    return out
+}
+// Las columnas que caben con ese ancho mínimo: en una pantalla ancha hay más.
+pub fn grid_columns(width: float, smallest: float, gap: float = 0) -> int { return max(math.floor((width + gap) / (smallest + gap)), 1) }
+
+// Cosas de distinto ancho una al lado de otra, que pasan a la línea siguiente cuando no
+// caben: etiquetas, objetos.
+pub fn flow(r: geometry.Rect, sizes: list[geometry.Vec2], gap: float = 0) -> list[geometry.Rect] {
+    var out: list[geometry.Rect] = []
+    var x = r.x
+    var y = r.y
+    var tall = 0.0
+    for s in sizes {
+        if x > r.x and x + s.x > r.x + r.width + 0.001 {
+            x = r.x
+            y += tall + gap
+            tall = 0
+        }
+        out.push(geometry.Rect(x: x, y: y, width: s.x, height: s.y))
+        x += s.x + gap
+        tall = max(tall, s.y)
+    }
+    return out
+}
+
+// Márgenes: arriba, derecha, abajo e izquierda.
+pub fn inset(r: geometry.Rect, top: float, right: float, bottom: float, left: float) -> geometry.Rect {
+    return geometry.Rect(x: r.x + left, y: r.y + top, width: max(r.width - left - right, 0.0), height: max(r.height - top - bottom, 0.0))
+}
+
+pub enum Anchor {
+    TopLeft, Top, TopRight
+    Left, Center, Right
+    BottomLeft, Bottom, BottomRight
+
+    // De 0 a 1 en cada eje.
+    fn place(self) -> geometry.Vec2 {
+        let i = match self {
+            TopLeft: 0
+            Top: 1
+            TopRight: 2
+            Left: 3
+            Center: 4
+            Right: 5
+            BottomLeft: 6
+            Bottom: 7
+            BottomRight: 8
+        }
+        return geometry.vec2(float(i % 3) / 2, float(i / 3) / 2)
+    }
+}
+
+// Un rectángulo de ese tamaño pegado a un lado o esquina de `r`.
+pub fn anchor(r: geometry.Rect, a: Anchor, size: geometry.Vec2, margin: float = 0) -> geometry.Rect {
+    let p = a.place()
+    let room = r.grown(-margin)
+    return geometry.Rect(x: room.x + (room.width - size.x) * p.x, y: room.y + (room.height - size.y) * p.y, width: size.x, height: size.y)
+}
+// Lo más grande posible sin deformarse, dentro de `r`. Con `cover` lo tapa entero.
+pub fn fit(r: geometry.Rect, size: geometry.Vec2, a: Anchor = Anchor.Center, cover: bool = false) -> geometry.Rect {
+    let x = r.width / size.x
+    let y = r.height / size.y
+    return anchor(r, a, size * if cover { max(x, y) } else { min(x, y) })
+}
+// Cuánto agrandar los menús para que se vean igual que en una pantalla de `width` por
+// `height`.
+pub fn scale_for(screen: geometry.Vec2, width: float = 1280, height: float = 720) -> float { return min(screen.x / width, screen.y / height) }

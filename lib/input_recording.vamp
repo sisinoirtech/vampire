@@ -1,0 +1,94 @@
+---
+import binary, math
+---
+
+// Guarda lo que aprieta el jugador en cada cuadro para repetirlo igual: repeticiones,
+// fantasmas de carrera y pruebas del juego. Con un paso fijo y el mismo azar, la partida
+// sale idéntica.
+//
+//   var tape = input_recording.Recorder(actions: ["left", "right", "jump"])
+//   tape.add(tape.actions.map((a) => controls.strength(w, a)))
+//   ...
+//   var replay = input_recording.play(tape.save())
+//   while let now = replay.next() { ... }
+
+pub struct Recorder {
+    actions: list[text]
+    // Solo se guarda cuando algo cambia: cuántos cuadros dura cada estado.
+    private states: list[list[int]] = []
+    private times: list[int] = []
+
+    // Cuánto se aprieta cada acción, de -1 a 1, en el mismo orden que `actions`.
+    fn add(var self, values: list[float]) {
+        if len(values) != len(self.actions) { panic("se esperaban {len(self.actions)} valores y llegaron {len(values)}") }
+        let now = values.map((v) => round100(v))
+        let n = len(self.states)
+        if n > 0 and self.states[n - 1] == now { self.times[n - 1] += 1 } else {
+            self.states.push(now)
+            self.times.push(1)
+        }
+    }
+    fn frames(self) -> int { return self.times.sum() }
+
+    fn save(self) -> list[int] {
+        var b = binary.Writer()
+        b.byte(1)
+        b.byte(len(self.actions))
+        for a in self.actions { b.text(a) }
+        b.uint32(len(self.states))
+        for i in 0..len(self.states) {
+            b.uint32(self.times[i])
+            for v in self.states[i] { b.byte(v + 100) }
+        }
+        return b.bytes
+    }
+}
+fn round100(v: float) -> int {
+    return math.clamp(math.round(v * 100), -100, 100)
+}
+
+pub struct Player {
+    actions: list[text]
+    private states: list[list[int]]
+    private times: list[int]
+    private at: int = 0
+    private used: int = 0
+    // En qué cuadro va.
+    frame: int = 0
+
+    // Lo que se apretaba en el próximo cuadro, o `none` al terminar.
+    fn next(var self) -> dict[text, float]? {
+        while self.at < len(self.times) and self.used >= self.times[self.at] {
+            self.at += 1
+            self.used = 0
+        }
+        if self.at >= len(self.times) { return none }
+        self.used += 1
+        self.frame += 1
+        var out: dict[text, float] = []
+        for i, a in self.actions { out[a] = float(self.states[self.at][i]) / 100 }
+        return out
+    }
+    fn restart(var self) {
+        self.at = 0
+        self.used = 0
+        self.frame = 0
+    }
+    fn frames(self) -> int { return self.times.sum() }
+}
+
+pub fn play(data: list[int]) -> Player or Error {
+    var r = binary.Reader(bytes: data)
+    if (try r.byte()) != 1 { return Error("no es una grabación de controles") }
+    var actions: list[text] = []
+    for _ in 0..try r.byte() { actions.push(try r.text()) }
+    var states: list[list[int]] = []
+    var times: list[int] = []
+    for _ in 0..try r.uint32() {
+        times.push(try r.uint32())
+        var s: list[int] = []
+        for _ in actions { s.push((try r.byte()) - 100) }
+        states.push(s)
+    }
+    return Player(actions: actions, states: states, times: times)
+}

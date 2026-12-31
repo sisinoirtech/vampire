@@ -1,0 +1,339 @@
+---
+import color, drawing, geometry, layout, math, tween, window
+---
+
+// Lo que se dibuja encima del juego: barras de vida, minimapa, flechas hacia objetivos,
+// números de daño, avisos y menús redondos.
+
+// ---- Barras ----
+
+// Una barra que baja con gracia: el golpe se ve en otro color y después la alcanza.
+//   var life = hud.Bar()
+//   life.update(player.health / player.max, w.dt)
+//   life.draw(w, geometry.Rect(x: 20, y: 20, width: 240, height: 18))
+pub struct Bar {
+    color: window.Color = window.rgb(200, 50, 60)
+    // Lo que se acaba de perder, y lo que se acaba de ganar.
+    lost: window.Color = window.rgb(245, 225, 140)
+    gained: window.Color = window.rgb(120, 230, 140)
+    back: window.Color = window.rgb(20, 16, 24).fade(200)
+    border: window.Color = window.WHITE.fade(60)
+    radius: float = 4
+    // Divisiones: una barra de 5 corazones.
+    parts: int = 0
+    // Segundos que espera antes de alcanzar, y qué tan rápido va después.
+    wait: float = 0.45
+    speed: float = 1.2
+    value: float = 1
+    private ghost: float = 1
+    private rest: float = 0
+    private flash: float = 0
+
+    fn update(var self, value: float, dt: float) {
+        let v = math.clamp(value, 0, 1)
+        if v != self.value {
+            self.rest = self.wait
+            if v < self.value { self.flash = 1 }
+        }
+        self.value = v
+        self.rest -= dt
+        self.flash = max(self.flash - dt * 5, 0.0)
+        if self.rest <= 0 { self.ghost = math.approach(self.ghost, v, self.speed * dt) }
+    }
+    // Se pone de una vez en ese valor.
+    fn set(var self, value: float) {
+        self.value = math.clamp(value, 0, 1)
+        self.ghost = self.value
+    }
+    fn draw(self, w: window.Window, r: geometry.Rect) {
+        drawing.rounded_rect(w, r.grown(2), self.radius + 2, self.border)
+        drawing.rounded_rect(w, r, self.radius, self.back)
+        let part = (from: float, to: float, c: window.Color) => {
+            if to <= from { return }
+            w.clip(geometry.Rect(x: r.x + r.width * from, y: r.y, width: r.width * (to - from), height: r.height))
+            drawing.rounded_rect(w, r, self.radius, c)
+            w.clip_none()
+        }
+        part(0, min(self.value, self.ghost), color.lerp(self.color, window.WHITE, self.flash * 0.6))
+        part(self.value, self.ghost, self.lost)
+        part(self.ghost, self.value, self.gained)
+        for i in 1..self.parts { w.rect(r.x + r.width * float(i) / float(self.parts) - 1, r.y, 2, r.height, self.border) }
+    }
+}
+
+// Una fila de dibujos: corazones, balas. `value` puede ir por la mitad de uno.
+pub fn icons(w: window.Window, image: window.Image, full: window.Part, empty: window.Part, at: geometry.Vec2, value: float, most: int, scale: float = 1, gap: float = 2) {
+    for i in 0..most {
+        let p = at + geometry.vec2(float(i) * (full.width * scale + gap), 0)
+        w.image_part(image, empty, p, window.Look(scale: scale))
+        let k = math.clamp(value - float(i), 0, 1)
+        if k > 0 { w.image_part(image, window.Part(x: full.x, y: full.y, width: full.width * k, height: full.height), p, window.Look(scale: scale)) }
+    }
+}
+
+// ---- Minimapa ----
+
+pub struct Blip {
+    at: geometry.Vec2
+    color: window.Color = window.WHITE
+    size: float = 4
+    // Hacia dónde mira; con un ángulo se dibuja una flecha.
+    angle: float? = none
+    // Si está lejos, se queda en el borde en vez de desaparecer.
+    pinned: bool = false
+}
+
+pub struct Minimap {
+    area: geometry.Rect
+    // Cuánto mundo cabe de lado a lado.
+    view: float = 1200
+    round: bool = true
+    // Gira para que arriba sea hacia donde mira el jugador.
+    turns: bool = false
+    back: window.Color = window.rgb(20, 24, 30).fade(210)
+    border: window.Color = window.WHITE.fade(140)
+
+    // Dónde cae un lugar del mundo dentro del minimapa.
+    fn place(self, p: geometry.Vec2, center: geometry.Vec2, angle: float = 0) -> geometry.Vec2 {
+        var gap = (p - center) * (min(self.area.width, self.area.height) / self.view)
+        if self.turns { gap = gap.rotated(-angle - math.PI / 2) }
+        return self.area.center() + gap
+    }
+    fn covers(self, p: geometry.Vec2, margin: float = 0) -> bool {
+        if self.round { return p.distance(self.area.center()) <= min(self.area.width, self.area.height) / 2 - margin }
+        return self.area.grown(-margin).contains(p)
+    }
+    // Lo lleva al borde si quedó afuera.
+    fn pinned(self, p: geometry.Vec2, margin: float) -> geometry.Vec2 {
+        if self.covers(p, margin) { return p }
+        let c = self.area.center()
+        if self.round { return c + (p - c).normalized() * (min(self.area.width, self.area.height) / 2 - margin) }
+        let gap = p - c
+        let k = min((self.area.width / 2 - margin) / max(abs(gap.x), 0.001), (self.area.height / 2 - margin) / max(abs(gap.y), 0.001))
+        return c + gap * k
+    }
+
+    // `map` es una imagen del mundo entero, y `world` el lugar que cubre.
+    fn draw(self, w: window.Window, center: geometry.Vec2, blips: list[Blip], angle: float = 0, map: window.Image? = none, world: geometry.Rect = geometry.Rect()) {
+        let edge = self.outline()
+        w.shape(edge, self.back)
+        if let m = map {
+            // Cada esquina del minimapa muestra su lugar de la imagen.
+            let k = self.view / min(self.area.width, self.area.height)
+            var corners: list[window.Corner] = []
+            for p in edge {
+                var gap = (p - self.area.center()) * k
+                if self.turns { gap = gap.rotated(angle + math.PI / 2) }
+                let q = center + gap
+                corners.push(window.Corner(at: p, uv: geometry.vec2(math.clamp((q.x - world.x) / world.width, 0, 1), math.clamp((q.y - world.y) / world.height, 0, 1))))
+            }
+            var order: list[int] = []
+            for i in 2..len(edge) { order += [0, i - 1, i] }
+            w.mesh(m, corners, order)
+        }
+        for b in blips {
+            var p = self.place(b.at, center, angle)
+            if not self.covers(p, b.size) {
+                if not b.pinned { continue }
+                p = self.pinned(p, b.size)
+            }
+            if let a = b.angle {
+                let way = if self.turns { a - angle - math.PI / 2 } else { a }
+                w.polygon([p + geometry.from_angle(way) * b.size * 1.6, p + geometry.from_angle(way + 2.5) * b.size * 1.3, p + geometry.from_angle(way - 2.5) * b.size * 1.3], b.color)
+            } else { w.circle(p, b.size, b.color) }
+        }
+        w.polyline(edge, 2, self.border, window.Cap.Flat, window.Joint.Round, true)
+    }
+    private fn outline(self) -> list[geometry.Vec2] {
+        if not self.round { return self.area.corners() }
+        let r = min(self.area.width, self.area.height) / 2
+        var out: list[geometry.Vec2] = []
+        for i in 0..48 { out.push(self.area.center() + geometry.from_angle(math.TAU * float(i) / 48) * r) }
+        return out
+    }
+}
+
+// ---- Marcas sobre el mundo ----
+
+pub struct Marker {
+    // Dónde dibujarla, y si el objetivo está fuera de la pantalla.
+    at: geometry.Vec2
+    outside: bool
+    // Hacia dónde apuntar la flecha cuando está afuera.
+    angle: float
+}
+
+// Dónde va la marca de un objetivo. `at` es su lugar en la pantalla; si está detrás de la
+// cámara, `behind`.
+pub fn marker(screen: geometry.Rect, at: geometry.Vec2, margin: float = 40, behind: bool = false) -> Marker {
+    let room = screen.grown(-margin)
+    let c = room.center()
+    var p = at
+    if behind { p = c - (at - c) }
+    if room.contains(p) and not behind { return Marker(at: p, outside: false, angle: 0) }
+    var gap = p - c
+    if gap.length() < 0.001 { gap = geometry.vec2(0, 1) }
+    let k = min(room.width / 2 / max(abs(gap.x), 0.001), room.height / 2 / max(abs(gap.y), 0.001))
+    return Marker(at: c + gap * k, outside: true, angle: gap.angle())
+}
+pub fn draw_marker(w: window.Window, m: Marker, color: window.Color, size: float = 12) {
+    if m.outside {
+        let tip = m.at + geometry.from_angle(m.angle) * size
+        w.shape([tip, m.at + geometry.from_angle(m.angle + 2.4) * size, m.at - geometry.from_angle(m.angle) * size * 0.3, m.at + geometry.from_angle(m.angle - 2.4) * size], color)
+    } else {
+        w.shape([m.at, m.at + geometry.vec2(-size * 0.6, -size), m.at + geometry.vec2(size * 0.6, -size)], color)
+    }
+}
+
+// ---- Números que flotan ----
+
+struct Float {
+    at: geometry.Vec2
+    speed: geometry.Vec2
+    content: text
+    color: window.Color
+    size: float
+    age: float = 0
+}
+
+// `floating.add(enemy.position, "-24", window.rgb(255, 220, 90))`
+pub struct Floating {
+    life: float = 0.9
+    rise: float = 90
+    gravity: float = 120
+    // Abren un poco para los lados, para que no se tapen.
+    spread: float = 50
+    items: list[Float] = []
+    private turn: int = 0
+
+    fn add(var self, at: geometry.Vec2, content: text, color: window.Color = window.WHITE, size: float = 18) {
+        self.turn = (self.turn + 1) % 5
+        let side = float([0, 2, -1, 1, -2][self.turn]) / 2
+        self.items.push(Float(at: at, speed: geometry.vec2(side * self.spread, -self.rise), content: content, color: color, size: size))
+    }
+    fn update(var self, dt: float) {
+        for i in 0..len(self.items) {
+            self.items[i].age += dt
+            self.items[i].speed.y += self.gravity * dt
+            self.items[i].at += self.items[i].speed * dt
+        }
+        self.items = self.items.filter((f) => f.age < self.life)
+    }
+    // `to_screen` pasa del mundo a la pantalla: `(p) => camera.to_screen(w, p)`.
+    fn draw(self, w: window.Window, to_screen: fn(geometry.Vec2) -> geometry.Vec2, write: (fn(geometry.Vec2, text, float, window.Color))? = none) {
+        for f in self.items {
+            let t = f.age / self.life
+            // Aparece de golpe, un poco más grande, y se apaga al final.
+            let size = f.size * (1 + 0.5 * math.clamp(1 - f.age / 0.12, 0, 1))
+            let c = f.color.fade(math.round(float(f.color.a) * math.clamp((1 - t) * 3, 0, 1)))
+            let p = to_screen(f.at)
+            if let draw = write { draw(p, f.content, size, c) } else {
+                let x = p.x - w.text_width(f.content, size) / 2
+                w.text(x + 1.5, p.y + 1.5, f.content, size, window.BLACK.fade(c.a / 2))
+                w.text(x, p.y, f.content, size, c)
+            }
+        }
+    }
+}
+
+// ---- Avisos ----
+
+pub struct Toast {
+    title: text
+    content: text = ""
+    color: window.Color = window.rgb(90, 140, 230)
+    seconds: float = 3.5
+    icon: window.Image? = none
+    age: float = 0
+}
+
+// "Partida guardada", "Logro desbloqueado". Entran, esperan y se van solos.
+pub struct Toasts {
+    corner: layout.Anchor = layout.Anchor.TopRight
+    width: float = 300
+    // Cuántos se ven a la vez; los demás esperan.
+    most: int = 3
+    back: window.Color = window.rgb(28, 28, 36).fade(235)
+    letters: float = 14
+    items: list[Toast] = []
+
+    fn add(var self, t: Toast) { self.items.push(t) }
+    fn show(var self, title: text, content: text = "") { self.add(Toast(title: title, content: content)) }
+    fn update(var self, dt: float) {
+        for i in 0..min(len(self.items), self.most) { self.items[i].age += dt }
+        self.items = self.items.filter((t) => t.age < t.seconds)
+    }
+    fn draw(self, w: window.Window, screen: geometry.Rect) {
+        let p = self.corner.place()
+        let height = self.letters * 2.2 + 26
+        for i in 0..min(len(self.items), self.most) {
+            let t = self.items[i]
+            let k = tween.ease(tween.Ease.Out, math.clamp(min(t.age / 0.3, (t.seconds - t.age) / 0.3), 0, 1))
+            var r = layout.anchor(screen, self.corner, geometry.vec2(self.width, height), 16)
+            r.y += float(i) * (height + 10) * if p.y > 0.6 { -1 } else { 1 }
+            // Entra desde el lado más cercano.
+            if p.x < 0.3 { r.x -= (1 - k) * (self.width + 30) } elif p.x > 0.7 { r.x += (1 - k) * (self.width + 30) } else { r.y += (1 - k) * (height + 30) * if p.y > 0.6 { 1 } else { -1 } }
+            drawing.rounded_rect(w, r, 8, self.back)
+            drawing.rounded_rect(w, geometry.Rect(x: r.x, y: r.y, width: 5, height: r.height), 2, t.color)
+            var x = r.x + 18
+            if let image = t.icon {
+                let side = height - 20
+                w.image_part(image, window.Part(x: 0, y: 0, width: float(image.width), height: float(image.height)), geometry.vec2(x, r.y + 10), window.Look(scale: side / float(max(image.height, 1))))
+                x += side + 12
+            }
+            w.text(x, r.y + if t.content == "" { (height - self.letters) / 2 } else { 12 }, t.title, self.letters, window.WHITE)
+            if t.content != "" { w.text(x, r.y + 16 + self.letters * 1.1, t.content, self.letters * 0.8, window.WHITE.fade(170)) }
+        }
+    }
+}
+
+// ---- Menú redondo ----
+
+// Armas o acciones en círculo, para elegir con la palanca o el ratón.
+//   wheel.update(w.stick(0, "right"), w.dt)
+pub struct Wheel {
+    options: list[text]
+    icons: list[window.Image] = []
+    radius: float = 150
+    inner: float = 60
+    back: window.Color = window.rgb(24, 24, 32).fade(210)
+    chosen: window.Color = window.rgb(190, 60, 80).fade(235)
+    text: window.Color = window.WHITE
+    picked: int = -1
+    private open: float = 0
+
+    // `way` es hacia dónde se apunta, desde el centro. Corto, no cambia lo elegido.
+    fn update(var self, way: geometry.Vec2, dt: float, showing: bool = true) {
+        self.open = math.approach(self.open, if showing { 1 } else { 0 }, dt * 8)
+        if way.length() < 0.35 or len(self.options) == 0 { return }
+        let step = math.TAU / float(len(self.options))
+        self.picked = math.floor(math.wrap(way.angle() + math.PI / 2 + step / 2, 0, math.TAU) / step) % len(self.options)
+    }
+    fn draw(self, w: window.Window, center: geometry.Vec2) {
+        if self.open <= 0 or len(self.options) == 0 { return }
+        let step = math.TAU / float(len(self.options))
+        let k = tween.ease(tween.Ease.Out, self.open)
+        let outer = self.radius * k
+        for i, name in self.options {
+            let mid = step * float(i) - math.PI / 2
+            let mine = i == self.picked
+            let far = outer + if mine { 8 } else { 0 }
+            var edge: list[geometry.Vec2] = []
+            let parts = max(math.ceil(step * 12), 3)
+            for q in 0..=parts { edge.push(center + geometry.from_angle(mid - step / 2 + 0.02 + (step - 0.04) * float(q) / float(parts)) * far) }
+            for q in 0..=parts { edge.push(center + geometry.from_angle(mid + step / 2 - 0.02 - (step - 0.04) * float(q) / float(parts)) * (self.inner * k)) }
+            var order: list[int] = []
+            let c = if mine { self.chosen } else { self.back }
+            for q in 0..parts { order += [q, q + 1, parts * 2 + 1 - q, q + 1, parts * 2 - q, parts * 2 + 1 - q] }
+            w.mesh(none, edge.map((p) => window.Corner(at: p, color: c)), order)
+            let at = center + geometry.from_angle(mid) * ((outer + self.inner * k) / 2)
+            if i < len(self.icons) {
+                let image = self.icons[i]
+                w.image(image, at - image.size() / 2)
+            } else {
+                let size = 12.0
+                w.text(at.x - w.text_width(name, size) / 2, at.y - size / 2, name, size, self.text)
+            }
+        }
+    }
+}

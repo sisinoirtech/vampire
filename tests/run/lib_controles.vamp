@@ -1,0 +1,139 @@
+---
+import input_actions, input_recording, touch_controls, gyro, binary, layout, shaping, accessibility, geometry, math, window, input, charts, hud
+---
+
+fn v(x: float, y: float) -> geometry.Vec2 { return geometry.vec2(x, y) }
+let DT = 1.0 / 60
+
+molly {
+    // Guardar un salto apretado antes de tiempo.
+    var salto = input_actions.Buffer()
+    salto.update(true, DT)
+    for _ in 0..4 { salto.update(false, DT) }
+    print("{salto.take()} {salto.take()}")
+    salto.update(true, DT)
+    for _ in 0..12 { salto.update(false, DT) }
+    print(salto.take())
+
+    // Tocar, tocar dos veces y mantener.
+    var p = input_actions.Press()
+    var pasos: list[text] = []
+    for t in 0..200 {
+        let abajo = (t >= 5 and t < 10) or (t >= 15 and t < 20) or (t >= 80 and t < 140)
+        if let e = p.update(abajo, DT) { match e {
+            Tapped(n): pasos.push("toque {n}")
+            Held: pasos.push("mantiene")
+            Released(s): pasos.push("suelta {math.round(s * 10)}")
+        } }
+    }
+    print(pasos)
+    var r = input_actions.Repeat()
+    var veces = 0
+    for _ in 0..60 { if r.update(true, DT) { veces += 1 } }
+    print(veces)
+
+    // Una jugada de pelea.
+    var combo = input_actions.Combos(moves: [
+        input_actions.Move(name: "golpe", steps: ["right+punch"]),
+        input_actions.Move(name: "hadouken", steps: ["down", "down-right", "right+punch"]),
+    ])
+    print("{combo.update(["down"], 0.05)} {combo.update(["down-right"], 0.05)} {combo.update(["right", "punch"], 0.05)}")
+    print("{combo.update(["down"], 0.05)} {combo.update(["down-right"], 0.6)} {combo.update(["right", "punch"], 0.05)}")
+    print("{input_actions.direction_name(v(0.8, 0.7))} {input_actions.direction_name(v(0.8, 0.7), true)} {input_actions.direction_name(v(0, -1))} [{input_actions.direction_name(v(0.1, 0))}]")
+
+    // Dedos: una palanca y gestos.
+    var palanca = touch_controls.Stick(area: geometry.Rect(x: 0, y: 0, width: 200, height: 200))
+    palanca.update([touch_controls.Finger(id: 7, at: v(100, 100), just_started: true)])
+    palanca.update([touch_controls.Finger(id: 7, at: v(160, 100))])
+    print("{palanca.value} {palanca.is_active()}")
+    palanca.update([])
+    print("{palanca.value} {palanca.is_active()}")
+    var g = touch_controls.Gestures()
+    var vistos: list[text] = []
+    var anota = (e: touch_controls.Gesture) => match e {
+        Tap(_): "toque"
+        DoubleTap(_): "doble"
+        LongPress(_): "largo"
+        Drag(_, _): "arrastra"
+        Swipe(_, d, _): "barre {math.round(d.x)}"
+        Pinch(_, s, t, _): "pellizca {math.round(s * 10)} {math.round(t * 10)}"
+    }
+    let dedo = (x: float) => [touch_controls.Finger(id: 1, at: v(x, 50))]
+    for cuadro in [dedo(10), dedo(10), [], dedo(10), dedo(10), []] { for e in g.update(cuadro, 0.05) { vistos.push(anota(e)) } }
+    for cuadro in [dedo(10), dedo(60), dedo(120), []] { for e in g.update(cuadro, DT) { vistos.push(anota(e)) } }
+    for _ in 0..50 { for e in g.update(dedo(10), DT) { vistos.push(anota(e)) } }
+    g.update([], DT)
+    let dos = (a: float) => [touch_controls.Finger(id: 1, at: v(100, 100) - geometry.from_angle(a) * 50), touch_controls.Finger(id: 2, at: v(100, 100) + geometry.from_angle(a) * (50 + a * 100))]
+    g.update(dos(0), DT)
+    for e in g.update(dos(0.5), DT) { vistos.push(anota(e)) }
+    print(vistos)
+
+    // Apuntar girando el mando: aprende el error del sensor.
+    var mira = gyro.Aim()
+    for _ in 0..600 { mira.update(geometry.vec3(0.02, 0.05, 0), DT) }
+    print("{mira.update(geometry.vec3(0.02, 0.05, 0), DT) == geometry.Vec2()} {mira.update(geometry.vec3(0, 1, 0), DT).x < 0} {mira.update(geometry.vec3(0, 1, 0), DT, true) == geometry.Vec2()}")
+
+    // Grabar y repetir una partida.
+    var cinta = input_recording.Recorder(actions: ["mover", "saltar"])
+    for i in 0..100 { cinta.add([if i < 40 { -1 } else { 0.5 }, if i == 60 { 1 } else { 0 }]) }
+    let datos = cinta.save()
+    var repite = input_recording.play(datos) ?? panic("no se leyó")
+    var suma = 0.0
+    var saltos: list[int] = []
+    while let ahora = repite.next() {
+        suma += ahora["mover"] ?? 0
+        if ahora["saltar"] == 1 { saltos.push(repite.frame) }
+    }
+    print("{suma} {saltos} {repite.frames()} {len(datos) < 60} {input_recording.play([9, 9]).error()?.message}")
+
+    // Datos en pocos bytes.
+    var w = binary.Writer()
+    w.int(-5)
+    w.int(1000000007)
+    w.bool(true)
+    w.bits(5, 3)
+    w.ranged(0.25, -1, 1, 12)
+    w.text("ñandú 🦇")
+    w.float(math.PI)
+    w.float32(0.5)
+    w.int64(-9000000000)
+    w.quaternion(geometry.from_axis(geometry.vec3(0, 1, 0), 1.2))
+    w.vec3(geometry.vec3(1, 2, 3))
+    var b = binary.Reader(bytes: w.bytes)
+    print("{b.int() ?? 0} {b.int() ?? 0} {b.bool() ?? false} {b.bits(3) ?? 0} {math.round((b.ranged(-1, 1, 12) ?? 0) * 100)} {b.text() ?? "?"}")
+    print("{b.float() ?? 0} {b.float32() ?? 0} {b.int64() ?? 0} {(b.quaternion() ?? geometry.Quaternion()).rotate(geometry.vec3(0, 0, 1)).distance(geometry.from_axis(geometry.vec3(0, 1, 0), 1.2).rotate(geometry.vec3(0, 0, 1))) < 0.01} {b.vec3() ?? geometry.Vec3()} {b.is_done()} {b.byte().error()?.message}")
+
+    // Repartir la pantalla.
+    let pantalla = geometry.Rect(width: 1000, height: 600)
+    print(layout.row(pantalla, [layout.Size.Fixed(100), layout.Size.Share(1), layout.Size.Share(2), layout.Size.Between(50, 120)], 10).map((r) => math.round(r.width)))
+    print(layout.column(pantalla, [layout.Size.Fixed(60), layout.Size.Share(1)]).map((r) => math.round(r.y)))
+    let esquina = layout.anchor(pantalla, layout.Anchor.BottomRight, v(100, 50), 20)
+    let cabe = layout.fit(pantalla, v(100, 100))
+    print("{esquina.x} {esquina.y} {cabe.x} {cabe.width} {layout.grid_columns(500, 90, 10)} {len(layout.grid(pantalla, 7, 3, 5))} {layout.flow(pantalla, [v(600, 20), v(500, 20)], 5)[1].y}")
+
+    // Árabe, hebreo y chino.
+    print(shaping.visual("abc".codes()) == "abc".codes())
+    print(shaping.visual("שלום abc 12".codes()).to_text())
+    print(shaping.visual("سلام".codes()).map((c) => c > 0xFE00))
+    print(shaping.breaks("hola 中文字。 fin").map((t) => t.0))
+
+    // Colores y contraste.
+    let rojo = window.rgb(220, 40, 40)
+    print("{accessibility.simulate(rojo, accessibility.Vision.Deutan) != rojo} {accessibility.correct(rojo, accessibility.Vision.Normal) == rojo} {math.round(accessibility.contrast(window.WHITE, window.BLACK))} {accessibility.readable_on(window.rgb(250, 240, 90)) == window.BLACK}")
+    let copia = accessibility.from_json(accessibility.Options(text_size: 1.5, less_motion: true).to_json())
+    print("{copia.text_size} {copia.less_motion} {copia.shake(4)}")
+
+    // Nombres de botones y cambiar controles.
+    var c = input.movement()
+    print("{input.label("pad:a", "playstation")} {input.label("pad:a", "nintendo")} {input.label("trigger:left")} {input.label("left shift")} {input.label("up")}")
+    c.rebind("up", 0, "space")
+    print("{c.inputs("up")[0]} {c.conflicts("down", "space")} {c.only(["pad"]).inputs("left")}")
+    var d = input.movement()
+    d.load_json(c.to_json())
+    print(d.inputs("up") == c.inputs("up"))
+
+    // Marcas y divisiones redondas.
+    print("{charts.ticks(0, 87, 4)} {charts.ticks(-3, 9, 5)}")
+    let fuera = hud.marker(pantalla, v(3000, 300))
+    print("{fuera.outside} {math.round(fuera.at.x)} {math.round(fuera.at.y)} {hud.marker(pantalla, v(500, 200)).outside}")
+}

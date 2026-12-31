@@ -1,0 +1,155 @@
+---
+import geometry, math
+---
+
+// Formas de apretar: guardar un botón un ratito, mantener, tocar dos veces y secuencias
+// de lucha. No dependen de la ventana: se les cuenta si el botón está apretado.
+//
+//   var jump = input_actions.Buffer()
+//   jump.update(controls.pressed(w, "saltar"), w.dt)
+//   if on_ground and jump.take() { ... }
+
+// Recuerda un botón apretado un poco antes de tiempo.
+pub struct Buffer {
+    // Cuántos segundos lo recuerda.
+    window: float = 0.12
+    private left: float = 0
+
+    fn update(var self, pressed: bool, dt: float) { self.left = if pressed { self.window } else { max(self.left - dt, 0.0) } }
+    fn is_waiting(self) -> bool { return self.left > 0 }
+    // `true` una sola vez.
+    fn take(var self) -> bool {
+        let out = self.left > 0
+        self.left = 0
+        return out
+    }
+}
+
+pub enum Tap {
+    // Se soltó rápido, y cuántas veces seguidas van.
+    Tapped(times: int)
+    // Lleva apretado lo suficiente. Avisa una vez.
+    Held
+    // Se soltó después de mantenerlo, y cuánto duró.
+    Released(seconds: float)
+}
+
+// Distingue tocar, tocar varias veces y mantener.
+pub struct Press {
+    hold: float = 0.35
+    // Cuánto puede pasar entre un toque y otro para que cuenten juntos.
+    gap: float = 0.28
+    // Cuánto lleva apretado.
+    time: float = 0
+    private was: bool = false
+    private times: int = 0
+    private rest: float = 0
+
+    fn update(var self, down: bool, dt: float) -> Tap? {
+        defer self.was = down
+        if down {
+            let before = if self.was { self.time } else { 0 }
+            self.time = before + dt
+            if before < self.hold and self.time >= self.hold {
+                self.times = 0
+                return Tap.Held
+            }
+            return none
+        }
+        self.rest += dt
+        if self.was {
+            let long = self.time
+            self.time = 0
+            if long >= self.hold { return Tap.Released(long) }
+            self.times = if self.rest <= self.gap + dt or self.times == 0 { self.times + 1 } else { 1 }
+            self.rest = 0
+            return Tap.Tapped(self.times)
+        }
+        if self.rest > self.gap { self.times = 0 }
+        return none
+    }
+    // Cuánto falta para que cuente como mantenido, de 0 a 1: para un círculo que se llena.
+    fn progress(self) -> float { return math.clamp(self.time / self.hold, 0, 1) }
+}
+
+// Repite mientras se mantiene, como al borrar texto o recorrer un menú.
+pub struct Repeat {
+    delay: float = 0.4
+    every: float = 0.08
+    private time: float = 0
+
+    fn update(var self, down: bool, dt: float) -> bool {
+        if not down {
+            self.time = 0
+            return false
+        }
+        let before = self.time
+        self.time += dt
+        if before == 0 { return true }
+        if self.time < self.delay { return false }
+        return math.floor((self.time - self.delay) / self.every) > math.floor((before - self.delay) / self.every)
+    }
+}
+
+// ---- Secuencias de lucha ----
+
+pub struct Move {
+    name: text
+    // Los pasos, en orden: direcciones ("down", "down-right") y botones ("punch"). Dos a
+    // la vez se unen con `+`: "right+punch".
+    steps: list[text]
+    // Cuánto puede pasar entre un paso y el siguiente.
+    gap: float = 0.25
+}
+
+// Reconoce jugadas: `combos.moves = [Move(name: "hadouken", steps: ["down", "down-right", "right+punch"])]`.
+pub struct Combos {
+    moves: list[Move] = []
+    private past: list[(float, text)] = []
+    private clock: float = 0
+
+    // `inputs` es lo que se apretó en este cuadro. Entrega la jugada que se completó; si
+    // calzan varias, la más larga.
+    fn update(var self, inputs: list[text], dt: float) -> text? {
+        self.clock += dt
+        if len(inputs) == 0 { return none }
+        self.past.push((self.clock, inputs.sorted().join("+")))
+        if len(self.past) > 24 { self.past = self.past.slice(len(self.past) - 24, len(self.past)) }
+        var best: Move? = none
+        for m in self.moves { if self.matches(m) and len(m.steps) > len(best?.steps ?? []) { best = m } }
+        if let m = best {
+            self.past = []
+            return m.name
+        }
+        return none
+    }
+    private fn matches(self, m: Move) -> bool {
+        var k = len(self.past) - 1
+        var after = self.clock
+        for i in 0..len(m.steps) {
+            let want = m.steps[len(m.steps) - 1 - i].split("+").sorted()
+            // Entre medio puede haber direcciones de más, si no pasó mucho tiempo.
+            while true {
+                if k < 0 or after - self.past[k].0 > m.gap { return false }
+                let have = self.past[k].1.split("+")
+                k -= 1
+                if want.all((x) => have.contains(x)) {
+                    after = self.past[k + 1].0
+                    break
+                }
+                if i == 0 { return false }
+            }
+        }
+        return true
+    }
+}
+
+// El nombre de una dirección para `Combos`: "down-right", "" si está al centro. Con
+// `facing_left` se da vuelta, para que las jugadas sirvan para los dos lados.
+pub fn direction_name(v: geometry.Vec2, facing_left: bool = false) -> text {
+    if v.length() < 0.4 { return "" }
+    let x = if facing_left { -v.x } else { v.x }
+    let a = math.atan2(v.y, x)
+    let i = math.round(a / (math.PI / 4))
+    return ["right", "down-right", "down", "down-left", "left", "up-left", "up", "up-right"][(i + 8) % 8]
+}

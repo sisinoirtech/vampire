@@ -1,0 +1,179 @@
+// Prepara un texto para dibujarlo: une las letras árabes, pone de derecha a izquierda el
+// árabe y el hebreo, y dice dónde se puede cortar una línea en cada idioma. `font` lo usa
+// solo; hace falta llamarlo al escribir con otras letras.
+
+// Cada letra árabe y sus formas: sola, al final, al principio y al medio.
+let ARABIC = "621:FE80,0,0,0 622:FE81,FE82,0,0 623:FE83,FE84,0,0 624:FE85,FE86,0,0 625:FE87,FE88,0,0 626:FE89,FE8A,FE8B,FE8C 627:FE8D,FE8E,0,0 628:FE8F,FE90,FE91,FE92 629:FE93,FE94,0,0 62A:FE95,FE96,FE97,FE98 62B:FE99,FE9A,FE9B,FE9C 62C:FE9D,FE9E,FE9F,FEA0 62D:FEA1,FEA2,FEA3,FEA4 62E:FEA5,FEA6,FEA7,FEA8 62F:FEA9,FEAA,0,0 630:FEAB,FEAC,0,0 631:FEAD,FEAE,0,0 632:FEAF,FEB0,0,0 633:FEB1,FEB2,FEB3,FEB4 634:FEB5,FEB6,FEB7,FEB8 635:FEB9,FEBA,FEBB,FEBC 636:FEBD,FEBE,FEBF,FEC0 637:FEC1,FEC2,FEC3,FEC4 638:FEC5,FEC6,FEC7,FEC8 639:FEC9,FECA,FECB,FECC 63A:FECD,FECE,FECF,FED0 641:FED1,FED2,FED3,FED4 642:FED5,FED6,FED7,FED8 643:FED9,FEDA,FEDB,FEDC 644:FEDD,FEDE,FEDF,FEE0 645:FEE1,FEE2,FEE3,FEE4 646:FEE5,FEE6,FEE7,FEE8 647:FEE9,FEEA,FEEB,FEEC 648:FEED,FEEE,0,0 649:FEEF,FEF0,FBE8,FBE9 64A:FEF1,FEF2,FEF3,FEF4 671:FB50,FB51,0,0 677:FBDD,0,0,0 679:FB66,FB67,FB68,FB69 67A:FB5E,FB5F,FB60,FB61 67B:FB52,FB53,FB54,FB55 67E:FB56,FB57,FB58,FB59 67F:FB62,FB63,FB64,FB65 680:FB5A,FB5B,FB5C,FB5D 683:FB76,FB77,FB78,FB79 684:FB72,FB73,FB74,FB75 686:FB7A,FB7B,FB7C,FB7D 687:FB7E,FB7F,FB80,FB81 688:FB88,FB89,0,0 68C:FB84,FB85,0,0 68D:FB82,FB83,0,0 68E:FB86,FB87,0,0 691:FB8C,FB8D,0,0 698:FB8A,FB8B,0,0 6A4:FB6A,FB6B,FB6C,FB6D 6A6:FB6E,FB6F,FB70,FB71 6A9:FB8E,FB8F,FB90,FB91 6AD:FBD3,FBD4,FBD5,FBD6 6AF:FB92,FB93,FB94,FB95 6B1:FB9A,FB9B,FB9C,FB9D 6B3:FB96,FB97,FB98,FB99 6BA:FB9E,FB9F,0,0 6BB:FBA0,FBA1,FBA2,FBA3 6BE:FBAA,FBAB,FBAC,FBAD 6C0:FBA4,FBA5,0,0 6C1:FBA6,FBA7,FBA8,FBA9 6C5:FBE0,FBE1,0,0 6C6:FBD9,FBDA,0,0 6C7:FBD7,FBD8,0,0 6C8:FBDB,FBDC,0,0 6C9:FBE2,FBE3,0,0 6CB:FBDE,FBDF,0,0 6CC:FBFC,FBFD,FBFE,FBFF 6D0:FBE4,FBE5,FBE6,FBE7 6D2:FBAE,FBAF,0,0 6D3:FBB0,FBB1,0,0"
+let MIRRORED = "()[]\{\}<>«»‹›"
+
+fn hex(t: text) -> int {
+    var n = 0
+    for c in t.codes() { n = n * 16 + if c >= 65 { c - 55 } else { c - 48 } }
+    return n
+}
+fn build() -> dict[int, list[int]] {
+    var out: dict[int, list[int]] = []
+    for row in ARABIC.split(" ") { out[hex(row.before(":"))] = row.after(":").split(",").map((x) => hex(x)) }
+    return out
+}
+let FORMS = build()
+
+pub enum Side { Left, Right, Number, Neutral }
+
+// Hacia dónde se escribe una letra.
+pub fn side_of(c: int) -> Side {
+    if (c >= 0x590 and c <= 0x8FF) or (c >= 0xFB1D and c <= 0xFDFF) or (c >= 0xFE70 and c <= 0xFEFF) {
+        return if (c >= 0x660 and c <= 0x669) or (c >= 0x6F0 and c <= 0x6F9) { Side.Number } else { Side.Right }
+    }
+    if c >= 48 and c <= 57 { return Side.Number }
+    if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c >= 0xC0 and not (c >= 0x2000 and c <= 0x2BFF) and not (c >= 0x3000 and c <= 0x303F) { return Side.Left }
+    return Side.Neutral
+}
+// Los signos que van encima o debajo de otra letra.
+pub fn is_mark(c: int) -> bool {
+    return (c >= 0x300 and c <= 0x36F) or (c >= 0x591 and c <= 0x5BD) or (c >= 0x610 and c <= 0x61A) or (c >= 0x64B and c <= 0x65F) or c == 0x670 or (c >= 0x6D6 and c <= 0x6DC) or (c >= 0x20D0 and c <= 0x20FF)
+}
+fn hidden(c: int) -> bool { return (c >= 0x200B and c <= 0x200F) or (c >= 0x202A and c <= 0x202E) or (c >= 0xFE00 and c <= 0xFE0F) or c == 0xFEFF }
+
+// Las letras de una línea en el orden en que se dibujan, ya unidas.
+pub fn visual(codes: list[int]) -> list[int] {
+    var plain = true
+    for c in codes { if c >= 0x590 { plain = false } }
+    if plain { return codes }
+    let shaped = join(codes).filter((c) => not hidden(c))
+    if not shaped.any((c) => side_of(c) == Side.Right) { return shaped }
+    return ordered(shaped)
+}
+
+fn join(codes: list[int]) -> list[int] {
+    var out: list[int] = []
+    let forms = (i: int) => if i >= 0 and i < len(codes) { FORMS[codes[i]] } else { none }
+    var i = 0
+    while i < len(codes) {
+        if let f = FORMS[codes[i]] {
+            // La letra anterior y la siguiente, saltándose los signos.
+            var p = i - 1
+            while p >= 0 and is_mark(codes[p]) { p -= 1 }
+            var n = i + 1
+            while n < len(codes) and is_mark(codes[n]) { n += 1 }
+            let before = p >= 0 and (codes[p] == 0x640 or codes[p] == 0x200D or (forms(p) ?? [0, 0, 0, 0])[2] != 0)
+            // Lam y alef se escriben como una sola letra.
+            if codes[i] == 0x644 and n < len(codes) {
+                if let k = [0x622, 0x623, 0x625, 0x627].index_of(codes[n]) {
+                    out.push(0xFEF5 + k * 2 + if before { 1 } else { 0 })
+                    out += codes.slice(i + 1, n)
+                    i = n + 1
+                    continue
+                }
+            }
+            let after = n < len(codes) and (codes[n] == 0x640 or codes[n] == 0x200D or (forms(n) ?? [0, 0, 0, 0])[1] != 0) and f[2] != 0
+            let shape = if before and after { 3 } elif before { 1 } elif after { 2 } else { 0 }
+            out.push(if f[shape] != 0 { f[shape] } elif f[0] != 0 { f[0] } else { codes[i] })
+        } else { out.push(codes[i]) }
+        i += 1
+    }
+    return out
+}
+
+fn ordered(codes: list[int]) -> list[int] {
+    let n = len(codes)
+    // El párrafo va para el lado de su primera letra.
+    var base = Side.Left
+    for c in codes {
+        let s = side_of(c)
+        if s == Side.Left or s == Side.Right {
+            base = s
+            break
+        }
+    }
+    // El nivel de cada letra: los pares van hacia la derecha y los impares al revés.
+    let low = if base == Side.Right { 1 } else { 0 }
+    var sides = codes.map((c) => side_of(c))
+    var levels = [low; n]
+    var last = base
+    for i in 0..n {
+        match sides[i] {
+            Left: {
+                last = Side.Left
+                levels[i] = if low == 1 { 2 } else { 0 }
+            }
+            Right: {
+                last = Side.Right
+                levels[i] = 1
+            }
+            // Los números van con lo que los rodea, pero siempre de izquierda a derecha.
+            Number: levels[i] = if last == Side.Right or low == 1 { 2 } else { 0 }
+            Neutral: {}
+        }
+    }
+    var i = 0
+    while i < n {
+        if sides[i] != Side.Neutral {
+            i += 1
+            continue
+        }
+        var end = i
+        while end < n and sides[end] == Side.Neutral { end += 1 }
+        // Un espacio entre dos palabras del mismo lado va con ellas.
+        let a = if i > 0 { levels[i - 1] } else { low }
+        let b = if end < n { levels[end] } else { low }
+        let mark = if is_mark(codes[i]) { a } elif a == b { a } elif a % 2 == 1 and b % 2 == 1 { 1 } elif min(a, b) >= 1 { 1 } else { low }
+        for k in i..end { levels[k] = mark }
+        i = end
+    }
+    // Cada letra va con sus signos.
+    var groups: list[(int, list[int])] = []
+    for k, c in codes {
+        if is_mark(c) and len(groups) > 0 { groups[len(groups) - 1].1.push(c) } else {
+            // Los paréntesis se dan vuelta.
+            let flip = if levels[k] % 2 == 1 { MIRRORED.codes().index_of(c) } else { none }
+            groups.push((levels[k], [if let f = flip { MIRRORED.codes()[f + 1 - f % 2 * 2] } else { c }]))
+        }
+    }
+    for level in [2, 1] {
+        var from = 0
+        while from < len(groups) {
+            if groups[from].0 < level {
+                from += 1
+                continue
+            }
+            var to = from
+            while to < len(groups) and groups[to].0 >= level { to += 1 }
+            let part = groups.slice(from, to).reversed()
+            for k in 0..len(part) { groups[from + k] = part[k] }
+            from = to
+        }
+    }
+    var out: list[int] = []
+    for (_, g) in groups { out += g }
+    return out
+}
+
+fn wide(c: int) -> bool { return (c >= 0x2E80 and c <= 0xA4CF and c != 0x3000) or (c >= 0xAC00 and c <= 0xD7A3) or (c >= 0xF900 and c <= 0xFAFF) or (c >= 0xFF00 and c <= 0xFFEF) or (c >= 0x20000 and c <= 0x3FFFF) }
+// Lo que no puede empezar una línea en chino y japonés.
+let CLOSING = "、。，．！？：；」』）】〉》〕ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ".codes()
+
+// Las partes de un párrafo entre las que se puede cortar la línea, y si cada una va pegada
+// a la anterior. El chino y el japonés se cortan entre letras, porque no usan espacios.
+pub fn breaks(paragraph: text) -> list[(text, bool)] {
+    var out: list[(text, bool)] = []
+    for word in paragraph.words() {
+        let codes = word.codes()
+        if not codes.any((c) => wide(c)) {
+            out.push((word, false))
+            continue
+        }
+        var part: list[int] = []
+        var first = true
+        for i, c in codes {
+            if len(part) > 0 and (wide(c) or wide(codes[i - 1])) and not CLOSING.contains(c) {
+                out.push((part.to_text(), not first))
+                first = false
+                part = []
+            }
+            part.push(c)
+        }
+        out.push((part.to_text(), not first))
+    }
+    return out
+}

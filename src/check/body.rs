@@ -1837,6 +1837,15 @@ impl<'d> Body<'d> {
                         return Self::bad(span);
                     }
                 };
+                // `?? panic("...")`: si falta, el programa se detiene ahí.
+                let stops = matches!(&right.kind, ExprKind::Call(f, ..) if f.text == "panic");
+                if stops {
+                    let r = self.expr(right, None);
+                    if matches!(r.kind, Kind::Builtin("panic", _)) {
+                        return make(l, r, ty);
+                    }
+                    return make(l, self.fit(r, &ty), ty);
+                }
                 let r = self.want(right, &ty);
                 make(l, r, ty)
             }

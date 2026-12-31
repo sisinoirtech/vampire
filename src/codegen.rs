@@ -2128,8 +2128,9 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
                 } else {
                     put!(self, "if ({v}.has) {t} = {v}.v; else {{");
                 }
+                let stops = matches!(r.kind, Kind::Builtin("panic", _));
                 let r = self.expr(r);
-                put!(self, "{t} = {r};\n}}");
+                put!(self, "{}\n}}", if stops { String::new() } else { format!("{t} = {r};") });
                 t
             }
             Kind::Binary(op, l, r) => {

@@ -1,0 +1,46 @@
+---
+import geometry, math, window
+---
+
+// Apuntar moviendo el mando, como en las consolas.
+//
+//   var aim = gyro.Aim()
+//   let move = aim.update(w.pad_turn(0), w.dt, w.pad_down(0, "left shoulder"))
+//   yaw += move.x
+//   pitch += move.y
+
+pub struct Aim {
+    // Cuántas veces más gira la vista que el mando.
+    speed: float = 2.2
+    // Lo que tiembla la mano no cuenta, en radianes por segundo.
+    still: float = 0.03
+    // Los giros rápidos rinden más.
+    boost: float = 0.6
+    // Qué movimiento mueve la vista de lado: 0 es girar el mando como un volante
+    // acostado (`y`), 1 es inclinarlo (`z`), y entre medio, los dos.
+    roll: float = 0
+    invert_y: bool = false
+    // Lo que el sensor marca estando quieto.
+    bias: geometry.Vec3 = geometry.Vec3()
+    private quiet: float = 0
+    private soft: geometry.Vec2 = geometry.Vec2()
+
+    // `turn` viene de `Window.pad_turn`, en radianes por segundo. Entrega cuánto girar la
+    // vista en este cuadro. Con `paused` no mueve nada: para acomodar las manos.
+    fn update(var self, turn: geometry.Vec3, dt: float, paused: bool = false) -> geometry.Vec2 {
+        // Si está quieto un segundo, aprende el error del sensor.
+        self.quiet = if (turn - self.bias).length() < 0.08 { self.quiet + dt } else { 0 }
+        if self.quiet > 1 { self.bias = self.bias.lerp(turn, min(dt * 2, 1.0)) }
+        let t = turn - self.bias
+        let raw = geometry.vec2(-(t.y * (1 - self.roll) + t.z * self.roll), if self.invert_y { t.x } else { -t.x })
+        let long = raw.length()
+        if paused or long < self.still {
+            self.soft = geometry.Vec2()
+            return geometry.Vec2()
+        }
+        // Los movimientos lentos se suavizan; los rápidos pasan directo.
+        self.soft = self.soft.lerp(raw, math.clamp(long * 3, 0.35, 1))
+        let gain = self.speed * (1 + self.boost * math.clamp((long - 0.5) / 3, 0, 1))
+        return self.soft * (gain * (1 - self.still / max(long, self.still)) * dt)
+    }
+}

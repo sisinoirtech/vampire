@@ -1,0 +1,59 @@
+---
+import input, window
+---
+
+// Varios jugadores en la misma pantalla: cada uno entra apretando un botón de su mando,
+// o el teclado.
+//
+//   var party = local_players.Party(most: 4)
+//   party.update(w)                        // en la pantalla de espera
+//   for p in party.players { if p.controls.pressed(w, "saltar") { ... } }
+
+pub struct Player {
+    // Su número, desde 0. No cambia si otro se va.
+    slot: int
+    // Su mando, o -1 si usa el teclado.
+    pad: int
+    controls: input.Controls
+    // Si su mando sigue enchufado.
+    connected: bool = true
+}
+
+pub struct Party {
+    most: int = 4
+    // Con qué se entra y se sale.
+    join: text = "start"
+    leave: text = "back"
+    join_key: text = "return"
+    // Los controles con que empieza cada uno.
+    base: input.Controls = input.movement()
+    players: list[Player] = []
+
+    // Entrega quiénes entraron en este cuadro.
+    fn update(var self, w: window.Window) -> list[int] {
+        var out: list[int] = []
+        w.pads()
+        for pad in 0..4 {
+            if self.find(pad) == none and w.pad_pressed(pad, self.join) { if let s = self.add(pad) { out.push(s) } }
+            elif self.find(pad) != none and w.pad_pressed(pad, self.leave) { self.remove(pad) }
+        }
+        if self.find(-1) == none and w.was_pressed(self.join_key) { if let s = self.add(-1) { out.push(s) } }
+        for i in 0..len(self.players) { self.players[i].connected = self.players[i].pad < 0 or w.pad_name(self.players[i].pad) != "" }
+        return out
+    }
+    // Agrega un jugador con ese mando. `none` si no queda lugar.
+    fn add(var self, pad: int) -> int? {
+        for slot in 0..self.most {
+            if self.players.any((p) => p.slot == slot) { continue }
+            var c = self.base
+            c.pad = pad
+            if pad < 0 { c = c.only(["key", "mouse"]) } else { c = c.only(["pad", "stick", "stick2", "trigger"]) }
+            self.players.push(Player(slot: slot, pad: pad, controls: c))
+            self.players = self.players.sorted_by((p) => p.slot)
+            return slot
+        }
+        return none
+    }
+    fn remove(var self, pad: int) { self.players = self.players.filter((p) => p.pad != pad) }
+    fn find(self, pad: int) -> Player? { return self.players.find((p) => p.pad == pad) }
+}

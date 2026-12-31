@@ -1,0 +1,28 @@
+true false
+false
+["toque 1", "toque 2", "mantiene", "suelta 10"]
+9
+none none "hadouken"
+none none "golpe"
+down-right down-left up []
+Vec2(x: 1.0, y: 0.0) true
+Vec2(x: 0.0, y: 0.0) false
+["toque", "doble", "arrastra", "arrastra", "barre 1", "largo", "pellizca 15 5"]
+true true true
+-10.0 [61] 100 true "no es una grabación de controles"
+-5 1000000007 true 5 25 ñandú 🦇
+3.141592653589793 0.5 -9000000000 true Vec3(x: 1.0, y: 2.0, z: 3.0) true "los datos están cortados"
+[100, 250, 500, 120]
+[0, 60]
+880.0 530.0 200.0 600.0 5 7 25.0
+true
+abc 12 םולש
+[true, true, true]
+["hola", "中", "文", "字。", "fin"]
+true true 21 true
+1.5 true 0.0
+✕ B LT Left Shift ↑
+space ["up"] ["pad:left"]
+true
+[0.0, 25.0, 50.0, 75.0, 100.0] [-5.0, -2.5, 0.0, 2.5, 5.0, 7.5, 10.0]
+true 960 300 false

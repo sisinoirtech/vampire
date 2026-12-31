@@ -9,6 +9,7 @@ extern "window.c" {
     fn vw_close()
     fn vw_next_frame() -> float
     fn vw_key(name: text) -> int
+    fn vw_last_key() -> text
     fn vw_key_down(key: int) -> bool
     fn vw_key_pressed(key: int) -> bool
     fn vw_mouse_down(button: int) -> bool
@@ -261,7 +262,7 @@ fn button_code(name: text) -> int {
     }
 }
 
-let PAD_BUTTONS = [
+pub let PAD_BUTTONS = [
     "a", "b", "x", "y", "back", "guide", "start", "left_stick", "right_stick", "left_shoulder", "right_shoulder",
     "up", "down", "left", "right",
 ]
@@ -277,11 +278,21 @@ fn pad_axis(side: text, left: text, right: text) -> int {
     panic("`{side}` no es un lado; son `left` y `right`")
 }
 
+// Unas letras para todo lo que escribe una ventana: menús, gráficos y avisos.
+pub struct Writer {
+    // Lugar, texto, alto y color.
+    draw: fn(Window, geometry.Vec2, text, float, Color)
+    width: fn(text, float) -> float
+}
+
 pub struct Window {
     width: int
     height: int
     // Segundos desde el cuadro anterior: multiplica por esto las velocidades.
     dt: float = 0
+    // Con qué letras escribe `text`. Sin nada, unas de puntos que vienen incluidas.
+    //   w.writer = try font.load("gothic.ttf", 16).writer()
+    writer: Writer? = none
     // Segundos desde que se abrió.
     time: float = 0
 
@@ -299,6 +310,9 @@ pub struct Window {
     fn is_down(self, key: text) -> bool { unsafe { return vw_key_down(key_code(key)) } }
     // La tecla se apretó en este cuadro.
     fn was_pressed(self, key: text) -> bool { unsafe { return vw_key_pressed(key_code(key)) } }
+
+    // El nombre de la última tecla apretada en este cuadro, o "". Para elegir controles.
+    fn last_key(self) -> text { unsafe { return vw_last_key().lower() } }
 
     fn mouse(self) -> geometry.Vec2 { unsafe { return geometry.Vec2(x: vw_mouse_x(), y: vw_mouse_y()) } }
     fn mouse_down(self, button: text) -> bool { unsafe { return vw_mouse_down(button_code(button)) } }
@@ -642,7 +656,20 @@ pub struct Window {
     }
 
     // Letras simples de `size` puntos de lado, con tildes. `\n` baja una línea.
+    // Cuánto ocupa un texto escrito con `text`.
+    fn text_width(self, content: text, size: float) -> float {
+        if let own = self.writer {
+            let width = own.width
+            return width(content, size)
+        }
+        return float(len(content)) * size
+    }
     fn text(self, x: float, y: float, content: text, size: float, color: Color) {
+        if let own = self.writer {
+            let draw = own.draw
+            draw(self, geometry.vec2(x, y), content, size, color)
+            return
+        }
         unsafe { vw_text(x, y, content, size, color.r, color.g, color.b, color.a) }
     }
 

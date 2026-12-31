@@ -1,6 +1,6 @@
 ---
 use files
-import geometry, math, window
+import geometry, math, shaping, window
 ---
 
 // Letras de cualquier tipografía TTF u OTF.
@@ -15,7 +15,12 @@ extern "font.c" {
     fn fnt_ascent(font: pointer) -> float
     fn fnt_kern(font: pointer, a: int, b: int) -> float
     fn fnt_glyph(font: pointer, code: int, what: int) -> float
-    fn fnt_image(font: pointer) -> int
+    fn fnt_image(font: pointer, page: int) -> int
+    fn fnt_sized(font: pointer, size: float) -> pointer?
+    fn fnt_backup(font: pointer, path: text) -> bool
+    fn fnt_has(font: pointer, code: int) -> bool
+    fn fnt_outline(font: pointer, code: int) -> int
+    fn fnt_outline_at(i: int, what: int) -> float
 }
 
 extern "window.c" { fn vw_is_open() -> bool }
@@ -35,6 +40,23 @@ pub struct Font {
     // Espacio extra entre letras.
     spacing: float = 0
 
+    // Otro archivo donde buscar las letras que a este le faltan: chino, árabe, emojis. Se
+    // pueden agregar varios.
+    //   try title.add_fallback("fonts/NotoColorEmoji.ttf")
+    fn add_fallback(self, path: text) -> none or Error { unsafe { if not fnt_backup(self.data, path) { return Error(fnt_error()) } } }
+    fn has(self, letter: text) -> bool {
+        unsafe { return letter.codes().all((c) => fnt_has(self.data, c)) }
+    }
+    // La misma tipografía en otro tamaño. No lee el archivo de nuevo.
+    fn sized(self, size: float) -> Font {
+        unsafe {
+            if let f = fnt_sized(self.data, math.clamp(size, 4, 400)) {
+                return Font(data: f, size: size, line_height: fnt_height(f), spacing: self.spacing * size / self.size)
+            }
+        }
+        return self
+    }
+
     // Cuánto ocupa un texto.
     fn measure(self, content: text) -> geometry.Vec2 {
         var widest = 0.0
@@ -47,7 +69,7 @@ pub struct Font {
         var x = 0.0
         var before = 0
         unsafe {
-            for c in line.codes() {
+            for c in shaping.visual(line.codes()) {
                 if before != 0 { x += fnt_kern(self.data, before, c) + self.spacing }
                 x += fnt_glyph(self.data, c, 6)
                 before = c
@@ -57,38 +79,105 @@ pub struct Font {
     }
 
     // `at` es la esquina de arriba a la izquierda.
-    fn draw(self, w: window.Window, at: geometry.Vec2, content: text, color: window.Color) {
-        unsafe {
-            // Primero se piden todas, para que la imagen ya las tenga.
-            let codes = content.codes()
-            for c in codes { fnt_glyph(self.data, c, 6) }
-            let image = window.Image(id: fnt_image(self.data), width: 1024, height: 1024)
-            var x = at.x
-            var y = at.y + fnt_ascent(self.data)
-            var before = 0
-            for c in codes {
-                if c == 10 {
-                    x = at.x
-                    y += self.line_height
-                    before = 0
-                    continue
-                }
-                if before != 0 { x += fnt_kern(self.data, before, c) + self.spacing }
-                before = c
-                let part = window.Part(
-                    x: fnt_glyph(self.data, c, 0),
-                    y: fnt_glyph(self.data, c, 1),
-                    width: fnt_glyph(self.data, c, 2),
-                    height: fnt_glyph(self.data, c, 3),
-                )
-                if part.width > 0.0 {
-                    let place = geometry.vec2(round(x + fnt_glyph(self.data, c, 4)), round(y + fnt_glyph(self.data, c, 5)))
-                    w.image_part(image, part, place, window.Look(color: color))
-                }
-                x += fnt_glyph(self.data, c, 6)
-            }
+    fn draw(self, w: window.Window, at: geometry.Vec2, content: text, color: window.Color) { self.place(w, at, content, color, 1, 0) }
+
+    // De cualquier tamaño y con un ángulo. Se dibuja con letras hechas para ese tamaño, así
+    // que siempre se ve nítido. Sirve para letras que crecen.
+    fn draw_sized(self, w: window.Window, at: geometry.Vec2, content: text, size: float, color: window.Color, angle: float = 0) {
+        // Unos pocos tamaños fijos, para no llenar la memoria mientras crece.
+        var step = 8.0
+        while step < size and step < 400 { step = float(math.ceil(step * 1.25)) }
+        let f = self.sized(min(step, 400.0))
+        f.place(w, at, content, color, size / f.size, angle)
+    }
+
+    private fn place(self, w: window.Window, at: geometry.Vec2, content: text, color: window.Color, scale: float, angle: float) {
+        var y = 0.0
+        for line in content.split("\n") {
+            self.line(w, at, y, shaping.visual(line.codes()), color, scale, angle)
+            y += self.line_height
         }
     }
+    private fn line(self, w: window.Window, at: geometry.Vec2, top: float, codes: list[int], color: window.Color, scale: float, angle: float) {
+        unsafe {
+            // Primero se piden todas, para que las imágenes ya las tengan.
+            for c in codes { fnt_glyph(self.data, c, 6) }
+            var x = 0.0
+            let y = top + fnt_ascent(self.data)
+            var before = 0
+            var page = -1
+            var stamps: list[window.Stamp] = []
+            let plain = scale == 1.0 and angle == 0.0
+            let flush = (n: int, all: list[window.Stamp]) => {
+                if len(all) > 0 { w.draw_many(window.Image(id: fnt_image(self.data, n), width: 1024, height: 1024), all) }
+            }
+            for c in codes {
+                if before != 0 { x += fnt_kern(self.data, before, c) + self.spacing }
+                before = c
+                let g = (what: int) => fnt_glyph(self.data, c, what)
+                if g(2) > 0.0 {
+                    let mine = math.round(g(7))
+                    if mine != page {
+                        flush(page, stamps)
+                        stamps = []
+                        page = mine
+                    }
+                    var p = geometry.vec2(x + g(4), y + g(5))
+                    p = if plain { geometry.vec2(round(at.x + p.x), round(at.y + p.y)) } else { at + (p * scale).rotated(angle) }
+                    stamps.push(window.Stamp(
+                        part: window.Part(x: g(0), y: g(1), width: g(2), height: g(3)), at: p, scale: geometry.vec2(g(8) * scale, g(8) * scale),
+                        angle: angle, pivot: geometry.Vec2(), color: if g(9) > 0 { window.WHITE.fade(color.a) } else { color },
+                    ))
+                }
+                x += g(6)
+            }
+            flush(page, stamps)
+        }
+    }
+
+    // Para que toda la ventana escriba con esta tipografía: `w.writer = title.writer()`.
+    fn writer(self) -> window.Writer {
+        let me = self
+        // Las letras de puntos llenan todo su alto; estas dejan aire arriba y abajo.
+        return window.Writer(
+            draw: (w, at, content, size, color) => me.sized(size * 1.2).draw(w, at - geometry.vec2(0, size * 0.12), content, color),
+            width: (content, size) => me.sized(size * 1.2).width(content),
+        )
+    }
+
+    // Los contornos de una letra, para hacerla de verdad: en 3D, con otro relleno o para
+    // cortarla. `y` crece hacia abajo y el alto de la letra es `size`.
+    fn outline(self, letter: text, detail: int = 6) -> list[list[geometry.Vec2]] {
+        var out: list[list[geometry.Vec2]] = []
+        let k = self.size
+        for c in letter.codes() {
+            unsafe {
+                var from = geometry.Vec2()
+                for i in 0..fnt_outline(self.data, c) {
+                    let p = (a: int) => geometry.vec2(fnt_outline_at(i, a), -fnt_outline_at(i, a + 1)) * k
+                    let to = p(1)
+                    match math.round(fnt_outline_at(i, 0)) {
+                        1: out.push([])
+                        2: out[len(out) - 1].push(to)
+                        3: for q in 1..=detail {
+                            let t = float(q) / float(detail)
+                            out[len(out) - 1].push(from.lerp(p(3), t).lerp(p(3).lerp(to, t), t))
+                        }
+                        else: for q in 1..=detail {
+                            let t = float(q) / float(detail)
+                            let a = from.lerp(p(3), t)
+                            let b = p(3).lerp(p(5), t)
+                            let d = p(5).lerp(to, t)
+                            out[len(out) - 1].push(a.lerp(b, t).lerp(b.lerp(d, t), t))
+                        }
+                    }
+                    from = to
+                }
+            }
+        }
+        return out.filter((o) => len(o) > 2)
+    }
+    fn advance(self, letter: text) -> float { return self.width(letter) }
 
     // Con un borde alrededor, para que se lea sobre cualquier fondo.
     fn draw_outlined(self, w: window.Window, at: geometry.Vec2, content: text, color: window.Color, border: window.Color, thickness: float) {
@@ -123,9 +212,9 @@ pub struct Font {
         var out: list[text] = []
         for paragraph in content.split("\n") {
             var line = ""
-            for word in paragraph.words() {
+            for (word, joined) in shaping.breaks(paragraph) {
                 var longer = word
-                if line != "" { longer = line + " " + word }
+                if line != "" { longer = line + if joined { word } else { " " + word } }
                 if line != "" and self.width(longer) > width {
                     out.push(line)
                     line = word

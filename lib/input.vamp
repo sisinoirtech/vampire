@@ -1,5 +1,5 @@
 ---
-import window, geometry
+import json, window, geometry
 ---
 
 // Acciones en vez de teclas: el juego pregunta por "saltar", y da lo mismo si
@@ -33,6 +33,7 @@ pub struct Controls {
         for input in self.inputs(action) {
             let name = input.after(":")
             match input.before(":") {
+                "key": { if w.was_pressed(name) { return true } }
                 "mouse": { if w.mouse_pressed(name) { return true } }
                 "pad": { for p in self.pads(w) { if w.pad_pressed(p, name) { return true } } }
                 "stick": {}
@@ -81,6 +82,7 @@ pub struct Controls {
         let name = input.after(":")
         var out = 0.0
         match input.before(":") {
+            "key": { if w.is_down(name) { return 1 } }
             "mouse": { if w.mouse_down(name) { return 1 } }
             "pad": { for p in self.pads(w) { if w.pad_down(p, name) { return 1 } } }
             "trigger": { for p in self.pads(w) { out = max(out, self.clean(w.trigger(p, name))) } }
@@ -89,6 +91,54 @@ pub struct Controls {
             else: { if w.is_down(input) { return 1 } }
         }
         return out
+    }
+
+    // ---- Cambiar los controles ----
+
+    // Lo que el jugador aprieta en este cuadro, para asignarlo: "space", "pad:a",
+    // "stick:left"... Se llama en cada cuadro hasta que conteste.
+    fn listen(self, w: window.Window) -> text? {
+        let key = w.last_key()
+        if key != "" { return key }
+        for b in ["left", "right", "middle"] { if w.mouse_pressed(b) { return "mouse:{b}" } }
+        for p in self.pads(w) {
+            for b in window.PAD_BUTTONS { if w.pad_pressed(p, b) { return "pad:{b}" } }
+            for t in ["left", "right"] { if w.trigger(p, t) > 0.6 { return "trigger:{t}" } }
+            for (kind, side) in [("stick", "left"), ("stick2", "right")] {
+                let v = w.stick(p, side)
+                if v.length() > 0.7 { return kind + ":" + if abs(v.x) > abs(v.y) { if v.x < 0 { "left" } else { "right" } } else { if v.y < 0 { "up" } else { "down" } } }
+            }
+        }
+        return none
+    }
+    // Cambia una de las entradas de una acción: la número `slot`, o la agrega al final.
+    fn rebind(var self, action: text, slot: int, input: text) {
+        var all = self.inputs(action)
+        if slot < len(all) { all[slot] = input } else { all.push(input) }
+        self.actions[action] = all
+    }
+    // Las otras acciones que ya usan esa entrada.
+    fn conflicts(self, action: text, input: text) -> list[text] {
+        return self.actions.keys().filter((a) => a != action and (self.actions[a] ?? []).contains(input))
+    }
+    // Una copia que solo usa esas clases de entrada: "key", "mouse", "pad", "stick"...
+    fn only(self, kinds: list[text]) -> Controls {
+        var out = self
+        for a, all in self.actions { out.actions[a] = all.filter((i) => kinds.contains(if i.contains(":") { i.before(":") } else { "key" })) }
+        return out
+    }
+
+    // Para guardarlos con `savegame` o `settings`.
+    fn to_json(self) -> json.Json {
+        var out: dict[text, json.Json] = []
+        for a, all in self.actions { out[a] = json.from_list(all.map((i) => json.from_text(i))) }
+        return json.from_fields(out)
+    }
+    // Solo cambia las acciones que existen: si el juego agregó otras, quedan como estaban.
+    fn load_json(var self, data: json.Json) {
+        for a, all in data.fields() {
+            if self.actions.contains(a) { self.actions[a] = all.list().map((i) => i.text() ?? "").filter((i) => i != "") }
+        }
     }
 
     fn clean(self, x: float) -> float { return max(min((x - self.dead_zone) / (1.0 - self.dead_zone), 1.0), 0.0) }
@@ -112,4 +162,112 @@ pub fn movement() -> Controls {
     c.bind("up", ["up", "w", "pad:up", "stick:up"])
     c.bind("down", ["down", "s", "pad:down", "stick:down"])
     return c
+}
+
+// Cómo se llama una entrada para mostrarla: "Espacio" sale "Space", y el botón `a` de un
+// mando de PlayStation, "✕". `family` viene de `desktop.pad_family`.
+pub fn label(input: text, family: text = "") -> text {
+    if not input.contains(":") {
+        return match input {
+            "left": "←"
+            "right": "→"
+            "up": "↑"
+            "down": "↓"
+            "return": "Enter"
+            else: if len(input) == 1 { input.upper() } else { input.words().map((w) => w.slice(0, 1).upper() + w.slice(1, len(w))).join(" ") }
+        }
+    }
+    let name = input.after(":")
+    let arrow = match name {
+        "left": "←"
+        "right": "→"
+        "up": "↑"
+        "down": "↓"
+        else: ""
+    }
+    let sony = family == "playstation"
+    let nintendo = family == "nintendo"
+    return match input.before(":") {
+        "key": label(name)
+        "mouse": "Mouse " + name
+        "trigger": if sony { if name == "left" { "L2" } else { "R2" } } elif nintendo { if name == "left" { "ZL" } else { "ZR" } } else { if name == "left" { "LT" } else { "RT" } }
+        "stick": "L" + arrow
+        "stick2": "R" + arrow
+        "pad": match name {
+            "a": if sony { "✕" } elif nintendo { "B" } else { "A" }
+            "b": if sony { "○" } elif nintendo { "A" } else { "B" }
+            "x": if sony { "□" } elif nintendo { "Y" } else { "X" }
+            "y": if sony { "△" } elif nintendo { "X" } else { "Y" }
+            "left_shoulder": if sony { "L1" } elif nintendo { "L" } else { "LB" }
+            "right_shoulder": if sony { "R1" } elif nintendo { "R" } else { "RB" }
+            "left_stick": "L3"
+            "right_stick": "R3"
+            "start": if nintendo { "+" } else { "☰" }
+            "back": if nintendo { "−" } elif sony { "Create" } else { "View" }
+            "guide": "●"
+            else: "✚" + arrow
+        }
+        else: name
+    }
+}
+
+// Dibuja el botón, sin necesitar imágenes: redondo y de su color en los mandos, y como
+// tecla en el teclado. Entrega cuánto ancho ocupó.
+pub fn draw_icon(w: window.Window, input: text, at: geometry.Vec2, size: float, family: text = "") -> float {
+    let kind = input.before(":")
+    let name = input.after(":")
+    let white = window.WHITE
+    let dark = window.rgb(38, 36, 46)
+    let mid = at + geometry.vec2(size / 2, size / 2)
+    if kind == "pad" and ["a", "b", "x", "y"].contains(name) {
+        let i = ["a", "b", "x", "y"].index_of(name) ?? 0
+        let sony = [window.rgb(120, 160, 230), window.rgb(230, 90, 100), window.rgb(220, 140, 200), window.rgb(90, 200, 160)]
+        let xbox = [window.rgb(110, 190, 70), window.rgb(220, 70, 60), window.rgb(60, 130, 220), window.rgb(235, 185, 50)]
+        let color = if family == "playstation" { sony[i] } elif family == "nintendo" { white } else { xbox[i] }
+        w.circle(mid, size / 2, dark)
+        w.ring(mid, size / 2, max(size * 0.06, 1), color.fade(140))
+        let r = size * 0.22
+        if family == "playstation" {
+            let thick = max(size * 0.08, 1)
+            let c = (x: float, y: float) => mid + geometry.vec2(x, y) * r
+            match i {
+                0: {
+                    w.polyline([c(-1, -1), c(1, 1)], thick, color)
+                    w.polyline([c(-1, 1), c(1, -1)], thick, color)
+                }
+                1: w.ring(mid, r * 1.15, thick, color)
+                2: w.polyline([c(-1, -1), c(1, -1), c(1, 1), c(-1, 1)], thick, color, window.Cap.Flat, window.Joint.Sharp, true)
+                else: w.polyline([c(0, -1.1), c(1.1, 0.85), c(-1.1, 0.85)], thick, color, window.Cap.Flat, window.Joint.Sharp, true)
+            }
+        } else {
+            let letter = label(input, family)
+            w.text(mid.x - size * 0.25, mid.y - size * 0.25, letter, size * 0.5, color)
+        }
+        return size
+    }
+    let arrows = ["left": 2, "right": 0, "up": 3, "down": 1]
+    let way = if kind == "mouse" or kind == "trigger" { none } else { arrows[if input.contains(":") { name } else { input }] }
+    if kind == "stick" or kind == "stick2" or (kind == "pad" and way != none) {
+        w.circle(mid, size / 2, dark)
+        w.ring(mid, size / 2, max(size * 0.06, 1), white.fade(120))
+        if let k = way { arrowhead(w, mid, size * 0.26, k, white) }
+        return size
+    }
+    if let k = way {
+        w.rect(at.x, at.y, size, size, dark)
+        w.rect(at.x + 2, at.y + 1, size - 4, size - 6, white.fade(40))
+        arrowhead(w, mid - geometry.vec2(0, 1), size * 0.24, k, white)
+        return size
+    }
+    let words = label(input, family)
+    let letters = size * 0.4
+    let wide = max(w.text_width(words, letters) + size * 0.5, size)
+    w.rect(at.x, at.y, wide, size, dark)
+    w.rect(at.x + 2, at.y + 1, wide - 4, size - 6, white.fade(40))
+    w.text(at.x + (wide - w.text_width(words, letters)) / 2, at.y + (size - letters) / 2 - 1, words, letters, white)
+    return wide
+}
+fn arrowhead(w: window.Window, mid: geometry.Vec2, r: float, quarter: int, color: window.Color) {
+    let a = float(quarter) * 1.5707963267948966
+    w.polygon([mid + geometry.from_angle(a) * r, mid + geometry.from_angle(a + 2.3) * r, mid + geometry.from_angle(a - 2.3) * r], color)
 }

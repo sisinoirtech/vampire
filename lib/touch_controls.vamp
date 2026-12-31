@@ -1,0 +1,186 @@
+---
+import drawing, geometry, math, window
+---
+
+// Pantallas táctiles: palancas y botones dibujados, y gestos. También funcionan con el
+// ratón, para probar en el computador.
+//
+//   var stick = touch_controls.Stick(area: geometry.Rect(x: 0, y: 200, width: 300, height: 280))
+//   let fingers = touch_controls.fingers(w)
+//   stick.update(fingers)
+//   player += stick.value * speed * w.dt
+//   stick.draw(w)
+
+pub struct Finger {
+    id: int
+    at: geometry.Vec2
+    just_started: bool = false
+}
+
+// Los dedos apoyados. Si no hay ninguno, el botón izquierdo del ratón cuenta como uno.
+pub fn fingers(w: window.Window) -> list[Finger] {
+    let out = w.touches().map((t) => Finger(id: t.id, at: t.at, just_started: t.just_started))
+    if len(out) == 0 and w.mouse_down("left") { return [Finger(id: -1, at: w.mouse(), just_started: w.mouse_pressed("left"))] }
+    return out
+}
+
+pub struct Stick {
+    // Dónde se puede apoyar el dedo.
+    area: geometry.Rect
+    radius: float = 60
+    // Aparece donde se toca; si no, queda siempre en `center`.
+    floating: bool = true
+    center: geometry.Vec2 = geometry.Vec2()
+    dead_zone: float = 0.12
+    // Hacia dónde apunta, de largo 0 a 1.
+    value: geometry.Vec2 = geometry.Vec2()
+    private finger: int? = none
+    private knob: geometry.Vec2 = geometry.Vec2()
+
+    fn update(var self, fingers: list[Finger]) {
+        if self.finger == none {
+            for f in fingers {
+                if not f.just_started or not self.area.contains(f.at) { continue }
+                if self.floating { self.center = f.at } elif f.at.distance(self.center) > self.radius * 1.5 { continue }
+                self.finger = f.id
+                break
+            }
+        }
+        if let f = fingers.find((x) => x.id == self.finger) {
+            let gap = f.at - self.center
+            // Si el dedo se va lejos, la palanca lo sigue.
+            if self.floating and gap.length() > self.radius * 1.4 { self.center = f.at - gap.normalized() * self.radius * 1.4 }
+            self.knob = (f.at - self.center).limit(self.radius)
+            let long = self.knob.length() / self.radius
+            self.value = if long < self.dead_zone { geometry.Vec2() } else { self.knob.normalized() * ((long - self.dead_zone) / (1 - self.dead_zone)) }
+        } else {
+            self.finger = none
+            self.knob = geometry.Vec2()
+            self.value = geometry.Vec2()
+        }
+    }
+    fn is_active(self) -> bool { return self.finger != none }
+    // Qué dedo la usa, para no contarlo como gesto.
+    fn finger_id(self) -> int? { return self.finger }
+
+    fn draw(self, w: window.Window, color: window.Color = window.WHITE) {
+        if self.floating and self.finger == none { return }
+        w.circle(self.center, self.radius, color.fade(40))
+        w.ring(self.center, self.radius, 3, color.fade(110))
+        w.circle(self.center + self.knob, self.radius * 0.42, color.fade(170))
+    }
+}
+
+pub struct Button {
+    at: geometry.Vec2
+    radius: float = 38
+    label: text = ""
+    down: bool = false
+    // Si se apretó o se soltó en este cuadro.
+    pressed: bool = false
+    released: bool = false
+
+    fn update(var self, fingers: list[Finger]) {
+        let now = fingers.any((f) => f.at.distance(self.at) < self.radius * 1.15)
+        self.pressed = now and not self.down
+        self.released = self.down and not now
+        self.down = now
+    }
+    fn draw(self, w: window.Window, color: window.Color = window.WHITE) {
+        w.circle(self.at, self.radius * if self.down { 0.92 } else { 1 }, color.fade(if self.down { 150 } else { 70 }))
+        w.ring(self.at, self.radius, 3, color.fade(150))
+        let size = self.radius * 0.5
+        w.text(self.at.x - w.text_width(self.label, size) / 2, self.at.y - size / 2, self.label, size, window.WHITE)
+    }
+}
+
+// ---- Gestos ----
+
+pub enum Gesture {
+    Tap(at: geometry.Vec2)
+    DoubleTap(at: geometry.Vec2)
+    LongPress(at: geometry.Vec2)
+    // Un dedo que se mueve: cuánto en este cuadro.
+    Drag(from: geometry.Vec2, by: geometry.Vec2)
+    // Un barrido rápido que terminó.
+    Swipe(from: geometry.Vec2, direction: geometry.Vec2, speed: float)
+    // Dos dedos: cuánto se agrandó, cuánto giró y cuánto se corrió en este cuadro.
+    Pinch(center: geometry.Vec2, scale: float, turn: float, by: geometry.Vec2)
+}
+
+pub struct Gestures {
+    // Cuánto puede moverse un dedo sin dejar de ser un toque.
+    slop: float = 14
+    long: float = 0.5
+    private start: geometry.Vec2 = geometry.Vec2()
+    private last: geometry.Vec2 = geometry.Vec2()
+    private speed: geometry.Vec2 = geometry.Vec2()
+    private time: float = 0
+    private moved: bool = false
+    private count: int = 0
+    private told: bool = false
+    private pair: (geometry.Vec2, geometry.Vec2)? = none
+    private tap: float = 10
+    private tap_at: geometry.Vec2 = geometry.Vec2()
+
+    fn update(var self, fingers: list[Finger], dt: float) -> list[Gesture] {
+        var out: list[Gesture] = []
+        self.tap += dt
+        let n = len(fingers)
+        defer self.count = n
+        if n >= 2 {
+            let a = fingers[0].at
+            let b = fingers[1].at
+            if let (p, q) = self.pair {
+                let before = q - p
+                let now = b - a
+                if before.length() > 1 and now.length() > 1 {
+                    out.push(Gesture.Pinch((a + b) / 2, now.length() / before.length(), math.wrap(now.angle() - before.angle(), -math.PI, math.PI), (a + b) / 2 - (p + q) / 2))
+                }
+            }
+            self.pair = (a, b)
+            self.moved = true
+            self.told = true
+            return out
+        }
+        self.pair = none
+        if n == 1 {
+            let at = fingers[0].at
+            if self.count == 0 {
+                self.start = at
+                self.last = at
+                self.speed = geometry.Vec2()
+                self.time = 0
+                self.moved = false
+                self.told = false
+                return out
+            }
+            // Al levantar uno de dos dedos, sigue desde donde quedó el otro.
+            if self.count >= 2 { self.last = at }
+            self.time += dt
+            if at.distance(self.start) > self.slop { self.moved = true }
+            let by = at - self.last
+            if dt > 0 { self.speed = self.speed.lerp(by / dt, 0.5) }
+            if self.moved and not self.told and by.length() > 0 { out.push(Gesture.Drag(self.start, by)) }
+            if not self.moved and not self.told and self.time >= self.long {
+                self.told = true
+                out.push(Gesture.LongPress(at))
+            }
+            self.last = at
+            return out
+        }
+        if self.count == 1 and not self.told {
+            if self.moved {
+                if self.speed.length() > 500 { out.push(Gesture.Swipe(self.start, self.speed.normalized(), self.speed.length())) }
+            } elif self.tap < 0.32 and self.last.distance(self.tap_at) < self.slop * 2.5 {
+                out.push(Gesture.DoubleTap(self.last))
+                self.tap = 10
+            } else {
+                out.push(Gesture.Tap(self.last))
+                self.tap = 0
+                self.tap_at = self.last
+            }
+        }
+        return out
+    }
+}

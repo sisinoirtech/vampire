@@ -90,6 +90,7 @@ enum {
     F(bool, PollEvent, (Event *)) \
     F(const bool *, GetKeyboardState, (int *)) \
     F(int, GetScancodeFromName, (const char *)) \
+    F(const char *, GetScancodeName, (int)) \
     F(uint32_t, GetMouseState, (float *, float *)) \
     F(bool, SetWindowTitle, (void *, const char *)) \
     F(bool, SetWindowFullscreen, (void *, bool)) \
@@ -147,6 +148,7 @@ static void *window, *renderer;
 static int logical_width, logical_height;
 /* `pressed` cuenta lo que se apretó en este cuadro, aunque ya se haya soltado. */
 static bool vsync, down[KEYS], pressed[KEYS];
+static int last_key; /* la última que se apretó en este cuadro */
 static uint32_t buttons_down, buttons_pressed, buttons_released;
 static bool released[KEYS];
 /* Lo que llegó en este cuadro: rueda, letras, archivos soltados y dedos. */
@@ -340,7 +342,7 @@ double vw_next_frame(void) {
             else if (closed_count < 16) closed[closed_count++] = e.key.window;
         }
         if (e.pen.type >= EVENT_PEN_AWAY && e.pen.type <= EVENT_PEN_AXIS) take_pen(&e);
-        if (e.key.type == EVENT_KEY_DOWN && !e.key.repeat && e.key.input < KEYS) pressed[e.key.input] = true;
+        if (e.key.type == EVENT_KEY_DOWN && !e.key.repeat && e.key.input < KEYS) pressed[e.key.input] = true, last_key = (int)e.key.input;
         if (e.button.type == EVENT_BUTTON_DOWN) buttons_pressed |= UINT32_C(1) << ((e.button.input - 1) & 31);
         if (e.key.type == EVENT_KEY_UP && e.key.input < KEYS) released[e.key.input] = true;
         if (e.button.type == EVENT_BUTTON_UP) buttons_released |= UINT32_C(1) << ((e.button.input - 1) & 31);
@@ -552,6 +554,7 @@ void vw_pad_rumble(int64_t i, double strength, double seconds) {
 }
 
 /* Número de una tecla por su nombre, o 0 si no existe. */
+const char *vw_last_key(void) { return window && last_key && pressed[last_key] ? sdl.GetScancodeName(last_key) : ""; }
 int64_t vw_key(const char *name) { return window ? sdl.GetScancodeFromName(name) : 0; }
 
 bool vw_key_down(int64_t key) { return key > 0 && key < KEYS && (down[key] || pressed[key]); }

@@ -1,0 +1,116 @@
+---
+import json, math, window
+---
+
+// Que más gente pueda jugar: colores para daltónicos, letras grandes, menos movimiento y
+// lectura en voz alta.
+//
+//   var access = accessibility.Options()
+//   menu.theme = ui.dark().scaled(access.text_size)
+//   menu.speak = (what) => speech.say(what)
+
+pub enum Vision {
+    Normal
+    // No distingue bien el rojo.
+    Protan
+    // No distingue bien el verde: el más común.
+    Deutan
+    // No distingue bien el azul.
+    Tritan
+}
+
+pub struct Options {
+    vision: Vision = Vision.Normal
+    // Cuánto más grandes son las letras: de 0.75 a 2.
+    text_size: float = 1
+    high_contrast: bool = false
+    // Sin sacudones de cámara, destellos ni cosas que giran.
+    less_motion: bool = false
+    subtitles: bool = true
+    // Lee los menús en voz alta.
+    read_aloud: bool = false
+    // Un toque en vez de mantener apretado.
+    toggle_holds: bool = false
+    // El juego corre más lento, para reaccionar con calma: de 0.5 a 1.
+    game_speed: float = 1
+
+    // Cuánto sacudir la cámara, según lo que se eligió.
+    fn shake(self, amount: float) -> float { return if self.less_motion { 0 } else { amount } }
+
+    fn to_json(self) -> json.Json {
+        let v = match self.vision {
+            Normal: 0
+            Protan: 1
+            Deutan: 2
+            Tritan: 3
+        }
+        return json.from_fields([
+            "vision": json.from_int(v), "text_size": json.from_float(self.text_size), "high_contrast": json.from_bool(self.high_contrast),
+            "less_motion": json.from_bool(self.less_motion), "subtitles": json.from_bool(self.subtitles), "read_aloud": json.from_bool(self.read_aloud),
+            "toggle_holds": json.from_bool(self.toggle_holds), "game_speed": json.from_float(self.game_speed),
+        ])
+    }
+}
+pub fn from_json(j: json.Json) -> Options {
+    let d = Options()
+    let flag = (name: text, other: bool) => j.get(name)?.bool() ?? other
+    let number = (name: text, other: float) => j.get(name)?.float() ?? other
+    let kinds = [Vision.Normal, Vision.Protan, Vision.Deutan, Vision.Tritan]
+    return Options(
+        vision: kinds[math.clamp(j.get("vision")?.int() ?? 0, 0, 3)], text_size: math.clamp(number("text_size", 1), 0.75, 2), high_contrast: flag("high_contrast", d.high_contrast),
+        less_motion: flag("less_motion", d.less_motion), subtitles: flag("subtitles", d.subtitles), read_aloud: flag("read_aloud", d.read_aloud),
+        toggle_holds: flag("toggle_holds", d.toggle_holds), game_speed: math.clamp(number("game_speed", 1), 0.5, 1),
+    )
+}
+
+// ---- Colores ----
+
+fn linear(c: int) -> float { return math.pow(float(c) / 255, 2.2) }
+fn back(x: float) -> int { return math.round(math.pow(math.clamp(x, 0, 1), 1 / 2.2) * 255) }
+
+// La matriz que muestra cómo lo ve esa persona. Va por filas.
+pub fn matrix(v: Vision) -> list[float] {
+    return match v {
+        Normal: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        Protan: [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998]
+        Deutan: [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.011820, 0.042940, 0.968881]
+        Tritan: [1.255528, -0.076749, -0.178779, -0.078411, 0.930809, 0.147602, 0.004733, 0.691367, 0.303900]
+    }
+}
+// Cómo ve ese color una persona daltónica: para revisar el juego.
+pub fn simulate(c: window.Color, v: Vision) -> window.Color {
+    let m = matrix(v)
+    let r = linear(c.r)
+    let g = linear(c.g)
+    let b = linear(c.b)
+    let row = (i: int) => back(m[i] * r + m[i + 1] * g + m[i + 2] * b)
+    return window.Color(r: row(0), g: row(3), b: row(6), a: c.a)
+}
+// Cambia un color para que la diferencia que esa persona no ve pase a otra que sí.
+pub fn correct(c: window.Color, v: Vision) -> window.Color {
+    if v == Vision.Normal { return c }
+    let seen = simulate(c, v)
+    let er = float(c.r - seen.r)
+    let eg = float(c.g - seen.g)
+    let eb = float(c.b - seen.b)
+    let clip = (x: float) => math.clamp(math.round(x), 0, 255)
+    if v == Vision.Tritan { return window.Color(r: clip(float(c.r) + eb * 0.7), g: clip(float(c.g) + eb * 0.7), b: c.b, a: c.a) }
+    return window.Color(r: c.r, g: clip(float(c.g) + er * 0.7 + eg), b: clip(float(c.b) + er * 0.7 + eb), a: c.a)
+}
+// Ocho colores que casi todos distinguen entre sí: equipos, mapas, gráficos.
+pub let SAFE = [
+    window.Color(r: 230, g: 159, b: 0), window.Color(r: 86, g: 180, b: 233), window.Color(r: 0, g: 158, b: 115), window.Color(r: 240, g: 228, b: 66),
+    window.Color(r: 0, g: 114, b: 178), window.Color(r: 213, g: 94, b: 0), window.Color(r: 204, g: 121, b: 167), window.Color(r: 255, g: 255, b: 255),
+]
+
+// Cuánto se distingue un color de otro, de 1 a 21. Para leer bien hacen falta 4.5.
+pub fn contrast(a: window.Color, b: window.Color) -> float {
+    let light = (c: window.Color) => 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b) + 0.05
+    let x = light(a)
+    let y = light(b)
+    return max(x, y) / min(x, y)
+}
+// Blanco o negro, lo que mejor se lea sobre ese fondo.
+pub fn readable_on(back: window.Color) -> window.Color {
+    return if contrast(window.WHITE, back) >= contrast(window.BLACK, back) { window.WHITE } else { window.BLACK }
+}
