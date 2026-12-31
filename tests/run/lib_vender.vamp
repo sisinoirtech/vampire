@@ -1,5 +1,5 @@
 ---
-use files, time
+use files, programs, time
 import reminders, steam, purchases, analytics, ads, json, splash, savegame, encoding
 ---
 molly {

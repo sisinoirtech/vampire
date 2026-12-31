@@ -1,5 +1,5 @@
 ---
-use files, time
+use files, programs, time
 import desktop, json, savegame
 ---
 
