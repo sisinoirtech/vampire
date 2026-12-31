@@ -38,8 +38,15 @@ var Module = {
         Module.addRunDependency("guardado");
         FS.syncfs(true, () => Module.removeRunDependency("guardado"));
     }],
-    onRuntimeInitialized: () => { wait.hidden = true; canvas.focus(); },
+    onRuntimeInitialized: () => { wait.hidden = true; canvas.focus(); setInterval(fit, 250); },
 };
+// Llena la página sin deformarse.
+function fit() {
+    const k = Math.min(innerWidth / canvas.width, innerHeight / canvas.height);
+    const w = Math.round(canvas.width * k) + "px", h = Math.round(canvas.height * k) + "px";
+    if (canvas.style.width !== w || canvas.style.height !== h) { canvas.style.setProperty("width", w, "important"); canvas.style.setProperty("height", h, "important"); }
+}
+addEventListener("resize", fit);
 addEventListener("error", (e) => say(errors || "El juego se detuvo: " + e.message));
 // Las flechas y el espacio son del juego, no de la página.
 addEventListener("keydown", (e) => { if ([" ", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Tab"].includes(e.key)) e.preventDefault(); });

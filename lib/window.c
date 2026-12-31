@@ -141,6 +141,9 @@ enum {
     F(uint64_t, GetTicksNS, (void)) \
     F(void, DelayNS, (uint64_t))
 
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 #include "sdl.h"
 #include "font.h"
 
@@ -203,7 +206,12 @@ void vw_close(void) {
 
 /* Con qué dibujar; NULL deja que elija SDL. El 3D necesita OpenGL. */
 static const char *driver;
+/* Los teléfonos y navegadores solo tienen la versión chica de OpenGL. */
+#if defined(__EMSCRIPTEN__) || defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+void vw_use_opengl(void) { driver = "opengles2"; }
+#else
 void vw_use_opengl(void) { driver = "opengl"; }
+#endif
 /* Las formas de dibujar que hay en este equipo: vulkan, metal, direct3d12... */
 int64_t vw_drivers(void) { return sdl_load() ? sdl.GetNumRenderDrivers() : 0; }
 const char *vw_driver(int64_t i) { return sdl.GetRenderDriver((int)i); }

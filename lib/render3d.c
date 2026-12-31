@@ -52,7 +52,8 @@ typedef unsigned int U;
     F(void, RenderbufferStorage, (U, U, int, int)) F(void, FramebufferRenderbuffer, (U, U, U, U)) \
     F(void, DeleteFramebuffers, (int, const U *)) F(void, DeleteRenderbuffers, (int, const U *)) \
     F(void, TexSubImage2D, (U, int, int, int, int, int, U, U, const void *)) F(void, CopyTexSubImage2D, (U, int, int, int, int, int, int, int)) \
-    F(void, ReadPixels, (int, int, int, int, U, U, void *)) F(int, GetAttribLocation, (U, const char *))
+    F(void, ReadPixels, (int, int, int, int, U, U, void *)) F(int, GetAttribLocation, (U, const char *)) \
+    F(void, GetActiveUniform, (U, U, int, int *, int *, U *, char *))
 #define F(ret, name, params) ret (GLAPI *name) params;
 static struct { GL_FUNCTIONS(F) } gl;
 #undef F
@@ -97,7 +98,7 @@ typedef struct {
     bool unlit, see_through, two_sided, casts, receives, wires;
     float away;
 } Item;
-typedef struct { U program; int key, where[80], knobs[KNOBS]; } Program;
+typedef struct { U program; int key, where[80], knobs[KNOBS]; U kinds[KNOBS]; } Program;
 typedef struct {
     U color, frame, depth;
     U many, many_color, many_depth; /* con varias muestras por punto */
@@ -166,14 +167,28 @@ static char *hooked(const char *code, const char *hook, const char *with) {
     return out;
 }
 
+/* En teléfonos y navegadores se habla OpenGL ES 3: las mismas palabras con otros
+ * nombres. El código se escribe para OpenGL 2 y aquí se traduce. */
+static bool es;
+static const char *ES_BOTH = "#version 300 es\nprecision highp float; precision highp int; precision highp sampler2D; precision highp samplerCube; precision highp sampler2DShadow;\n"
+    "#define texture2D texture\n#define textureCube texture\n#define shadow2D(s, p) vec4(texture(s, p))\n#define texture2DLod textureLod\n";
+static const char *ES_VERTEX = "#define attribute in\n#define varying out\n";
+static const char *ES_FRAGMENT = "#define varying in\n#define gl_FragColor frag_color_\nout vec4 frag_color_;\n";
+
 static U build(const char *start, const char *vertex, const char *fragment) {
     U program = gl.CreateProgram(), parts[2];
     const char *code[2] = {vertex, fragment};
     int ok = 0;
     for (int i = 0; i < 2; i++) {
         parts[i] = gl.CreateShader(i ? 0x8B30 : 0x8B31);
-        const char *both[2] = {start, code[i]};
-        gl.ShaderSource(parts[i], 2, both, NULL);
+        const char *first = start, *second = code[i];
+        const size_t version = sizeof "#version 120\n" - 1;
+        if (es) {
+            if (!strncmp(first, "#version 120\n", version)) first += version;
+            else if (!strncmp(second, "#version 120\n", version)) second += version;
+        }
+        const char *all[5] = {es ? ES_BOTH : "", es ? i ? ES_FRAGMENT : ES_VERTEX : "", first, second};
+        gl.ShaderSource(parts[i], 4, all, NULL);
         gl.CompileShader(parts[i]);
         gl.GetShaderiv(parts[i], 0x8B81, &ok);
         if (!ok) return gl.GetShaderInfoLog(parts[i], sizeof problem, NULL, problem), 0;
@@ -214,6 +229,41 @@ static bool make(Program *p, const char *start, const char *vertex, const char *
     return true;
 }
 
+/* Un valor propio de uno a cuatro números. Cuántos son lo dice el código. */
+static void give(int where, U type, const float *q) {
+    if (where < 0) return;
+    switch (type) {
+        case 0x1406: gl.Uniform1f(where, q[0]); break;
+        case 0x8B50: gl.Uniform2f(where, q[0], q[1]); break;
+        case 0x8B51: gl.Uniform3f(where, q[0], q[1], q[2]); break;
+        case 0x8B52: gl.Uniform4f(where, q[0], q[1], q[2], q[3]); break;
+        case 0x1404: case 0x8B56: gl.Uniform1i(where, (int)q[0]); break;
+    }
+}
+/* Dónde va un valor de un programa, y de qué tipo es. Se recuerda: preguntarlo es
+ * lento en un navegador. */
+static int spot_of(U program, const char *name, U *type) {
+    static struct { U program; char name[48]; int at; U type; int64_t when; } spots[512];
+    static int count;
+    for (int i = 0; i < count; i++)
+        if (spots[i].program == program && spots[i].when == vw_generation() && !strcmp(spots[i].name, name)) return *type = spots[i].type, spots[i].at;
+    *type = 0;
+    int all = 0, at = gl.GetUniformLocation(program, name);
+    gl.GetProgramiv(program, 0x8B86, &all);
+    for (int i = 0; i < all; i++) {
+        char found[96];
+        int size, len;
+        U kind;
+        gl.GetActiveUniform(program, (U)i, sizeof found, &len, &size, &kind, found);
+        if (!strcmp(found, name)) *type = kind;
+    }
+    if (count < 512 && strlen(name) < sizeof spots[0].name) {
+        spots[count].program = program, spots[count].at = at, spots[count].type = *type, spots[count].when = vw_generation();
+        strcpy(spots[count++].name, name);
+    }
+    return at;
+}
+
 /* El programa que hace falta, y si no existe, lo arma. */
 static Program *kind_of(int key) {
     static int last;
@@ -241,20 +291,12 @@ static Program *kind_of(int key) {
         char name[64];
         size_t n = strcspn(names, " ");
         p.knobs[i] = -1;
-        if (n && n < sizeof name) memcpy(name, names, n), name[n] = 0, p.knobs[i] = gl.GetUniformLocation(p.program, name);
+        if (n && n < sizeof name) memcpy(name, names, n), name[n] = 0, p.knobs[i] = spot_of(p.program, name, &p.kinds[i]);
         names += n;
         while (*names == ' ') names++;
     }
     kinds[kind_count] = p;
     return last = kind_count++, &kinds[last];
-}
-
-/* Un valor propio de uno a cuatro números. No se sabe de cuántos es: el que no calza
- * da un error que se descarta. */
-static void give(int where, const float *q) {
-    if (where < 0) return;
-    gl.Uniform1f(where, q[0]), gl.Uniform2f(where, q[0], q[1]), gl.Uniform3f(where, q[0], q[1], q[2]), gl.Uniform4f(where, q[0], q[1], q[2], q[3]);
-    while (gl.GetError()) {}
 }
 
 static void put_image(U unit, U kind, U texture) { gl.ActiveTexture(TEX0 + unit), gl.BindTexture(kind, texture); }
@@ -264,6 +306,8 @@ static void hand_back(void) {
     gl.BindFramebuffer(FRAMEBUFFER, 0);
     gl.UseProgram(0);
     for (U i = 0; i < 10; i++) gl.DisableVertexAttribArray(i);
+    /* En su versión chica, SDL enciende estas dos solo al abrir. */
+    if (es) gl.EnableVertexAttribArray(0), gl.EnableVertexAttribArray(1);
     gl.BindBuffer(ARRAY, 0), gl.BindBuffer(ELEMENTS, 0);
     for (U i = 15; i < 16; i--) put_image(i, i == 2 ? CUBE : TEX2D, 0);
     gl.Disable(DEPTH), gl.Disable(CULL), gl.Disable(OFFSET);
@@ -320,11 +364,12 @@ static bool begin(void) {
     if (ready && generation == vw_generation()) return sdl.FlushRenderer(r), true;
     if (!sdl_load()) return fail(message);
     const char *name = sdl.GetRendererName(r);
-    if (!name || strcmp(name, "opengl") != 0) return fail("la ventana no usa OpenGL; ábrela con `render3d.open`");
+    es = name && !strcmp(name, "opengles2");
+    if (!name || (!es && strcmp(name, "opengl") != 0)) return fail("la ventana no usa OpenGL; ábrela con `render3d.open`");
 #define F(ret, id, params) \
     *(void **)&gl.id = sdl.GL_GetProcAddress("gl" #id); \
     if (!gl.id) *(void **)&gl.id = sdl.GL_GetProcAddress("gl" #id "EXT"); \
-    if (!gl.id) return fail("a este equipo le falta gl" #id "; actualiza el controlador de video");
+    if (!gl.id && strcmp(#id, "PolygonMode")) return fail("a este equipo le falta gl" #id "; actualiza el controlador de video");
     GL_FUNCTIONS(F)
 #undef F
     static const char *const ends[] = {"", "ARB", "EXT"};
@@ -466,7 +511,7 @@ static int64_t adopt(U texture, int width, int height, bool wide) {
     sdl.SetNumberProperty(set, "SDL.texture.create.format", 0x16762004);
     sdl.SetNumberProperty(set, "SDL.texture.create.width", width);
     sdl.SetNumberProperty(set, "SDL.texture.create.height", height);
-    sdl.SetNumberProperty(set, "SDL.texture.create.opengl.texture", texture);
+    sdl.SetNumberProperty(set, es ? "SDL.texture.create.opengles2.texture" : "SDL.texture.create.opengl.texture", texture);
     void *t = sdl.CreateTextureWithProperties(vw_renderer(), set);
     sdl.DestroyProperties(set);
     if (!t) return snprintf(problem, sizeof problem, "%s", sdl.GetError()), 0;
@@ -812,7 +857,7 @@ static bool outside(const Item *it, const float *see) {
 
 static U image_of(int64_t id) {
     void *t = id ? vw_texture(id) : NULL;
-    return t ? (U)sdl.GetNumberProperty(sdl.GetTextureProperties(t), "SDL.texture.opengl.texture", 0) : 0;
+    return t ? (U)sdl.GetNumberProperty(sdl.GetTextureProperties(t), es ? "SDL.texture.opengles2.texture" : "SDL.texture.opengl.texture", 0) : 0;
 }
 /* Repite el dibujo, y de lejos usa copias más chicas: sin ellas lo que está lejos
  * hierve de puntitos. De costado lee varias, si la tarjeta sabe. */
@@ -844,7 +889,7 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
     gl.Uniform1f(w[at_grow], more ? more->grow : 0);
     gl.CullFace(more && more->front ? 0x0404 : 0x0405);
     if (more && more->look) {
-        for (int i = 0; i < more->knobs; i++) give(p->knobs[i], given + more->knob_at + i * 4);
+        for (int i = 0; i < more->knobs; i++) give(p->knobs[i], p->kinds[i], given + more->knob_at + i * 4);
         for (U i = 0; i < 5; i++) {
             U t = image_of(more->extra[i]);
             if (!t) continue;
@@ -903,7 +948,7 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
             gl.DisableVertexAttribArray(4), gl.DisableVertexAttribArray(5);
         }
     }
-    if (it->wires) gl.PolygonMode(0x0408, 0x1B01);
+    if (it->wires && gl.PolygonMode)(0x0408, 0x1B01);
     if (!it->copies) {
         gl.DrawElements(4, m->count, INDEX, NULL);
     } else if (p->key & MANY) {
@@ -921,7 +966,7 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
             gl.DrawElements(4, m->count, INDEX, NULL);
         }
     }
-    if (it->wires) gl.PolygonMode(0x0408, 0x1B02);
+    if (it->wires && gl.PolygonMode)(0x0408, 0x1B02);
 }
 
 /* Deja en `near_ones` las copias que se alcanzan a ver, y entrega cuántas. */
@@ -1001,8 +1046,16 @@ static void keep_behind(View *v) {
         blit(0, 0, v->width, v->height, 0, 0, v->width, v->height, 0x4100, NEAREST_);
         gl.BindFramebuffer(FRAMEBUFFER, v->frame);
     }
-    put_image(8, TEX2D, v->behind), gl.CopyTexSubImage2D(TEX2D, 0, 0, 0, 0, 0, v->width, v->height);
-    put_image(9, TEX2D, v->behind_depth), gl.CopyTexSubImage2D(TEX2D, 0, 0, 0, 0, 0, v->width, v->height);
+    if (es) {
+        /* Aquí no todo se puede copiar así: se pasa de un lienzo a otro. */
+        static U to;
+        if (!to) gl.GenFramebuffers(1, &to);
+        gl.BindFramebuffer(0x8CA9, to), gl.FramebufferTexture2D(0x8CA9, COLOR0, TEX2D, v->behind, 0), gl.FramebufferTexture2D(0x8CA9, DEPTH_AT, TEX2D, v->behind_depth, 0);
+        gl.BindFramebuffer(0x8CA8, v->frame);
+        blit(0, 0, v->width, v->height, 0, 0, v->width, v->height, 0x4100, NEAREST_);
+        gl.FramebufferTexture2D(0x8CA9, COLOR0, TEX2D, 0, 0), gl.FramebufferTexture2D(0x8CA9, DEPTH_AT, TEX2D, 0, 0), gl.BindFramebuffer(FRAMEBUFFER, v->frame);
+        put_image(8, TEX2D, v->behind), put_image(9, TEX2D, v->behind_depth);
+    } else put_image(8, TEX2D, v->behind), gl.CopyTexSubImage2D(TEX2D, 0, 0, 0, 0, 0, v->width, v->height), put_image(9, TEX2D, v->behind_depth), gl.CopyTexSubImage2D(TEX2D, 0, 0, 0, 0, 0, v->width, v->height);
     if (v->many) gl.BindFramebuffer(FRAMEBUFFER, v->many);
 }
 
@@ -1230,7 +1283,9 @@ static void give_all(U p, const char *names, const double *values, int64_t count
             memcpy(name, names, n), name[n] = 0;
             float q[4];
             for (int i = 0; i < 4; i++) q[i] = (float)values[k * 4 + i];
-            give(gl.GetUniformLocation(p, name), q);
+            U type;
+            int where = spot_of(p, name, &type);
+            give(where, type, q);
         }
         names += n;
         while (*names == ' ') names++;
