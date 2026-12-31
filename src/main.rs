@@ -268,7 +268,9 @@ fn only_file(args: Vec<OsString>) -> PathBuf {
     if args.len() > 1 {
         fail("este comando recibe un solo archivo");
     }
-    args.into_iter().next().map_or("main.vamp".into(), PathBuf::from)
+    let path = args.into_iter().next().map_or("main.vamp".into(), PathBuf::from);
+    // La carpeta de un juego vale por su archivo principal.
+    Some(path.join("main.vamp")).filter(|p| p.is_file()).unwrap_or(path)
 }
 
 /// Ordena archivos o carpetas enteras. Con `-` pasa la entrada a la salida.
