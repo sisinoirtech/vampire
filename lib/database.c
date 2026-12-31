@@ -54,6 +54,10 @@ static bool ready(void) {
 #define F(ret, name, params) if (!(*(void **)&sq.name = FIND(l, "sqlite3_" #name))) return snprintf(problem, sizeof problem, "a la SQLite de este equipo le falta `%s`", #name), false;
     FUNCTIONS(F)
 #undef F
+    /* La de Windows no se enciende sola. */
+    int (API *start)(void);
+    *(void **)&start = FIND(l, "sqlite3_initialize");
+    if (start && start()) return snprintf(problem, sizeof problem, "SQLite no pudo empezar"), false;
     library = l;
     return true;
 }
