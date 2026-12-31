@@ -1,0 +1,42 @@
+["Ana": 30, "Luna": 25]
+["Ana": 31, "Luna": 25, "Leo": 41]
+31
+none
+-1
+Luna tiene 25
+true
+false
+3
+42
+31
+none
+["Luna": 25, "Leo": 42, "Ana": 1]
+["Ana": 31, "Luna": 25, "Leo": 42]
+["Luna", "Leo", "Ana"]
+[25, 42, 1]
+false
+true
+false
+Leo 42
+Ana 1
+["Luna": 25, "Leo!": 42, "Ana!": 1]
+[]
+true
+none
+["uno": 3, "dos": 2, "tres": 1]
+Mapa(objetos: [Casilla(x: 1, y: 2): ["llave", "nota"], Casilla(x: 2, y: 1): ["pan"]], visitas: ["Luna": 2])
+2
+"p"
+none
+"lista"
+[true: 1, false: 0]
+["a": [1: [11, 20], 2: [5]], "b": [7: []]]
+["a": [1: [10]]]
+[11, 20]
+[2: [5]]
+5
+["ana": Cuenta(saldo: 7)]
+[["k": 1.5], []]
+["3": 3, "x3": 3, "1": 2]
+Error("cero")
+["uno": 1, "dos": 2]

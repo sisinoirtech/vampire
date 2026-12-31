@@ -1,0 +1,137 @@
+struct Casilla { x: int, y: int }
+
+enum Clave {
+    Nada
+    Par(a: int, b: text)
+}
+
+struct Mapa {
+    objetos: dict[Casilla, list[text]] = []
+    visitas: dict[text, int] = []
+
+    fn dejar(var self, c: Casilla, objeto: text) {
+        if not self.objetos.contains(c) { self.objetos[c] = [] }
+        self.objetos[c].push(objeto)
+    }
+
+    fn visitar(var self, quien: text) {
+        self.visitas[quien] = (self.visitas[quien] ?? 0) + 1
+    }
+}
+
+struct Cuenta {
+    saldo: int = 0
+    fn sumar(var self, n: int) -> int {
+        self.saldo += n
+        return self.saldo
+    }
+}
+
+fn contar(palabras: list[text]) -> dict[text, int] {
+    var total: dict[text, int] = []
+    for p in palabras { total[p] = (total[p] ?? 0) + 1 }
+    return total
+}
+
+fn falla(n: int) -> int or Error {
+    if n == 0 { return Error("cero") }
+    return n
+}
+
+fn guardar(n: int) -> dict[text, int] or Error {
+    var d = ["{n}": n]
+    d["x{n}"] = try falla(n)
+    let e = ["a{n}": 1, "b{n}": try falla(n)]
+    d["{e["a{n}"] ?? 0}"] = len(e)
+    return d
+}
+
+molly {
+    var edades = ["Ana": 30, "Luna": 25]
+    print(edades)
+    edades["Leo"] = 41
+    edades["Ana"] = 31
+    print(edades)
+    print(edades["Ana"])
+    print(edades["Nadie"])
+    print(edades["Nadie"] ?? -1)
+    if let e = edades["Luna"] { print("Luna tiene {e}") }
+    print(edades.contains("Leo"))
+    print(edades.contains("leo"))
+    print(len(edades))
+    edades["Leo"] += 1
+    print(edades["Leo"])
+
+    // Copias independientes.
+    let antes = edades
+    print(edades.remove("Ana"))
+    print(edades.remove("Ana"))
+    edades["Ana"] = 1
+    print(edades)
+    print(antes)
+    print(edades.keys())
+    print(edades.values())
+    print(edades == antes)
+    print(["a": 1, "b": 2] == ["b": 2, "a": 1])
+    print(["a": 1] == ["a": 2])
+
+    // Cambiarlo mientras se recorre no afecta el recorrido.
+    for nombre, edad in edades {
+        if nombre == "Luna" { continue }
+        edades["{nombre}!"] = edad
+        edades.remove(nombre)
+        print("{nombre} {edad}")
+    }
+    print(edades)
+    for _, n in edades {
+        if n > 0 { break }
+    }
+
+    let vacio: dict[int, text] = []
+    print(vacio)
+    print(vacio == [])
+    print(vacio[1])
+    for k, v in vacio { print("{k}{v}") }
+    print(contar("uno dos uno tres dos uno".split(" ")))
+
+    var m = Mapa()
+    m.dejar(Casilla(x: 1, y: 2), "llave")
+    m.dejar(Casilla(y: 2, x: 1), "nota")
+    m.dejar(Casilla(x: 2, y: 1), "pan")
+    m.visitar("Luna")
+    m.visitar("Luna")
+    print(m)
+    print(len(m.objetos[Casilla(x: 1, y: 2)] ?? []))
+
+    let raros = [Clave.Nada: "n", Clave.Par(1, "x"): "p"]
+    print(raros[Clave.Par(1, "x")])
+    print(raros[Clave.Par(1, "y")])
+    print([[1, 2]: "lista", []: "vacia"][[1, 2]])
+    print([true: 1, false: 0])
+
+    var anidado: dict[text, dict[int, list[int]]] = ["a": [1: [10]]]
+    let copia = anidado
+    anidado["a"][1].push(20)
+    anidado["a"][2] = [5]
+    anidado["b"] = []
+    anidado["b"][7] = []
+    anidado["a"][1][0] += 1
+    print(anidado)
+    print(copia)
+    print(anidado["a"].remove(1))
+    print(anidado["a"])
+
+    var cuentas = ["ana": Cuenta()]
+    print(cuentas["ana"].sumar(5))
+    cuentas["ana"].saldo += 2
+    print(cuentas)
+    let lista = [["k": 1.5], []]
+    print(lista)
+    print(guardar(3))
+    print(guardar(0))
+    let largo = [
+        "uno": 1,
+        "dos": 2,
+    ]
+    print(largo)
+}

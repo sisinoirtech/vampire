@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef _WIN32
 #include <io.h>
 #define write _write
@@ -244,8 +245,13 @@ static VpText *vp_text_replace(VpText *t, VpText *old, VpText *new) {
 /* ---- Mostrar valores. No consumen. ---- */
 
 static void show_i(VpText **out, int64_t v) {
-    char b[32];
-    vp_put(out, b, snprintf(b, sizeof b, "%lld", (long long)v));
+    char b[24], *p = b + sizeof b;
+    /* En positivo, porque el menor `int` no tiene opuesto. */
+    uint64_t n = v < 0 ? -(uint64_t)v : (uint64_t)v;
+    do *--p = (char)('0' + n % 10);
+    while (n /= 10);
+    if (v < 0) *--p = '-';
+    vp_put(out, p, b + sizeof b - p);
 }
 
 static void show_f(VpText **out, double v) {
@@ -321,6 +327,32 @@ static int vp_sort_f(const void *a, const void *b) {
 }
 static int vp_sort_t(const void *a, const void *b) {
     return cmp_t(*(VpText *const *)a, *(VpText *const *)b);
+}
+
+/* ---- Dispersión, para las claves de los diccionarios. No consumen. ---- */
+
+/* Cambia en cada ejecución, para que nadie pueda preparar claves que choquen.
+ * No se nota en el programa: los diccionarios conservan su propio orden. */
+static uint64_t vp_seed;
+
+static inline uint64_t vp_mix(uint64_t h, uint64_t v) {
+    h = (h ^ v) * UINT64_C(0x9E3779B97F4A7C15);
+    return h ^ (h >> 32);
+}
+
+static inline uint64_t hash_i(uint64_t h, int64_t v) { return vp_mix(h, (uint64_t)v); }
+static inline uint64_t hash_b(uint64_t h, bool v) { return vp_mix(h, v); }
+
+static uint64_t hash_t(uint64_t h, VpText *t) {
+    int64_t i = 0;
+    uint64_t part;
+    for (; i + 8 <= t->len; i += 8) {
+        memcpy(&part, t->data + i, 8);
+        h = vp_mix(h, part);
+    }
+    part = 0;
+    memcpy(&part, t->data + i, t->len - i);
+    return vp_mix(vp_mix(h, part), (uint64_t)t->len);
 }
 
 /* ---- Números ---- */
@@ -528,6 +560,8 @@ static void vp_overflow(int sig) {
 static void vp_start(int argc, char **argv) {
     vp_argc = argc, vp_argv = argv;
     vp_out_line = isatty(1);
+    /* La dirección de la pila ya es distinta en cada ejecución. */
+    vp_seed = vp_mix(vp_mix((uint64_t)time(NULL), (uint64_t)clock()), (uint64_t)(uintptr_t)&argc);
 #ifndef _WIN32
     /* Un manejador con su propia pila, porque la normal ya se agotó. */
     static char stack[65536];

@@ -372,6 +372,25 @@ impl Parser {
                 let inner = p.ty()?;
                 p.expect("]")?;
                 Type::List(Box::new(inner))
+            } else if first.text == "dict" {
+                if !p.at("[") {
+                    return Err(p
+                        .unexpected("`[`")
+                        .help("di de qué son las claves y los valores, por ejemplo `dict[text, int]`"));
+                }
+                p.next();
+                let key = p.span();
+                let k = p.ty()?;
+                let key = key.to(p.prev_span());
+                if !p.at(",") {
+                    return Err(p.unexpected("`,`").help(
+                        "un `dict` lleva dos tipos, el de las claves y el de los valores: `dict[text, int]`",
+                    ));
+                }
+                p.next();
+                let v = p.ty()?;
+                p.expect("]")?;
+                Type::Dict(Box::new(k), Box::new(v), key)
             } else if p.eat(".") {
                 Type::Name(Some(first), p.name("tipo")?)
             } else {
@@ -435,10 +454,11 @@ impl Parser {
             StmtKind::While { cond, body: self.block()? }
         } else if self.eat("for") {
             let name = self.name("nombre de variable")?;
+            let second = if self.eat(",") { Some(self.name("nombre de variable")?) } else { None };
             self.expect("in")?;
             let from = self.expr()?;
             let iter = if self.eat("..") { Iter::Range(from, self.expr()?) } else { Iter::Each(from) };
-            StmtKind::For { name, iter, body: self.block()? }
+            StmtKind::For { name, second, iter, body: self.block()? }
         } else if self.eat("match") {
             self.match_rest()?
         } else {
@@ -704,6 +724,30 @@ impl Parser {
         Ok(out)
     }
 
+    /// Lo que sigue a un `[`: `1, 2]` es una lista y `"a": 1]` un diccionario.
+    fn list_or_dict(&mut self) -> Res<ExprKind> {
+        if self.at(":") {
+            return Err(self.unexpected("un valor").help("un diccionario vacío se escribe `[]`"));
+        }
+        let mut items = vec![];
+        let mut pairs = vec![];
+        while !self.eat("]") {
+            let first = self.expr()?;
+            if self.at(":") && items.is_empty() {
+                self.next();
+                pairs.push((first, self.expr()?));
+            } else if pairs.is_empty() {
+                items.push(first);
+            } else {
+                return Err(self.unexpected("`:` y el valor de esta clave"));
+            }
+            if !self.eat(",") && !self.at("]") {
+                return Err(self.unexpected("`,` o `]`"));
+            }
+        }
+        Ok(if pairs.is_empty() { ExprKind::List(items) } else { ExprKind::Dict(pairs) })
+    }
+
     fn primary(&mut self) -> Res<Expr> {
         let start = self.span();
         // La pieza no se vuelve a leer, así que se saca de la lista en vez de copiarla.
@@ -764,14 +808,7 @@ impl Parser {
             }
             Tok::Sym("[") => {
                 self.next();
-                let mut items = vec![];
-                while !self.eat("]") {
-                    items.push(self.expr()?);
-                    if !self.eat(",") && !self.at("]") {
-                        return Err(self.unexpected("`,` o `]`"));
-                    }
-                }
-                ExprKind::List(items)
+                self.list_or_dict()?
             }
             other => {
                 self.toks[self.pos].tok = other;

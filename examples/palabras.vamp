@@ -1,0 +1,50 @@
+---
+use files, args
+---
+
+// Cuenta las palabras de un archivo y muestra las más repetidas.
+//
+//   vampire run examples/palabras.vamp README.md
+
+fn contar(contenido: text) -> dict[text, int] {
+    var veces: dict[text, int] = []
+    for linea in contenido.split("\n") {
+        for palabra in linea.split(" ") {
+            if palabra != "" {
+                veces[palabra] = (veces[palabra] ?? 0) + 1
+            }
+        }
+    }
+    return veces
+}
+
+// Agrupa las palabras por la cantidad de veces que aparecen.
+fn agrupar(veces: dict[text, int]) -> dict[int, list[text]] {
+    var grupos: dict[int, list[text]] = []
+    for palabra, n in veces {
+        if not grupos.contains(n) { grupos[n] = [] }
+        grupos[n].push(palabra)
+    }
+    return grupos
+}
+
+test "cuenta cada palabra" {
+    assert contar("sol luna sol\nmar sol") == ["sol": 3, "luna": 1, "mar": 1]
+}
+
+test "agrupa por cantidad" {
+    assert agrupar(["sol": 3, "luna": 1, "mar": 1]) == [3: ["sol"], 1: ["luna", "mar"]]
+}
+
+molly {
+    let pedido = args.list()
+    if len(pedido) == 0 { panic("falta el nombre del archivo") }
+    let grupos = agrupar(contar(try files.read(pedido[0])))
+    var cantidades = grupos.keys().sorted()
+    for _ in 0..5 {
+        if let n = cantidades.pop() {
+            let palabras = grupos[n] ?? []
+            print("{n} veces: {palabras.join(", ")}")
+        }
+    }
+}

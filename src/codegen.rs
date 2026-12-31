@@ -22,6 +22,8 @@ struct Gen<'a> {
     texts: String,
     text_count: usize,
     types: BTreeSet<Ty>,
+    /// Los que se usan como clave de un diccionario.
+    keys: BTreeSet<Ty>,
     temps: usize,
     // Estado de la función que se está escribiendo.
     func: usize,
@@ -45,6 +47,7 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool) -> String {
         texts: String::new(),
         text_count: 0,
         types: BTreeSet::new(),
+        keys: BTreeSet::new(),
         temps: 0,
         func: 0,
         scopes: vec![],
@@ -79,6 +82,7 @@ fn tag(t: &Ty) -> String {
         Ty::Error => "e".into(),
         Ty::Unit | Ty::Bad => "u".into(),
         Ty::List(t) => format!("L{}", tag(t)),
+        Ty::Dict(k, v) => format!("D{}{}", tag(k), tag(v)),
         Ty::Opt(t) => format!("O{}", tag(t)),
         Ty::Result(t) => format!("R{}", tag(t)),
         Ty::Struct(i) => format!("S{i}"),
@@ -93,7 +97,7 @@ fn c_type(t: &Ty) -> String {
         Ty::Bool => "bool".into(),
         Ty::Text | Ty::Error => "VpText *".into(),
         Ty::Unit | Ty::Bad => "char".into(),
-        Ty::List(_) => format!("struct {} *", tag(t)),
+        Ty::List(_) | Ty::Dict(..) => format!("struct {} *", tag(t)),
         _ => format!("struct {}", tag(t)),
     }
 }
@@ -141,8 +145,29 @@ impl Gen<'_> {
         let p = self.p;
         match t {
             Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => self.need(t),
+            Ty::Dict(k, v) => {
+                self.need_hash(k);
+                // Sus funciones entregan listas de claves y de valores.
+                self.need(&Ty::List(k.clone()));
+                self.need(&Ty::List(v.clone()));
+                self.need(&Ty::Opt(v.clone()));
+            }
             Ty::Struct(i) => p.structs[*i].fields.iter().for_each(|f| self.need(&f.ty)),
             Ty::Enum(i) => p.enums[*i].cases.iter().flat_map(|c| &c.1).for_each(|(_, t)| self.need(t)),
+            _ => {}
+        }
+    }
+
+    /// Anota un tipo que se usa como clave, o dentro de una.
+    fn need_hash(&mut self, t: &Ty) {
+        if !self.keys.insert(t.clone()) {
+            return;
+        }
+        let p = self.p;
+        match t {
+            Ty::List(t) | Ty::Opt(t) => self.need_hash(t),
+            Ty::Struct(i) => p.structs[*i].fields.iter().for_each(|f| self.need_hash(&f.ty)),
+            Ty::Enum(i) => p.enums[*i].cases.iter().flat_map(|c| &c.1).for_each(|(_, t)| self.need_hash(t)),
             _ => {}
         }
     }
@@ -166,14 +191,22 @@ impl Gen<'_> {
                 );
             }
         }
+        for t in &self.keys {
+            out += &format!("static uint64_t hash_{}(uint64_t h, {} v);\n", tag(t), c_type(t));
+        }
         // Primero la forma de cada tipo y después sus funciones, porque un tipo
         // tiene que estar completo antes de guardarse dentro de otro.
         let mut done = BTreeSet::new();
         for t in &self.types {
             self.shape(t, &mut done, &mut out);
         }
-        for t in &self.types {
+        // Los diccionarios usan las listas, así que van después.
+        let is_dict = |t: &&Ty| matches!(t, Ty::Dict(..));
+        for t in self.types.iter().filter(|t| !is_dict(t)).chain(self.types.iter().filter(is_dict)) {
             self.type_functions(t, &mut out);
+        }
+        for t in &self.keys {
+            self.hash_function(t, &mut out);
         }
         out
     }
@@ -238,6 +271,17 @@ impl Gen<'_> {
                     .replace('@', &g)
                     .replace('#', &tag(v));
                 *out += &code;
+                return;
+            }
+            Ty::Dict(k, v) => {
+                let code = include_str!("../runtime/dict.c");
+                *out += &code[code.find("*/").unwrap() + 3..]
+                    .replace("KEY", &c_type(k))
+                    .replace("VAL", &c_type(v))
+                    .replace("$k", &tag(k))
+                    .replace("$v", &tag(v))
+                    .replace("$o", &tag(&Ty::Opt(v.clone())))
+                    .replace('@', &g);
                 return;
             }
             Ty::Opt(v) => {
@@ -310,6 +354,35 @@ impl Gen<'_> {
              static bool eq_{g}({c} a, {c} b) {{ {e} }}\n\
              static void show_{g}(VpText **out, {c} v) {{ {s} }}\n"
         );
+    }
+
+    /// Dos valores iguales según `eq` tienen que dar el mismo número.
+    fn hash_function(&self, t: &Ty, out: &mut String) {
+        let body = match t {
+            Ty::List(v) => format!(
+                "for (int64_t i = 0; i < v->len; i++) h = hash_{}(h, v->data[i]); h = vp_mix(h, v->len);",
+                tag(v)
+            ),
+            Ty::Opt(v) => format!("h = v.has ? hash_{}(vp_mix(h, 1), v.v) : vp_mix(h, 0);", tag(v)),
+            Ty::Struct(i) => {
+                let fields = self.p.structs[*i].fields.iter().enumerate();
+                fields.map(|(j, f)| format!("h = hash_{}(h, v.m{j}); ", tag(&f.ty))).collect()
+            }
+            Ty::Enum(i) => {
+                let mut s = String::from("h = vp_mix(h, v.tag); switch (v.tag) { ");
+                for (k, (_, data)) in self.p.enums[*i].cases.iter().enumerate() {
+                    s += &format!("case {k}: ");
+                    for (j, (_, t)) in data.iter().enumerate() {
+                        s += &format!("h = hash_{}(h, v.u.c{k}.m{j}); ", tag(t));
+                    }
+                    s += "break; ";
+                }
+                s + "}"
+            }
+            _ => return,
+        };
+        *out +=
+            &format!("static uint64_t hash_{}(uint64_t h, {} v) {{ {body} return h; }}\n", tag(t), c_type(t));
     }
 
     // ---- Nombres y temporales ----
@@ -464,16 +537,13 @@ impl Gen<'_> {
             Stmt::Assign { place, op, value, span } => {
                 let steps = self.indices(place);
                 let v = self.expr(value);
-                let p = self.pointer(place, &steps);
                 match op {
                     Some(op) => {
+                        let p = self.pointer(place, steps);
                         let new = self.arith(*op, &place.ty, &format!("*{p}"), &v, *span);
                         put!(self, "*{p} = {new};");
                     }
-                    None => {
-                        let old = self.temp(&place.ty, &format!("*{p}"));
-                        put!(self, "*{p} = {v};\ndrop_{}({old});", tag(&place.ty));
-                    }
+                    None => self.store(place, steps, &v),
                 }
             }
             Stmt::If { cond, then, other } => {
@@ -516,6 +586,27 @@ impl Gen<'_> {
                 put!(self, "for (int64_t {k} = 0; {k} < {l}->len; {k}++) {{");
                 self.open(true);
                 self.declare(*var, &format!("retain_{}({l}->data[{k}])", tag(t)));
+                self.block(body, false);
+                self.close();
+                put!(self, "}}");
+                self.close();
+                put!(self, "}}");
+            }
+            Stmt::Pairs { key, value, dict, body } => {
+                put!(self, "{{");
+                self.open(false);
+                let d = self.expr(dict);
+                self.own(d.clone(), &dict.ty);
+                let Ty::Dict(k, v) = &dict.ty else { unreachable!() };
+                self.temps += 1;
+                let i = format!("k{}", self.temps);
+                put!(
+                    self,
+                    "for (int64_t {i} = 0; {i} < {d}->used; {i}++) {{\nif (!{d}->items[{i}].live) continue;"
+                );
+                self.open(true);
+                self.declare(*key, &format!("retain_{}({d}->items[{i}].k)", tag(k)));
+                self.declare(*value, &format!("retain_{}({d}->items[{i}].v)", tag(v)));
                 self.block(body, false);
                 self.close();
                 put!(self, "}}");
@@ -642,44 +733,77 @@ impl Gen<'_> {
 
     // ---- Lugares que se pueden cambiar ----
 
-    /// Calcula las posiciones de un lugar, antes de tocar nada.
+    /// Calcula las posiciones y claves de un lugar, antes de tocar nada. Las
+    /// claves quedan pendientes hasta que `path` las usa.
     fn indices(&mut self, p: &Place) -> Vec<String> {
         let mut out = vec![];
         for s in &p.steps {
-            if let Step::Index(e, _) = s {
+            if let Step::Index(e, _) | Step::Key(e, _) = s {
                 let i = self.expr(e);
-                out.push(self.temp(&Ty::Int, &i));
+                let i = self.temp(&e.ty, &i);
+                if !is_plain(&e.ty) {
+                    self.pending.push((i.clone(), e.ty.clone()));
+                }
+                out.push(i);
             }
         }
         out
     }
 
-    /// Deja un puntero al lugar, separando antes las listas compartidas.
-    fn pointer(&mut self, p: &Place, indices: &[String]) -> String {
-        let mut path = self.local(p.local);
-        let mut t = self.p.funcs[self.func].locals[p.local].1.clone();
-        let mut indices = indices.iter();
+    /// Escribe en C el camino hasta un lugar, separando antes las listas y
+    /// diccionarios compartidos. Consume las claves que calculó `indices`.
+    fn path(&mut self, p: &Place, steps: &[Step], indices: Vec<String>) -> String {
         for s in &p.steps {
-            match s {
-                Step::Field(f) => {
-                    let Ty::Struct(i) = t else { unreachable!() };
-                    path = format!("{path}.m{f}");
-                    t = self.p.structs[i].fields[*f].ty.clone();
-                }
-                Step::Index(_, span) => {
-                    let g = tag(&t);
-                    let i = indices.next().unwrap();
-                    path = format!("(*at_{g}(own_{g}(&{path}), {i}, {}))", self.at(*span));
-                    let Ty::List(e) = t else { unreachable!() };
-                    t = *e;
+            if let Step::Key(e, _) = s {
+                if !is_plain(&e.ty) {
+                    self.pending.pop();
                 }
             }
         }
+        let mut path = self.local(p.local);
+        let mut t = self.p.funcs[self.func].locals[p.local].1.clone();
+        let mut indices = indices.into_iter();
+        for s in steps {
+            if let Step::Field(f) = s {
+                let Ty::Struct(i) = t else { unreachable!() };
+                path = format!("{path}.m{f}");
+                t = self.p.structs[i].fields[*f].ty.clone();
+                continue;
+            }
+            let g = tag(&t);
+            let (Step::Index(_, span) | Step::Key(_, span)) = s else { unreachable!() };
+            path = format!("(*at_{g}(own_{g}(&{path}), {}, {}))", indices.next().unwrap(), self.at(*span));
+            t = match t {
+                Ty::List(e) => *e,
+                Ty::Dict(_, v) => *v,
+                _ => unreachable!(),
+            };
+        }
+        path
+    }
+
+    /// Deja un puntero al lugar.
+    fn pointer(&mut self, p: &Place, indices: Vec<String>) -> String {
+        let path = self.path(p, &p.steps, indices);
         self.temps += 1;
         let name = format!("p{}", self.temps);
         let c = self.ty(&p.ty);
         put!(self, "{c} *{name} = &{path};");
         name
+    }
+
+    /// Guarda `v` en el lugar. En un diccionario, la última clave puede ser nueva.
+    fn store(&mut self, p: &Place, mut indices: Vec<String>, v: &str) {
+        if let Some((Step::Key(k, _), before)) = p.steps.split_last() {
+            let key = indices.pop().unwrap();
+            let path = self.path(p, before, indices);
+            let g = tag(&Ty::Dict(Box::new(k.ty.clone()), Box::new(p.ty.clone())));
+            put!(self, "put_{g}(&{path}, {key}, {v});");
+            return;
+        }
+        let p2 = self.pointer(p, indices);
+        let old = self.temp(&p.ty, &format!("*{p2}"));
+        put!(self, "*{p2} = {v};\ndrop_{}({old});", tag(&p.ty));
     }
 
     // ---- Expresiones ----
@@ -743,6 +867,17 @@ impl Gen<'_> {
                 self.pending.pop();
                 l
             }
+            Kind::Dict(pairs) => {
+                let g = tag(&e.ty);
+                let d = self.temp(&e.ty, &format!("new_{g}({})", pairs.len()));
+                self.pending.push((d.clone(), e.ty.clone()));
+                for (k, v) in pairs {
+                    let v = self.operands(&[k, v]);
+                    put!(self, "put_{g}(&{d}, {}, {});", v[0], v[1]);
+                }
+                self.pending.pop();
+                d
+            }
             Kind::Call(i, args) => {
                 let args = self.operands(&args.iter().collect::<Vec<_>>()).join(", ");
                 let call = format!("{}({args})", self.func_name(*i));
@@ -751,7 +886,7 @@ impl Gen<'_> {
             Kind::CallChange(i, place, args) => {
                 let steps = self.indices(place);
                 let args = self.operands(&args.iter().collect::<Vec<_>>());
-                let p = self.pointer(place, &steps);
+                let p = self.pointer(place, steps);
                 let args: String = args.iter().map(|a| format!(", {a}")).collect();
                 let call = format!("{}({p}{args})", self.func_name(*i));
                 self.call(&e.ty, &call)
@@ -772,7 +907,7 @@ impl Gen<'_> {
             Kind::Change(name, place, args) => {
                 let steps = self.indices(place);
                 let args = self.operands(&args.iter().collect::<Vec<_>>());
-                let p = self.pointer(place, &steps);
+                let p = self.pointer(place, steps);
                 let g = tag(&place.ty);
                 match *name {
                     "push" => {
@@ -784,6 +919,7 @@ impl Gen<'_> {
                         put!(self, "if ((*{p})->len) {r}.has = true, {r}.v = remove_{g}({p}, (*{p})->len - 1, \"\");");
                         r
                     }
+                    "dict.remove" => self.temp(&e.ty, &format!("remove_{g}({p}, {})", args[0])),
                     _ => self.temp(&e.ty, &format!("remove_{g}({p}, {}, {})", args[0], at(self))),
                 }
             }
@@ -1007,7 +1143,10 @@ impl Gen<'_> {
             "args.list" => "vp_args()".into(),
             "text.split" => format!("vp_text_split({}, {}, {at})", v[0], v[1]),
             "list.join" => format!("vp_list_join({}, {})", v[0], v[1]),
-            "list.contains" => format!("contains_{g}({}, {})", v[0], v[1]),
+            "dict.get" => format!("get_{g}({}, {})", v[0], v[1]),
+            "dict.keys" => format!("keys_{g}({})", v[0]),
+            "dict.values" => format!("values_{g}({})", v[0]),
+            "dict.contains" | "list.contains" => format!("contains_{g}({}, {})", v[0], v[1]),
             "list.slice" => format!("slice_{g}({}, {}, {}, {at})", v[0], v[1], v[2]),
             "list.sorted" => {
                 let l = self.temp(&t, &v[0]);

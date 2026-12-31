@@ -14,6 +14,7 @@ pub enum Ty {
     /// Un error con su mensaje.
     Error,
     List(Box<Ty>),
+    Dict(Box<Ty>, Box<Ty>),
     /// `T?`
     Opt(Box<Ty>),
     /// `T or Error`
@@ -69,12 +70,44 @@ pub struct Func {
 
 pub enum Stmt {
     Let(usize, Expr),
-    Assign { place: Place, op: Option<BinOp>, value: Expr, span: Span },
-    If { cond: Cond, then: Vec<Stmt>, other: Vec<Stmt> },
-    While { cond: Cond, body: Vec<Stmt> },
-    Range { var: usize, from: Expr, to: Expr, body: Vec<Stmt> },
-    Each { var: usize, list: Expr, body: Vec<Stmt> },
-    Match { value: Expr, arms: Vec<(Pattern, Vec<Stmt>)>, other: Vec<Stmt> },
+    Assign {
+        place: Place,
+        op: Option<BinOp>,
+        value: Expr,
+        span: Span,
+    },
+    If {
+        cond: Cond,
+        then: Vec<Stmt>,
+        other: Vec<Stmt>,
+    },
+    While {
+        cond: Cond,
+        body: Vec<Stmt>,
+    },
+    Range {
+        var: usize,
+        from: Expr,
+        to: Expr,
+        body: Vec<Stmt>,
+    },
+    Each {
+        var: usize,
+        list: Expr,
+        body: Vec<Stmt>,
+    },
+    /// Recorre un diccionario.
+    Pairs {
+        key: usize,
+        value: usize,
+        dict: Expr,
+        body: Vec<Stmt>,
+    },
+    Match {
+        value: Expr,
+        arms: Vec<(Pattern, Vec<Stmt>)>,
+        other: Vec<Stmt>,
+    },
     Return(Option<Expr>),
     Break,
     Continue,
@@ -98,6 +131,8 @@ pub enum Pattern {
 pub enum Step {
     Field(usize),
     Index(Expr, Span),
+    /// El valor de una clave de un diccionario.
+    Key(Expr, Span),
 }
 
 /// Una variable, o una parte de ella, que se puede cambiar.
@@ -122,15 +157,16 @@ pub enum Kind {
     Interp(Vec<Expr>),
     Local(usize),
     List(Vec<Expr>),
+    Dict(Vec<(Expr, Expr)>),
     Call(usize, Vec<Expr>),
     /// Llamada a una función con `var self`.
-    CallChange(usize, Place, Vec<Expr>),
+    CallChange(usize, Box<Place>, Vec<Expr>),
     New(Vec<(usize, Expr)>),
     Case(usize, Vec<Expr>),
     /// Función incluida en el lenguaje. En los métodos, el objeto va primero.
     Builtin(&'static str, Vec<Expr>),
-    /// Método incluido que cambia su lista.
-    Change(&'static str, Place, Vec<Expr>),
+    /// Método incluido que cambia su lista o diccionario.
+    Change(&'static str, Box<Place>, Vec<Expr>),
     Field(Box<Expr>, usize),
     Index(Box<Expr>, Box<Expr>),
     Neg(Box<Expr>),

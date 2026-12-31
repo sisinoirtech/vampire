@@ -1,0 +1,26 @@
+// Miles de operaciones al azar. El resultado esperado se calculó con los
+// diccionarios de Python; ver `benches/dict_azar.py`.
+molly {
+    var d: dict[int, text] = []
+    var foto = d
+    var x = 12345
+    var suma = 0
+    for i in 0..60000 {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let k = x / 65536 % 700
+        let accion = x / 1024 % 10
+        if accion < 5 {
+            d[k] = "v{i}"
+        } elif accion < 8 {
+            if let v = d.remove(k) { suma += len(v) }
+        } else {
+            if let v = d[k] { suma += k + len(v) }
+        }
+        if i % 9973 == 0 { foto = d }
+        if i % 20011 == 0 { d = foto }
+    }
+    var orden = 0
+    for k, v in d { orden = (orden * 31 + k + len(v)) % 1000000007 }
+    print("{len(d)} {suma} {orden} {len(foto)}")
+    print(d.keys().slice(0, 10))
+}

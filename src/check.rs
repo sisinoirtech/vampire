@@ -18,7 +18,7 @@ pub const PERMISSIONS: &[(&str, &str)] =
 /// Permisos con nombre decidido, todavía sin funciones.
 const PLANNED: &[&str] = &["net", "camera", "microphone", "location"];
 
-const TYPE_NAMES: &[&str] = &["int", "float", "text", "bool", "list", "Error"];
+const TYPE_NAMES: &[&str] = &["int", "float", "text", "bool", "list", "dict", "Error"];
 
 const FUNCTIONS: &[&str] = &["print", "input", "len", "max", "min", "abs", "panic"];
 
@@ -72,6 +72,10 @@ fn method(ty: &Ty, name: &str) -> Option<Method> {
         (Ty::List(t), "push") => c("push", vec![(**t).clone()], Ty::Unit),
         (Ty::List(t), "pop") => c("pop", vec![], opt((**t).clone())),
         (Ty::List(t), "remove") => c("remove", vec![Ty::Int], (**t).clone()),
+        (Ty::Dict(k, _), "contains") => m("dict.contains", vec![(**k).clone()], Ty::Bool),
+        (Ty::Dict(k, _), "keys") => m("dict.keys", vec![], list((**k).clone())),
+        (Ty::Dict(_, v), "values") => m("dict.values", vec![], list((**v).clone())),
+        (Ty::Dict(k, v), "remove") => c("dict.remove", vec![(**k).clone()], opt((**v).clone())),
         (Ty::Result(_), "error") => m("result.error", vec![], opt(Ty::Error)),
         _ => None,
     }
@@ -328,6 +332,16 @@ fn declare<'a>(modules: &'a [ast::Module], diags: &mut Vec<Diag>) -> (Decls, Vec
     }
 
     for (m, module) in modules.iter().enumerate() {
+        let methods = module.structs.iter().flat_map(|s| &s.methods);
+        for f in module.funcs.iter().chain(methods) {
+            f.params.iter().map(|p| &p.ty).chain(&f.ret.ty).for_each(|t| d.check_keys(m, t, diags));
+        }
+        let fields = module.structs.iter().flat_map(|s| &s.fields);
+        let data = module.enums.iter().flat_map(|e| &e.cases).flat_map(|c| &c.1);
+        fields.chain(data).for_each(|p| d.check_keys(m, &p.ty, diags));
+    }
+
+    for (m, module) in modules.iter().enumerate() {
         let blocks = module.molly.iter().map(|f| ("molly", &f.body));
         for (name, body) in blocks.chain(module.tests.iter().map(|t| ("test", &t.body))) {
             let sig = Sig { name, this: SelfKind::None, params: vec![], ret: Ty::Unit };
@@ -435,6 +449,7 @@ impl Decls {
             Ty::Text => "text".into(),
             Ty::Error => "Error".into(),
             Ty::List(t) => format!("list[{}]", self.show(t)),
+            Ty::Dict(k, v) => format!("dict[{}, {}]", self.show(k), self.show(v)),
             Ty::Opt(t) => format!("{}?", self.show(t)),
             Ty::Result(t) => format!("{} or Error", self.show(t)),
             Ty::Struct(i) => self.structs[*i].name.into(),
@@ -447,6 +462,9 @@ impl Decls {
     fn ty(&self, m: usize, t: &ast::Type, diags: &mut Vec<Diag>) -> Ty {
         let (module, n) = match t {
             ast::Type::List(t) => return list(self.ty(m, t, diags)),
+            ast::Type::Dict(k, v, _) => {
+                return Ty::Dict(Box::new(self.ty(m, k, diags)), Box::new(self.ty(m, v, diags)));
+            }
             ast::Type::Opt(t) => return opt(self.ty(m, t, diags)),
             ast::Type::Name(module, n) => (module, n),
         };
@@ -492,6 +510,49 @@ impl Decls {
         ty
     }
 
+    /// Revisa que las claves de cada `dict` escrito en un tipo se puedan buscar.
+    /// Necesita que los campos de todos los `struct` ya estén definidos.
+    fn check_keys(&self, m: usize, t: &ast::Type, diags: &mut Vec<Diag>) {
+        match t {
+            ast::Type::List(t) | ast::Type::Opt(t) => self.check_keys(m, t, diags),
+            ast::Type::Dict(k, v, span) => {
+                // Los errores de estos tipos ya se informaron al resolverlos.
+                diags.extend(self.bad_key(&self.ty(m, k, &mut vec![]), *span));
+                if let ast::Type::Opt(_) = **v {
+                    diags.push(optional_value(*span));
+                }
+                self.check_keys(m, k, diags);
+                self.check_keys(m, v, diags);
+            }
+            ast::Type::Name(..) => {}
+        }
+    }
+
+    fn bad_key(&self, t: &Ty, span: Span) -> Option<Diag> {
+        let part = self.unfit_key(t, &mut HashSet::default())?;
+        let msg = format!("`{}` no sirve como clave de un `dict`", self.show(t));
+        let help = match part {
+            Ty::Float => "un `float` se redondea, así que dos claves que parecen iguales pueden no serlo",
+            _ => "sirven `int`, `text`, `bool`, y los `struct`, `enum` y listas hechos con ellos",
+        };
+        Some(Diag::error(msg, span).help(help))
+    }
+
+    /// El primer tipo dentro de `t` que impide usarlo como clave.
+    fn unfit_key(&self, t: &Ty, seen: &mut HashSet<Ty>) -> Option<Ty> {
+        let parts: Vec<&Ty> = match t {
+            Ty::Int | Ty::Text | Ty::Bool | Ty::Bad => return None,
+            Ty::List(t) | Ty::Opt(t) => vec![t],
+            Ty::Struct(i) => self.structs[*i].fields.iter().map(|f| &f.ty).collect(),
+            Ty::Enum(i) => self.enums[*i].cases.iter().flat_map(|c| c.1.iter().map(|p| &p.1)).collect(),
+            _ => return Some(t.clone()),
+        };
+        if !seen.insert(t.clone()) {
+            return None;
+        }
+        parts.iter().find_map(|p| self.unfit_key(p, seen))
+    }
+
     /// Si un valor de tipo `t` guarda dentro otro de tipo `target`. Las listas
     /// no cuentan, porque su contenido vive aparte.
     fn contains(&self, t: &Ty, target: &Ty, seen: &mut HashSet<Ty>) -> bool {
@@ -508,6 +569,13 @@ impl Decls {
     }
 }
 
+/// Con valores opcionales no se distinguiría una clave que falta de una que
+/// está y guarda `none`.
+fn optional_value(span: Span) -> Diag {
+    Diag::error("los valores de un `dict` no pueden ser opcionales", span)
+        .help("no hace falta: leer una clave que no está ya entrega `none`")
+}
+
 fn private(n: &Name) -> Diag {
     Diag::error(format!("`{}` es privado de su archivo", n.text), n.span)
         .help("escribe `pub` antes de su definición para poder usarlo desde otros")
@@ -517,6 +585,7 @@ fn has_bad(t: &Ty) -> bool {
     match t {
         Ty::Bad => true,
         Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => has_bad(t),
+        Ty::Dict(k, v) => has_bad(k) || has_bad(v),
         _ => false,
     }
 }
@@ -687,6 +756,7 @@ impl<'d> Body<'d> {
             StmtKind::Let { name, mutable, ty, value } => {
                 let v = match ty {
                     Some(t) => {
+                        self.d.check_keys(self.module, t, &mut self.diags);
                         let t = self.d.ty(self.module, t, &mut self.diags);
                         self.want(value, &t)
                     }
@@ -731,7 +801,10 @@ impl<'d> Body<'d> {
                 ends = forever && !has_break(&body);
                 Stmt::While { cond, body }
             }
-            StmtKind::For { name, iter, body } => {
+            StmtKind::For { name, second: Some(value), iter, body } => {
+                self.for_pairs(name, value, iter, body)
+            }
+            StmtKind::For { name, second: None, iter, body } => {
                 let iter = match iter {
                     Iter::Range(from, to) => {
                         let from = self.want(from, &Ty::Int);
@@ -804,6 +877,37 @@ impl<'d> Body<'d> {
             }
         };
         (Some(out), ends)
+    }
+
+    /// `for clave, valor in diccionario`.
+    fn for_pairs(&mut self, key: &Name, value: &Name, iter: &Iter, body: &ast::Block) -> Stmt {
+        let (dict, span) = match iter {
+            Iter::Each(e) => (self.value(e, None), e.span),
+            Iter::Range(from, to) => {
+                self.want(from, &Ty::Int);
+                self.want(to, &Ty::Int);
+                let span = from.span.to(to.span);
+                self.error("un rango entrega un solo valor: usa un solo nombre", span);
+                (Self::bad(span), span)
+            }
+        };
+        let (k, v) = match &dict.ty {
+            Ty::Dict(k, v) => ((**k).clone(), (**v).clone()),
+            t => {
+                if !has_bad(t) {
+                    let msg =
+                        format!("con dos nombres, `for` recorre un `dict`, pero esto es {}", self.show(t));
+                    self.wrong_type(msg, &t.clone(), span);
+                }
+                (Ty::Bad, Ty::Bad)
+            }
+        };
+        self.scopes.push(vec![]);
+        let key = self.add_var(key, k, false, false);
+        let value = self.add_var(value, v, false, false);
+        let body = self.looped(body);
+        self.scopes.pop();
+        Stmt::Pairs { key, value, dict, body }
     }
 
     fn ret_value(&mut self, value: Option<&ast::Expr>, span: Span) -> Option<Expr> {
@@ -971,6 +1075,12 @@ impl<'d> Body<'d> {
             }
             ExprKind::Index(recv, index) => {
                 let mut p = self.place(recv)?;
+                if let Ty::Dict(k, v) = p.ty {
+                    let key = self.want(index, &k);
+                    p.steps.push(Step::Key(key, e.span));
+                    p.ty = *v;
+                    return Some(p);
+                }
                 let index = self.want(index, &Ty::Int);
                 p.ty = self.element(&p.ty, recv.span)?;
                 p.steps.push(Step::Index(index, e.span));
@@ -1013,7 +1123,8 @@ impl<'d> Body<'d> {
                 "usa `.chars()` para obtener la lista de sus letras",
             ),
             _ => {
-                let msg = format!("{} no se lee con `[ ]`; solo las listas", self.show(ty));
+                let msg =
+                    format!("{} no se lee con `[ ]`; solo las listas y los diccionarios", self.show(ty));
                 self.wrong_type(msg, ty, span);
             }
         }
@@ -1136,6 +1247,7 @@ impl<'d> Body<'d> {
             },
             ExprKind::Var(name) => self.variable(name, span),
             ExprKind::List(items) => self.list_literal(items, expected, span),
+            ExprKind::Dict(pairs) => self.dict_literal(pairs, expected, span),
             ExprKind::Call(name, args) => self.call(name, args, span),
             ExprKind::Method(recv, name, args) => self.method_call(recv, name, args, span),
             ExprKind::Field(recv, name) => {
@@ -1153,6 +1265,11 @@ impl<'d> Body<'d> {
             }
             ExprKind::Index(recv, index) => {
                 let r = self.value(recv, None);
+                if let Ty::Dict(k, v) = &r.ty {
+                    let (k, v) = ((**k).clone(), (**v).clone());
+                    let key = self.want(index, &k);
+                    return make(Kind::Builtin("dict.get", vec![r, key]), opt(v));
+                }
                 let i = self.want(index, &Ty::Int);
                 match self.element(&r.ty, recv.span) {
                     Some(ty) => make(Kind::Index(Box::new(r), Box::new(i)), ty),
@@ -1223,6 +1340,9 @@ impl<'d> Body<'d> {
             Some(Ty::Opt(t)) => Some(&**t),
             t => t,
         };
+        if let (true, Some(t @ Ty::Dict(..))) = (items.is_empty(), expected) {
+            return Expr { kind: Kind::Dict(vec![]), ty: t.clone(), span };
+        }
         let mut elem = match expected {
             Some(Ty::List(t)) => Some((**t).clone()),
             _ => None,
@@ -1243,12 +1363,56 @@ impl<'d> Body<'d> {
                     self.error_help(
                         "no se sabe qué contiene esta lista vacía",
                         span,
-                        "escribe el tipo, por ejemplo `var xs: list[int] = []`",
+                        "escribe el tipo, por ejemplo `var xs: list[int] = []` o `var d: dict[text, int] = []`",
                     );
                 }
                 Self::bad(span)
             }
         }
+    }
+
+    fn dict_literal(&mut self, pairs: &[(ast::Expr, ast::Expr)], expected: Option<&Ty>, span: Span) -> Expr {
+        let expected = match expected {
+            Some(Ty::Opt(t)) => Some(&**t),
+            t => t,
+        };
+        let mut types = match expected {
+            Some(Ty::Dict(k, v)) => Some(((**k).clone(), (**v).clone())),
+            _ => None,
+        };
+        let known = types.is_some();
+        let mut out = vec![];
+        let mut seen: HashSet<String> = HashSet::default();
+        for (key, value) in pairs {
+            let (k, v) = match &types {
+                Some((k, v)) => (self.want(key, &k.clone()), self.want(value, &v.clone())),
+                None => (self.value(key, None), self.value(value, None)),
+            };
+            if types.is_none() {
+                self.diags.extend(self.d.bad_key(&k.ty, k.span));
+                if let Ty::Opt(_) = v.ty {
+                    self.diags.push(optional_value(v.span));
+                }
+                types = Some((k.ty.clone(), v.ty.clone()));
+            }
+            let text = match &k.kind {
+                Kind::Int(n) => Some(n.to_string()),
+                Kind::Text(s) => Some(format!("{s:?}")),
+                _ => None,
+            };
+            if let Some(t) = text {
+                if !seen.insert(t.clone()) {
+                    self.error(format!("la clave {t} está repetida"), k.span);
+                }
+            }
+            out.push((k, v));
+        }
+        let (k, v) = types.unwrap_or((Ty::Bad, Ty::Bad));
+        // Un tipo que no sirve como clave ya se informó; no se sigue con él.
+        if !known && self.d.bad_key(&k, span).is_some() {
+            return Self::bad(span);
+        }
+        Expr { kind: Kind::Dict(out), ty: Ty::Dict(Box::new(k), Box::new(v)), span }
     }
 
     fn try_expr(&mut self, e: &ast::Expr, span: Span) -> Expr {
@@ -1417,7 +1581,7 @@ impl<'d> Body<'d> {
             }
             "len" => {
                 let args = self.args(text, args, &any, span);
-                self.only(text, &args, |t| matches!(t, Ty::Text | Ty::List(_)));
+                self.only(text, &args, |t| matches!(t, Ty::Text | Ty::List(_) | Ty::Dict(..)));
                 make(Kind::Builtin("len", args), Ty::Int)
             }
             "abs" => {
@@ -1625,55 +1789,99 @@ impl<'d> Body<'d> {
             return e;
         }
         let make = |kind, ty| Expr { kind, ty, span };
-        let before = self.diags.len();
+        if let Some(e) = self.change_call(recv, name, args, span) {
+            return e;
+        }
         let r = self.value(recv, None);
-
         if let Ty::Struct(s) = r.ty {
             if let Some(&i) = self.d.structs[s].methods.get(name.text) {
                 let sig = &self.d.sigs[i];
-                let params: Vec<_> = sig.params[1..].iter().map(|p| Some(p.1.clone())).collect();
                 if sig.this == SelfKind::Change {
-                    // Se resuelve de nuevo, ahora como algo que va a cambiar.
-                    self.diags.truncate(before);
-                    let place = self.place(recv);
-                    let args = self.args(name.text, args, &params, span);
-                    return match place {
-                        Some(p) => make(Kind::CallChange(i, p, args), sig.ret.clone()),
-                        None => Self::bad(span),
-                    };
+                    self.place(recv);
+                    return Self::bad(span);
                 }
+                let params: Vec<_> = sig.params[1..].iter().map(|p| Some(p.1.clone())).collect();
                 let mut all = vec![r];
                 all.extend(self.args(name.text, args, &params, span));
                 return make(Kind::Call(i, all), sig.ret.clone());
             }
         }
-        let Some(m) = method(&r.ty, name.text) else {
-            if !has_bad(&r.ty) {
-                let msg = format!("{} no tiene la función `{}`", self.show(&r.ty), name.text);
-                match name.text {
-                    "append" => self.error_help(msg, name.span, "para agregar al final usa `.push(...)`"),
-                    "len" | "length" | "size" => self.error_help(msg, name.span, "usa `len(...)`"),
-                    _ => self.wrong_type(msg, &r.ty, name.span),
+        match method(&r.ty, name.text) {
+            Some(m) if m.changes => {
+                self.place(recv);
+                Self::bad(span)
+            }
+            Some(m) => {
+                let params: Vec<_> = m.params.into_iter().map(Some).collect();
+                let mut all = vec![r];
+                all.extend(self.args(name.text, args, &params, span));
+                make(Kind::Builtin(m.id, all), m.ret)
+            }
+            None => {
+                if !has_bad(&r.ty) {
+                    let msg = format!("{} no tiene la función `{}`", self.show(&r.ty), name.text);
+                    match name.text {
+                        "append" => self.error_help(msg, name.span, "para agregar al final usa `.push(...)`"),
+                        "len" | "length" | "size" => self.error_help(msg, name.span, "usa `len(...)`"),
+                        "get" | "has" if matches!(r.ty, Ty::Dict(..)) => self.error_help(
+                            msg,
+                            name.span,
+                            "usa `d[clave]` para leer y `.contains(clave)` para saber si está",
+                        ),
+                        _ => self.wrong_type(msg, &r.ty, name.span),
+                    }
                 }
+                for a in args {
+                    self.expr(&a.value, None);
+                }
+                Self::bad(span)
             }
-            for a in args {
-                self.expr(&a.value, None);
+        }
+    }
+
+    /// Una llamada que cambia el lugar donde se hace, como `xs.push(1)`. Se
+    /// resuelve antes de leer el objeto, porque leer `d[clave]` entrega un
+    /// opcional, mientras que para cambiarlo la clave tiene que existir.
+    fn change_call(&mut self, recv: &ast::Expr, name: &Name, args: &[ast::Arg], span: Span) -> Option<Expr> {
+        let ty = self.place_type(recv)?;
+        if let Ty::Struct(s) = ty {
+            let i = *self.d.structs[s].methods.get(name.text)?;
+            let sig = &self.d.sigs[i];
+            if sig.this != SelfKind::Change {
+                return None;
             }
-            return Self::bad(span);
-        };
-        let params: Vec<_> = m.params.into_iter().map(Some).collect();
-        if m.changes {
-            self.diags.truncate(before);
+            let params: Vec<_> = sig.params[1..].iter().map(|p| Some(p.1.clone())).collect();
             let place = self.place(recv);
             let args = self.args(name.text, args, &params, span);
-            return match place {
-                Some(p) => make(Kind::Change(m.id, p, args), m.ret),
-                None => Self::bad(span),
-            };
+            let call = |p| Expr { kind: Kind::CallChange(i, Box::new(p), args), ty: sig.ret.clone(), span };
+            return Some(place.map_or_else(|| Self::bad(span), call));
         }
-        let mut all = vec![r];
-        all.extend(self.args(name.text, args, &params, span));
-        make(Kind::Builtin(m.id, all), m.ret)
+        let m = method(&ty, name.text).filter(|m| m.changes)?;
+        let params: Vec<_> = m.params.into_iter().map(Some).collect();
+        let place = self.place(recv);
+        let args = self.args(name.text, args, &params, span);
+        let call = |p| Expr { kind: Kind::Change(m.id, Box::new(p), args), ty: m.ret, span };
+        Some(place.map_or_else(|| Self::bad(span), call))
+    }
+
+    /// El tipo de una variable o de una parte de ella, sin informar errores.
+    fn place_type(&self, e: &ast::Expr) -> Option<Ty> {
+        match &e.kind {
+            ExprKind::Var(name) => Some(self.locals[self.find(name)?.id].1.clone()),
+            ExprKind::Field(recv, name) => match self.place_type(recv)? {
+                Ty::Struct(s) => {
+                    let mut fields = self.d.structs[s].fields.iter();
+                    fields.find(|f| f.name == name.text).map(|f| f.ty.clone())
+                }
+                _ => None,
+            },
+            ExprKind::Index(recv, _) => match self.place_type(recv)? {
+                Ty::List(t) => Some(*t),
+                Ty::Dict(_, v) => Some(*v),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }
 

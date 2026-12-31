@@ -1,0 +1,3 @@
+molly {
+    let d: dict[text, int] = [:] //! un diccionario vacío se escribe `[]`
+}

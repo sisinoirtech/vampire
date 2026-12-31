@@ -39,11 +39,12 @@ molly {
 | `text` | `"hola {nombre}"` |
 | `bool` | `true`, `false` |
 | `list[int]` | `[1, 2, 3]` |
+| `dict[text, int]` | `["Ana": 30, "Luna": 25]` |
 | `int?` | un `int`, o `none` si falta |
 
 Los tipos se deducen, salvo en los parámetros y resultados de las funciones y en los campos. No se mezclan solos: para sumar un `int` y un `float` se usa `float(n)`. Un número entero escrito directamente sí sirve como `float`.
 
-Copiar una lista o un `struct` siempre da un valor independiente. Cambiar la copia no cambia el original.
+Copiar una lista, un diccionario o un `struct` siempre da un valor independiente. Cambiar la copia no cambia el original.
 
 ## Operadores
 
@@ -173,6 +174,34 @@ molly {
 }
 ```
 
+## Diccionarios
+
+Guardan valores que se buscan por su clave.
+
+```vampire
+molly {
+    var edades = ["Ana": 30, "Luna": 25]
+    edades["Leo"] = 41                 // agrega o reemplaza
+    print(edades["Ana"] ?? 0)          // leer entrega `int?`: la clave puede faltar
+    if let e = edades["Luna"] {
+        print("Luna tiene {e}")
+    }
+    edades["Leo"] += 1                 // para cambiarlo, la clave tiene que existir
+    edades.remove("Ana")
+    for nombre, edad in edades {
+        print("{nombre}: {edad}")
+    }
+
+    var grupos: dict[text, list[text]] = []   // vacío, con el tipo escrito
+    if not grupos.contains("amigos") { grupos["amigos"] = [] }
+    grupos["amigos"].push("Leo")
+}
+```
+
+Conservan el orden en que se agregaron las claves. Dos son iguales si tienen los mismos pares, en cualquier orden.
+
+Sirven como clave `int`, `text`, `bool`, y los `struct`, `enum` y listas hechos con ellos, por ejemplo `dict[Casilla, text]` para un mapa. Un `float` no, porque se redondea.
+
 ## Cosas que pueden fallar
 
 ```vampire
@@ -244,7 +273,7 @@ Se corren con `vampire test`. Si un `assert` falla, muestra los dos valores.
 |---|---|
 | `print(x)` | Muestra cualquier valor |
 | `input()`, `input("Nombre: ")` | Lee una línea: `text?`, `none` si no hay más |
-| `len(x)` | Letras de un texto o elementos de una lista |
+| `len(x)` | Letras de un texto, o elementos de una lista o diccionario |
 | `max(a, b)`, `min(a, b)`, `abs(n)` | Con `int` o `float` |
 | `int(x)` | De `text` o `float` a `int?` |
 | `float(x)` | De `int` a `float`, o de `text` a `float?` |
@@ -253,7 +282,9 @@ Se corren con `vampire test`. Si un `assert` falla, muestra los dos valores.
 
 **Listas:** `.push(x)` `.pop()` `.remove(i)` `.contains(x)` `.slice(desde, hasta)` `.sorted()` `.join(sep)`
 
-`.pop()` entrega `none` si la lista está vacía. `.sorted()` funciona con `int`, `float` y `text`, y `.join()` con `list[text]`.
+**Diccionarios:** `d[clave]` `.contains(clave)` `.remove(clave)` `.keys()` `.values()`
+
+`.pop()` y el `.remove()` de un diccionario entregan `none` si no había nada que quitar. `.sorted()` funciona con `int`, `float` y `text`, y `.join()` con `list[text]`.
 
 En un texto, `{ }` inserta un valor. Las combinaciones especiales son `\n` `\t` `\r` `\"` `\\` `\{` `\}` y `\u{1F987}`.
 
@@ -267,6 +298,8 @@ En un texto, `{ }` inserta un valor. Las combinaciones especiales son `\n` `\t` 
 | `"total: {n}"` | `"total: " + n` |
 | `len(xs)` | `xs.len()`, `xs.length` |
 | `xs.push(x)` | `xs.append(x)` |
+| `d[clave] ?? 0` | `d.get(clave, 0)` |
+| `for k, v in d` | `for k in d`, `d.items()` |
 | `none` | `null`, `nil`, `None` |
 | `for i in 0..10` | `for (i = 0; ...)`, `range(10)` |
 | `Jugador(nombre: "Luna")` | `new Jugador("Luna")` |

@@ -1,0 +1,28 @@
+struct Peso { kilos: float }
+struct Caja { precios: dict[float, int] } //! `float` no sirve como clave
+
+fn f(d: dict[Peso, int]) { } //! `Peso` no sirve como clave
+fn g(d: dict[text, int?]) { } //! no pueden ser opcionales
+
+molly {
+    var d = ["a": 1]
+    let fijo = d
+    fijo["a"] = 2 //! `fijo` no puede cambiar
+    fijo.remove("a") //! `fijo` no puede cambiar
+    d["a"] = "x" //! se esperaba `int`, pero esto es `text`
+    d[1] = 2 //! se esperaba `text`, pero esto es `int`
+    print(d[1]) //! se esperaba `text`, pero esto es `int`
+    print(d["a"] + 1) //! `+` no funciona con `int?`
+    let n: int = d["a"] //! se esperaba `int`, pero esto es `int?`
+    for k in d { } //! `for` no puede recorrer `dict[text, int]`
+    for k, v in [1, 2] { } //! `for` recorre un `dict`
+    for k, v in 0..3 { } //! un rango entrega un solo valor
+    let e = [1.5: 2] //! `float` no sirve como clave
+    let r = ["a": 1, "b": 2, "a": 3] //! está repetida
+    let m = ["a": 1, "b": "x"] //! se esperaba `int`, pero esto es `text`
+    print(d.get("a")) //! no tiene la función `get`
+    d["a"].push(1) //! no tiene la función `push`
+    let t: dict[text, list[int]] = [1] //! pero esto es `list[int]`
+    print(d + d) //! `+` no funciona con
+    let o = ["a": d["a"]] //! no pueden ser opcionales
+}

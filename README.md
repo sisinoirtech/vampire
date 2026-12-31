@@ -28,6 +28,7 @@ molly {
 - **Los permisos se ven.** Un programa que no declara `use files` en su cabecera no puede tocar archivos: el compilador lo rechaza.
 - **Revisión en microsegundos.** Un archivo de 100 líneas se revisa en menos de 0,2 milésimas de segundo.
 - **Programas rápidos y chicos.** Se compila a código nativo, sin intérprete ni recolector de basura. Un programa simple pesa unos 15 KB.
+- **Listas y diccionarios incluidos.** `dict[text, int]` busca valores por su clave y conserva el orden.
 - **Sin sorpresas.** No hay valores nulos, los errores no se pueden ignorar, y salirse de una lista o pasarse del número máximo detiene el programa con un mensaje claro.
 
 > Vampire está en su primera versión, la 0.1. La sintaxis todavía puede cambiar.

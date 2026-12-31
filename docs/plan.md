@@ -1,10 +1,9 @@
 # Qué falta
 
-La versión 0.1 alcanza para programas de consola con funciones, listas, textos y archivos. Este es el orden previsto; puede cambiar según lo que muestre el uso.
+La versión 0.1 alcanza para programas de consola con funciones, listas, diccionarios, textos y archivos. Este es el orden previsto; puede cambiar según lo que muestre el uso.
 
 ## Lenguaje
 
-- [ ] Diccionarios: buscar un valor por su nombre
 - [ ] Funciones que sirven para varios tipos
 - [ ] Constantes fuera de las funciones
 - [ ] `module`: agrupar código bajo un nombre dentro de un archivo

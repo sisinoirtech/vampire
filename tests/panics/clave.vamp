@@ -1,0 +1,5 @@
+molly {
+    var d = ["a": [1]]
+    print("antes")
+    d["b"].push(2) //! la clave "b" no existe en el diccionario
+}

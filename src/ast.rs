@@ -77,6 +77,7 @@ pub struct Test {
 pub enum Type {
     Name(Option<Name>, Name),
     List(Box<Type>),
+    Dict(Box<Type>, Box<Type>, Span),
     Opt(Box<Type>),
 }
 
@@ -88,12 +89,38 @@ pub struct Stmt {
 }
 
 pub enum StmtKind {
-    Let { name: Name, mutable: bool, ty: Option<Type>, value: Expr },
-    Assign { target: Expr, op: Option<BinOp>, value: Expr },
-    If { cond: Cond, then: Block, other: Option<Block> },
-    While { cond: Cond, body: Block },
-    For { name: Name, iter: Iter, body: Block },
-    Match { value: Expr, arms: Vec<Arm>, other: Option<(Span, Block)> },
+    Let {
+        name: Name,
+        mutable: bool,
+        ty: Option<Type>,
+        value: Expr,
+    },
+    Assign {
+        target: Expr,
+        op: Option<BinOp>,
+        value: Expr,
+    },
+    If {
+        cond: Cond,
+        then: Block,
+        other: Option<Block>,
+    },
+    While {
+        cond: Cond,
+        body: Block,
+    },
+    /// `second` recibe el valor al recorrer un diccionario.
+    For {
+        name: Name,
+        second: Option<Name>,
+        iter: Iter,
+        body: Block,
+    },
+    Match {
+        value: Expr,
+        arms: Vec<Arm>,
+        other: Option<(Span, Block)>,
+    },
     Return(Option<Expr>),
     Break,
     Continue,
@@ -149,6 +176,7 @@ pub enum ExprKind {
     Str(Vec<StrPart>),
     Var(&'static str),
     List(Vec<Expr>),
+    Dict(Vec<(Expr, Expr)>),
     Call(Name, Vec<Arg>),
     Method(Box<Expr>, Name, Vec<Arg>),
     Field(Box<Expr>, Name),
