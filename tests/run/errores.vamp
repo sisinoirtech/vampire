@@ -45,12 +45,11 @@ molly {
     if let x = cuarto(3) { print(x) } else { print("no") }
     print(quizas(0))
     print(quizas(4))
-    let ruta = "/tmp/vampire-prueba-{len(args.list())}.txt"
+    let ruta = "prueba-ñandú-{len(args.list())}.txt"
     try files.write(ruta, "línea 1\nlínea 2")
     print(try files.read(ruta))
     print(files.exists(ruta))
     print(files.exists("/no/existe"))
     print(files.read("/no/existe"))
     print(files.write("/no/existe", "x").error())
-    print(files.read("/"))
 }

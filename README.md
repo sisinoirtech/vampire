@@ -35,7 +35,7 @@ molly {
 
 ## Instalar
 
-Necesitas [Rust](https://rustup.rs) 1.77 o más nuevo para compilar la herramienta, y `gcc` o `clang` para que Vampire cree programas. Se ha probado en Linux.
+Necesitas [Rust](https://rustup.rs) 1.77 o más nuevo para compilar la herramienta, y `gcc` o `clang` para que Vampire cree programas. Funciona en Linux, macOS y Windows. En Windows sirve el `gcc` de [WinLibs](https://winlibs.com) o MSYS2, que debe estar en el PATH; Rust se instala con la opción `x86_64-pc-windows-gnu`.
 
 ```bash
 git clone https://github.com/sisinoirtech/vampire
@@ -65,6 +65,18 @@ cd juego && vampire run
 | `vampire guide` | Muestra la guía del lenguaje |
 
 Todos usan `main.vamp` si no indicas otro archivo.
+
+## En VS Code
+
+La extensión, en [`editors/vscode`](editors/vscode), da colores, muestra los errores mientras escribes y agrega botones para ejecutar y probar. Para armarla necesitas Node.js:
+
+```bash
+cd vampire/editors/vscode && npm run package
+```
+
+```bash
+code --install-extension vampire-0.1.0.vsix
+```
 
 ## Errores que ayudan
 

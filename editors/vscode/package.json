@@ -1,0 +1,75 @@
+{
+  "name": "vampire",
+  "displayName": "Vampire",
+  "description": "Colores, errores mientras escribes y botones para ejecutar programas Vampire (.vamp)",
+  "version": "0.1.0",
+  "publisher": "sisinoirtech",
+  "license": "MIT",
+  "icon": "icon.png",
+  "repository": { "type": "git", "url": "https://github.com/sisinoirtech/vampire", "directory": "editors/vscode" },
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages", "Linters", "Snippets"],
+  "keywords": ["vampire", "vamp"],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Sin confianza se revisa el código, pero no se ejecuta."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "vampire",
+        "aliases": ["Vampire"],
+        "extensions": [".vamp"],
+        "configuration": "./language-configuration.json",
+        "icon": { "light": "./icon.png", "dark": "./icon.png" }
+      }
+    ],
+    "grammars": [
+      { "language": "vampire", "scopeName": "source.vampire", "path": "./syntaxes/vampire.tmLanguage.json" }
+    ],
+    "snippets": [{ "language": "vampire", "path": "./snippets/vampire.json" }],
+    "commands": [
+      { "command": "vampire.run", "title": "Ejecutar programa", "category": "Vampire", "icon": "$(play)" },
+      { "command": "vampire.test", "title": "Correr pruebas", "category": "Vampire", "icon": "$(beaker)" },
+      { "command": "vampire.build", "title": "Crear ejecutable", "category": "Vampire", "icon": "$(package)" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "vampire.run", "when": "resourceLangId == vampire", "group": "navigation@1" },
+        { "command": "vampire.test", "when": "resourceLangId == vampire", "group": "navigation@2" },
+        { "command": "vampire.build", "when": "resourceLangId == vampire", "group": "navigation@3" }
+      ],
+      "commandPalette": [
+        { "command": "vampire.run", "when": "editorLangId == vampire" },
+        { "command": "vampire.test", "when": "editorLangId == vampire" },
+        { "command": "vampire.build", "when": "editorLangId == vampire" }
+      ]
+    },
+    "configuration": {
+      "title": "Vampire",
+      "properties": {
+        "vampire.path": {
+          "type": "string",
+          "default": "vampire",
+          "scope": "machine",
+          "description": "Dónde está la herramienta vampire. Basta con el nombre si está en el PATH."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[vampire]": { "editor.tabSize": 4, "editor.insertSpaces": true }
+    }
+  },
+  "scripts": {
+    "test": "node --test",
+    "package": "npx --yes @vscode/vsce@3 package --no-dependencies"
+  },
+  "devDependencies": {
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.0.0"
+  }
+}

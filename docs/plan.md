@@ -25,9 +25,9 @@ La versión 0.1 alcanza para programas de consola con funciones, listas, diccion
 - [ ] Informar varios errores de sintaxis a la vez
 - [ ] Reemplazar archivos reales por unos de prueba dentro de un `test`
 - [ ] Ordenar el código automáticamente
-- [ ] Extensión para VS Code
+- [ ] Publicar la extensión en la tienda de VS Code
+- [ ] Que la extensión complete nombres, muestre tipos y salte a la definición
 - [ ] Descargas listas para Linux, macOS y Windows
-- [ ] Probar en macOS y Windows
 
 ## Límites conocidos
 

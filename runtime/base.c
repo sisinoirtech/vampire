@@ -22,7 +22,10 @@
 #include <string.h>
 #include <time.h>
 #ifdef _WIN32
+#include <fcntl.h>
 #include <io.h>
+#include <windows.h>
+#include <shellapi.h>
 #define write _write
 #define isatty _isatty
 #else
@@ -467,7 +470,16 @@ static FILE *vp_open(VpText *path, const char *mode) {
     }
     VpText *p = retain_t(path);
     vp_put(&p, "", 1);
+#ifdef _WIN32
+    /* `fopen` no entiende UTF-8 en Windows. Una ruta nunca crece al convertirla. */
+    wchar_t *wide = vp_realloc(NULL, p->len, sizeof *wide, 0), wide_mode[4] = {0};
+    MultiByteToWideChar(CP_UTF8, 0, p->data, (int)p->len, wide, (int)p->len);
+    for (int i = 0; mode[i]; i++) wide_mode[i] = (wchar_t)mode[i];
+    FILE *f = _wfopen(wide, wide_mode);
+    free(wide);
+#else
     FILE *f = fopen(p->data, mode);
+#endif
     int e = errno;
     drop_t(p);
     errno = e;
@@ -546,19 +558,55 @@ static bool vp_file_exists(VpText *path) {
 static int vp_argc;
 static char **vp_argv;
 
-#ifndef _WIN32
-static void vp_overflow(int sig) {
-    (void)sig;
+static void vp_overflow(void) {
     vp_flush();
     static const char m[] = "error: demasiadas llamadas una dentro de otra; "
                             "¿hay una función que se llama a sí misma sin parar?\n";
     if (write(2, m, sizeof m - 1)) {}
     _exit(101);
 }
+
+#ifdef _WIN32
+static LONG WINAPI vp_on_exception(EXCEPTION_POINTERS *e) {
+    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) vp_overflow();
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#else
+static void vp_on_signal(int sig) { (void)sig, vp_overflow(); }
+#endif
+
+#ifdef _WIN32
+/* Los argumentos en UTF-8; los de `main` pierden las letras de otros idiomas. */
+static void vp_wide_args(void) {
+    int count;
+    wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!wide) return;
+    char **args = vp_realloc(NULL, count + 1, sizeof *args, 0);
+    for (int i = 0; i < count; i++) {
+        int size = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, NULL, 0, NULL, NULL);
+        args[i] = vp_realloc(NULL, size + 1, 1, 0);
+        args[i][0] = 0;
+        WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, args[i], size, NULL, NULL);
+    }
+    args[count] = NULL;
+    LocalFree(wide);
+    vp_argc = count, vp_argv = args;
+}
 #endif
 
 static void vp_start(int argc, char **argv) {
     vp_argc = argc, vp_argv = argv;
+#ifdef _WIN32
+    /* La consola en UTF-8, y la salida sin cambiar los saltos de línea. */
+    SetConsoleOutputCP(CP_UTF8);
+    SetConsoleCP(CP_UTF8);
+    _setmode(1, _O_BINARY);
+    vp_wide_args();
+    /* Pila reservada para poder avisar cuando la normal se agota. */
+    ULONG reserve = 65536;
+    SetThreadStackGuarantee(&reserve);
+    AddVectoredExceptionHandler(1, vp_on_exception);
+#endif
     vp_out_line = isatty(1);
     /* La dirección de la pila ya es distinta en cada ejecución. */
     vp_seed = vp_mix(vp_mix((uint64_t)time(NULL), (uint64_t)clock()), (uint64_t)(uintptr_t)&argc);
@@ -569,7 +617,7 @@ static void vp_start(int argc, char **argv) {
     s.ss_sp = stack, s.ss_size = sizeof stack;
     struct sigaction a;
     memset(&a, 0, sizeof a);
-    a.sa_handler = vp_overflow, a.sa_flags = SA_ONSTACK;
+    a.sa_handler = vp_on_signal, a.sa_flags = SA_ONSTACK;
     sigaltstack(&s, NULL);
     sigaction(SIGSEGV, &a, NULL);
     sigaction(SIGBUS, &a, NULL);

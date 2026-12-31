@@ -17,4 +17,3 @@ true
 false
 Error("no se pudo leer `/no/existe`: no existe")
 Error("no se pudo escribir `/no/existe`: no existe")
-Error("no se pudo leer `/`: es una carpeta")

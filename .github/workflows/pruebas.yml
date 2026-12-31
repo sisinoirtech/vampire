@@ -10,9 +10,26 @@ permissions:
 
 jobs:
   pruebas:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      # En Windows se usa el gcc que ya trae el equipo de GitHub.
+      - if: runner.os == 'Windows'
+        run: rustup set default-host x86_64-pc-windows-gnu && rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal && rustup default stable-x86_64-pc-windows-gnu
       - run: cargo test --locked
+      - run: npm ci && npm test
+        working-directory: editors/vscode
+        shell: bash
+
+  estilo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo fmt --check
       - run: cargo clippy --locked -- -D warnings

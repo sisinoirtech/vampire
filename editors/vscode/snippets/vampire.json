@@ -1,0 +1,16 @@
+{
+  "Programa": { "prefix": "molly", "body": ["molly {", "    $0", "}"], "description": "Donde empieza el programa" },
+  "Cabecera": { "prefix": "---", "body": ["---", "use ${1|files,args|}", "---", "", "$0"], "description": "Permisos y archivos importados" },
+  "Función": { "prefix": "fn", "body": ["fn ${1:nombre}(${2:n: int}) -> ${3:int} {", "    return $0", "}"], "description": "Función que entrega un valor" },
+  "Función sin resultado": { "prefix": "fnn", "body": ["fn ${1:nombre}($2) {", "    $0", "}"], "description": "Función que no entrega nada" },
+  "Struct": { "prefix": "struct", "body": ["struct ${1:Nombre} {", "    ${2:campo}: ${3:text}", "}"], "description": "Ficha de datos" },
+  "Enum": { "prefix": "enum", "body": ["enum ${1:Nombre} {", "    ${2:Uno}", "    ${3:Dos}", "}"], "description": "Lista de opciones" },
+  "Match": { "prefix": "match", "body": ["match ${1:valor} {", "    ${2:Caso}: $0", "    else: ", "}"], "description": "Elegir según el caso" },
+  "Si": { "prefix": "if", "body": ["if ${1:condicion} {", "    $0", "}"], "description": "Decisión" },
+  "Si hay valor": { "prefix": "iflet", "body": ["if let ${1:x} = ${2:opcional} {", "    $0", "}"], "description": "Entra solo si el valor existe" },
+  "Para cada uno": { "prefix": "for", "body": ["for ${1:x} in ${2:lista} {", "    $0", "}"], "description": "Recorrer una lista" },
+  "Para contar": { "prefix": "fori", "body": ["for ${1:i} in 0..${2:10} {", "    $0", "}"], "description": "Contar desde 0" },
+  "Para un diccionario": { "prefix": "fork", "body": ["for ${1:clave}, ${2:valor} in ${3:dic} {", "    $0", "}"], "description": "Recorrer un diccionario" },
+  "Mientras": { "prefix": "while", "body": ["while ${1:condicion} {", "    $0", "}"], "description": "Repetir mientras se cumpla" },
+  "Prueba": { "prefix": "test", "body": ["test \"${1:qué se prueba}\" {", "    assert $0", "}"], "description": "Prueba" }
+}

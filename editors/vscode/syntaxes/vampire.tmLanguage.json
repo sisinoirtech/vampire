@@ -1,0 +1,90 @@
+{
+  "name": "Vampire",
+  "scopeName": "source.vampire",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#header" },
+        { "include": "#string" },
+        { "include": "#declarations" },
+        { "include": "#keywords" },
+        { "include": "#numbers" },
+        { "include": "#types" },
+        { "include": "#calls" },
+        { "include": "#operators" }
+      ]
+    },
+    "comment": { "name": "comment.line.double-slash.vampire", "match": "//.*$" },
+    "header": { "name": "punctuation.definition.header.vampire keyword.control.header.vampire", "match": "^\\s*---\\s*$" },
+    "string": {
+      "name": "string.quoted.double.vampire",
+      "begin": "\"",
+      "end": "\"|(?=$)",
+      "patterns": [
+        { "name": "constant.character.escape.vampire", "match": "\\\\([ntr\"\\\\{}]|u\\{[0-9a-fA-F]+\\})" },
+        { "name": "invalid.illegal.escape.vampire", "match": "\\\\." },
+        {
+          "name": "meta.embedded.interpolation.vampire",
+          "contentName": "source.vampire",
+          "begin": "\\{",
+          "end": "\\}|(?=$)",
+          "beginCaptures": { "0": { "name": "punctuation.definition.template-expression.begin.vampire" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.template-expression.end.vampire" } },
+          "patterns": [{ "include": "#code" }]
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.function.vampire" }, "2": { "name": "entity.name.function.vampire" } }
+        },
+        {
+          "match": "\\b(struct|enum)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+          "captures": { "1": { "name": "storage.type.vampire" }, "2": { "name": "entity.name.type.vampire" } }
+        },
+        {
+          "match": "\\b(use|import)\\s+([\\p{L}_][\\p{L}\\p{N}_]*(?:\\s*,\\s*[\\p{L}_][\\p{L}\\p{N}_]*)*)",
+          "captures": { "1": { "name": "keyword.control.import.vampire" }, "2": { "name": "entity.name.namespace.vampire" } }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        { "name": "entity.name.function.molly.vampire keyword.other.molly.vampire", "match": "\\bmolly\\b" },
+        { "name": "keyword.control.vampire", "match": "\\b(if|elif|else|match|for|in|while|break|continue|return|try|assert|test|use|import)\\b" },
+        { "name": "storage.type.vampire", "match": "\\b(let|var|fn|struct|enum)\\b" },
+        { "name": "storage.modifier.vampire", "match": "\\bpub\\b" },
+        { "name": "keyword.operator.logical.vampire", "match": "\\b(and|or|not)\\b" },
+        { "name": "constant.language.vampire", "match": "\\b(true|false|none)\\b" },
+        { "name": "variable.language.self.vampire", "match": "\\bself\\b" },
+        { "name": "invalid.illegal.reserved.vampire", "match": "\\b(sisi|noir|rex|vampire|module|unsafe)\\b" }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.vampire",
+      "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9][0-9_]*)?\\b"
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.vampire",
+          "match": "(?<![.\\p{L}\\p{N}_])(int|float|text|bool|list|dict)(?![\\p{L}\\p{N}_]|\\s*[(:=])"
+        },
+        { "name": "entity.name.type.vampire", "match": "\\b\\p{Lu}[\\p{L}\\p{N}_]*" }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        { "name": "support.function.vampire", "match": "(?<![.\\p{L}\\p{N}_])(print|input|len|max|min|abs|panic|int|float)(?=\\()" },
+        { "name": "support.function.vampire", "match": "(?<![.\\p{L}\\p{N}_])(files|args)(?=\\.)" },
+        { "name": "entity.name.function.vampire", "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\()" },
+        { "name": "variable.other.vampire", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
+      ]
+    },
+    "operators": { "name": "keyword.operator.vampire", "match": "->|\\?\\?|\\.\\.|[=!<>+*/-]=|[=<>+*/%?-]" }
+  }
+}

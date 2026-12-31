@@ -22,6 +22,7 @@ Necesitas Rust y `gcc` o `clang`. Las pruebas compilan programas reales y, si el
 | `src/cache.rs` | Guarda programas ya compilados |
 | `src/arena.rs` | Memoria rápida para el compilador |
 | `src/main.rs` | Comandos de la herramienta |
+| `editors/vscode/` | Extensión para VS Code |
 
 ## Agregar una prueba
 
@@ -30,6 +31,14 @@ Necesitas Rust y `gcc` o `clang`. Las pruebas compilan programas reales y, si el
 - `tests/panics/`: programas que deben detenerse, marcados igual.
 
 Los ejemplos de la documentación también se revisan.
+
+Las de la extensión se corren aparte, después de `cargo build`:
+
+```bash
+cd editors/vscode && npm install && npm test
+```
+
+Si agregas una palabra al lenguaje, agrégala también en `editors/vscode/syntaxes`; una prueba avisa si falta.
 
 ## Criterios
 

@@ -16,6 +16,8 @@ fn vampire(args: &[&str], file: &Path, input: &str, flags: &str) -> Output {
         .env("VAMPIRE_CFLAGS", flags)
         // Sin guardar resultados: cada prueba compila de verdad.
         .env("VAMPIRE_CACHE_DIR", "")
+        // Los archivos que crea un programa de prueba no quedan en el proyecto.
+        .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -196,4 +198,31 @@ fn documentation_examples_are_valid() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Los editores revisan así un archivo con cambios sin guardar.
+#[test]
+fn unsaved_text_replaces_the_file() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/run/archivos.vamp");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let check = |code: &str| vampire(&["check", "--json", "--stdin"], &file, code, "");
+    // Los archivos importados se buscan junto al original.
+    let o = check(&saved);
+    assert_eq!((text(&o.stdout), o.status.success()), (String::new(), true), "{}", text(&o.stderr));
+    let o = check(&saved.replace("print(p)", "print(pp)"));
+    assert!(text(&o.stdout).contains("no existe `pp`"));
+    // También sirve para un archivo que todavía no existe.
+    let o = vampire(&["check", "--stdin"], Path::new("/no/existe.vamp"), "molly { }", "");
+    assert!(o.status.success(), "{}", text(&o.stderr));
+}
+
+/// Windows explica de otra forma que una ruta es una carpeta.
+#[cfg(unix)]
+#[test]
+fn reading_a_folder_is_an_error() {
+    let file = std::env::temp_dir().join(format!("vampire-carpeta-{}.vamp", std::process::id()));
+    std::fs::write(&file, "---\nuse files\n---\nmolly { print(files.read(\"/\")) }\n").unwrap();
+    let o = vampire(&["run"], &file, "", "");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(text(&o.stdout), "Error(\"no se pudo leer `/`: es una carpeta\")\n");
 }

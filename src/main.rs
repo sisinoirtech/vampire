@@ -30,6 +30,7 @@ Uso:
   vampire build [archivo] [-o x]  crea un ejecutable optimizado
   vampire check [archivo]         revisa el código sin ejecutarlo
   vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
+  vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
   vampire test [archivo]          corre las pruebas del archivo
   vampire map [archivo]           resume permisos, tipos y funciones
   vampire guide                   muestra la guía del lenguaje
@@ -96,9 +97,17 @@ fn run() {
         }
         "check" => {
             let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
+            let stdin = args.iter().position(|a| a == "--stdin").map(|i| args.remove(i)).is_some();
             let file = only_file(args);
+            let text = stdin.then(|| {
+                let mut bytes = vec![];
+                if let Err(e) = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes) {
+                    fail(format!("no se pudo leer la entrada: {e}"));
+                }
+                bytes
+            });
             let start = std::time::Instant::now();
-            let (sources, checked) = analyze(file);
+            let (sources, checked) = analyze_with(file, text, false);
             let time = start.elapsed();
             report(&sources, &checked.diags, json);
             if checked.program.is_none() {
@@ -111,7 +120,7 @@ fn run() {
         }
         "test" => test(only_file(args)),
         "map" => {
-            let (sources, checked) = analyze_with(only_file(args), true);
+            let (sources, checked) = analyze_with(only_file(args), None, true);
             report(&sources, &checked.diags, false);
             for (s, lines) in sources.iter().zip(&checked.outline) {
                 println!("// {}", s.name);
@@ -179,13 +188,19 @@ fn default_output(file: &Path) -> PathBuf {
 /// Un archivo por leer: su ruta y quién lo importa.
 type Pending = (PathBuf, Option<diag::Span>);
 
+type Parsed = (Source, Result<ast::Module, Diag>);
+
 /// Lee un archivo y lo convierte en un módulo.
-fn read(id: usize, (path, from): &Pending) -> (Source, Result<ast::Module, Diag>) {
-    let name = path.display().to_string();
-    let text = std::fs::read(path).map_err(|e| match e.kind() {
+fn read(id: usize, file: &Pending) -> Parsed {
+    let text = std::fs::read(&file.0).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "no existe".to_string(),
         _ => e.to_string(),
     });
+    parse(id, file, text)
+}
+
+fn parse(id: usize, (path, from): &Pending, text: Result<Vec<u8>, String>) -> Parsed {
+    let name = path.display().to_string();
     let text = text.and_then(|t| match t.len() < u32::MAX as usize {
         true => Ok(t),
         false => Err("pesa más de 4 GB".into()),
@@ -206,7 +221,7 @@ fn read(id: usize, (path, from): &Pending) -> (Source, Result<ast::Module, Diag>
 }
 
 /// Lee varios archivos a la vez, repartidos entre los núcleos.
-fn read_all(first: usize, files: &[Pending]) -> Vec<(Source, Result<ast::Module, Diag>)> {
+fn read_all(first: usize, files: &[Pending]) -> Vec<Parsed> {
     let cores = if files.len() < 8 { 1 } else { cores() };
     if cores == 1 {
         return files.iter().enumerate().map(|(i, f)| read(first + i, f)).collect();
@@ -230,11 +245,12 @@ fn read_all(first: usize, files: &[Pending]) -> Vec<(Source, Result<ast::Module,
 }
 
 fn analyze(file: PathBuf) -> (Vec<Source>, check::Checked) {
-    analyze_with(file, false)
+    analyze_with(file, None, false)
 }
 
-/// `outline` pide además el resumen de cada archivo.
-fn analyze_with(file: PathBuf, outline: bool) -> (Vec<Source>, check::Checked) {
+/// `text` reemplaza el contenido del archivo principal, para revisar cambios que
+/// aún no se guardan. `outline` pide además el resumen de cada archivo.
+fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec<Source>, check::Checked) {
     let mut sources = vec![];
     let mut modules: Vec<ast::Module> = vec![];
     let mut diags = vec![];
@@ -245,7 +261,11 @@ fn analyze_with(file: PathBuf, outline: bool) -> (Vec<Source>, check::Checked) {
     // El archivo principal, luego todo lo que importa, y así sucesivamente.
     while modules.len() < queue.len() {
         let first = modules.len();
-        for (i, (source, parsed)) in read_all(first, &queue[first..]).into_iter().enumerate() {
+        let read = match text.take() {
+            Some(text) => vec![parse(0, &queue[0], Ok(text))],
+            None => read_all(first, &queue[first..]),
+        };
+        for (i, (source, parsed)) in read.into_iter().enumerate() {
             sources.push(source);
             let mut module = parsed.unwrap_or_else(|d| {
                 diags.push(d);
@@ -310,6 +330,7 @@ impl TempDir {
         let base = std::env::temp_dir();
         for n in 0..1000 {
             let dir = base.join(format!("vampire-{}-{n}", std::process::id()));
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut b = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
@@ -341,7 +362,7 @@ struct Exe {
 
 /// `release` elige entre compilar rápido y crear un programa rápido.
 fn compile(code: &str, release: bool) -> Exe {
-    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let cc = c_compiler();
     let mut flags: Vec<String> = vec!["-std=gnu11".into(), "-w".into(), "-fno-strict-aliasing".into()];
     let more: &[&str] = match release {
         true if cfg!(target_os = "linux") => {
@@ -351,6 +372,13 @@ fn compile(code: &str, release: bool) -> Exe {
         false => &["-O0"],
     };
     flags.extend(more.iter().map(|f| f.to_string()));
+    if cfg!(windows) {
+        // Sin bibliotecas aparte que copiar, y con la misma pila que en Linux.
+        flags.push("-static".into());
+        if !cc.to_string_lossy().contains("clang") {
+            flags.push("-Wl,--stack,8388608".into());
+        }
+    }
     if let Ok(extra) = std::env::var("VAMPIRE_CFLAGS") {
         flags.extend(extra.split_whitespace().map(String::from));
     }
@@ -385,14 +413,31 @@ fn compile(code: &str, release: bool) -> Exe {
     Exe { path, reused: false, _dir: None }
 }
 
+/// El compilador de C que indica la variable CC o el primero que haya.
+fn c_compiler() -> OsString {
+    if let Some(cc) = std::env::var_os("CC").filter(|c| !c.is_empty()) {
+        return cc;
+    }
+    let names = ["cc", "gcc", "clang"];
+    names.into_iter().find(|n| in_path(n.as_ref()).is_some()).unwrap_or("cc").into()
+}
+
+fn in_path(name: &std::ffi::OsStr) -> Option<PathBuf> {
+    let mut file = name.to_os_string();
+    if Path::new(name).extension().is_none() {
+        file.push(std::env::consts::EXE_SUFFIX);
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).map(|d| d.join(&file)).find(|p| p.is_file())
+}
+
 /// Ruta completa de un programa del sistema, si se encuentra.
 fn find_program(name: &std::ffi::OsStr) -> PathBuf {
     let direct = PathBuf::from(name);
     if direct.components().count() > 1 {
         return direct;
     }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let found = std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file());
+    let found = in_path(name);
     // `cc` suele ser un enlace: importa el compilador al que apunta.
     found.and_then(|p| std::fs::canonicalize(p).ok()).unwrap_or(direct)
 }
