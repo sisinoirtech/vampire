@@ -1,0 +1,99 @@
+---
+import grid
+---
+
+// Elegir solo el borde de cada casilla según lo que tiene al lado: pasto, agua, muros
+// y caminos.
+//
+//   let same = (c: grid.Cell) => world.get(c) == "grass"
+//   sheet.draw(w, autotile.edges(cell, same), at)        // lámina de 16 dibujos
+//   sheet.draw(w, autotile.blob(cell, same), at)         // lámina de 47 dibujos
+
+// Los cuatro lados: suma 1 si sigue arriba, 2 a la derecha, 4 abajo y 8 a la izquierda.
+// De 0, sola, a 15, rodeada.
+pub fn edges(c: grid.Cell, same: fn(grid.Cell) -> bool) -> int {
+    let at = (x: int, y: int, n: int) => if same(c + grid.Cell(x: x, y: y)) { n } else { 0 }
+    return at(0, -1, 1) + at(1, 0, 2) + at(0, 1, 4) + at(-1, 0, 8)
+}
+
+// Las cuatro esquinas: 1 arriba a la izquierda, 2 arriba a la derecha, 4 abajo a la
+// derecha y 8 abajo a la izquierda. Para láminas donde lo que cambia es la esquina.
+pub fn corners(c: grid.Cell, same: fn(grid.Cell) -> bool) -> int {
+    // Una esquina es de la misma clase si las cuatro casillas que la tocan lo son.
+    let full = (dx: int, dy: int, n: int) => {
+        let all = [(0, 0), (dx, 0), (0, dy), (dx, dy)].all((d) => same(c + grid.Cell(x: d.0, y: d.1)))
+        return if all { n } else { 0 }
+    }
+    return full(-1, -1, 1) + full(1, -1, 2) + full(1, 1, 4) + full(-1, 1, 8)
+}
+
+// Lados y esquinas juntos, sin contar las esquinas que no tienen los dos lados vecinos.
+// Los ocho bits van desde arriba, como las agujas del reloj.
+pub fn mask(c: grid.Cell, same: fn(grid.Cell) -> bool) -> int {
+    let ways = [(0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1)]
+    let on = ways.map((d) => same(c + grid.Cell(x: d.0, y: d.1)))
+    var out = 0
+    for i in 0..8 {
+        let counts = if i % 2 == 0 { on[i] } else { on[i] and on[i - 1] and on[(i + 1) % 8] }
+        if counts { out |= 1 << i }
+    }
+    return out
+}
+
+// Las 47 combinaciones posibles, de menor a mayor.
+let BLOBS = all_blobs()
+fn all_blobs() -> dict[int, int] {
+    var out: dict[int, int] = []
+    for m in 0..256 {
+        var ok = true
+        for i in [1, 3, 5, 7] { if m >> i & 1 == 1 and (m >> (i - 1) & 1 == 0 or m >> ((i + 1) % 8) & 1 == 0) { ok = false } }
+        if ok { out[m] = len(out) }
+    }
+    return out
+}
+// Qué dibujo de una lámina de 47, en el orden de sus números de `mask`.
+pub fn blob(c: grid.Cell, same: fn(grid.Cell) -> bool) -> int { return BLOBS[mask(c, same)] ?? 0 }
+
+// Pinta terrenos sobre una capa de un mapa: al cambiar una casilla, arregla las vecinas.
+//
+//   var grass = autotile.Brush(tiles: autotile.row(1))
+//   map.layers[0].tiles = grass.paint(map.layers[0].tiles, cell, true)
+pub struct Brush {
+    // El número de dibujo para cada valor de `edges`, `corners` o `blob`.
+    tiles: list[int]
+
+    private fn owns(self, tile: int) -> bool { return self.tiles.contains(tile) }
+
+    private fn pick(self, map: grid.Grid[int], c: grid.Cell) -> int {
+        let same = (n: grid.Cell) => self.owns(map.get(n) ?? 0)
+        let i = if len(self.tiles) >= 47 { blob(c, same) } else { edges(c, same) }
+        return self.tiles[i % len(self.tiles)]
+    }
+
+    // Con `on` en falso borra.
+    fn paint(self, map: grid.Grid[int], c: grid.Cell, on: bool) -> grid.Grid[int] {
+        var out = map
+        out.set(c, if on { self.tiles[0] } else { 0 })
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let n = c + grid.Cell(x: dx, y: dy)
+                if self.owns(out.get(n) ?? 0) { out.set(n, self.pick(out, n)) }
+            }
+        }
+        return out
+    }
+
+    // Arregla un mapa entero de una vez.
+    fn fix(self, map: grid.Grid[int]) -> grid.Grid[int] {
+        var out = map
+        for i, t in map.items { if self.owns(t) { out.items[i] = self.pick(map, grid.Cell(x: i % map.width, y: i / map.width)) } }
+        return out
+    }
+}
+
+// Dibujos seguidos, desde ese número.
+pub fn row(first: int, count: int = 16) -> list[int] {
+    var out: list[int] = []
+    for i in 0..count { out.push(first + i) }
+    return out
+}

@@ -63,6 +63,14 @@ extern "window.c" {
     fn vw_pad_rumble(pad: int, strength: float, seconds: float)
     fn vw_text(x: float, y: float, content: text, size: float, r: int, g: int, b: int, a: int)
     fn vw_pixel(x: int, y: int) -> int
+    fn vw_fill(points: list[float], order: list[int], soft: float, r: int, g: int, b: int, a: int)
+    fn vw_stroke(points: list[float], loop: bool, cap: int, join: int, soft: float, r: int, g: int, b: int, a: int)
+    fn vw_batch(id: int, data: list[float], width: float, height: float)
+    fn vw_limit(frames: float)
+    fn vw_vsync(how: int)
+    fn vw_fit(width: int, height: int, how: int)
+    fn vw_stat(what: int) -> int
+    fn vw_pen(what: int) -> float
     fn vw_draw(id: int, sx: float, sy: float, sw: float, sh: float, dx: float, dy: float, dw: float, dh: float,
         angle: float, px: float, py: float, flip: bool, r: int, g: int, b: int, a: int)
 }
@@ -119,6 +127,12 @@ pub enum Blend {
     Multiply
     // Reemplaza, con transparencia y todo.
     Replace
+    // Deja solo lo que la imagen tapa, para usarla de molde.
+    Mask
+    // Aclara sin pasarse, como dos linternas juntas.
+    Screen
+    // Hace un agujero con la forma de la imagen.
+    Erase
 }
 
 fn blend_code(b: Blend) -> int {
@@ -127,7 +141,49 @@ fn blend_code(b: Blend) -> int {
         Add: return 1
         Multiply: return 2
         Replace: return 3
+        Mask: return 4
+        Screen: return 5
+        Erase: return 6
     }
+}
+
+// Cómo entra el dibujo cuando la ventana cambia de tamaño.
+pub enum Fit {
+    // Un punto del dibujo es un punto de la ventana.
+    Exact
+    Stretch
+    // Entero, con franjas a los lados.
+    Bars
+    // Llena la ventana, aunque se corte un borde.
+    Cover
+    // Agrandado por números enteros: los puntos quedan todos iguales.
+    Pixels
+}
+
+// La punta de una línea, y cómo se unen dos tramos.
+pub enum Cap { Flat, Round, Square }
+pub enum Joint { Sharp, Round }
+
+// Un lápiz sobre la pantalla.
+pub struct Pen {
+    at: geometry.Vec2
+    is_down: bool
+    is_eraser: bool
+    // De 0 a 1.
+    pressure: float
+    // Cuánto se inclina a cada lado, en grados.
+    tilt: geometry.Vec2
+}
+
+// Un dibujo más dentro de un grupo grande; ver `draw_many`.
+pub struct Stamp {
+    part: Part
+    // Dónde va su pivote.
+    at: geometry.Vec2
+    scale: geometry.Vec2 = geometry.Vec2(x: 1, y: 1)
+    angle: float = 0
+    pivot: geometry.Vec2 = geometry.Vec2(x: 0.5, y: 0.5)
+    color: Color = WHITE
 }
 
 pub enum Cursor {
@@ -380,17 +436,97 @@ pub struct Window {
         unsafe { vw_mesh(id, data, order) }
     }
 
-    // Una línea con grosor que pasa por varios puntos.
-    fn polyline(self, points: list[geometry.Vec2], thickness: float, color: Color) {
-        for i in 1..len(points) {
-            let side = (points[i] - points[i - 1]).normalized().side() * (thickness / 2)
-            self.polygon([points[i - 1] + side, points[i] + side, points[i] - side, points[i - 1] - side], color)
-            if i > 1 and thickness > 2.0 { self.circle(points[i - 1], thickness / 2, color) }
+    // Una línea con grosor que pasa por varios puntos, de bordes suaves.
+    fn polyline(self, points: list[geometry.Vec2], thickness: float, color: Color, cap: Cap = Cap.Flat, joint: Joint = Joint.Round, loop: bool = false) {
+        self.tapered(points, [thickness], color, cap, joint, loop)
+    }
+
+    // Como `polyline`, con un grosor para cada punto: estelas, pinceladas y ramas. Si
+    // hay menos grosores que puntos, se reparten a lo largo.
+    fn tapered(self, points: list[geometry.Vec2], widths: list[float], color: Color, cap: Cap = Cap.Round, joint: Joint = Joint.Round, loop: bool = false) {
+        if len(points) < 2 or len(widths) == 0 { return }
+        var flat: list[float] = []
+        for i, p in points {
+            let t = float(i) / float(len(points) - 1) * float(len(widths) - 1)
+            let k = min(int(t) ?? 0, max(len(widths) - 2, 0))
+            let w = if len(widths) == 1 { widths[0] } else { widths[k] + (widths[k + 1] - widths[k]) * (t - float(k)) }
+            flat += [p.x, p.y, w]
         }
+        let c = match cap {
+            Flat: 0
+            Round: 1
+            Square: 2
+        }
+        unsafe { vw_stroke(flat, loop, c, if joint == Joint.Round { 1 } else { 0 }, 1, color.r, color.g, color.b, color.a) }
     }
 
     fn outline(self, points: list[geometry.Vec2], thickness: float, color: Color) {
-        if len(points) > 0 { self.polyline(points + [points[0]], thickness, color) }
+        if len(points) > 2 { self.polyline(points, thickness, color, Cap.Flat, Joint.Sharp, true) }
+    }
+
+    // Una figura de bordes suaves, con entradas o sin ellas. `soft` es cuánto mide el
+    // borde que se desvanece: con un número grande sirve para brillos y sombras.
+    fn shape(self, points: list[geometry.Vec2], color: Color, soft: float = 1) {
+        var flat: list[float] = []
+        for p in points { flat += [p.x, p.y] }
+        let order: list[int] = if geometry.is_convex(points) { [] } else { geometry.triangulate(points) }
+        unsafe { vw_fill(flat, order, soft / 2, color.r, color.g, color.b, color.a) }
+    }
+
+    // Miles de dibujos de una misma imagen, de una sola vez.
+    fn draw_many(self, image: Image, stamps: list[Stamp]) {
+        var data: list[float] = []
+        for s in stamps {
+            let c = s.color
+            data += [
+                s.part.x, s.part.y, s.part.width, s.part.height, s.at.x, s.at.y, s.scale.x, s.scale.y,
+                s.angle, s.pivot.x, s.pivot.y, float(((c.r << 8 | c.g) << 8 | c.b) << 8 | c.a),
+            ]
+        }
+        self.draw_packed(image, data)
+    }
+    // Lo mismo con los doce números de cada dibujo ya juntos, para no armarlos cada vez.
+    fn draw_packed(self, image: Image, data: list[float]) { unsafe { vw_batch(image.id, data, float(image.width), float(image.height)) } }
+
+    // ---- Cuadros y tamaño ----
+
+    // Cuántos cuadros por segundo como máximo. Con 0, los de la pantalla.
+    fn set_frame_limit(self, frames: float) { unsafe { vw_limit(frames) } }
+    // Espera a la pantalla para mostrar cada cuadro. Sin eso, la imagen puede cortarse
+    // pero responde antes.
+    fn set_vsync(self, on: bool) {
+        unsafe {
+            vw_vsync(if on { 1 } else { 0 })
+            if not on { vw_limit(-1) } else { vw_limit(0) }
+        }
+    }
+    // Cambia el tamaño del dibujo y cómo entra en la ventana.
+    fn set_view(var self, width: int, height: int, fit: Fit = Fit.Bars) {
+        self.width = width
+        self.height = height
+        unsafe { vw_fit(width, height, match fit {
+            Exact: 0
+            Stretch: 1
+            Bars: 2
+            Cover: 3
+            Pixels: 4
+        }) }
+    }
+    // El tamaño de la ventana en la pantalla.
+    fn size(self) -> geometry.Vec2 { unsafe { return geometry.vec2(float(vw_info(0)), float(vw_info(1))) } }
+    // Cuántas veces se mandó a dibujar y cuántos triángulos fueron en el cuadro anterior.
+    fn draw_calls(self) -> int { unsafe { return vw_stat(0) } }
+    fn triangles(self) -> int { unsafe { return vw_stat(1) } }
+
+    // El lápiz, si hay uno cerca de la pantalla.
+    fn pen(self) -> Pen? {
+        unsafe {
+            if vw_pen(0) == 0 { return none }
+            return Pen(
+                at: geometry.vec2(vw_pen(3), vw_pen(4)), is_down: vw_pen(1) == 1, is_eraser: vw_pen(2) == 1,
+                pressure: vw_pen(5), tilt: geometry.vec2(vw_pen(6), vw_pen(7)),
+            )
+        }
     }
 
     fn ring(self, center: geometry.Vec2, radius: float, thickness: float, color: Color) {
@@ -402,8 +538,7 @@ pub struct Window {
         let count = 24
         var points = [center]
         for i in 0..count + 1 { points.push(center + geometry.from_angle(from + (to - from) * float(i) / float(count)) * radius) }
-        // De a triángulos: un pedazo grande tiene entradas.
-        for i in 1..len(points) - 1 { self.polygon([center, points[i], points[i + 1]], color) }
+        self.shape(points, color)
     }
 
     // Un degradado de arriba abajo.
@@ -484,7 +619,7 @@ pub struct Window {
         for i in 0..sides {
             points.push(center + geometry.from_angle(float(i) * 6.283185307179586 / float(sides)) * radius)
         }
-        self.polygon(points, color)
+        self.shape(points, color)
     }
 
     // Dibuja una imagen con su esquina de arriba a la izquierda en `at`.

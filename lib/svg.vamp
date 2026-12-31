@@ -1,0 +1,84 @@
+---
+use files
+import geometry, image
+---
+
+// Dibujos SVG: se agrandan sin perder calidad, y sus trazos sirven de camino.
+//
+//   let logo = try svg.load("logo.svg")
+//   let big = try logo.bitmap(512).to_image()
+
+extern "svg.c" {
+    fn svg_error() -> text
+    fn svg_read(content: text) -> pointer?
+    fn svg_load(path: text) -> pointer?
+    fn svg_size(drawing: pointer, what: int) -> float
+    fn svg_paint(drawing: pointer, width: int, height: int, scale: float) -> bool
+    fn svg_at(i: int) -> int
+    fn svg_free(drawing: pointer)
+    fn svg_paths(drawing: pointer) -> int
+    fn svg_path_size(drawing: pointer, path: int) -> int
+    fn svg_path_at(drawing: pointer, path: int, i: int) -> float
+    fn svg_path_closed(drawing: pointer, path: int) -> bool
+}
+
+pub struct Drawing {
+    private data: pointer
+    // El tamaño con que se hizo.
+    size: geometry.Vec2
+
+    // Lo pinta de ese ancho.
+    fn bitmap(self, width: int) -> image.Bitmap {
+        let scale = float(width) / self.size.x
+        let height = max(int(self.size.y * scale + 0.5) ?? 1, 1)
+        unsafe {
+            if not svg_paint(self.data, width, height, scale) { return image.blank(max(width, 1), height) }
+            var pixels: list[int] = []
+            for i in 0..width * height { pixels.push(svg_at(i)) }
+            return image.Bitmap(width: width, height: height, pixels: pixels)
+        }
+    }
+
+    // Sus trazos como listas de puntos, para mover algo por ellos o para la física.
+    // `detail` es en cuántas partes se divide cada curva.
+    fn paths(self, detail: int = 8) -> list[Path] {
+        var out: list[Path] = []
+        unsafe {
+            for n in 0..svg_paths(self.data) {
+                let at = (i: int) => { unsafe { return geometry.vec2(svg_path_at(self.data, n, i * 2), svg_path_at(self.data, n, i * 2 + 1)) } }
+                let count = svg_path_size(self.data, n) / 2
+                if count == 0 { continue }
+                var points = [at(0)]
+                for i in 0..(count - 1) / 3 {
+                    let a = at(i * 3)
+                    let b = at(i * 3 + 1)
+                    let c = at(i * 3 + 2)
+                    let d = at(i * 3 + 3)
+                    // Una recta llega con las manijas sobre ella.
+                    let flat = geometry.closest_on_segment(b, a, d).distance(b) < 0.01 and geometry.closest_on_segment(c, a, d).distance(c) < 0.01
+                    if flat { points.push(d) } else { for k in 1..=detail { points.push(geometry.bezier(a, b, c, d, float(k) / float(detail))) } }
+                }
+                let closed = svg_path_closed(self.data, n)
+                if closed and len(points) > 1 and points[0].distance(points[len(points) - 1]) < 0.01 { points.pop() }
+                out.push(Path(points: points, closed: closed))
+            }
+        }
+        return out
+    }
+
+    fn free(self) { unsafe { svg_free(self.data) } }
+}
+
+pub struct Path {
+    points: list[geometry.Vec2]
+    closed: bool
+}
+
+fn made(data: pointer?) -> Drawing or Error {
+    unsafe {
+        if let d = data { return Drawing(data: d, size: geometry.vec2(svg_size(d, 0), svg_size(d, 1))) }
+        return Error(svg_error())
+    }
+}
+pub fn load(path: text) -> Drawing or Error { unsafe { return made(svg_load(path)) } }
+pub fn parse(content: text) -> Drawing or Error { unsafe { return made(svg_read(content)) } }

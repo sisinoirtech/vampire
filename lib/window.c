@@ -2,6 +2,7 @@
  *
  * Hay una sola ventana. Los colores van de 0 a 255 y los puntos de una figura
  * llegan como una lista x, y, x, y... */
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -17,6 +18,8 @@ typedef union {
     struct { uint32_t type, reserved; uint64_t time; uint32_t window, device; float x, y; } wheel;
     struct { uint32_t type, reserved; uint64_t time; uint32_t window; const char *text; } text;
     struct { uint32_t type, reserved; uint64_t time; uint32_t window; float x, y; const char *source, *data; } drop;
+    /* Lápiz: `axis` 0 es la presión, 1 y 2 la inclinación. */
+    struct { uint32_t type, reserved; uint64_t time; uint32_t window, pen, state; float x, y; union { uint32_t axis; bool eraser; } what; float value; } pen;
     struct { uint32_t type, reserved; uint64_t time, touch, finger; float x, y, dx, dy, pressure; } finger;
     uint8_t space[128];
 } Event;
@@ -24,6 +27,12 @@ typedef union {
 enum {
     INIT_VIDEO = 0x20,
     EVENT_QUIT = 0x100,
+    EVENT_CLOSE = 0x210,
+    EVENT_PEN_AWAY = 0x1301,
+    EVENT_PEN_DOWN = 0x1302,
+    EVENT_PEN_UP = 0x1303,
+    EVENT_PEN_MOVE = 0x1306,
+    EVENT_PEN_AXIS = 0x1307,
     EVENT_KEY_DOWN = 0x300,
     EVENT_KEY_UP = 0x301,
     EVENT_TEXT = 0x303,
@@ -54,6 +63,7 @@ enum {
     F(const char *, GetError, (void)) \
     F(void *, CreateWindow, (const char *, int, int, uint64_t)) \
     F(void, DestroyWindow, (void *)) \
+    F(uint32_t, GetWindowID, (void *)) \
     F(void *, CreateRenderer, (void *, const char *)) \
     F(void, DestroyRenderer, (void *)) \
     F(bool, SetRenderVSync, (void *, int)) \
@@ -69,6 +79,7 @@ enum {
     F(void *, CreateTexture, (void *, uint32_t, int, int, int)) \
     F(bool, UpdateTexture, (void *, const void *, const void *, int)) \
     F(bool, SetTextureBlendMode, (void *, uint32_t)) \
+    F(uint32_t, ComposeCustomBlendMode, (int, int, int, int, int, int)) \
     F(bool, SetTextureScaleMode, (void *, int)) \
     F(bool, SetTextureColorMod, (void *, uint8_t, uint8_t, uint8_t)) \
     F(bool, SetTextureAlphaMod, (void *, uint8_t)) \
@@ -150,6 +161,14 @@ static double relative_x, relative_y;
 static void **textures;
 static int64_t texture_count, texture_cap, windows_opened;
 static uint64_t last_frame;
+/* Cuadros por segundo como máximo (0 es sin límite), cuántas veces se mandó a
+ * dibujar y cuántos triángulos fueron en este cuadro y en el anterior. */
+static double most_frames;
+static int64_t calls, triangles, last_calls, last_triangles;
+static struct { double x, y, pressure, tilt_x, tilt_y; bool here, down, eraser; } pen;
+/* Las ventanas de más que alguien quiso cerrar; las maneja `desktop.c`. */
+static uint32_t closed[16];
+static int closed_count;
 
 /* Mandos conectados. Los botones guardan si están apretados y si lo estaban en
  * el cuadro anterior. */
@@ -281,13 +300,32 @@ static void take_finger(const Event *e) {
     fingers[at].id = e->finger.finger, fingers[at].x = x, fingers[at].y = y, fingers[at].pressure = e->finger.pressure;
 }
 
+static void take_pen(const Event *e) {
+    float x, y;
+    pen.here = e->pen.type != EVENT_PEN_AWAY;
+    if (!pen.here) {
+        pen.down = false;
+        return;
+    }
+    sdl.RenderCoordinatesFromWindow(renderer, e->pen.x, e->pen.y, &x, &y);
+    pen.x = x, pen.y = y;
+    if (e->pen.type == EVENT_PEN_DOWN) pen.down = true, pen.eraser = e->pen.what.eraser;
+    if (e->pen.type == EVENT_PEN_UP) pen.down = false, pen.pressure = 0;
+    if (e->pen.type == EVENT_PEN_AXIS && e->pen.what.axis == 0) pen.pressure = e->pen.value;
+    if (e->pen.type == EVENT_PEN_AXIS && e->pen.what.axis == 1) pen.tilt_x = e->pen.value;
+    if (e->pen.type == EVENT_PEN_AXIS && e->pen.what.axis == 2) pen.tilt_y = e->pen.value;
+}
+
 double vw_next_frame(void) {
     if (!window) return -1;
     if (last_frame) {
         sdl.RenderPresent(renderer);
-        uint64_t used = sdl.GetTicksNS() - last_frame, frame = 1000000000 / 60;
-        if (!vsync && used < frame) sdl.DelayNS(frame - used);
+        uint64_t used = sdl.GetTicksNS() - last_frame;
+        double most = most_frames > 0 ? most_frames : vsync ? 0 : 60;
+        uint64_t frame = most > 0 ? (uint64_t)(1e9 / most) : 0;
+        if (most_frames >= 0 && used < frame) sdl.DelayNS(frame - used);
     }
+    last_calls = calls, last_triangles = triangles, calls = triangles = 0;
     memset(pressed, 0, sizeof pressed), memset(released, 0, sizeof released);
     buttons_pressed = buttons_released = 0;
     wheel_x = wheel_y = 0, typed[0] = 0;
@@ -297,6 +335,11 @@ double vw_next_frame(void) {
     bool quit = false;
     while (sdl.PollEvent(&e)) {
         if (e.key.type == EVENT_QUIT) quit = true;
+        if (e.key.type == EVENT_CLOSE) {
+            if (e.key.window == sdl.GetWindowID(window)) quit = true;
+            else if (closed_count < 16) closed[closed_count++] = e.key.window;
+        }
+        if (e.pen.type >= EVENT_PEN_AWAY && e.pen.type <= EVENT_PEN_AXIS) take_pen(&e);
         if (e.key.type == EVENT_KEY_DOWN && !e.key.repeat && e.key.input < KEYS) pressed[e.key.input] = true;
         if (e.button.type == EVENT_BUTTON_DOWN) buttons_pressed |= UINT32_C(1) << ((e.button.input - 1) & 31);
         if (e.key.type == EVENT_KEY_UP && e.key.input < KEYS) released[e.key.input] = true;
@@ -338,7 +381,41 @@ double vw_finger_x(int64_t i) { return vw_finger_on(i) ? fingers[i].x : 0; }
 double vw_finger_y(int64_t i) { return vw_finger_on(i) ? fingers[i].y : 0; }
 double vw_finger_pressure(int64_t i) { return vw_finger_on(i) ? fingers[i].pressure : 0; }
 
+/* 0 si está cerca, 1 si toca, 2 si es la goma, 3 y 4 el lugar, 5 la presión, 6 y
+ * 7 la inclinación en grados. */
+double vw_pen(int64_t what) {
+    switch (what) {
+        case 0: return pen.here;
+        case 1: return pen.down;
+        case 2: return pen.eraser;
+        case 3: return pen.x;
+        case 4: return pen.y;
+        case 5: return pen.pressure;
+        case 6: return pen.tilt_x;
+        default: return pen.tilt_y;
+    }
+}
+
 /* ---- La ventana ---- */
+
+/* Para `desktop.c`. */
+void *vw_window(void) { return window; }
+bool vw_was_closed(uint32_t id) {
+    for (int i = 0; i < closed_count; i++)
+        if (closed[i] == id) return closed[i] = closed[--closed_count], true;
+    return false;
+}
+/* Negativo: sin ningún límite. */
+void vw_limit(double frames) { most_frames = frames; }
+void vw_vsync(int64_t how) { if (window) vsync = sdl.SetRenderVSync(renderer, (int)how) && how; }
+/* Cambia el tamaño del dibujo y cómo entra en la ventana: 0 tal cual, 1 estirado,
+ * 2 con franjas, 3 lleno aunque se corte y 4 por puntos enteros. */
+void vw_fit(int64_t width, int64_t height, int64_t how) {
+    if (!window || width < 1 || height < 1) return;
+    logical_width = (int)width, logical_height = (int)height;
+    sdl.SetRenderLogicalPresentation(renderer, logical_width, logical_height, (int)how);
+}
+int64_t vw_stat(int64_t what) { return what == 0 ? last_calls : last_triangles; }
 
 void vw_title(const char *title) { if (window) sdl.SetWindowTitle(window, title); }
 void vw_size(int64_t w, int64_t h) { if (window) sdl.SetWindowSize(window, (int)w, (int)h); }
@@ -504,7 +581,7 @@ void vw_clear(int64_t r, int64_t g, int64_t b) {
 
 void vw_rect(double x, double y, double w, double h, int64_t r, int64_t g, int64_t b, int64_t a) {
     Rect rect = {(float)x, (float)y, (float)w, (float)h};
-    if (color(r, g, b, a)) sdl.RenderFillRect(renderer, &rect);
+    if (color(r, g, b, a)) calls++, triangles += 2, sdl.RenderFillRect(renderer, &rect);
 }
 
 void vw_line(double ax, double ay, double bx, double by, int64_t r, int64_t g, int64_t b, int64_t a) {
@@ -527,8 +604,197 @@ void vw_polygon(const double *points, int64_t count, int64_t r, int64_t g, int64
             v[n++].texture = (Point){0, 0};
         }
     }
+    calls++, triangles += n / 3;
     sdl.RenderGeometry(renderer, NULL, v, n, NULL, 0);
     free(v);
+}
+
+/* ---- Figuras con bordes suaves ---- */
+
+typedef struct { Vertex *v; int count, cap; } Shape;
+
+static void corner(Shape *s, double x, double y, FloatColor c, double a) {
+    if (s->count == s->cap) {
+        int cap = s->cap ? s->cap * 2 : 256;
+        Vertex *more = realloc(s->v, (size_t)cap * sizeof *more);
+        if (!more) return;
+        s->v = more, s->cap = cap;
+    }
+    c.a *= (float)a;
+    s->v[s->count++] = (Vertex){{(float)x, (float)y}, c, {0, 0}};
+}
+
+static void quad(Shape *s, const double *p, FloatColor c, const double *a) {
+    static const int order[6] = {0, 1, 2, 0, 2, 3};
+    for (int i = 0; i < 6; i++) corner(s, p[order[i] * 2], p[order[i] * 2 + 1], c, a[order[i]]);
+}
+
+static void draw_shape(Shape *s) {
+    calls++, triangles += s->count / 3;
+    if (s->count >= 3) sdl.RenderGeometry(renderer, NULL, s->v, s->count, NULL, 0);
+    free(s->v);
+}
+
+/* Una figura cerrada de cualquier forma. `order` son sus triángulos y `soft`,
+ * cuántos puntos mide el borde que se desvanece. */
+void vw_fill(const double *p, int64_t len, const int64_t *order, int64_t order_len, double soft, int64_t r, int64_t g, int64_t b, int64_t a) {
+    int n = (int)(len / 2);
+    if (!window || n < 3) return;
+    FloatColor c = {(float)r / 255, (float)g / 255, (float)b / 255, (float)a / 255};
+    double area = 0;
+    for (int i = 0; i < n; i++) {
+        int j = (i + 1) % n;
+        area += p[i * 2] * p[j * 2 + 1] - p[j * 2] * p[i * 2 + 1];
+    }
+    double side = area > 0 ? 1 : -1;
+    double *in = malloc((size_t)n * 4 * sizeof *in);
+    if (!in) return;
+    double *out = in + n * 2;
+    for (int i = 0; i < n; i++) {
+        const double *q = p + (i + n - 1) % n * 2, *h = p + i * 2, *k = p + (i + 1) % n * 2;
+        double ax = h[0] - q[0], ay = h[1] - q[1], bx = k[0] - h[0], by = k[1] - h[1];
+        double la = sqrt(ax * ax + ay * ay), lb = sqrt(bx * bx + by * by);
+        if (la > 0) ax /= la, ay /= la;
+        if (lb > 0) bx /= lb, by /= lb;
+        double nx = (ay + by) * side, ny = -(ax + bx) * side, l = nx * nx + ny * ny;
+        double m = l > 0.2 ? soft / l : 0;
+        in[i * 2] = h[0] - nx * m, in[i * 2 + 1] = h[1] - ny * m;
+        out[i * 2] = h[0] + nx * m, out[i * 2 + 1] = h[1] + ny * m;
+    }
+    Shape s = {0};
+    if (order_len >= 3) {
+        for (int64_t i = 0; i + 2 < order_len; i += 3)
+            for (int j = 0; j < 3; j++)
+                if (order[i + j] >= 0 && order[i + j] < n) corner(&s, in[order[i + j] * 2], in[order[i + j] * 2 + 1], c, 1);
+    } else {
+        for (int i = 1; i + 1 < n; i++) corner(&s, in[0], in[1], c, 1), corner(&s, in[i * 2], in[i * 2 + 1], c, 1), corner(&s, in[i * 2 + 2], in[i * 2 + 3], c, 1);
+    }
+    static const double fade[4] = {1, 1, 0, 0};
+    for (int i = 0; soft > 0 && i < n; i++) {
+        int j = (i + 1) % n;
+        double e[8] = {in[i * 2], in[i * 2 + 1], in[j * 2], in[j * 2 + 1], out[j * 2], out[j * 2 + 1], out[i * 2], out[i * 2 + 1]};
+        quad(&s, e, c, fade);
+    }
+    free(in);
+    draw_shape(&s);
+}
+
+static void round_end(Shape *s, double x, double y, double radius, double from, double to, double soft, FloatColor c) {
+    int parts = 4 + (int)(radius * fabs(to - from) / 4);
+    if (parts > 48) parts = 48;
+    double in = radius - soft / 2 > 0 ? radius - soft / 2 : 0, out = radius + soft / 2;
+    static const double fade[4] = {1, 1, 0, 0};
+    for (int i = 0; i < parts; i++) {
+        double a = from + (to - from) * i / parts, b = from + (to - from) * (i + 1) / parts;
+        double ca = cos(a), sa = sin(a), cb = cos(b), sb = sin(b);
+        corner(s, x, y, c, 1), corner(s, x + ca * in, y + sa * in, c, 1), corner(s, x + cb * in, y + sb * in, c, 1);
+        double e[8] = {x + ca * in, y + sa * in, x + cb * in, y + sb * in, x + cb * out, y + sb * out, x + ca * out, y + sa * out};
+        quad(s, e, c, fade);
+    }
+}
+
+/* Una línea por varios puntos. Cada uno son tres números: x, y y su grosor. `cap`
+ * es la punta: 0 recta, 1 redonda y 2 cuadrada. `join`: 0 en ángulo y 1 redonda. */
+void vw_stroke(const double *p, int64_t len, bool loop, int64_t cap, int64_t join, double soft, int64_t r, int64_t g, int64_t b, int64_t a) {
+    int n = (int)(len / 3);
+    if (!window || n < 2) return;
+    FloatColor c = {(float)r / 255, (float)g / 255, (float)b / 255, (float)a / 255};
+    Shape s = {0};
+    static const double fade[4] = {0, 0, 1, 1}, full[4] = {1, 1, 1, 1};
+    int parts = loop ? n : n - 1;
+    /* La dirección de cada tramo. */
+    double *way = calloc((size_t)parts * 2 + 2, sizeof *way);
+    if (!way) return;
+    for (int i = 0; i < parts; i++) {
+        const double *f = p + i * 3, *t = p + (i + 1) % n * 3;
+        double x = t[0] - f[0], y = t[1] - f[1], l = sqrt(x * x + y * y);
+        way[i * 2] = l > 0 ? x / l : i ? way[i * 2 - 2] : 1, way[i * 2 + 1] = l > 0 ? y / l : i ? way[i * 2 - 1] : 0;
+    }
+    for (int i = 0; i < parts; i++) {
+        double e[2][2], w[2][2]; /* lugar y lado en cada punta del tramo */
+        for (int k = 0; k < 2; k++) {
+            int at = (i + k) % n, before = loop ? (at + parts - 1) % parts : at - 1, after = loop ? at % parts : at;
+            const double *h = p + at * 3;
+            double x = way[i * 2], y = way[i * 2 + 1], nx = -y, ny = x;
+            e[k][0] = h[0], e[k][1] = h[1];
+            if (before >= 0 && after < parts) {
+                /* El ángulo se reparte entre los dos tramos, si no es muy cerrado. */
+                double mx = -(way[before * 2 + 1] + way[after * 2 + 1]), my = way[before * 2] + way[after * 2];
+                double l = mx * mx + my * my;
+                if (l > 1) nx = mx * 2 / l, ny = my * 2 / l;
+            } else if (cap == 2) {
+                e[k][0] += (k ? x : -x) * h[2] / 2, e[k][1] += (k ? y : -y) * h[2] / 2;
+            }
+            w[k][0] = nx, w[k][1] = ny;
+        }
+        double half[2] = {p[i * 3 + 2] / 2, p[(i + 1) % n * 3 + 2] / 2};
+        /* Una línea más fina que un punto se ve más tenue. */
+        double thin = half[0] * 2 < soft ? half[0] * 2 / soft : 1;
+        FloatColor d = c;
+        d.a *= (float)thin;
+        for (int side = -1; side <= 1; side += 2) {
+            double q[8];
+            for (int k = 0; k < 2; k++) {
+                double in = half[k] - soft / 2 > 0 ? half[k] - soft / 2 : 0, out = in + soft;
+                int m = k ? 1 : 0;
+                q[m * 2] = e[k][0] + w[k][0] * out * side, q[m * 2 + 1] = e[k][1] + w[k][1] * out * side;
+                q[(3 - m) * 2] = e[k][0] + w[k][0] * in * side, q[(3 - m) * 2 + 1] = e[k][1] + w[k][1] * in * side;
+            }
+            quad(&s, q, d, fade);
+            double body[8] = {q[6], q[7], q[4], q[5], e[1][0], e[1][1], e[0][0], e[0][1]};
+            quad(&s, body, d, full);
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        const double *h = p + i * 3;
+        bool end = !loop && (i == 0 || i == n - 1);
+        double x = way[(i < parts ? i : parts - 1) * 2], y = way[(i < parts ? i : parts - 1) * 2 + 1];
+        if (end && cap == 1 && h[2] > soft) {
+            double at = atan2(y, x) + (i ? -1.5707963267948966 : 1.5707963267948966);
+            round_end(&s, h[0], h[1], h[2] / 2, at, at + 3.141592653589793, soft, c);
+        } else if (!end) {
+            int before = (i + parts - 1) % parts;
+            double dot = x * way[before * 2] + y * way[before * 2 + 1], cross = way[before * 2] * y - way[before * 2 + 1] * x;
+            if ((join == 1 && dot < 0.98) || dot < -0.5) {
+                double from = atan2(way[before * 2 + 1], way[before * 2]) + (cross > 0 ? -1.5707963267948966 : 1.5707963267948966);
+                double turn = atan2(cross, dot);
+                round_end(&s, h[0], h[1], h[2] / 2, from, from + turn, soft, c);
+            }
+        }
+    }
+    free(way);
+    draw_shape(&s);
+}
+
+static void *texture_at(int64_t id);
+
+/* Muchos dibujos de la misma imagen de una sola vez. Cada uno son doce números:
+ * la parte (x, y, ancho y alto), dónde va el pivote, la escala en x e y, el giro
+ * en radianes, el pivote de 0 a 1 y el color como 0xRRGGBBAA. */
+void vw_batch(int64_t id, const double *d, int64_t len, double width, double height) {
+    void *t = id ? texture_at(id) : NULL;
+    int n = (int)(len / 12);
+    if (!window || (id && !t) || n < 1) return;
+    Vertex *v = malloc((size_t)n * 4 * sizeof *v);
+    int *o = malloc((size_t)n * 6 * sizeof *o);
+    for (int i = 0; v && o && i < n; i++, d += 12) {
+        double w = d[2] * d[6], h = d[3] * d[7], co = cos(d[8]), si = sin(d[8]);
+        uint32_t rgba = (uint32_t)(int64_t)d[11];
+        FloatColor c = {(float)(rgba >> 24) / 255, (float)(rgba >> 16 & 255) / 255, (float)(rgba >> 8 & 255) / 255, (float)(rgba & 255) / 255};
+        for (int k = 0; k < 4; k++) {
+            double u = k == 1 || k == 2, q = k >= 2, x = (u - d[9]) * w, y = (q - d[10]) * h;
+            v[i * 4 + k] = (Vertex){{(float)(d[4] + x * co - y * si), (float)(d[5] + x * si + y * co)}, c,
+                {(float)((d[0] + u * d[2]) / width), (float)((d[1] + q * d[3]) / height)}};
+        }
+        static const int order[6] = {0, 1, 2, 0, 2, 3};
+        for (int k = 0; k < 6; k++) o[i * 6 + k] = i * 4 + order[k];
+    }
+    if (v && o) {
+        calls++, triangles += n * 2;
+        sdl.SetTextureColorMod(t, 255, 255, 255), sdl.SetTextureAlphaMod(t, 255);
+        sdl.RenderGeometry(renderer, t, v, n * 4, o, n * 6);
+    }
+    free(v), free(o);
 }
 
 /* Guarda una imagen de 4 bytes por punto. Entrega su número, o 0 si no pudo. */
@@ -594,6 +860,7 @@ void vw_draw(int64_t id, double sx, double sy, double sw, double sh, double dx, 
     Point pivot = {(float)px, (float)py};
     sdl.SetTextureColorMod(textures[i], (uint8_t)r, (uint8_t)g, (uint8_t)b);
     sdl.SetTextureAlphaMod(textures[i], (uint8_t)a);
+    calls++, triangles += 2;
     sdl.RenderTextureRotated(renderer, textures[i], &from, &to, angle, &pivot, flip ? FLIP_HORIZONTAL : 0);
 }
 
@@ -676,16 +943,21 @@ void vw_clear_alpha(int64_t r, int64_t g, int64_t b, int64_t a) {
     sdl.SetRenderDrawColor(renderer, (uint8_t)r, (uint8_t)g, (uint8_t)b, (uint8_t)a);
     sdl.RenderClear(renderer);
 }
-/* 0 encima, 1 sumar, 2 multiplicar y 3 reemplazar. */
+/* 0 encima, 1 sumar, 2 multiplicar, 3 reemplazar, 4 dejar solo lo que la imagen
+ * tapa, 5 aclarar y 6 borrar. */
+static uint32_t blend_mode(int64_t mode) {
+    static const uint32_t modes[4] = {1, 2, 4, 0};
+    if (mode >= 0 && mode < 4) return modes[mode];
+    /* 1 es cero, 2 uno, 4 uno menos el color, 5 la opacidad y 6 uno menos ella. */
+    if (mode == 4) return sdl.ComposeCustomBlendMode(1, 5, 1, 1, 5, 1);
+    if (mode == 5) return sdl.ComposeCustomBlendMode(2, 4, 1, 2, 6, 1);
+    return sdl.ComposeCustomBlendMode(1, 6, 1, 1, 6, 1);
+}
 void vw_blend(int64_t id, int64_t mode) {
-    static const uint32_t modes[4] = {1, 2, 4, 0};
     void *t = texture_at(id);
-    if (t && mode >= 0 && mode < 4) sdl.SetTextureBlendMode(t, modes[mode]);
+    if (t) sdl.SetTextureBlendMode(t, blend_mode(mode));
 }
-void vw_draw_blend(int64_t mode) {
-    static const uint32_t modes[4] = {1, 2, 4, 0};
-    if (window && mode >= 0 && mode < 4) sdl.SetRenderDrawBlendMode(renderer, modes[mode]);
-}
+void vw_draw_blend(int64_t mode) { if (window) sdl.SetRenderDrawBlendMode(renderer, blend_mode(mode)); }
 void vw_smooth(int64_t id, bool on) {
     void *t = texture_at(id);
     if (t) sdl.SetTextureScaleMode(t, on);
@@ -732,7 +1004,7 @@ void vw_mesh(int64_t id, const double *data, int64_t data_len, const int64_t *or
         o[i] = (int)order[i];
         ok = order[i] >= 0 && order[i] < count;
     }
-    if (ok) sdl.RenderGeometry(renderer, id ? texture_at(id) : NULL, v, count, indices ? o : NULL, indices);
+    if (ok) calls++, triangles += (indices ? indices : count) / 3, sdl.RenderGeometry(renderer, id ? texture_at(id) : NULL, v, count, indices ? o : NULL, indices);
     free(v), free(o);
 }
 

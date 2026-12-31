@@ -13,9 +13,26 @@ pub struct Camera {
     // Temblor: cuánto queda y hacia dónde va ahora.
     shaking: float = 0
     offset: geometry.Vec2 = geometry.Vec2()
+    // Cuánto gira la vista, en radianes.
+    rotation: float = 0
+    // Los puntos caen siempre en lugares enteros, para dibujos de puntos grandes.
+    pixel_perfect: bool = false
+    private speed: geometry.Vec2 = geometry.Vec2()
+    private lead: geometry.Vec2 = geometry.Vec2()
+    private last: geometry.Vec2? = none
 
-    fn to_screen(self, p: geometry.Vec2) -> geometry.Vec2 { return (p - self.center) * self.zoom + self.view / 2 + self.offset }
-    fn to_world(self, p: geometry.Vec2) -> geometry.Vec2 { return (p - self.view / 2 - self.offset) / self.zoom + self.center }
+    fn to_screen(self, p: geometry.Vec2) -> geometry.Vec2 {
+        var out = (p - self.center) * self.zoom
+        if self.rotation != 0 { out = out.rotated(-self.rotation) }
+        out = out + self.view / 2 + self.offset
+        if self.pixel_perfect { return geometry.vec2(float(math.round(out.x)), float(math.round(out.y))) }
+        return out
+    }
+    fn to_world(self, p: geometry.Vec2) -> geometry.Vec2 {
+        var out = p - self.view / 2 - self.offset
+        if self.rotation != 0 { out = out.rotated(self.rotation) }
+        return out / self.zoom + self.center
+    }
 
     // Para fondos lejanos: con `depth` 0 no se mueven, y con 1 van con el mundo.
     fn far(self, p: geometry.Vec2, depth: float) -> geometry.Vec2 {
@@ -24,6 +41,9 @@ pub struct Camera {
 
     // El rectángulo del mundo que se ve.
     fn visible(self) -> geometry.Rect {
+        if self.rotation != 0 {
+            return geometry.rect_from_points(geometry.Rect(width: self.view.x, height: self.view.y).corners().map((p) => self.to_world(p)))
+        }
         let corner = self.to_world(geometry.Vec2())
         return geometry.Rect(x: corner.x, y: corner.y, width: self.view.x / self.zoom, height: self.view.y / self.zoom)
     }
@@ -48,6 +68,47 @@ pub struct Camera {
         self.center = self.center.lerp(target, 1 - math.pow(2, -speed * dt))
     }
 
+    // Sigue sin golpes. `zone` es cuánto se puede mover el personaje sin que la cámara
+    // se mueva, a cada lado del centro. `ahead` son los segundos que se adelanta hacia
+    // donde camina.
+    fn track(var self, target: geometry.Vec2, dt: float, zone: geometry.Vec2 = geometry.Vec2(), ahead: float = 0, smooth: float = 0.15) {
+        if dt <= 0 { return }
+        let before = self.last ?? target
+        self.last = target
+        self.lead = self.lead.lerp((target - before) / dt * ahead, 1 - math.exp(-3 * dt))
+        let gap = target + self.lead - self.center
+        let push = (n: float, free: float) => if n > free { n - free } elif n < -free { n + free } else { 0 }
+        let goal = self.center + geometry.vec2(push(gap.x, zone.x), push(gap.y, zone.y))
+        (self.center, self.speed) = geometry.smooth_damp2(self.center, goal, self.speed, smooth, dt)
+    }
+
+    // Encuadra a varios a la vez, acercándose y alejándose. `margin` es el espacio
+    // alrededor, en puntos del mundo.
+    fn frame_all(var self, points: list[geometry.Vec2], margin: float, closest: float, farthest: float, dt: float) {
+        if len(points) == 0 { return }
+        let r = geometry.rect_from_points(points).grown(margin)
+        let zoom = math.clamp(min(self.view.x / max(r.width, 1), self.view.y / max(r.height, 1)), farthest, closest)
+        self.zoom = math.damp(self.zoom, zoom, 4, dt)
+        self.center = self.center.lerp(r.center(), 1 - math.exp(-5 * dt))
+    }
+
+    // Agranda dejando quieto un punto de la pantalla: la rueda del ratón.
+    fn zoom_at(var self, screen: geometry.Vec2, times: float, low: float = 0.1, high: float = 20) {
+        let before = self.to_world(screen)
+        self.zoom = math.clamp(self.zoom * times, low, high)
+        self.center += before - self.to_world(screen)
+    }
+
+    // Cómo se ve a mitad de camino entre dos cámaras.
+    fn lerp(self, o: Camera, t: float) -> Camera {
+        var out = self
+        out.center = self.center.lerp(o.center, t)
+        // Agrandar parejo se nota mejor si se multiplica en vez de sumar.
+        out.zoom = self.zoom * math.pow(o.zoom / self.zoom, t)
+        out.rotation = math.lerp_angle(self.rotation, o.rotation, t)
+        return out
+    }
+
     // Evita mostrar lo que está fuera del mundo.
     fn keep_inside(var self, low: geometry.Vec2, high: geometry.Vec2) {
         let half = self.view / 2 / self.zoom
@@ -62,4 +123,73 @@ pub struct Camera {
 fn inside(x: float, low: float, high: float) -> float {
     if low > high { return (low + high) / 2 }
     return math.clamp(x, low, high)
+}
+
+// Pasa suave de una cámara a otra.
+pub struct Transition {
+    private from: Camera? = none
+    private last: Camera? = none
+    private time: float = 0
+    private length: float = 1
+
+    // La próxima cámara entra de a poco desde lo que se ve ahora.
+    fn start(var self, seconds: float) {
+        self.from = self.last
+        self.time = 0
+        self.length = max(seconds, 0.0001)
+    }
+    fn update(var self, now: Camera, dt: float) -> Camera {
+        self.time += dt
+        var out = now
+        if let f = self.from {
+            if self.time < self.length { out = f.lerp(now, math.smooth(0, 1, self.time / self.length)) } else { self.from = none }
+        }
+        self.last = out
+        return out
+    }
+    fn is_done(self) -> bool { return self.from == none }
+}
+
+// Un mundo hecho de salas: la cámara se queda en una y pasa a la otra al cruzar.
+pub struct Rooms {
+    rooms: list[geometry.Rect]
+    current: int = -1
+    seconds: float = 0.5
+    private move: Transition = Transition()
+
+    // Verdadero cuando cambia de sala.
+    fn update(var self, camera: Camera, target: geometry.Vec2, dt: float) -> (Camera, bool) {
+        var here = self.current
+        if here < 0 or not self.rooms[here].contains(target) {
+            if let i = self.rooms.find((r) => r.contains(target)) { here = self.rooms.index_of(i) ?? here }
+        }
+        let changed = here != self.current
+        if changed and self.current >= 0 { self.move.start(self.seconds) }
+        self.current = here
+        var c = camera
+        c.center = target
+        if here >= 0 {
+            let r = self.rooms[here]
+            c.keep_inside(r.corner(), r.at(1, 1))
+        }
+        return (self.move.update(c, dt), changed)
+    }
+    fn is_moving(self) -> bool { return not self.move.is_done() }
+}
+
+// Divide la ventana para varios jugadores: a lo largo, a lo ancho o en cuatro. Cada uno
+// dibuja en su parte con `window.clip` y una cámara de ese tamaño.
+pub fn split(width: float, height: float, players: int, gap: float = 4) -> list[geometry.Rect] {
+    if players <= 1 { return [geometry.Rect(width: width, height: height)] }
+    let columns = if players == 2 { if width >= height { 2 } else { 1 } } else { math.ceil(math.sqrt(float(players))) }
+    let rows = (players + columns - 1) / columns
+    var out: list[geometry.Rect] = []
+    for i in 0..players {
+        // Si la última fila queda corta, se reparte el ancho.
+        let mine = if i / columns == rows - 1 { players - columns * (rows - 1) } else { columns }
+        let w = (width - gap * float(mine - 1)) / float(mine)
+        let h = (height - gap * float(rows - 1)) / float(rows)
+        out.push(geometry.Rect(x: float(i % columns) * (w + gap), y: float(i / columns) * (h + gap), width: w, height: h))
+    }
+    return out
 }

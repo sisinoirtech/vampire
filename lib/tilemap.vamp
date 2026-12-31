@@ -15,6 +15,17 @@ pub struct Layer {
     // El dibujo de cada casilla; 0 es nada.
     tiles: grid.Grid[int]
     visible: bool
+    // Las casillas dadas vuelta: 1 de lado, 2 de cabeza y 4 cruzada, sumadas.
+    turns: dict[int, int] = []
+    // Se mueve distinto que el resto, para fondos: 0.5 va a la mitad.
+    parallax: geometry.Vec2 = geometry.Vec2(x: 1, y: 1)
+    opacity: float = 1
+
+    fn set(var self, c: grid.Cell, tile: int, turn: int = 0) {
+        self.tiles.set(c, tile)
+        let i = c.y * self.tiles.width + c.x
+        if turn == 0 { self.turns.remove(i) } else { self.turns[i] = turn }
+    }
 }
 
 // Una marca puesta en el mapa: dónde nace el jugador, una puerta, un cofre.
@@ -41,6 +52,69 @@ pub struct Map {
     // Dibujos por los que no se puede pasar: los que en Tiled tienen la
     // propiedad `solid` marcada.
     solid: dict[int, bool]
+    // Los datos que se le pusieron a cada dibujo en el editor.
+    data: dict[int, dict[text, json.Json]] = []
+    // La forma con que choca, si no es la casilla entera: rampas, medias casillas.
+    shapes: dict[int, list[geometry.Vec2]] = []
+    // Dibujos que se mueven: qué dibujo se ve y por cuántos segundos.
+    moving: dict[int, list[(int, float)]] = []
+    time: float = 0
+    fields: dict[text, json.Json] = []
+    // Los números de una capa `IntGrid` de LDtk: 1 suelo, 2 agua, lo que se haya elegido.
+    numbers: dict[grid.Cell, int] = []
+    private source: json.Json = json.Json()
+
+    // Hace avanzar el agua y las antorchas.
+    fn update(var self, dt: float) { self.time += dt }
+
+    // El dibujo que se ve ahora en lugar de ese.
+    fn shown(self, tile: int) -> int {
+        if let steps = self.moving[tile] {
+            var whole = 0.0
+            for s in steps { whole += s.1 }
+            if whole <= 0 { return tile }
+            var t = self.time - whole * float(floor(self.time / whole))
+            for (id, time) in steps {
+                if t < time { return id }
+                t -= time
+            }
+        }
+        return tile
+    }
+
+    // Un dato de lo que hay en una casilla, mirando de la capa de arriba hacia abajo.
+    fn field(self, c: grid.Cell, name: text) -> json.Json? {
+        for l in self.layers.reversed() { if let d = self.data[l.tiles.get(c) ?? 0] { if let v = d[name] { return v } } }
+        return none
+    }
+
+    // Cambia una casilla durante el juego.
+    fn set(var self, layer: text, c: grid.Cell, tile: int, turn: int = 0) {
+        for i in 0..len(self.layers) { if self.layers[i].name == layer { self.layers[i].set(c, tile, turn) } }
+    }
+
+    // El mapa con los cambios, en el mismo formato, para guardarlo o abrirlo en el
+    // editor.
+    fn write(self) -> text {
+        var f = self.source.fields()
+        var layers: list[json.Json] = []
+        for l in items(self.source, "layers") {
+            var g = l.fields()
+            if let mine = self.layer(word(l, "name")) {
+                var all: list[json.Json] = []
+                for i, t in mine.tiles.items {
+                    let turn = mine.turns[i] ?? 0
+                    all.push(json.from_int(t + (turn & 1) * 2147483648 + (turn >> 1 & 1) * 1073741824 + (turn >> 2) * 536870912))
+                }
+                g["data"] = json.from_list(all)
+                g.remove("chunks")
+            }
+            layers.push(json.from_fields(g))
+        }
+        f["layers"] = json.from_list(layers)
+        f["infinite"] = json.from_bool(false)
+        return json.from_fields(f).write()
+    }
 
     fn layer(self, name: text) -> Layer? { return self.layers.find((l) => l.name == name) }
     fn mark(self, name: text) -> Mark? { return self.marks.find((m) => m.name == name) }
@@ -59,7 +133,8 @@ pub struct Map {
     fn is_solid(self, c: grid.Cell) -> bool {
         if c.x < 0 or c.y < 0 or c.x >= self.width or c.y >= self.height { return true }
         for l in self.layers {
-            if self.solid.contains(l.tiles.get(c) ?? 0) { return true }
+            let t = l.tiles.get(c) ?? 0
+            if self.solid.contains(t) and not self.shapes.contains(t) { return true }
         }
         return false
     }
@@ -98,6 +173,21 @@ pub struct Map {
         return out
     }
 
+    // Las formas con que chocan las casillas, en puntos del mundo: los rectángulos de
+    // `walls`, y aparte las rampas y las que tienen forma propia.
+    fn colliders(self) -> list[list[geometry.Vec2]] {
+        var out = self.walls().map((r) => r.corners())
+        for l in self.layers {
+            for i, t in l.tiles.items {
+                if let s = self.shapes[t] {
+                    let corner = geometry.vec2(float(i % self.width) * self.tile.x, float(i / self.width) * self.tile.y)
+                    out.push(s.map((p) => corner + turned(p, self.tile, l.turns[i] ?? 0)))
+                }
+            }
+        }
+        return out
+    }
+
     // Dibuja todas las capas visibles, solo lo que alcanza a ver la cámara.
     fn draw(self, w: window.Window, camera: camera.Camera) {
         for l in self.layers { if l.visible { self.draw_layer(w, camera, l) } }
@@ -105,22 +195,51 @@ pub struct Map {
 
     // Una sola, para poder poner personajes entre medio.
     fn draw_layer(self, w: window.Window, camera: camera.Camera, layer: Layer) {
-        let seen = camera.visible()
+        let layer_camera = moved(camera, layer.parallax)
+        let seen = layer_camera.visible()
+        var stamps: list[list[window.Stamp]] = self.sheets.map((s) => empty())
+        let color = window.WHITE.fade(int(255.0 * layer.opacity) ?? 255)
         let from = self.cell_at(seen.corner())
         let to = self.cell_at(seen.corner() + geometry.Vec2(x: seen.width, y: seen.height))
         for y in max(from.y, 0)..min(to.y + 1, self.height) {
             for x in max(from.x, 0)..min(to.x + 1, self.width) {
-                let tile = layer.tiles.get(grid.Cell(x: x, y: y)) ?? 0
+                let tile = self.shown(layer.tiles.get(grid.Cell(x: x, y: y)) ?? 0)
                 if tile == 0 { continue }
-                for s in self.sheets {
+                for i, s in self.sheets {
                     if tile >= s.first and tile < s.first + s.count {
-                        let at = camera.to_screen(geometry.Vec2(x: float(x) * self.tile.x, y: float(y) * self.tile.y))
-                        s.sheet.draw_with(w, tile - s.first, at, window.Look(scale: camera.zoom))
+                        let size = s.sheet.size()
+                        let n = tile - s.first
+                        let turn = layer.turns[y * self.width + x] ?? 0
+                        let cross = turn & 4 > 0
+                        let k = (on: bool) => if on { -layer_camera.zoom } else { layer_camera.zoom }
+                        stamps[i].push(window.Stamp(
+                            part: window.Part(x: float(n % s.sheet.columns) * size.x, y: float(n / s.sheet.columns) * size.y, width: size.x, height: size.y),
+                            // Los dibujos altos salen de su casilla hacia arriba.
+                            at: layer_camera.to_screen(geometry.Vec2(x: float(x) * self.tile.x + size.x / 2, y: float(y + 1) * self.tile.y - size.y / 2)),
+                            scale: geometry.vec2(k(if cross { turn & 2 > 0 } else { turn & 1 > 0 }), k(if cross { turn & 1 == 0 } else { turn & 2 > 0 })),
+                            angle: (if cross { 1.5707963267948966 } else { 0 }) - layer_camera.rotation,
+                            color: color,
+                        ))
                     }
                 }
             }
         }
+        for i, s in self.sheets { if len(stamps[i]) > 0 { w.draw_many(s.sheet.image, stamps[i]) } }
     }
+}
+
+fn empty() -> list[window.Stamp] { return [] }
+fn moved(c: camera.Camera, parallax: geometry.Vec2) -> camera.Camera {
+    var out = c
+    out.center = c.center.scaled(parallax)
+    return out
+}
+// Un punto de una casilla dada vuelta.
+fn turned(p: geometry.Vec2, size: geometry.Vec2, turn: int) -> geometry.Vec2 {
+    var q = if turn & 4 > 0 { geometry.vec2(p.y, p.x) } else { p }
+    if turn & 1 > 0 { q.x = size.x - q.x }
+    if turn & 2 > 0 { q.y = size.y - q.y }
+    return q
 }
 
 fn floor(x: float) -> int {
@@ -178,10 +297,17 @@ pub fn parse(content: text, from: text) -> Map or Error {
         marks: [],
         sheets: [],
         solid: [],
+        fields: properties(j),
+        source: j,
     )
-    for t in items(j, "tilesets") {
-        if word(t, "source") != "" { return Error("la lámina `{word(t, "source")}` está aparte: elige \"embed in map\" en Tiled") }
-        let first = number(t, "firstgid")
+    for entry in items(j, "tilesets") {
+        var t = entry
+        let first = number(entry, "firstgid")
+        let source = word(entry, "source")
+        if source != "" {
+            if source.ends_with(".tsx") { return Error("la lámina `{source}` está en XML: expórtala como JSON, o elige \"embed in map\" en Tiled") }
+            t = try json.parse(try filesystem.load(from + source))
+        }
         let columns = max(number(t, "columns"), 1)
         let count = number(t, "tilecount")
         let image = try image.load(from + word(t, "image"))
@@ -191,7 +317,22 @@ pub fn parse(content: text, from: text) -> Map or Error {
             sheet: sprite.Sheet(image: image, columns: columns, rows: max(count / columns, 1)),
         ))
         for tile in items(t, "tiles") {
-            if let s = properties(tile)["solid"] { if s.bool() ?? false { out.solid[first + number(tile, "id")] = true } }
+            let id = first + number(tile, "id")
+            let data = properties(tile)
+            if len(data) > 0 { out.data[id] = data }
+            if let s = data["solid"] { if s.bool() ?? false { out.solid[id] = true } }
+            let steps = items(tile, "animation")
+            if len(steps) > 0 { out.moving[id] = steps.map((s) => (first + number(s, "tileid"), decimal(s, "duration") / 1000)) }
+            if let shape = tile.get("objectgroup") {
+                if let o = items(shape, "objects").first() {
+                    let at = geometry.vec2(decimal(o, "x"), decimal(o, "y"))
+                    let points = items(o, "polygon")
+                    out.solid[id] = true
+                    out.shapes[id] = if len(points) > 2 { points.map((p) => at + geometry.vec2(decimal(p, "x"), decimal(p, "y"))) } else {
+                        geometry.Rect(x: at.x, y: at.y, width: decimal(o, "width"), height: decimal(o, "height")).corners()
+                    }
+                }
+            }
         }
     }
     for l in items(j, "layers") {
@@ -199,14 +340,33 @@ pub fn parse(content: text, from: text) -> Map or Error {
         let shown = l.get("visible") ?? json.from_bool(true)
         match word(l, "type") {
             "tilelayer": {
-                let data = items(l, "data").map((n) => n.int() ?? 0)
+                var data = items(l, "data").map((n) => n.int() ?? 0)
+                // Los mapas sin fin vienen en pedazos.
+                let chunks = items(l, "chunks")
+                if len(chunks) > 0 {
+                    data = [0; width * height]
+                    let x0 = number(l, "startx")
+                    let y0 = number(l, "starty")
+                    for c in chunks {
+                        for i, n in items(c, "data") {
+                            let x = number(c, "x") - x0 + i % max(number(c, "width"), 1)
+                            let y = number(c, "y") - y0 + i / max(number(c, "width"), 1)
+                            if x >= 0 and y >= 0 and x < width and y < height { data[y * width + x] = n.int() ?? 0 }
+                        }
+                    }
+                }
                 if len(data) != width * height { return Error("la capa `{name}` está comprimida: en Tiled elige el formato CSV") }
-                // Los números enormes son casillas giradas; se dibujan derechas.
-                let tiles = data.map((n) => n % 268435456)
+                // Los números enormes son casillas dadas vuelta.
+                var turns: dict[int, int] = []
+                for i, n in data { if n > 268435455 { turns[i] = (n >> 31 & 1) | (n >> 30 & 1) << 1 | (n >> 29 & 1) << 2 } }
+                let tiles = data.map((n) => n & 0xfffffff)
                 out.layers.push(Layer(
                     name: name,
                     tiles: grid.Grid(width: width, height: height, items: tiles),
                     visible: shown.bool() ?? true,
+                    turns: turns,
+                    opacity: l.get("opacity")?.float() ?? 1,
+                    parallax: geometry.vec2(l.get("parallaxx")?.float() ?? 1, l.get("parallaxy")?.float() ?? 1),
                 ))
             }
             "objectgroup": {
@@ -224,5 +384,78 @@ pub fn parse(content: text, from: text) -> Map or Error {
             else: {}
         }
     }
+    return out
+}
+
+// ---- LDtk ----
+
+// Los niveles de un proyecto de LDtk, cada uno como un mapa. Las capas de casillas se
+// llaman como en el editor; los números de `IntGrid` quedan en `Map.numbers`.
+pub fn load_ldtk(path: text) -> dict[text, Map] or Error {
+    let j = try json.parse(try filesystem.load(path))
+    let from = folder(path)
+    var out: dict[text, Map] = []
+    var sheets: list[Tiles] = []
+    // Todas las láminas comparten una misma cuenta, como en Tiled.
+    var firsts: dict[int, int] = []
+    var next = 1
+    var solid: dict[int, bool] = []
+    for t in items(j.get("defs") ?? json.null(), "tilesets") {
+        let picture = word(t, "relPath")
+        if picture == "" { continue }
+        let size = max(number(t, "tileGridSize"), 1)
+        let columns = max(number(t, "__cWid"), 1)
+        let rows = max(number(t, "__cHei"), 1)
+        firsts[number(t, "uid")] = next
+        sheets.push(Tiles(first: next, count: columns * rows, sheet: sprite.Sheet(image: try image.load(from + picture), columns: columns, rows: rows)))
+        // Una etiqueta `solid` marca los que chocan.
+        for tag in items(t, "enumTags") {
+            if word(tag, "enumValueId").lower() == "solid" { for id in items(tag, "tileIds") { solid[next + (id.int() ?? 0)] = true } }
+        }
+        next += columns * rows
+    }
+    for level in items(j, "levels") {
+        var map = Map(width: 0, height: 0, tile: geometry.vec2(16, 16), layers: [], marks: [], sheets: sheets, solid: solid, fields: ldtk_fields(level))
+        for l in items(level, "layerInstances") {
+            let size = max(number(l, "__gridSize"), 1)
+            let width = number(l, "__cWid")
+            let height = number(l, "__cHei")
+            if width < 1 or height < 1 { continue }
+            map.width = max(map.width, width)
+            map.height = max(map.height, height)
+            map.tile = geometry.vec2(float(size), float(size))
+            var layer = Layer(name: word(l, "__identifier"), tiles: grid.filled(width, height, 0), visible: l.get("visible")?.bool() ?? true, opacity: l.get("__opacity")?.float() ?? 1)
+            let first = firsts[number(l, "__tilesetDefUid")] ?? 1
+            for t in items(l, "gridTiles") + items(l, "autoLayerTiles") {
+                let px = items(t, "px").map((n) => n.int() ?? 0)
+                if len(px) < 2 { continue }
+                layer.set(grid.Cell(x: px[0] / size, y: px[1] / size), first + number(t, "t"), number(t, "f"))
+            }
+            for i, n in items(l, "intGridCsv") {
+                let v = n.int() ?? 0
+                if v != 0 { map.numbers[grid.Cell(x: i % width, y: i / width)] = v }
+            }
+            for e in items(l, "entityInstances") {
+                let px = items(e, "px").map((n) => n.float() ?? 0)
+                let pivot = items(e, "__pivot").map((n) => n.float() ?? 0)
+                if len(px) < 2 { continue }
+                let w = decimal(e, "width")
+                let h = decimal(e, "height")
+                map.marks.push(Mark(
+                    name: word(e, "iid"), kind: word(e, "__identifier"), fields: ldtk_fields(e),
+                    area: geometry.Rect(x: px[0] - w * (pivot.first() ?? 0), y: px[1] - h * (pivot.last() ?? 0), width: w, height: h),
+                ))
+            }
+            map.layers.insert(0, layer)
+        }
+        out[word(level, "identifier")] = map
+    }
+    if len(out) == 0 { return Error("`{path}` no es un proyecto de LDtk, o guarda sus niveles en archivos aparte") }
+    return out
+}
+
+fn ldtk_fields(j: json.Json) -> dict[text, json.Json] {
+    var out: dict[text, json.Json] = []
+    for f in items(j, "fieldInstances") { out[word(f, "__identifier")] = f.get("__value") ?? json.null() }
     return out
 }

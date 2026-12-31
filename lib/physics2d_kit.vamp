@@ -1,0 +1,276 @@
+---
+import geometry, math, physics2d, polygon, random
+---
+
+// Cosas armadas con la física en 2D: cuerdas, gelatinas, muñecos, autos, cajas que se
+// rompen y agua.
+//
+//   let rope = physics2d_kit.add_rope(world, a, b, 12, 4)
+//   world = rope.world
+
+pub struct Made {
+    world: physics2d.World
+    // Los cuerpos que se agregaron.
+    bodies: list[int]
+    joints: list[int] = []
+}
+
+// Una cuerda de `count` partes entre dos puntos. Para colgarla se une su primer cuerpo
+// a otro con `world.connect`.
+pub fn add_rope(world: physics2d.World, from: geometry.Vec2, to: geometry.Vec2, count: int, width: float, mass: float = 0.2) -> Made {
+    var w = world
+    var ids: list[int] = []
+    var joints: list[int] = []
+    let step = (to - from) / float(max(count, 1))
+    let length = step.length()
+    let turn = step.angle() - math.PI / 2
+    for i in 0..count {
+        let id = w.add(physics2d.Body(position: from + step * (float(i) + 0.5), rotation: turn, shape: physics2d.capsule(width, length), mass: mass, spin_drag: 2, drag: 0.1))
+        if i > 0 {
+            joints.push(w.connect(ids[i - 1], id, from + step * float(i), physics2d.Link.Pin))
+            if i > 1 { w.ignore(ids[i - 2], id) }
+        }
+        ids.push(id)
+    }
+    return Made(world: w, bodies: ids, joints: joints)
+}
+
+// Los puntos de una cuerda, para dibujarla con `window.polyline`.
+pub fn rope_points(world: physics2d.World, bodies: list[int]) -> list[geometry.Vec2] {
+    var out: list[geometry.Vec2] = []
+    for i, id in bodies {
+        let b = world.bodies[id]
+        let half = b.bounds()
+        let long = match b.shape {
+            Capsule(h, r): h + r
+            else: half.height / 2
+        }
+        if i == 0 { out.push(b.to_world(geometry.vec2(0, -long))) }
+        out.push(b.to_world(geometry.vec2(0, long)))
+    }
+    return out
+}
+
+// Una gelatina: un borde de bolitas unidas con resortes a un centro.
+pub fn add_soft(world: physics2d.World, center: geometry.Vec2, radius: float, count: int = 12, stiffness: float = 60, mass: float = 2) -> Made {
+    var w = world
+    let size = math.PI * radius / float(count) * 0.95
+    let middle = w.add(physics2d.Body(position: center, shape: physics2d.circle(radius * 0.35), mass: mass * 0.3))
+    var ids: list[int] = []
+    var joints: list[int] = []
+    let ring = geometry.regular_polygon(count, radius - size)
+    for p in ring { ids.push(w.add(physics2d.Body(position: center + p, shape: physics2d.circle(size), mass: mass * 0.7 / float(count), friction: 0.8))) }
+    for i in 0..count {
+        let next = (i + 1) % count
+        let gap = ring[i].distance(ring[next])
+        joints.push(w.add_joint(physics2d.Joint(a: ids[i], b: ids[next], link: physics2d.Link.Distance(gap * 0.7, gap * 1.15))))
+        joints.push(w.add_joint(physics2d.Joint(a: middle, b: ids[i], link: physics2d.Link.Spring(radius - size, stiffness * mass, 4 * mass))))
+        w.ignore(ids[i], ids[next])
+    }
+    return Made(world: w, bodies: [middle] + ids, joints: joints)
+}
+// El borde de una gelatina, para dibujarla como una figura.
+pub fn soft_outline(world: physics2d.World, bodies: list[int]) -> list[geometry.Vec2] {
+    let center = world.bodies[bodies[0]].position
+    return bodies.skip(1).map((i) => {
+        let b = world.bodies[i]
+        return b.position + (b.position - center).normalized() * b.bounds().width * 0.5
+    })
+}
+
+pub struct Limb {
+    name: text
+    at: geometry.Vec2
+    width: float
+    height: float
+    // De qué parte cuelga, y en qué punto se unen.
+    parent: text = ""
+    joint: geometry.Vec2 = geometry.Vec2()
+    // Cuánto dobla para cada lado.
+    low: float = -0.6
+    high: float = 0.6
+}
+
+// Un muñeco de once partes, de esa altura, con los pies en `feet`.
+pub fn human(feet: geometry.Vec2, height: float) -> list[Limb] {
+    let u = height / 100
+    let p = (x: float, y: float) => feet + geometry.vec2(x * u, -y * u)
+    var out = [
+        Limb(name: "torso", at: p(0, 62), width: 20 * u, height: 32 * u),
+        Limb(name: "head", at: p(0, 90), width: 15 * u, height: 17 * u, parent: "torso", joint: p(0, 80), low: -0.5, high: 0.5),
+    ]
+    for (side, x) in [("left", -1.0), ("right", 1.0)] {
+        out += [
+            Limb(name: side + "_arm", at: p(x * 12, 68), width: 7 * u, height: 20 * u, parent: "torso", joint: p(x * 12, 77), low: -2.6, high: 2.6),
+            Limb(name: side + "_hand", at: p(x * 12, 48), width: 6 * u, height: 20 * u, parent: side + "_arm", joint: p(x * 12, 58), low: -2.2, high: 0.1),
+            Limb(name: side + "_thigh", at: p(x * 5, 35), width: 9 * u, height: 24 * u, parent: "torso", joint: p(x * 5, 46), low: -1.6, high: 0.8),
+            Limb(name: side + "_leg", at: p(x * 5, 12), width: 8 * u, height: 24 * u, parent: side + "_thigh", joint: p(x * 5, 24), low: -0.1, high: 2.2),
+        ]
+    }
+    return out
+}
+pub fn add_ragdoll(world: physics2d.World, limbs: list[Limb], mass: float = 10, layer: int = 0) -> Made {
+    var w = world
+    var ids: dict[text, int] = []
+    var joints: list[int] = []
+    var area = 0.0
+    for l in limbs { area += l.width * l.height }
+    for l in limbs {
+        let id = w.add(physics2d.Body(position: l.at, shape: physics2d.capsule(l.width, max(l.height, l.width)), mass: mass * l.width * l.height / area, friction: 0.7, spin_drag: 1, layer: layer))
+        // Sus propias partes no chocan entre sí.
+        for _, other in ids { w.ignore(other, id) }
+        ids[l.name] = id
+        if let parent = ids[l.parent] {
+            let j = w.connect(parent, id, l.joint, physics2d.Link.Pin)
+            w.joints[j].low_angle = l.low
+            w.joints[j].high_angle = l.high
+            joints.push(j)
+        }
+    }
+    return Made(world: w, bodies: ids.values(), joints: joints)
+}
+
+// Un auto de lado: una carrocería y dos ruedas con amortiguador. Para acelerar se
+// cambia `motor_speed` de sus uniones.
+pub fn add_car(world: physics2d.World, at: geometry.Vec2, width: float, height: float, wheel: float, mass: float = 10, power: float = 100000) -> Made {
+    var w = world
+    let body = w.add(physics2d.Body(position: at, shape: physics2d.box(width, height), mass: mass, friction: 0.3))
+    var joints: list[int] = []
+    var ids = [body]
+    for side in [-0.32, 0.32] {
+        let p = at + geometry.vec2(width * side, height * 0.6)
+        let id = w.add(physics2d.Body(position: p, shape: physics2d.circle(wheel), mass: mass * 0.08, friction: 1.6))
+        let link = physics2d.Link.Wheel(geometry.vec2(0, 1), mass * 180, mass * 12)
+        let j = w.connect(body, id, p, link)
+        w.joints[j].motor_force = power
+        joints.push(j)
+        ids.push(id)
+    }
+    return Made(world: w, bodies: ids, joints: joints)
+}
+pub fn drive(world: physics2d.World, car: list[int], speed: float) -> physics2d.World {
+    var w = world
+    for j in car { w.joints[j].motor_speed = speed }
+    return w
+}
+
+// Rompe un cuerpo en pedazos desde el lugar del golpe. El viejo queda apagado.
+pub fn shatter(world: physics2d.World, body: int, at: geometry.Vec2, count: int, force: float, seed: int = 1) -> Made {
+    var w = world
+    let b = w.bodies[body]
+    let shape = match b.shape {
+        Polygon(points): points
+        Box(h): geometry.Rect(x: -h.x, y: -h.y, width: h.x * 2, height: h.y * 2).corners()
+        Circle(r): geometry.regular_polygon(14, r)
+        else: {
+            let r = b.bounds()
+            geometry.Rect(x: -r.width / 2, y: -r.height / 2, width: r.width, height: r.height).corners()
+        }
+    }
+    var dice = random.from_seed(seed)
+    let hit = b.to_local(at)
+    let size = geometry.rect_from_points(shape)
+    // Más pedazos, y más chicos, cerca del golpe.
+    var seeds: list[geometry.Vec2] = []
+    for i in 0..count {
+        let p = dice.in_rect(size)
+        seeds.push(if i % 2 == 0 { p.lerp(hit, 0.6) } else { p })
+    }
+    let whole = max(abs(geometry.polygon_area(shape)), 0.0001)
+    var ids: list[int] = []
+    for piece in polygon.shatter(shape, seeds) {
+        let area = abs(geometry.polygon_area(piece))
+        if area < whole / 400 { continue }
+        let c = b.to_world(geometry.polygon_center(piece))
+        var part = b
+        part.position = c
+        part.shape = physics2d.polygon(piece)
+        part.mass = max(b.mass, 0.1) * area / whole
+        part.velocity = b.velocity_at(c) + (c - at).normalized() * (force / (1 + c.distance(at) / max(size.width, 1)))
+        part.asleep = false
+        ids.push(w.add(part))
+    }
+    w.bodies[body].active = false
+    return Made(world: w, bodies: ids)
+}
+
+// ---- Agua ----
+
+// Una superficie con olas: salpica cuando algo entra y lo hace flotar.
+pub struct Water {
+    area: geometry.Rect
+    // La altura de cada columna respecto del nivel quieto, y su velocidad.
+    heights: list[float]
+    private speeds: list[float]
+    stiffness: float = 40
+    damping: float = 1.2
+    spread: float = 0.22
+    density: float = 0.0015
+    drag: float = 3
+
+    private fn step_width(self) -> float { return self.area.width / float(max(len(self.heights) - 1, 1)) }
+
+    // Un golpe en ese lugar.
+    fn splash(var self, x: float, speed: float, width: float = 1) {
+        let k = (x - self.area.x) / self.step_width()
+        for i in 0..len(self.speeds) {
+            let d = abs(float(i) - k) * self.step_width() / max(width, self.step_width())
+            if d < 1 { self.speeds[i] += speed * (1 - d) }
+        }
+    }
+
+    fn update(var self, dt: float) {
+        for i in 0..len(self.heights) {
+            self.speeds[i] += (-self.stiffness * self.heights[i] - self.damping * self.speeds[i]) * dt
+            self.heights[i] += self.speeds[i] * dt
+        }
+        // Cada columna tira de las de al lado.
+        for _ in 0..4 {
+            let old = self.heights
+            for i in 0..len(old) {
+                let left = old[max(i - 1, 0)]
+                let right = old[min(i + 1, len(old) - 1)]
+                let pull = (left + right - old[i] * 2) * self.spread
+                self.heights[i] += pull * 0.5
+                self.speeds[i] += pull * 2
+            }
+        }
+    }
+
+    // A qué altura está el agua en ese lugar del mundo.
+    fn level(self, x: float) -> float {
+        let t = math.clamp((x - self.area.x) / self.step_width(), 0, float(len(self.heights) - 1))
+        let i = math.floor(t)
+        return self.area.y - math.lerp(self.heights[i], self.heights[min(i + 1, len(self.heights) - 1)], t - float(i))
+    }
+
+    // Hace flotar lo que esté adentro, y las olas que eso levanta.
+    fn float_bodies(var self, world: physics2d.World, dt: float) -> physics2d.World {
+        var w = world
+        for i in 0..len(w.bodies) {
+            let b = w.bodies[i]
+            if b.mass <= 0 or not b.active or b.position.x < self.area.x or b.position.x > self.area.x + self.area.width { continue }
+            let r = b.bounds()
+            let level = self.level(b.position.x)
+            let under = math.clamp((r.y + r.height - level) / max(r.height, 0.001), 0, 1)
+            if under <= 0 or r.y > self.area.y + self.area.height { continue }
+            w.wake(i)
+            w.bodies[i].velocity -= w.gravity * (r.width * r.height * self.density * under / b.mass * dt)
+            let slow = 1 / (1 + self.drag * under * dt)
+            w.bodies[i].velocity = w.bodies[i].velocity * slow
+            w.bodies[i].spin *= slow
+            if under < 1 { self.splash(b.position.x, -b.velocity.y * dt * 4, r.width / 2) }
+        }
+        return w
+    }
+
+    // El contorno, para dibujarlo.
+    fn shape(self) -> list[geometry.Vec2] {
+        var out: list[geometry.Vec2] = []
+        for i, h in self.heights { out.push(geometry.vec2(self.area.x + float(i) * self.step_width(), self.area.y - h)) }
+        return out + [self.area.at(1, 1), self.area.at(0, 1)]
+    }
+    fn surface(self) -> list[geometry.Vec2] { return self.shape().take(len(self.heights)) }
+}
+
+pub fn water(area: geometry.Rect, columns: int = 60) -> Water { return Water(area: area, heights: [0.0; columns], speeds: [0.0; columns]) }

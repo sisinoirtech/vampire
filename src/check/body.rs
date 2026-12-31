@@ -348,11 +348,14 @@ impl<'d> Body<'d> {
         span: Span,
         out: &mut Vec<Stmt>,
     ) -> bool {
+        // Si la primera rama es `0` o `none`, la otra sabe mejor de qué tipo son.
+        let first = open(slot) && weak(then) && !weak(other);
+        let before = first.then(|| self.value_block(other, slot, span));
         self.f.scopes.push(vec![]);
         let cond = self.cond(cond);
         let (then, a) = self.value_block(then, slot, span);
         self.f.scopes.pop();
-        let (other, b) = self.value_block(other, slot, span);
+        let (other, b) = before.unwrap_or_else(|| self.value_block(other, slot, span));
         out.push(Stmt::If { cond, then, other });
         a && b
     }
@@ -884,7 +887,16 @@ impl<'d> Body<'d> {
         let mut out = vec![];
         let mut seen: HashSet<String> = HashSet::default();
         let mut all_end = true;
-        for arm in arms {
+        // Los casos que terminan en `0` o `none` van después, cuando ya se sabe el tipo.
+        let mut order: Vec<usize> = (0..arms.len()).collect();
+        if open(slot) {
+            order.sort_by_key(|i| weak(&arms[*i].body));
+        }
+        let late = other.filter(|o| open(slot) && arms.iter().all(|a| weak(&a.body)) && !weak(&o.1));
+        let late = late.map(|(span, block)| self.value_block(block, slot, *span));
+        let mut places = vec![];
+        for i in order {
+            let arm = &arms[i];
             self.f.scopes.push(vec![]);
             let mut patterns = vec![];
             for p in &arm.patterns {
@@ -895,13 +907,19 @@ impl<'d> Body<'d> {
                 }
                 patterns.extend(pattern);
             }
-            if arm.patterns.len() > 1
-                && patterns.iter().any(|p| matches!(p, Pattern::Case(_, v) if !v.is_empty()))
-            {
+            let named = |p: &ast::Pattern| matches!(p, ast::Pattern::Case(_, v) if v.iter().any(|n| n.text != "_"));
+            if arm.patterns.len() > 1 {
+                patterns.iter_mut().for_each(|p| {
+                    if let Pattern::Case(_, v) = p {
+                        v.clear();
+                    }
+                });
+            }
+            if arm.patterns.len() > 1 && arm.patterns.iter().any(named) {
                 self.error_help(
                     "con varios casos juntos no se pueden guardar sus datos",
                     arm.span,
-                    "sepáralos, o usa los que no llevan datos",
+                    "sepáralos, o escribe `_` en vez de cada dato",
                 );
             }
             let guard = arm.guard.as_ref().map(|g| self.want(g, &Ty::Bool));
@@ -910,7 +928,13 @@ impl<'d> Body<'d> {
             all_end &= ends;
             if !patterns.is_empty() {
                 out.push(Arm { patterns, guard, body });
+                places.push(i);
             }
+        }
+        if places.windows(2).any(|w| w[0] > w[1]) {
+            let mut all: Vec<(usize, Arm)> = places.into_iter().zip(out).collect();
+            all.sort_by_key(|a| a.0);
+            out = all.into_iter().map(|a| a.1).collect();
         }
         let missing: Vec<String> = match &ty {
             Ty::Enum(i, _) => {
@@ -928,7 +952,7 @@ impl<'d> Body<'d> {
                 if missing.is_empty() && ty != Ty::Bad {
                     self.error("este `else` sobra: ya están todos los casos", *span);
                 }
-                let (b, ends) = self.value_block(block, slot, *span);
+                let (b, ends) = late.unwrap_or_else(|| self.value_block(block, slot, *span));
                 all_end &= ends;
                 b
             }
@@ -2866,6 +2890,19 @@ fn operator_help(op: BinOp) -> String {
             format!("para usar `{}`, define `fn {n}(self, otro: ...) -> ...` en el `struct`", op.symbol())
         }
         None => "ese operador no se puede definir".into(),
+    }
+}
+
+/// Si todavía no se sabe qué tipo entrega un `if` o `match` usado como valor.
+fn open(slot: &Option<Slot>) -> bool {
+    slot.as_ref().is_some_and(|s| s.ty.is_none())
+}
+
+/// Si un bloque termina en un valor cuyo tipo depende de los demás.
+fn weak(b: &ast::Block) -> bool {
+    match b.last().map(|s| &s.kind) {
+        Some(StmtKind::Expr(e)) => needs_hint(e) || matches!(e.kind, ExprKind::Int(_)),
+        _ => false,
     }
 }
 

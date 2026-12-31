@@ -1,0 +1,335 @@
+---
+import geometry, math, window
+---
+
+// Más formas de dibujar en 2D: esquinas redondas, rayas, degradados, fondos que se
+// repiten, estelas, máscaras y capas.
+
+// ---- Figuras ----
+
+// `corners` son los radios: uno para las cuatro, o uno para cada una desde arriba a
+// la izquierda, como las agujas del reloj.
+pub fn rounded(r: geometry.Rect, corners: list[float]) -> list[geometry.Vec2] {
+    var out: list[geometry.Vec2] = []
+    let most = min(r.width, r.height) / 2
+    for i, p in r.corners() {
+        let radius = math.clamp(if len(corners) == 0 { 0 } else { corners[i % len(corners)] }, 0, most)
+        let inward = geometry.vec2(if i == 0 or i == 3 { radius } else { -radius }, if i < 2 { radius } else { -radius })
+        if radius < 0.5 {
+            out.push(p)
+            continue
+        }
+        let parts = max(math.ceil(radius / 3), 4)
+        for k in 0..=parts { out.push(p + inward + geometry.from_angle(math.PI + math.PI / 2 * (float(i) + float(k) / float(parts))) * radius) }
+    }
+    return out
+}
+
+pub fn rounded_rect(w: window.Window, r: geometry.Rect, radius: float, color: window.Color) { w.shape(rounded(r, [radius]), color) }
+pub fn rounded_border(w: window.Window, r: geometry.Rect, radius: float, thickness: float, color: window.Color) {
+    w.outline(rounded(r.grown(-thickness / 2), [max(radius - thickness / 2, 0)]), thickness, color)
+}
+
+// Una sombra difusa debajo de un panel.
+pub fn shadow(w: window.Window, r: geometry.Rect, radius: float, blur: float, color: window.Color) { w.shape(rounded(r, [max(radius, blur / 2)]), color, blur) }
+
+pub fn ellipse(center: geometry.Vec2, rx: float, ry: float, angle: float = 0) -> list[geometry.Vec2] {
+    return geometry.regular_polygon(math.clamp(math.ceil(max(rx, ry)), 16, 96), 1).map((p) => center + geometry.vec2(p.x * rx, p.y * ry).rotated(angle))
+}
+pub fn star(center: geometry.Vec2, outer: float, inner: float, points: int = 5, angle: float = -1.5707963267948966) -> list[geometry.Vec2] {
+    var out: list[geometry.Vec2] = []
+    for i in 0..points * 2 {
+        out.push(center + geometry.from_angle(angle + math.PI * float(i) / float(points)) * if i % 2 == 0 { outer } else { inner })
+    }
+    return out
+}
+pub fn heart(center: geometry.Vec2, size: float) -> list[geometry.Vec2] {
+    var out: list[geometry.Vec2] = []
+    for i in 0..40 {
+        let t = math.TAU * float(i) / 40
+        let s = math.sin(t)
+        let x = 16 * s * s * s
+        let y = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
+        out.push(center + geometry.vec2(x, -y) * (size / 34))
+    }
+    return out
+}
+
+// Un anillo o una parte de él: barras redondas y tiempos de espera. `from` y `to` son
+// ángulos.
+pub fn ring_part(w: window.Window, center: geometry.Vec2, radius: float, thickness: float, from: float, to: float, color: window.Color, round: bool = false) {
+    if abs(to - from) < 0.001 { return }
+    let parts = max(math.ceil(abs(to - from) * radius / 4), 4)
+    var points: list[geometry.Vec2] = []
+    for i in 0..=parts { points.push(center + geometry.from_angle(from + (to - from) * float(i) / float(parts)) * radius) }
+    w.polyline(points, thickness, color, if round { window.Cap.Round } else { window.Cap.Flat })
+}
+// De 0 a 1, empezando arriba.
+pub fn radial(w: window.Window, center: geometry.Vec2, radius: float, thickness: float, part: float, color: window.Color, back: window.Color) {
+    w.ring(center, radius, thickness, back)
+    ring_part(w, center, radius, thickness, -math.PI / 2, -math.PI / 2 + math.TAU * math.clamp(part, 0, 1), color, true)
+}
+// Una sombra que gira sobre un ícono mientras se recarga: 1 lo tapa entero.
+pub fn cooldown(w: window.Window, r: geometry.Rect, part: float, color: window.Color) {
+    if part <= 0 { return }
+    let c = r.center()
+    let end = math.TAU * math.clamp(part, 0, 1)
+    var points = [c]
+    let edge = (a: float) => {
+        let d = geometry.from_angle(-math.PI / 2 - a)
+        let k = min(r.width / 2 / max(abs(d.x), 0.0001), r.height / 2 / max(abs(d.y), 0.0001))
+        return c + d * k
+    }
+    points.push(edge(0))
+    for corner in [1.0, 3.0, 5.0, 7.0] {
+        let a = math.atan2(r.width, r.height) + if corner == 1 { 0.0 } elif corner == 3 { math.PI - 2 * math.atan2(r.width, r.height) } elif corner == 5 { math.PI } else { math.TAU - 2 * math.atan2(r.width, r.height) }
+        if a < end { points.push(edge(a)) }
+    }
+    points.push(edge(end))
+    w.shape(points, color, 0)
+}
+
+// Una línea de rayas. `offset` la hace avanzar: hormigas que caminan.
+pub fn dashed(w: window.Window, points: list[geometry.Vec2], dash: float, gap: float, thickness: float, color: window.Color, offset: float = 0, round: bool = false) {
+    let whole = dash + gap
+    if whole <= 0 { return }
+    var at = -math.wrap(offset, 0, whole)
+    for i in 1..len(points) {
+        let a = points[i - 1]
+        let b = points[i]
+        let length = a.distance(b)
+        while at < length {
+            let from = max(at, 0)
+            let to = min(at + dash, length)
+            if to > from {
+                let way = (b - a) / length
+                w.polyline([a + way * from, a + way * to], thickness, color, if round { window.Cap.Round } else { window.Cap.Flat })
+            }
+            at += whole
+        }
+        at -= length
+    }
+}
+pub fn dotted(w: window.Window, points: list[geometry.Vec2], gap: float, radius: float, color: window.Color, offset: float = 0) {
+    dashed(w, points, 0.01, gap, radius * 2, color, offset, true)
+}
+pub fn arrow(w: window.Window, from: geometry.Vec2, to: geometry.Vec2, thickness: float, color: window.Color) {
+    let way = (to - from).normalized()
+    let head = thickness * 3.5
+    w.polyline([from, to - way * head * 0.8], thickness, color)
+    w.shape([to, to - way * head + way.side() * (head * 0.55), to - way * head - way.side() * (head * 0.55)], color)
+}
+
+// ---- Degradados ----
+
+pub struct Stop {
+    // De 0 a 1.
+    at: float
+    color: window.Color
+}
+
+fn blend(a: window.Color, b: window.Color, t: float) -> window.Color {
+    let k = (x: int, y: int) => math.round(math.lerp(float(x), float(y), t))
+    return window.Color(r: k(a.r, b.r), g: k(a.g, b.g), b: k(a.b, b.b), a: k(a.a, b.a))
+}
+pub fn color_at(stops: list[Stop], t: float) -> window.Color {
+    if len(stops) == 0 { return window.WHITE }
+    for i, s in stops { if t <= s.at { return if i == 0 { s.color } else { blend(stops[i - 1].color, s.color, math.part(stops[i - 1].at, s.at, t)) } } }
+    return stops[len(stops) - 1].color
+}
+
+// En cualquier ángulo y con los colores que haga falta: 0 va de izquierda a derecha.
+pub fn linear_gradient(w: window.Window, r: geometry.Rect, stops: list[Stop], angle: float = 0) {
+    let way = geometry.from_angle(angle)
+    let c = r.center()
+    let half = (r.width * abs(way.x) + r.height * abs(way.y)) / 2
+    let across = r.width + r.height
+    var corners: list[window.Corner] = []
+    var order: list[int] = []
+    let all = [Stop(at: 0, color: color_at(stops, 0))] + stops.filter((s) => s.at > 0 and s.at < 1) + [Stop(at: 1, color: color_at(stops, 1))]
+    w.clip(r)
+    for i, s in all {
+        let p = c + way * (half * (s.at * 2 - 1))
+        corners += [window.Corner(at: p + way.side() * across, color: s.color), window.Corner(at: p - way.side() * across, color: s.color)]
+        if i > 0 {
+            let k = i * 2
+            order += [k - 2, k - 1, k, k - 1, k + 1, k]
+        }
+    }
+    w.mesh(none, corners, order)
+    w.clip_none()
+}
+
+// Desde el centro hacia afuera. Con un color transparente al final es un brillo.
+pub fn radial_gradient(w: window.Window, center: geometry.Vec2, radius: float, stops: list[Stop], squash: float = 1) {
+    let sides = 48
+    let all = stops.filter((s) => s.at > 0 and s.at < 1) + [Stop(at: 1, color: color_at(stops, 1))]
+    var corners = [window.Corner(at: center, color: color_at(stops, 0))]
+    var order: list[int] = []
+    for ring, s in all {
+        for i in 0..sides {
+            let p = geometry.from_angle(math.TAU * float(i) / float(sides)) * (radius * s.at)
+            corners.push(window.Corner(at: center + geometry.vec2(p.x, p.y * squash), color: s.color))
+            let next = (i + 1) % sides
+            let here = 1 + ring * sides
+            if ring == 0 { order += [0, here + i, here + next] } else {
+                let before = here - sides
+                order += [before + i, here + i, here + next, before + i, here + next, before + next]
+            }
+        }
+    }
+    w.mesh(none, corners, order)
+}
+
+// ---- Dibujos ----
+
+// Llena una zona repitiendo una imagen. `offset` la corre: nubes, agua, fondos.
+pub fn tiled(w: window.Window, image: window.Image, r: geometry.Rect, offset: geometry.Vec2 = geometry.Vec2(), scale: float = 1, color: window.Color = window.WHITE) {
+    let tw = float(image.width) * scale
+    let th = float(image.height) * scale
+    if tw < 1 or th < 1 { return }
+    var stamps: list[window.Stamp] = []
+    let whole = window.Part(x: 0, y: 0, width: float(image.width), height: float(image.height))
+    var y = r.y - math.wrap(-offset.y, 0, th)
+    while y < r.y + r.height {
+        var x = r.x - math.wrap(-offset.x, 0, tw)
+        while x < r.x + r.width {
+            stamps.push(window.Stamp(part: whole, at: geometry.vec2(x, y), scale: geometry.vec2(scale, scale), pivot: geometry.Vec2(), color: color))
+            x += tw
+        }
+        y += th
+    }
+    w.clip(r)
+    w.draw_many(image, stamps)
+    w.clip_none()
+}
+
+// Una imagen recortada con la forma de un polígono: retratos redondos, ventanas.
+pub fn masked(w: window.Window, image: window.Image, r: geometry.Rect, shape: list[geometry.Vec2], color: window.Color = window.WHITE) {
+    let corners = shape.map((p) => window.Corner(at: p, uv: geometry.vec2((p.x - r.x) / r.width, (p.y - r.y) / r.height), color: color))
+    w.mesh(image, corners, geometry.triangulate(shape))
+}
+
+// Muestra lo que dibuja `what` solo donde `mask` es opaco. `over` es un lienzo del
+// tamaño de la ventana.
+pub fn through(w: window.Window, over: window.Image, mask: window.Image, at: geometry.Vec2, what: fn()) {
+    w.draw_on(over)
+    w.clear_with(window.Color(r: 0, g: 0, b: 0, a: 0))
+    what()
+    mask.set_blend(window.Blend.Mask)
+    // Lo que queda fuera del dibujo de la máscara también se borra.
+    let size = mask.size()
+    w.set_blend(window.Blend.Replace)
+    let none_ = window.Color(r: 0, g: 0, b: 0, a: 0)
+    w.rect(0, 0, float(over.width), at.y, none_)
+    w.rect(0, at.y + size.y, float(over.width), float(over.height) - at.y - size.y, none_)
+    w.rect(0, at.y, at.x, size.y, none_)
+    w.rect(at.x + size.x, at.y, float(over.width) - at.x - size.x, size.y, none_)
+    w.set_blend(window.Blend.Over)
+    w.image(mask, at)
+    mask.set_blend(window.Blend.Over)
+    w.draw_on_window()
+    w.image(over, geometry.Vec2())
+}
+
+// ---- Estelas ----
+
+struct TrailPoint {
+    at: geometry.Vec2
+    age: float = 0
+}
+
+// Una estela detrás de algo que se mueve: espadas, cometas, huellas.
+pub struct Trail {
+    // Segundos que dura, y cada cuántos puntos se anota un lugar.
+    life: float = 0.4
+    gap: float = 4
+    width: float = 12
+    end_width: float = 0
+    color: window.Color = window.WHITE
+    end_color: window.Color = window.Color(r: 255, g: 255, b: 255, a: 0)
+    private points: list[TrailPoint] = []
+
+    fn add(var self, p: geometry.Vec2) {
+        if let last = self.points.last() { if last.at.distance(p) < self.gap { return } }
+        self.points.push(TrailPoint(at: p))
+    }
+    // Corta la estela: lo siguiente empieza una nueva.
+    fn clear(var self) { self.points = [] }
+    fn update(var self, dt: float) {
+        for i in 0..len(self.points) { self.points[i].age += dt }
+        self.points = self.points.skip_while((p) => p.age > self.life)
+    }
+    fn is_empty(self) -> bool { return len(self.points) == 0 }
+
+    fn draw(self, w: window.Window) {
+        let n = len(self.points)
+        if n < 2 { return }
+        var corners: list[window.Corner] = []
+        var order: list[int] = []
+        for i, p in self.points {
+            let before = self.points[max(i - 1, 0)].at
+            let after = self.points[min(i + 1, n - 1)].at
+            let old = math.clamp(p.age / self.life, 0, 1)
+            let side = (after - before).normalized().side() * (math.lerp(self.width, self.end_width, old) / 2)
+            let c = blend(self.color, self.end_color, old)
+            corners += [window.Corner(at: p.at + side, color: c), window.Corner(at: p.at - side, color: c)]
+            if i > 0 {
+                let k = i * 2
+                order += [k - 2, k - 1, k, k - 1, k + 1, k]
+            }
+        }
+        w.mesh(none, corners, order)
+    }
+}
+
+// ---- Manchas que quedan ----
+
+pub struct Mark {
+    image: window.Image
+    at: geometry.Vec2
+    angle: float = 0
+    scale: float = 1
+    color: window.Color = window.WHITE
+    // Segundos que dura. Con 0, para siempre.
+    life: float = 0
+    age: float = 0
+}
+
+// Sangre, quemaduras y pisadas en el suelo. Las más viejas se van cuando hay muchas.
+pub struct Marks {
+    most: int = 300
+    marks: list[Mark] = []
+
+    fn add(var self, m: Mark) {
+        self.marks.push(m)
+        if len(self.marks) > self.most { self.marks.remove(0) }
+    }
+    fn update(var self, dt: float) {
+        for i in 0..len(self.marks) { self.marks[i].age += dt }
+        self.marks = self.marks.filter((m) => m.life <= 0 or m.age < m.life)
+    }
+    // `to_screen` lleva del mundo a la pantalla: `camera.to_screen`.
+    fn draw(self, w: window.Window, to_screen: fn(geometry.Vec2) -> geometry.Vec2, zoom: float = 1) {
+        for m in self.marks {
+            // El último cuarto de su vida se desvanece.
+            let k = if m.life <= 0 { 1.0 } else { math.clamp((1 - m.age / m.life) * 4, 0, 1) }
+            let all = window.Part(x: 0, y: 0, width: float(m.image.width), height: float(m.image.height))
+            w.image_part(m.image, all, to_screen(m.at), window.Look(scale: m.scale * zoom, angle: m.angle, pivot: geometry.vec2(0.5, 0.5), color: m.color.fade(math.round(float(m.color.a) * k))))
+        }
+    }
+}
+
+// ---- Capas ----
+
+// Junta lo que hay que dibujar y lo hace en orden: por capa, y dentro de cada una de
+// arriba hacia abajo, para que lo de adelante tape a lo de atrás.
+pub struct Layers {
+    private items: list[(int, float, fn())] = []
+
+    fn add(var self, layer: int, y: float, draw: fn()) { self.items.push((layer, y, draw)) }
+    fn draw(var self) {
+        for (_, _, f) in self.items.sorted_by((i) => float(i.0) * 1000000 + i.1) { f() }
+        self.items = []
+    }
+}

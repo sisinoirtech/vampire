@@ -1,0 +1,224 @@
+---
+use files, programs
+import geometry, image, process, window
+---
+
+// Lo que hay alrededor del juego: el ícono, el cursor, las pantallas, avisos del
+// sistema y datos del equipo. Necesita una ventana abierta.
+
+extern "desktop.c", "window.c" {
+    fn dk_error() -> text
+    fn dk_picture(what: int, colors: list[int], width: int, height: int, x: int, y: int) -> bool
+    fn dk_screens() -> int
+    fn dk_screen_name(i: int) -> text
+    fn dk_screen(i: int, what: int) -> float
+    fn dk_go_to(i: int)
+    fn dk_density() -> float
+    fn dk_safe(what: int) -> float
+    fn dk_ask(title: text, content: text, buttons: text, kind: int) -> int
+    fn dk_info(what: int) -> int
+    fn dk_name(what: int) -> text
+    fn dk_awake(on: bool)
+    fn dk_variable(name: text) -> text?
+    fn dk_only(name: text) -> bool
+    fn dk_copy_png(data: list[byte]) -> bool
+    fn dk_paste_png() -> int
+    fn dk_pasted(i: int) -> int
+    fn dk_pad_light(pad: int, r: int, g: int, b: int) -> bool
+    fn dk_pad_kind(pad: int) -> int
+    fn dk_pad_trigger(pad: int, right: bool, mode: int, from: float, to: float, force: float) -> bool
+    fn dk_open(title: text, width: int, height: int) -> int
+    fn dk_close(id: int)
+    fn dk_is_open(id: int) -> bool
+    fn dk_show(id: int, colors: list[int], width: int, height: int) -> bool
+    fn dk_tray(tip: text, entries: text, colors: list[int], width: int, height: int) -> bool
+    fn dk_tray_picked() -> int
+}
+
+// ---- Dibujos ----
+
+pub fn set_icon(b: image.Bitmap) -> bool { unsafe { return dk_picture(0, b.pixels, b.width, b.height, 0, 0) } }
+// `tip` es el punto del dibujo que señala.
+pub fn set_cursor(b: image.Bitmap, tip: geometry.Vec2 = geometry.Vec2()) -> bool {
+    unsafe { return dk_picture(1, b.pixels, b.width, b.height, int(tip.x) ?? 0, int(tip.y) ?? 0) }
+}
+
+pub fn copy_image(b: image.Bitmap) -> bool { unsafe { return dk_copy_png(b.to_png()) } }
+// La imagen copiada desde otro programa, si hay.
+pub fn paste_image() -> image.Bitmap? {
+    var data: list[int] = []
+    unsafe { for i in 0..dk_paste_png() { data.push(dk_pasted(i)) } }
+    if len(data) == 0 { return none }
+    if let b = image.from_bytes(data) { return b }
+    return none
+}
+
+// ---- Pantallas ----
+
+pub struct Screen {
+    index: int
+    name: text
+    area: geometry.Rect
+    // Sin las barras del sistema.
+    free: geometry.Rect
+    // 2 en las pantallas de muchos puntos.
+    scale: float
+    // Cuadros por segundo.
+    rate: float
+    // Es donde está la ventana.
+    is_current: bool
+
+    fn move_here(self) { unsafe { dk_go_to(self.index) } }
+}
+
+pub fn screens() -> list[Screen] {
+    var out: list[Screen] = []
+    unsafe {
+        for i in 0..dk_screens() {
+            let v = (k: int) => { unsafe { return dk_screen(i, k) } }
+            out.push(Screen(
+                index: i, name: dk_screen_name(i),
+                area: geometry.Rect(x: v(0), y: v(1), width: v(2), height: v(3)),
+                free: geometry.Rect(x: v(4), y: v(5), width: v(6), height: v(7)),
+                scale: v(8), rate: v(9), is_current: v(10) == 1,
+            ))
+        }
+    }
+    return out
+}
+
+// Cuántos puntos de la pantalla ocupa cada punto de la ventana.
+pub fn pixel_density() -> float { unsafe { return dk_density() } }
+// Lo que no tapan la cámara ni los bordes redondos de un teléfono.
+pub fn safe_area() -> geometry.Rect { unsafe { return geometry.Rect(x: dk_safe(0), y: dk_safe(1), width: dk_safe(2), height: dk_safe(3)) } }
+
+// ---- Avisos ----
+
+pub enum Kind { Info, Warning, Problem }
+
+// Pregunta con los botones que se quiera, y espera. Entrega cuál se eligió, desde 0.
+// Escape elige el último, y `none` es que se cerró.
+pub fn ask(title: text, content: text, buttons: list[text], kind: Kind = Kind.Info) -> int? {
+    let k = match kind {
+        Info: 0
+        Warning: 1
+        Problem: 2
+    }
+    unsafe {
+        let n = dk_ask(title, content, buttons.join("\n"), k)
+        return if n < 0 { none } else { n }
+    }
+}
+
+// Un aviso en la esquina del sistema, aunque el juego no esté a la vista.
+pub fn notify(title: text, content: text) -> bool {
+    let quote = (t: text) => "\"" + t.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+    let r = match system() {
+        "macOS": process.run("osascript", ["-e", "display notification {quote(content)} with title {quote(title)}"])
+        "Windows": process.run("powershell", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS_NOTICE, title, content])
+        else: process.run("notify-send", [title, content])
+    }
+    if let out = r { return out.is_ok() }
+    return false
+}
+
+let WINDOWS_NOTICE = "& \{ param($t, $c) Add-Type -AssemblyName System.Windows.Forms; $n = New-Object System.Windows.Forms.NotifyIcon; $n.Icon = [System.Drawing.SystemIcons]::Information; $n.Visible = $true; $n.ShowBalloonTip(5000, $t, $c, 'Info'); Start-Sleep -Milliseconds 500 \}"
+
+// Un ícono junto al reloj, con un menú.
+pub fn tray(tip: text, entries: list[text], icon: image.Bitmap) -> bool {
+    unsafe { return dk_tray(tip, entries.join("\n"), icon.pixels, icon.width, icon.height) }
+}
+// La opción que se eligió desde la última vez.
+pub fn tray_picked() -> int? {
+    unsafe {
+        let n = dk_tray_picked()
+        return if n < 0 { none } else { n }
+    }
+}
+
+// ---- El equipo ----
+
+pub fn system() -> text { unsafe { return dk_name(0) } }
+// Con qué se está dibujando: "vulkan", "direct3d12", "metal", "opengl"...
+pub fn graphics() -> text { unsafe { return dk_name(1) } }
+pub fn cores() -> int { unsafe { return dk_info(0) } }
+// En megas.
+pub fn memory() -> int { unsafe { return dk_info(1) } }
+pub fn is_dark_mode() -> bool { unsafe { return dk_info(4) == 1 } }
+
+// De 0 a 100, o `none` si no tiene batería.
+pub fn battery() -> int? {
+    unsafe {
+        let n = dk_info(2)
+        return if n < 0 { none } else { n }
+    }
+}
+pub fn is_plugged() -> bool { unsafe { return dk_info(3) == 1 } }
+
+// Que la pantalla no se apague mientras se juega.
+pub fn keep_awake(on: bool) { unsafe { dk_awake(on) } }
+// Una variable del sistema, como `HOME`.
+pub fn variable(name: text) -> text? { unsafe { return dk_variable(name) } }
+// Falso si el juego ya está abierto. `name` tiene que ser propio de tu juego.
+pub fn is_only_one(name: text) -> bool { unsafe { return dk_only(name) } }
+
+// ---- Mandos ----
+
+pub fn set_pad_light(pad: int, c: window.Color) -> bool { unsafe { return dk_pad_light(pad, c.r, c.g, c.b) } }
+
+// De quién es el mando, para mostrar sus botones: "xbox", "playstation", "nintendo" o
+// "" si no se sabe.
+pub fn pad_family(pad: int) -> text {
+    unsafe {
+        return match dk_pad_kind(pad) {
+            2, 3: "xbox"
+            4, 5, 6: "playstation"
+            7..=11: "nintendo"
+            else: ""
+        }
+    }
+}
+
+// Los gatillos de un DualSense. Los lugares y la fuerza van de 0 a 1.
+pub enum Trigger {
+    Loose
+    // Se pone duro desde un punto: frenar.
+    Resist(from: float, force: float)
+    // Un tope que se vence: disparar.
+    Wall(from: float, to: float, force: float)
+    Shake(from: float, force: float)
+}
+pub fn set_trigger(pad: int, side: text, t: Trigger) -> bool {
+    let right = side != "left"
+    unsafe {
+        return match t {
+            Loose: dk_pad_trigger(pad, right, 0, 0, 0, 0)
+            Resist(from, force): dk_pad_trigger(pad, right, 1, from, 1, force)
+            Wall(from, to, force): dk_pad_trigger(pad, right, 2, from, to, force)
+            Shake(from, force): dk_pad_trigger(pad, right, 6, from, 1, force)
+        }
+    }
+}
+
+// ---- Otras ventanas ----
+
+// Una ventana más, para un mapa o para el que dirige la partida. Muestra lo que se le
+// da: por lo general, un lienzo de la ventana principal.
+pub struct Extra {
+    private id: int
+    width: int
+    height: int
+
+    // Falso si la cerraron.
+    fn is_open(self) -> bool { unsafe { return dk_is_open(self.id) } }
+    fn show(self, b: image.Bitmap) -> bool { unsafe { return dk_show(self.id, b.pixels, b.width, b.height) } }
+    fn close(self) { unsafe { dk_close(self.id) } }
+}
+
+pub fn open_extra(title: text, width: int, height: int) -> Extra or Error {
+    unsafe {
+        let id = dk_open(title, width, height)
+        if id < 0 { return Error("no se pudo abrir otra ventana: {dk_error()}") }
+        return Extra(id: id, width: width, height: height)
+    }
+}

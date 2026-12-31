@@ -1,0 +1,283 @@
+---
+use files
+import compression, filesystem, geometry, image, json, sprite, window
+---
+
+// Juntar muchos dibujos en una sola imagen, para dibujar más rápido, y leer los
+// archivos de Aseprite.
+//
+//   let all = try atlas.pack(["hero": hero, "coin": coin])
+//   let picture = try all.sheet.to_image()
+//   w.image_part(picture, all.parts["coin"] ?? ..., at, window.Look())
+//
+//   let hero = try atlas.load_aseprite("hero.aseprite")
+//   hero.play("run")
+
+pub struct Atlas {
+    sheet: image.Bitmap
+    parts: dict[text, window.Part]
+}
+
+// Los acomoda por filas, los más altos primero. `gap` son los puntos entre uno y otro.
+pub fn pack(pictures: dict[text, image.Bitmap], gap: int = 1, widest: int = 4096) -> Atlas or Error {
+    var names = pictures.keys().sorted_by((n) => -(pictures[n]?.height ?? 0))
+    var area = 0
+    var wide = 1
+    for _, b in pictures {
+        area += (b.width + gap) * (b.height + gap)
+        wide = max(wide, b.width + gap)
+    }
+    var width = 32
+    while width < wide or width * width < area * 11 / 10 { width *= 2 }
+    if width > widest { return Error("los dibujos no caben en una imagen de {widest} puntos") }
+    var places: dict[text, window.Part] = []
+    var x = 0
+    var y = 0
+    var row = 0
+    for n in names {
+        if let b = pictures[n] {
+            if x + b.width > width {
+                x = 0
+                y += row + gap
+                row = 0
+            }
+            places[n] = window.Part(x: float(x), y: float(y), width: float(b.width), height: float(b.height))
+            x += b.width + gap
+            row = max(row, b.height)
+        }
+    }
+    var height = 32
+    while height < y + row { height *= 2 }
+    if height > widest { return Error("los dibujos no caben en una imagen de {widest} puntos") }
+    var pixels = [0; width * height]
+    for n, p in places {
+        if let b = pictures[n] {
+            let px = int(p.x) ?? 0
+            let py = int(p.y) ?? 0
+            for j in 0..b.height { for i in 0..b.width { pixels[(py + j) * width + px + i] = b.pixels[j * b.width + i] } }
+        }
+    }
+    return Atlas(sheet: image.Bitmap(width: width, height: height, pixels: pixels), parts: places)
+}
+
+// Todas las imágenes de una carpeta, con el nombre de su archivo.
+pub fn pack_folder(folder: text) -> Atlas or Error {
+    var all: dict[text, image.Bitmap] = []
+    for f in try filesystem.find(folder, "**/*.png") { all[f.replace(".png", "")] = try image.read(folder + "/" + f) }
+    return pack(all)
+}
+
+// ---- Aseprite ----
+
+struct Reader {
+    data: list[int]
+    at: int = 0
+
+    fn byte(var self) -> int {
+        self.at += 1
+        return if self.at <= len(self.data) { self.data[self.at - 1] } else { 0 }
+    }
+    fn word(var self) -> int {
+        let low = self.byte()
+        return low | self.byte() << 8
+    }
+    fn short(var self) -> int {
+        let n = self.word()
+        return if n > 32767 { n - 65536 } else { n }
+    }
+    fn long(var self) -> int {
+        let low = self.word()
+        return low | self.word() << 16
+    }
+    fn string(var self) -> text {
+        let n = self.word()
+        var out: list[int] = []
+        for _ in 0..n { out.push(self.byte()) }
+        var t = ""
+        for c in out { t += if c < 128 { [c].to_text() } else { "?" } }
+        return t
+    }
+}
+
+struct Cel {
+    layer: int
+    x: int
+    y: int
+    alpha: int
+    width: int
+    height: int
+    pixels: list[int]
+}
+
+pub struct Aseprite {
+    width: int
+    height: int
+    // Cada cuadro, ya con todas sus capas.
+    frames: list[image.Bitmap]
+    // Segundos de cada uno.
+    times: list[float]
+    tags: list[Tag]
+    layers: list[text]
+}
+
+pub struct Tag {
+    name: text
+    from: int
+    to: int
+    direction: sprite.Direction
+}
+
+// Lee un `.ase` o `.aseprite`. Los modos de mezcla especiales se leen como normales.
+pub fn read_aseprite(path: text) -> Aseprite or Error {
+    var r = Reader(data: try files.read_bytes(path))
+    r.long()
+    if r.word() != 0xA5E0 { return Error("`{path}` no es un archivo de Aseprite") }
+    let count = r.word()
+    let width = r.word()
+    let height = r.word()
+    let depth = r.word()
+    if width < 1 or height < 1 or width > 8192 or height > 8192 { return Error("`{path}` está dañado") }
+    r.at = 28
+    let clear = r.byte()
+    r.at = 128
+    var palette = [0xff; 256]
+    var layers: list[(text, bool, int)] = []
+    var tags: list[Tag] = []
+    var frames: list[image.Bitmap] = []
+    var times: list[float] = []
+    var history: list[list[Cel]] = []
+    for _ in 0..count {
+        let start = r.at
+        let size = r.long()
+        if r.word() != 0xF1FA { return Error("`{path}` está dañado") }
+        var chunks = r.word()
+        times.push(float(r.word()) / 1000)
+        r.at += 2
+        let more = r.long()
+        if more > 0 { chunks = more }
+        var cels: list[Cel] = []
+        for _ in 0..chunks {
+            let from = r.at
+            let long = r.long()
+            if long < 6 or from + long > len(r.data) { return Error("`{path}` está dañado") }
+            match r.word() {
+                // Colores.
+                0x2019: {
+                    r.long()
+                    let first = r.long()
+                    let last = r.long()
+                    r.at += 8
+                    for i in first..=min(last, 255) {
+                        let named = r.word() & 1 == 1
+                        let red = r.byte()
+                        let green = r.byte()
+                        let blue = r.byte()
+                        palette[max(i, 0)] = ((red << 8 | green) << 8 | blue) << 8 | r.byte()
+                        if named { r.string() }
+                    }
+                }
+                0x2004: {
+                    let flags = r.word()
+                    r.at += 10
+                    let alpha = r.byte()
+                    r.at += 3
+                    layers.push((r.string(), flags & 1 == 1, alpha))
+                }
+                0x2005: {
+                    let layer = r.word()
+                    let x = r.short()
+                    let y = r.short()
+                    let alpha = r.byte()
+                    let kind = r.word()
+                    r.at += 7
+                    if kind == 1 {
+                        // El mismo dibujo que en otro cuadro.
+                        let other = r.word()
+                        if other < len(history) { cels += history[other].filter((c) => c.layer == layer).map((c) => Cel(layer: layer, x: x, y: y, alpha: alpha, width: c.width, height: c.height, pixels: c.pixels)) }
+                    } elif kind == 0 or kind == 2 {
+                        let w = r.word()
+                        let h = r.word()
+                        var raw = r.data.slice(r.at, from + long)
+                        // Los datos llevan además el encabezado de zlib.
+                        if kind == 2 { raw = try compression.inflate(raw.slice(min(2, len(raw)), len(raw)), w * h * depth / 8) }
+                        if len(raw) < w * h * depth / 8 { return Error("`{path}` está dañado") }
+                        var pixels: list[int] = []
+                        for i in 0..w * h {
+                            pixels.push(match depth {
+                                32: ((raw[i * 4] << 8 | raw[i * 4 + 1]) << 8 | raw[i * 4 + 2]) << 8 | raw[i * 4 + 3]
+                                16: raw[i * 2] * 0x1010100 | raw[i * 2 + 1]
+                                else: if raw[i] == clear { 0 } else { palette[raw[i]] }
+                            })
+                        }
+                        cels.push(Cel(layer: layer, x: x, y: y, alpha: alpha, width: w, height: h, pixels: pixels))
+                    }
+                }
+                0x2018: {
+                    let n = r.word()
+                    r.at += 8
+                    for _ in 0..n {
+                        let a = r.word()
+                        let b = r.word()
+                        let way = r.byte()
+                        r.at += 12
+                        tags.push(Tag(name: r.string(), from: a, to: b, direction: match way {
+                            1: sprite.Direction.Reverse
+                            2, 3: sprite.Direction.PingPong
+                            else: sprite.Direction.Forward
+                        }))
+                    }
+                }
+                else: r.at += 0
+            }
+            r.at = from + long
+        }
+        var b = image.blank(width, height)
+        for c in cels.sorted_by((c) => c.layer) {
+            if c.layer >= len(layers) or not layers[c.layer].1 { continue }
+            let k = c.alpha * layers[c.layer].2 / 255
+            let faded = c.pixels.map((p) => p & 0xffffff00 | (p & 255) * k / 255)
+            b.paste(image.Bitmap(width: c.width, height: c.height, pixels: faded), c.x, c.y)
+        }
+        frames.push(b)
+        history.push(cels)
+        r.at = start + size
+    }
+    return Aseprite(width: width, height: height, frames: frames, times: times, tags: tags, layers: layers.map((l) => l.0))
+}
+
+// Un personaje listo para usar, con un clip por cada etiqueta. Sin etiquetas, el clip
+// se llama "".
+pub fn load_aseprite(path: text) -> sprite.Actor or Error {
+    let a = try read_aseprite(path)
+    var pictures: dict[text, image.Bitmap] = []
+    for i, f in a.frames { pictures["{i}"] = f }
+    let all = try pack(pictures)
+    let tags = if len(a.tags) > 0 { a.tags } else { [Tag(name: "", from: 0, to: len(a.frames) - 1, direction: sprite.Direction.Forward)] }
+    var clips: dict[text, sprite.Clip] = []
+    for t in tags {
+        var frames: list[sprite.Frame] = []
+        for i in t.from..=min(t.to, len(a.frames) - 1) {
+            if let p = all.parts["{i}"] { frames.push(sprite.Frame(part: p, time: a.times[i])) }
+        }
+        clips[t.name] = sprite.Clip(name: t.name, frames: frames, direction: t.direction)
+    }
+    var out = sprite.Actor(image: try all.sheet.to_image(), clips: clips, size: geometry.vec2(float(a.width), float(a.height)))
+    out.play(tags[0].name)
+    out.current = tags[0].name
+    return out
+}
+
+// El JSON que exportan TexturePacker y Aseprite: qué parte es cada dibujo.
+pub fn read_parts(content: text) -> dict[text, window.Part] or Error {
+    var out: dict[text, window.Part] = []
+    let j = try json.parse(content)
+    let frames = j.get("frames") ?? json.null()
+    let add = (f: json.Json) => {
+        let n = (k: text) => f.path(["frame", k])?.float() ?? 0
+        return window.Part(x: n("x"), y: n("y"), width: n("w"), height: n("h"))
+    }
+    for name, f in frames.fields() { out[name] = add(f) }
+    for f in frames.list() { out[f.get("filename")?.text() ?? ""] = add(f) }
+    if len(out) == 0 { return Error("este archivo no describe una lámina") }
+    return out
+}

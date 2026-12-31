@@ -1,0 +1,102 @@
+---
+import physics2d, physics2d_kit, geometry, math
+---
+
+fn mundo() -> physics2d.World {
+    var w = physics2d.World(gravity: geometry.vec2(0, 900))
+    w.add(physics2d.wall(geometry.vec2(0, 200), 2000, 40))
+    return w
+}
+fn pasa(w: physics2d.World, segundos: float) -> physics2d.World {
+    var out = w
+    for _ in 0..math.round(segundos * 60) { out.step(1.0 / 60) }
+    return out
+}
+
+molly {
+    // Un martillo de dos formas cae y queda apoyado; una ele con entradas también.
+    var w = mundo()
+    let martillo = w.add(physics2d.Body(position: geometry.vec2(0, 60), shape: physics2d.compound([
+        physics2d.Part(shape: physics2d.box(10, 80)), physics2d.Part(shape: physics2d.box(60, 20), at: geometry.vec2(0, -40)),
+    ])))
+    let ele = w.add(physics2d.Body(position: geometry.vec2(200, 100), shape: physics2d.any_polygon([(0, 0), (60, 0), (60, 20), (20, 20), (20, 60), (0, 60)].map((p) => geometry.vec2(float(p.0), float(p.1))))))
+    w = pasa(w, 4)
+    let m = w.bodies[martillo]
+    print("{m.bounds().y + m.bounds().height < 181 and m.bounds().y + m.bounds().height > 178} {m.asleep} {w.bodies[ele].asleep}")
+    print("{len(w.contacts) >= 2} {w.contacts.all((c) => c.force > 0)}")
+    // Se despierta si lo empujan.
+    w.bodies[martillo].push(geometry.vec2(200, -100))
+    w = pasa(w, 0.1)
+    print("{w.bodies[martillo].asleep} {w.bodies[ele].asleep}")
+
+    // Un terreno de líneas, por el que rueda una bola.
+    w = physics2d.World(gravity: geometry.vec2(0, 900))
+    w.add(physics2d.Body(shape: physics2d.chain([geometry.vec2(-200, 0), geometry.vec2(0, 60), geometry.vec2(200, 60), geometry.vec2(400, 0)]), mass: 0))
+    let bola = w.add(physics2d.Body(position: geometry.vec2(-150, -20), shape: physics2d.circle(10)))
+    w = pasa(w, 2.2)
+    print("{w.bodies[bola].position.x > 0} {w.bodies[bola].position.y < 52} {w.bodies[bola].spin > 1}")
+    print("{w.ray(geometry.vec2(100, -50), geometry.vec2(100, 200), bola)?.point.y} {w.ray(geometry.vec2(100, -50), geometry.vec2(100, 200), bola, [3])}")
+
+    // Zonas que avisan al entrar y al salir.
+    w = physics2d.World()
+    let zona = w.add(physics2d.Body(position: geometry.vec2(100, 0), shape: physics2d.box(40, 40), mass: 0, sensor: true))
+    let pasante = w.add(physics2d.Body(velocity: geometry.vec2(200, 0), shape: physics2d.circle(5)))
+    var entradas = 0
+    var salidas = 0
+    for _ in 0..60 {
+        w.step(1.0 / 60)
+        entradas += len(w.entered_by(zona))
+        salidas += len(w.left_by(zona))
+    }
+    print("{entradas} {salidas} {w.bodies[pasante].position.x > 150}")
+
+    // Dos que no chocan entre sí.
+    w = mundo()
+    let uno = w.add(physics2d.Body(position: geometry.vec2(0, 170), shape: physics2d.circle(10)))
+    let dos = w.add(physics2d.Body(position: geometry.vec2(0, 100), shape: physics2d.circle(10)))
+    w.ignore(uno, dos)
+    w = pasa(w, 2)
+    print(abs(w.bodies[uno].position.y - w.bodies[dos].position.y) < 1)
+    for _ in 0..90 {
+        w.drag(dos, geometry.Vec2(), geometry.vec2(50, 50), 1.0 / 60)
+        w.step(1.0 / 60)
+    }
+    print(w.bodies[dos].position.distance(geometry.vec2(50, 50)) < 12)
+
+    // Cuerda, gelatina, muñeco y auto.
+    w = mundo()
+    let gancho = w.add(physics2d.wall(geometry.vec2(-300, -100), 10, 10))
+    let cuerda = physics2d_kit.add_rope(w, geometry.vec2(-300, -100), geometry.vec2(-200, -100), 8, 4)
+    w = cuerda.world
+    w.connect(gancho, cuerda.bodies[0], geometry.vec2(-300, -100), physics2d.Link.Pin)
+    let blando = physics2d_kit.add_soft(w, geometry.vec2(0, 100), 40)
+    w = blando.world
+    let persona = physics2d_kit.add_ragdoll(w, physics2d_kit.human(geometry.vec2(200, 170), 100))
+    w = persona.world
+    let auto = physics2d_kit.add_car(w, geometry.vec2(400, 140), 80, 20, 14)
+    w = physics2d_kit.drive(auto.world, auto.joints, 12)
+    w = pasa(w, 2)
+    let puntos = physics2d_kit.rope_points(w, cuerda.bodies)
+    print("{len(puntos)} {puntos[8].distance(puntos[0]) > 80 and puntos[8].y > -60}")
+    let borde = geometry.rect_from_points(physics2d_kit.soft_outline(w, blando.bodies))
+    print("{borde.width > 55 and borde.width < 110} {borde.y + borde.height < 185}")
+    print("{len(persona.bodies)} {persona.bodies.all((i) => w.bodies[i].position.y < 185 and w.bodies[i].position.distance(geometry.vec2(200, 130)) < 250)}")
+    print("{w.bodies[auto.bodies[0]].position.x > 440} {abs(w.bodies[auto.bodies[0]].rotation) < 0.5}")
+
+    // Romper una caja, y agua con olas.
+    let vidrio = w.add(physics2d.Body(position: geometry.vec2(-100, 0), shape: physics2d.box(60, 60), mass: 6))
+    let rota = physics2d_kit.shatter(w, vidrio, geometry.vec2(-100, 0), 10, 100)
+    let peso = rota.bodies.map((i) => rota.world.bodies[i].mass).sum()
+    print("{len(rota.bodies) > 5} {abs(peso - 6) < 0.1} {rota.world.bodies[vidrio].active}")
+    var agua = physics2d_kit.water(geometry.Rect(x: 0, y: 0, width: 400, height: 200))
+    var mar = physics2d.World(gravity: geometry.vec2(0, 900))
+    let corcho = mar.add(physics2d.Body(position: geometry.vec2(200, -100), shape: physics2d.box(30, 30), mass: 0.7))
+    var ola = 0.0
+    for _ in 0..400 {
+        mar = agua.float_bodies(mar, 1.0 / 60)
+        mar.step(1.0 / 60)
+        agua.update(1.0 / 60)
+        ola = max(ola, agua.heights.map((h) => abs(h)).max_by((h) => h) ?? 0)
+    }
+    print("{ola > 0.5} {abs(mar.bodies[corcho].position.y) < 15} {len(agua.shape())}")
+}

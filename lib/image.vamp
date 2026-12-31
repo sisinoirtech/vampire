@@ -14,7 +14,15 @@ extern "image.c" {
     fn img_pixels(image: pointer) -> pointer
     fn img_free(image: pointer)
     fn img_at(image: pointer, i: int) -> int
-    fn img_save(path: text, colors: list[int], width: int, height: int) -> bool
+    fn img_save(path: text, colors: list[int], width: int, height: int, quality: int) -> bool
+    fn img_encode(colors: list[int], width: int, height: int, quality: int) -> int
+    fn img_encoded(i: int) -> int
+    fn img_film(path: text) -> pointer?
+    fn img_film_info(film: pointer, what: int) -> int
+    fn img_film_delay(film: pointer, i: int) -> float
+    fn img_film_frame(film: pointer, i: int) -> pointer
+    fn img_film_free(film: pointer)
+    fn img_point(pixels: pointer, i: int) -> int
 }
 
 extern "window.c" {
@@ -247,8 +255,89 @@ pub struct Bitmap {
 
     fn save_png(self, path: text) -> none or Error {
         unsafe {
-            if not img_save(path, self.pixels, self.width, self.height) { return Error("no se pudo guardar `{path}`") }
+            if not img_save(path, self.pixels, self.width, self.height, 0) { return Error("no se pudo guardar `{path}`") }
         }
+    }
+    // `quality` va de 1 a 100. No guarda la transparencia.
+    fn save_jpg(self, path: text, quality: int = 85) -> none or Error {
+        unsafe {
+            if not img_save(path, self.pixels, self.width, self.height, max(1, min(quality, 100))) { return Error("no se pudo guardar `{path}`") }
+        }
+    }
+    // El archivo PNG en la memoria, para mandarlo o copiarlo.
+    fn to_png(self) -> list[byte] {
+        var out: list[byte] = []
+        unsafe { for i in 0..img_encode(self.pixels, self.width, self.height, 0) { out.push(byte(img_encoded(i))) } }
+        return out
+    }
+
+    // Cambia unos colores por otros, para que un mismo dibujo sirva para dos equipos.
+    // Con `near` también cambia los parecidos, de 0 a 255.
+    fn recolored(self, from: list[window.Color], to: list[window.Color], near: int = 0) -> Bitmap {
+        return self.mapped((c) => {
+            for i, f in from {
+                if i < len(to) and abs(c.r - f.r) + abs(c.g - f.g) + abs(c.b - f.b) <= near { return to[i].fade(c.a) }
+            }
+            return c
+        })
+    }
+    // Los colores que tiene, sin contar lo transparente.
+    fn palette(self) -> list[window.Color] {
+        var seen: dict[int, bool] = []
+        for p in self.pixels { if p & 255 > 0 { seen[p | 255] = true } }
+        return seen.keys().map((p) => unpack(p))
+    }
+
+    // Pega otro encima, con un tercero de molde: donde `mask` es claro se ve el otro.
+    fn blended(self, other: Bitmap, mask: Bitmap) -> Bitmap {
+        return build(self.width, self.height, (x, y) => {
+            let m = mask.get(x * mask.width / self.width, y * mask.height / self.height)
+            return blend(self.get(x, y), other.get(x * other.width / self.width, y * other.height / self.height), float(m.r + m.g + m.b) / 765 * float(m.a) / 255)
+        })
+    }
+}
+
+// ---- Imágenes con movimiento ----
+
+// Un GIF, o un PNG animado.
+pub struct Film {
+    frames: list[window.Image]
+    // Segundos de cada cuadro.
+    delays: list[float]
+    repeat: bool = true
+    time: float = 0
+
+    fn length(self) -> float { return self.delays.sum() }
+    fn update(var self, dt: float) { self.time += dt }
+    fn restart(var self) { self.time = 0 }
+    fn is_done(self) -> bool { return not self.repeat and self.time >= self.length() }
+    // El cuadro que toca mostrar.
+    fn image(self) -> window.Image {
+        let whole = max(self.length(), 0.001)
+        var t = if self.repeat { self.time - whole * float(int(self.time / whole) ?? 0) } else { self.time }
+        for i, d in self.delays {
+            if t < d { return self.frames[i] }
+            t -= d
+        }
+        return self.frames[len(self.frames) - 1]
+    }
+}
+
+pub fn load_film(path: text) -> Film or Error {
+    unsafe {
+        if not vw_is_open() { return Error(CLOSED) }
+        if let f = img_film(path) {
+            defer { unsafe { img_film_free(f) } }
+            let width = img_film_info(f, 1)
+            let height = img_film_info(f, 2)
+            var out = Film(frames: [], delays: [])
+            for i in 0..img_film_info(f, 0) {
+                out.frames.push(try ready(vw_image(img_film_frame(f, i), width, height), width, height))
+                out.delays.push(img_film_delay(f, i))
+            }
+            return out
+        }
+        return Error(img_error())
     }
 }
 

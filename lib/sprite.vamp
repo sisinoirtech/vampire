@@ -59,3 +59,113 @@ pub struct Animation {
         return not self.repeat and self.time * self.speed >= float(len(self.frames))
     }
 }
+
+// ---- Animaciones con duración propia ----
+
+pub struct Frame {
+    part: window.Part
+    // Segundos que se ve.
+    time: float = 0.1
+    // Dónde va dentro del dibujo original, si se le recortó el borde vacío.
+    offset: geometry.Vec2 = geometry.Vec2()
+    // Lo que avisa al empezar: "paso", "golpe".
+    event: text = ""
+}
+
+pub enum Direction { Forward, Reverse, PingPong }
+
+pub struct Clip {
+    name: text = ""
+    frames: list[Frame]
+    repeat: bool = true
+    direction: Direction = Direction.Forward
+
+    fn length(self) -> float {
+        var out = 0.0
+        for f in self.frames { out += f.time }
+        return out
+    }
+    // Los cuadros en el orden en que se ven.
+    private fn order(self) -> list[int] {
+        var out: list[int] = []
+        for i, _ in self.frames { out.push(i) }
+        return match self.direction {
+            Forward: out
+            Reverse: out.reversed()
+            PingPong: out + out.reversed().skip(1).take(max(len(out) - 2, 0))
+        }
+    }
+}
+
+// Muestra los clips de un personaje, y avisa lo que va pasando.
+pub struct Actor {
+    image: window.Image
+    clips: dict[text, Clip]
+    // El tamaño de cada cuadro antes de recortarlo, y qué punto va en su lugar.
+    size: geometry.Vec2
+    pivot: geometry.Vec2 = geometry.Vec2(x: 0.5, y: 1)
+    current: text = ""
+    speed: float = 1
+    flip: bool = false
+    // Lo que pasó en el último `update`.
+    events: list[text] = []
+    private step: int = 0
+    private left: float = 0
+    private done: bool = false
+
+    // Empieza un clip. Si ya es el que se ve, no lo corta.
+    fn play(var self, name: text, again: bool = false) {
+        if (name == self.current and not again) or not self.clips.contains(name) { return }
+        self.current = name
+        self.step = 0
+        self.done = false
+        self.left = self.frame()?.time ?? 0
+        if let f = self.frame() { if f.event != "" { self.events.push(f.event) } }
+    }
+
+    fn frame(self) -> Frame? {
+        if let c = self.clips[self.current] {
+            let order = c.order()
+            if len(order) > 0 { return c.frames[order[min(self.step, len(order) - 1)]] }
+        }
+        return none
+    }
+
+    fn update(var self, dt: float) {
+        self.events = []
+        if let c = self.clips[self.current] {
+            let count = len(c.order())
+            if count == 0 or self.done { return }
+            self.left -= dt * self.speed
+            for _ in 0..1000 {
+                if self.left > 0 { break }
+                if self.step + 1 >= count and not c.repeat {
+                    self.done = true
+                    break
+                }
+                self.step = (self.step + 1) % count
+                if let f = self.frame() {
+                    self.left += max(f.time, 0.001)
+                    if f.event != "" { self.events.push(f.event) }
+                }
+            }
+        }
+    }
+    // Un clip que no se repite ya terminó.
+    fn is_done(self) -> bool { return self.done }
+
+    fn draw(self, w: window.Window, at: geometry.Vec2, look: window.Look = window.Look()) {
+        if let f = self.frame() {
+            // El pivote se cuenta en el cuadro entero, y no en lo recortado.
+            let x = if self.flip { self.size.x - f.offset.x - f.part.width } else { f.offset.x }
+            let p = geometry.vec2(
+                (self.size.x * self.pivot.x - x) / max(f.part.width, 1),
+                (self.size.y * self.pivot.y - f.offset.y) / max(f.part.height, 1),
+            )
+            var l = look
+            l.pivot = p
+            l.flip = self.flip != look.flip
+            w.image_part(self.image, f.part, at, l)
+        }
+    }
+}

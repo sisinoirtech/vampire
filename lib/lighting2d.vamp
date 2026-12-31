@@ -18,6 +18,50 @@ pub struct Light {
     angle: float = 0
     cone: float = 6.283185307179586
     shadows: bool = true
+    // La forma de la luz: una ventana, hojas, un proyector. Tapa la forma redonda.
+    texture: window.Image? = none
+    // Qué tan borrosas son las sombras: el tamaño de la lámpara, en puntos.
+    size: float = 0
+    // Las capas que alumbra, como bits. Ver `Lighting.layer`.
+    layers: int = -1
+}
+
+// El sol: sombras largas y todas para el mismo lado.
+pub struct Sun {
+    // Hacia dónde caen las sombras, y cuánto miden por cada punto de altura.
+    angle: float = 0.6
+    length: float = 1
+    color: window.Color = window.Color(r: 0, g: 0, b: 20, a: 90)
+
+    // Según la hora, de 0 a 24: sale a las 6 y se pone a las 18. De noche no hay.
+    fn at_hour(hour: float) -> Sun {
+        let t = (hour - 6) / 12
+        if t <= 0.02 or t >= 0.98 { return Sun(length: 0) }
+        let high = math.sin(t * math.PI)
+        return Sun(angle: math.PI - t * math.PI, length: min(1 / math.tan(high * math.PI / 2.2), 6), color: window.Color(r: 0, g: 0, b: 20, a: math.round(110 * min(high * 2, 1))))
+    }
+
+    // La sombra de algo con base `base` y esa altura.
+    fn shadow(self, base: list[geometry.Vec2], height: float) -> list[geometry.Vec2] {
+        let way = geometry.vec2(math.cos(self.angle), 0.35) * (self.length * height)
+        return geometry.convex_hull(base + base.map((p) => p + way))
+    }
+    fn draw(self, w: window.Window, base: list[geometry.Vec2], height: float) {
+        if self.length > 0 { w.shape(self.shadow(base, height), self.color) }
+    }
+}
+
+// Para que `Sun` se vea bien con dibujos: su sombra acostada, con su misma forma.
+pub fn sprite_shadow(w: window.Window, image: window.Image, part: window.Part, feet: geometry.Vec2, sun: Sun, scale: float = 1) {
+    if sun.length <= 0 { return }
+    let half = part.width * scale / 2
+    let way = geometry.vec2(math.cos(sun.angle), 0.35) * (sun.length * part.height * scale)
+    let uv = (x: float, y: float) => geometry.vec2((part.x + part.width * x) / float(image.width), (part.y + part.height * y) / float(image.height))
+    let side = geometry.vec2(half, 0)
+    w.mesh(image, [
+        window.Corner(at: feet - side + way, uv: uv(0, 0), color: sun.color), window.Corner(at: feet + side + way, uv: uv(1, 0), color: sun.color),
+        window.Corner(at: feet + side, uv: uv(1, 1), color: sun.color), window.Corner(at: feet - side, uv: uv(0, 1), color: sun.color),
+    ], [0, 1, 2, 0, 2, 3])
 }
 
 pub struct Lighting {
@@ -28,6 +72,9 @@ pub struct Lighting {
     walls: list[geometry.Rect] = []
     shapes: list[list[geometry.Vec2]] = []
     canvas: window.Image? = none
+    // Qué capa se está iluminando. Con varias, se dibuja una capa del juego, se llama a
+    // `draw`, y se sigue con la próxima.
+    layer: int = 1
 
     fn add(var self, l: Light) { self.lights.push(l) }
 
@@ -43,7 +90,21 @@ pub struct Lighting {
             w.draw_on(c)
             w.clear(self.ambient)
             w.set_blend(window.Blend.Add)
-            for l in self.lights { self.shine(w, l) }
+            for l in self.lights {
+                if l.layers & self.layer == 0 { continue }
+                if l.size <= 0 {
+                    self.shine(w, l)
+                    continue
+                }
+                // Una lámpara grande son varias chicas: así las sombras salen borrosas.
+                let count = 6
+                for i in 0..count {
+                    var part = l
+                    part.at = l.at + geometry.from_angle(math.TAU * float(i) / float(count)) * l.size
+                    part.power = l.power / float(count)
+                    self.shine(w, part)
+                }
+            }
             w.set_blend(window.Blend.Over)
             w.draw_on_window()
             w.image(c, geometry.Vec2())
@@ -67,6 +128,20 @@ pub struct Lighting {
             g: min(int(float(l.color.g) * l.power) ?? 255, 255),
             b: min(int(float(l.color.b) * l.power) ?? 255, 255),
         )
+        if let t = l.texture {
+            // El dibujo se estira sobre lo que la luz alcanza a ver.
+            let uv = (p: geometry.Vec2) => geometry.vec2(((p - l.at).rotated(-l.angle).x / l.radius + 1) / 2, ((p - l.at).rotated(-l.angle).y / l.radius + 1) / 2)
+            var corners = [window.Corner(at: l.at, uv: uv(l.at), color: bright)]
+            var order: list[int] = []
+            t.set_blend(window.Blend.Add)
+            for i, p in points {
+                corners.push(window.Corner(at: p, uv: uv(p), color: bright))
+                if i > 0 { order += [0, i, i + 1] }
+            }
+            if l.cone > 6.28 { order += [0, len(points), 1] }
+            w.mesh(t, corners, order)
+            return
+        }
         // Anillos: la luz se apaga suave y no en línea recta.
         let rings = 6
         var corners = [window.Corner(at: l.at, color: bright)]
