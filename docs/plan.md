@@ -1,36 +1,76 @@
-# Qué falta
+# Hacia dónde va Vampire
 
-La versión 0.1 alcanza para programas de consola con funciones, listas, diccionarios, textos y archivos. Este es el orden previsto; puede cambiar según lo que muestre el uso.
+La meta es que cualquiera pueda hacer un videojuego rápido en un lenguaje fácil de leer. Se avanza por módulos, y cada uno termina con una prueba concreta: si no la pasa, no se sigue con el próximo.
 
-## Lenguaje
+Dos reglas valen para todos:
 
-- [ ] Funciones que sirven para varios tipos
-- [ ] Constantes fuera de las funciones
-- [ ] `module`: agrupar código bajo un nombre dentro de un archivo
-- [ ] `unsafe`: control manual de memoria
-- [ ] Usar bibliotecas escritas en C
-- [ ] Decidir el uso de `sisi`, `noir`, `rex` y `vampire`
+- **Lo que no se usa no pesa.** La biblioteca puede crecer sin límite, pero cada programa lleva solo las funciones que usa.
+- **La velocidad no se negocia.** Se mide en cada módulo, tanto al revisar el código como al ejecutarlo.
 
-## Biblioteca
+| | Módulo | Prueba | Estado |
+|---|---|---|---|
+| 1 | Lenguaje completo | Escribir bibliotecas útiles solo en Vampire | Listo |
+| 2 | Puente con C | Abrir una ventana con SDL | Sigue |
+| 3 | Juegos | Un personaje isométrico camina, choca y recoge un objeto | |
+| 4 | Velocidad | Ver un cambio en el juego en menos de 50 ms | |
+| 5 | Instalar y compartir | Alguien nuevo ejecuta su primer programa en 5 minutos | |
+| 6 | Conexión | Una tabla de puntajes en línea | |
+| 7 | Web | El sitio de Vampire hecho en Vampire | |
+| 8 | Sistema | Un programa que arranca sin sistema operativo | |
+
+## 1. Lenguaje completo
+
+- [x] Funciones para varios tipos, con condiciones
+- [x] Funciones como valores
+- [x] Valores fijos fuera de las funciones
+- [x] Operadores para `struct`
+- [x] Primeras bibliotecas: `math`, `vec`, `random`, `queue` y `grid`
+
+## 2. Puente con C
+
+- [ ] Llamar funciones de bibliotecas escritas en C
+- [ ] `unsafe`: marcar el código que puede dañar la memoria
+- [ ] Un permiso para los programas que usan C
+
+## 3. Juegos
+
+- [ ] Ventana, teclado, ratón y mandos
+- [ ] Imágenes, animaciones, cámara y texto
+- [ ] Sonido y música
+- [ ] Mapas de casillas dibujados y colisiones
+
+## 4. Velocidad
+
+- [ ] Compilar para probar sin esperar a `gcc`
+- [ ] Recordar entre una revisión y otra lo que no cambió
+- [ ] Cambiar código con el juego abierto
+- [ ] Listas que guardan cada campo por separado
+
+## 5. Instalar y compartir
+
+- [ ] Instaladores para Windows, macOS y Linux que no pidan nada más
+- [ ] Usar bibliotecas de otras personas
+- [ ] Publicar la extensión de VS Code, con nombres sugeridos y tipos a la vista
+- [ ] Ordenar el código automáticamente
+
+## 6. Conexión
+
+- [ ] Permiso `net` y peticiones a internet
+- [ ] JSON y fechas
+- [ ] Tareas en paralelo
+
+## Pendientes sin módulo
 
 - [ ] `.upper()` y `.lower()` que respeten tildes y otros alfabetos
-- [ ] `.sorted()` por un campo
-- [ ] Fecha y hora, números al azar
-- [ ] Permiso `net` para usar la red
-- [ ] Permisos más finos, como leer archivos sin poder escribirlos
-
-## Herramienta
-
-- [ ] Recordar entre una revisión y otra las funciones que no cambiaron
 - [ ] Informar varios errores de sintaxis a la vez
 - [ ] Reemplazar archivos reales por unos de prueba dentro de un `test`
-- [ ] Ordenar el código automáticamente
-- [ ] Publicar la extensión en la tienda de VS Code
-- [ ] Que la extensión complete nombres, muestre tipos y salte a la definición
-- [ ] Descargas listas para Linux, macOS y Windows
+- [ ] Permisos más finos, como leer archivos sin poder escribirlos
+- [ ] `module`: agrupar código bajo un nombre dentro de un archivo
+- [ ] Decidir el uso de `sisi`, `noir`, `rex` y `vampire`
 
 ## Límites conocidos
 
-- La primera ejecución después de cada cambio espera a gcc o clang, unas 100 milésimas de segundo.
+- La primera ejecución después de cada cambio espera a gcc o clang.
 - `.remove(0)` y `.contains()` recorren la lista completa.
 - `len(texto)` cuenta las letras una por una.
+- Una función guardada como valor no puede cambiar las variables de afuera.

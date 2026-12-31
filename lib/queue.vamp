@@ -1,0 +1,58 @@
+// Cola con prioridad: siempre entrega primero lo de menor número.
+
+struct Entry[T] {
+    priority: int
+    order: int
+    value: T
+
+    fn before(self, other: Entry[T]) -> bool {
+        if self.priority == other.priority { return self.order < other.order }
+        return self.priority < other.priority
+    }
+}
+
+pub struct Queue[T] {
+    entries: list[Entry[T]] = []
+    added: int = 0
+
+    fn size(self) -> int { return len(self.entries) }
+
+    fn push(var self, value: T, priority: int) {
+        self.added += 1
+        self.entries.push(Entry(priority: priority, order: self.added, value: value))
+        // Sube hasta quedar bajo uno que va antes.
+        var i = len(self.entries) - 1
+        while i > 0 {
+            let up = (i - 1) / 2
+            if not self.entries[i].before(self.entries[up]) { return }
+            self.swap(i, up)
+            i = up
+        }
+    }
+
+    // Con la misma prioridad, sale primero lo que entró primero.
+    fn pop(var self) -> T? {
+        if len(self.entries) == 0 { return none }
+        self.swap(0, len(self.entries) - 1)
+        let out = self.entries.remove(len(self.entries) - 1)
+        var i = 0
+        while true {
+            var next = i
+            for child in [i * 2 + 1, i * 2 + 2] {
+                if child < len(self.entries) and self.entries[child].before(self.entries[next]) {
+                    next = child
+                }
+            }
+            if next == i { break }
+            self.swap(i, next)
+            i = next
+        }
+        return out.value
+    }
+
+    fn swap(var self, a: int, b: int) {
+        let x = self.entries[a]
+        self.entries[a] = self.entries[b]
+        self.entries[b] = x
+    }
+}

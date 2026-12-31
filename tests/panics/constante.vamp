@@ -1,0 +1,6 @@
+fn f(n: int) -> int { return X + n }
+let X = f(1) //! `X` se calcula a partir de sí misma
+molly {
+    print("antes")
+    print(X)
+}

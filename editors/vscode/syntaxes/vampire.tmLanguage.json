@@ -80,11 +80,11 @@
     "calls": {
       "patterns": [
         { "name": "support.function.vampire", "match": "(?<![.\\p{L}\\p{N}_])(print|input|len|max|min|abs|panic|int|float)(?=\\()" },
-        { "name": "support.function.vampire", "match": "(?<![.\\p{L}\\p{N}_])(files|args)(?=\\.)" },
+        { "name": "support.function.vampire", "match": "(?<![.\\p{L}\\p{N}_])(files|args|time)(?=\\.)" },
         { "name": "entity.name.function.vampire", "match": "[\\p{L}_][\\p{L}\\p{N}_]*(?=\\()" },
         { "name": "variable.other.vampire", "match": "[\\p{L}_][\\p{L}\\p{N}_]*" }
       ]
     },
-    "operators": { "name": "keyword.operator.vampire", "match": "->|\\?\\?|\\.\\.|[=!<>+*/-]=|[=<>+*/%?-]" }
+    "operators": { "name": "keyword.operator.vampire", "match": "->|=>|\\?\\?|\\.\\.|[=!<>+*/-]=|[=<>+*/%?-]" }
   }
 }

@@ -1,0 +1,131 @@
+let GRAVEDAD = 9.8
+let NOMBRES: list[text] = ["Ana", "Leo"]
+let TOTAL = DOBLE + 1
+let DOBLE = calcular() * 2
+let MENOS = -1.5
+let INICIO = Par(a: "x", b: 1)
+let CUADRADO = (n: int) => n * n
+
+fn calcular() -> int { return len(NOMBRES) * 10 }
+
+struct Par[A, B] {
+    a: A
+    b: B
+
+    fn invertido(self) -> Par[B, A] { return Par(a: self.b, b: self.a) }
+    fn con[C](self, c: C) -> Par[A, C] { return Par(a: self.a, b: c) }
+}
+
+struct Pila[T] {
+    items: list[T] = []
+    fn poner(var self, x: T) { self.items.push(x) }
+    fn sacar(var self) -> T? { return self.items.pop() }
+}
+
+enum Arbol[T] {
+    Hoja
+    Rama(izq: list[Arbol[T]], valor: T, der: list[Arbol[T]])
+}
+
+fn agregar[T: order](a: Arbol[T], x: T) -> Arbol[T] {
+    match a {
+        Hoja: return Arbol.Rama([], x, [])
+        Rama(i, v, d): {
+            if x < v { return Arbol.Rama([agregar(i.first() ?? Arbol.Hoja, x)], v, d) }
+            return Arbol.Rama(i, v, [agregar(d.first() ?? Arbol.Hoja, x)])
+        }
+    }
+}
+
+fn aplanar[T](a: Arbol[T]) -> list[T] {
+    match a {
+        Hoja: return []
+        Rama(i, v, d): return aplanar(i.first() ?? Arbol.Hoja) + [v] + aplanar(d.first() ?? Arbol.Hoja)
+    }
+}
+
+fn primero[T](xs: list[T], si_no: T) -> T {
+    for x in xs { return x }
+    return si_no
+}
+
+fn agrupar[T, K: key](xs: list[T], clave: fn(T) -> K) -> dict[K, list[T]] {
+    var out: dict[K, list[T]] = []
+    for x in xs {
+        let k = clave(x)
+        if not out.contains(k) { out[k] = [] }
+        out[k].push(x)
+    }
+    return out
+}
+
+fn suma[T: number](a: T, b: T) -> T { return max(a, b) + min(a, b) * abs(b) }
+fn iguales[T](a: T, b: T) -> text {
+    if a == b { return "{a} = {b}" }
+    return "{a} != {b}"
+}
+fn intenta[T](x: T, falla: bool) -> T or Error {
+    if falla { return Error("falló con {x}") }
+    return x
+}
+fn vacia[T]() -> list[T] { return [] }
+
+struct Dinero {
+    pesos: int
+    fn add(self, otro: Dinero) -> Dinero { return Dinero(pesos: self.pesos + otro.pesos) }
+    fn sub(self, otro: Dinero) -> Dinero { return Dinero(pesos: self.pesos - otro.pesos) }
+    fn mul(self, k: float) -> Dinero { return Dinero(pesos: int(float(self.pesos) * k) ?? 0) }
+    fn div[T: number](self, k: T) -> text { return "{self.pesos}/{k}" }
+}
+struct Cartera { dinero: list[Dinero] }
+
+molly {
+    print("{GRAVEDAD} {NOMBRES} {DOBLE} {TOTAL} {MENOS} {INICIO} {CUADRADO(5)}")
+    var copia = NOMBRES
+    copia.push("Zoe")
+    print("{len(copia)} {len(NOMBRES)}")
+
+    let p = Par(a: 1, b: "uno")
+    print(p.invertido())
+    print(p.con(2.5).b)
+    print(p == Par(a: 1, b: "uno"))
+    let anidado: Par[Par[int, text], list[int]] = Par(a: p, b: [])
+    print(anidado)
+
+    var pila: Pila[text] = Pila()
+    pila.poner("a")
+    pila.poner("b")
+    print("{pila.sacar()} {pila.sacar()} {pila.sacar()}")
+    var numeros = Pila(items: [1, 2])
+    numeros.poner(3)
+    print(numeros)
+
+    var arbol: Arbol[int] = Arbol.Hoja
+    for x in [5, 2, 8, 1, 9, 3] { arbol = agregar(arbol, x) }
+    print(aplanar(arbol))
+    print(aplanar(agregar(agregar(Arbol.Rama([], "m", []), "z"), "a")))
+
+    print(primero([], 7))
+    print(primero(["x"], "y"))
+    print(agrupar([1, 2, 3, 4, 5], (n) => n % 2))
+    print(agrupar(["ana", "leo", "alma"], (t) => t.chars().first() ?? ""))
+    print("{suma(2, 3)} {suma(1.5, 2)}")
+    print(iguales([1], [1]))
+    print(iguales("a", "b"))
+    print(intenta(5, false))
+    print(intenta("cinco", true))
+    print(intenta(INICIO, false) ?? INICIO)
+    let nada: list[Par[int, int]] = vacia()
+    print(nada)
+
+    var d = Dinero(pesos: 100) + Dinero(pesos: 50) * 2 - Dinero(pesos: 1)
+    print(d)
+    d += Dinero(pesos: 1)
+    d *= 0.5
+    print(d)
+    print(d / 3)
+    var c = Cartera(dinero: [d, d])
+    let antes = c
+    c.dinero[1] += Dinero(pesos: 900)
+    print("{c.dinero[1].pesos} {antes.dinero[1].pesos}")
+}

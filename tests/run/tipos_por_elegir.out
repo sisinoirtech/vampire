@@ -1,0 +1,25 @@
+9.8 ["Ana", "Leo"] 40 41 -1.5 Par(a: "x", b: 1) 25
+3 2
+Par(a: "uno", b: 1)
+2.5
+true
+Par(a: Par(a: 1, b: "uno"), b: [])
+"b" "a" none
+Pila(items: [1, 2, 3])
+[1, 2, 3, 5, 8, 9]
+["a", "m", "z"]
+7
+x
+[1: [1, 3, 5], 0: [2, 4]]
+["a": ["ana", "alma"], "l": ["leo"]]
+9 5.0
+[1] = [1]
+a != b
+5
+Error("falló con cinco")
+Par(a: "x", b: 1)
+[]
+Dinero(pesos: 199)
+Dinero(pesos: 100)
+100/3
+1000 100

@@ -1,6 +1,6 @@
 # Vampire
 
-Un lenguaje de programación rápido y fácil de leer.
+Un lenguaje de programación rápido y fácil de leer, pensado para hacer videojuegos.
 
 ```vampire
 ---
@@ -26,12 +26,12 @@ molly {
 
 - **Todo programa empieza en `molly`.** Lo que está dentro de ese bloque se ejecuta al abrirlo.
 - **Los permisos se ven.** Un programa que no declara `use files` en su cabecera no puede tocar archivos: el compilador lo rechaza.
-- **Revisión en microsegundos.** Un archivo de 100 líneas se revisa en menos de 0,2 milésimas de segundo.
+- **Revisión en microsegundos.** Un archivo de 100 líneas se revisa en unas 0,2 milésimas de segundo.
 - **Programas rápidos y chicos.** Se compila a código nativo, sin intérprete ni recolector de basura. Un programa simple pesa unos 15 KB.
-- **Listas y diccionarios incluidos.** `dict[text, int]` busca valores por su clave y conserva el orden.
+- **Listo para juegos.** Incluye vectores, números al azar y mapas de casillas con búsqueda de caminos. [Mira un ejemplo](examples/aventura.vamp).
 - **Sin sorpresas.** No hay valores nulos, los errores no se pueden ignorar, y salirse de una lista o pasarse del número máximo detiene el programa con un mensaje claro.
 
-> Vampire está en su primera versión, la 0.1. La sintaxis todavía puede cambiar.
+> Vampire recién empieza; esta es la versión 0.2. La sintaxis todavía puede cambiar.
 
 ## Instalar
 
@@ -75,7 +75,7 @@ cd vampire/editors/vscode && npm run package
 ```
 
 ```bash
-code --install-extension vampire-0.1.0.vsix
+code --install-extension vampire-0.2.0.vsix
 ```
 
 ## Errores que ayudan
@@ -97,23 +97,28 @@ Medido en una máquina virtual Linux x86-64 de 4 núcleos, con gcc 13. Son media
 
 | Revisar | Tiempo |
 |---|---|
-| 12 líneas | 0,06 ms |
-| 100 líneas | 0,17 ms |
-| 1.000 líneas | 0,7 ms |
-| 100.000 líneas | 72 ms |
+| 12 líneas | 0,07 ms |
+| 100 líneas | 0,2 ms |
+| 1.000 líneas | 0,9 ms |
+| 100.000 líneas | 78 ms |
 
 | `vampire run` en un programa chico | Tiempo |
 |---|---|
-| La primera vez | 111 ms |
-| Si el código no cambió | 3 ms |
+| La primera vez | 127 ms |
+| Si el código no cambió | 4 ms |
 
-El programa [`benches/calculo.vamp`](benches/calculo.vamp) tarda unos 95 ms. El mismo cálculo toma unos 52 ms en C con `-O2`, sin las comprobaciones que hace Vampire, y 1.900 ms en Python.
+| Ejecutar | Vampire | Rust | Python |
+|---|---|---|---|
+| [Cálculo](benches/calculo.vamp) | 40 ms | 85 ms | 1.900 ms |
+| [Parecido a un juego](benches/juego.vamp) | 29 ms | 12 ms | |
+
+Los programas de Rust son equivalentes, compilados con `-O` y con control de desborde, como los de Vampire.
 
 ## Más
 
 - [Guía del lenguaje](docs/lenguaje.md)
 - [Ejemplos](examples)
-- [Qué falta](docs/plan.md)
+- [Hacia dónde va](docs/plan.md)
 - [Cómo colaborar](CONTRIBUTING.md)
 
 Licencia [MIT](LICENSE).

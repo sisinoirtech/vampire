@@ -1,6 +1,6 @@
 # Guía de Vampire
 
-Todo lo que el lenguaje tiene en la versión 0.1. También se ve con `vampire guide`.
+Todo lo que el lenguaje tiene en la versión 0.2. También se ve con `vampire guide`.
 
 ## Un archivo
 
@@ -41,6 +41,13 @@ molly {
 | `list[int]` | `[1, 2, 3]` |
 | `dict[text, int]` | `["Ana": 30, "Luna": 25]` |
 | `int?` | un `int`, o `none` si falta |
+
+Fuera de las funciones, `let` crea un valor fijo que se puede usar en todo el archivo. Ahí no existe `var`: lo que cambia se crea en `molly` y se pasa a las funciones.
+
+```vampire
+let GRAVEDAD = 9.8
+let ENEMIGOS = ["murciélago", "lobo"]
+```
 
 Los tipos se deducen, salvo en los parámetros y resultados de las funciones y en los campos. No se mezclan solos: para sumar un `int` y un `float` se usa `float(n)`. Un número entero escrito directamente sí sirve como `float`.
 
@@ -99,6 +106,67 @@ molly {
 }
 ```
 
+## Funciones como valores
+
+Una función se puede guardar, pasar a otra y escribir en el lugar con `(x) => ...`.
+
+```vampire
+fn repetir(veces: int, accion: fn(int)) {
+    for i in 0..veces { accion(i) }
+}
+
+fn sumador(n: int) -> fn(int) -> int {
+    return (x) => x + n
+}
+
+molly {
+    repetir(3, (i) => print("vuelta {i}"))
+    print(sumador(10)(5))
+
+    let vidas = [30, 80, 0]
+    print(vidas.filter((v) => v > 0).map((v) => v * 2))
+    let clasificar = (v: int) => {
+        if v == 0 { return "fuera" }
+        return "en juego"
+    }
+    print(vidas.map(clasificar))
+}
+```
+
+Guarda una copia de las variables de afuera que usa, así que no puede cambiarlas.
+
+## Funciones para varios tipos
+
+`[T]` deja un tipo por elegir. Se averigua solo en cada llamada.
+
+```vampire
+fn ultimo[T](xs: list[T]) -> T? {
+    if len(xs) == 0 { return none }
+    return xs[len(xs) - 1]
+}
+
+fn mayor[T: order](a: T, b: T) -> T {
+    if a > b { return a }
+    return b
+}
+
+struct Pila[T] {
+    items: list[T] = []
+
+    fn poner(var self, x: T) { self.items.push(x) }
+}
+
+molly {
+    print(ultimo(["a", "b"]))
+    print(mayor(3, 8))
+    var numeros: Pila[int] = Pila()
+    numeros.poner(4)
+    print(numeros)
+}
+```
+
+Con un `T` se puede copiar, mostrar y comparar con `==`. Para algo más hay que pedirlo: `[T: order]` permite ordenar, `[T: number]` calcular y `[T: key]` usarlo como clave de un diccionario.
+
 ## Fichas de datos: `struct`
 
 ```vampire
@@ -125,6 +193,24 @@ molly {
 ```
 
 `self` lee el objeto y `var self` puede cambiarlo.
+
+Si un `struct` define `add`, `sub`, `mul` o `div`, funciona con `+`, `-`, `*` o `/`:
+
+```vampire
+struct Dinero {
+    pesos: int
+
+    fn add(self, otro: Dinero) -> Dinero {
+        return Dinero(pesos: self.pesos + otro.pesos)
+    }
+}
+
+molly {
+    var total = Dinero(pesos: 100) + Dinero(pesos: 50)
+    total += Dinero(pesos: 1)
+    print(total)
+}
+```
 
 ## Opciones: `enum` y `match`
 
@@ -233,6 +319,7 @@ Una función que no entrega nada pero puede fallar termina en `-> none or Error`
 |---|---|
 | `files` | `files.read(ruta) -> text or Error`, `files.write(ruta, contenido) -> none or Error`, `files.exists(ruta) -> bool` |
 | `args` | `args.list() -> list[text]` |
+| `time` | `time.now() -> float`, en segundos; `time.wait(segundos)` |
 
 Quien importa un archivo que usa un permiso también tiene que declararlo. Así, la cabecera del archivo principal muestra todo lo que el programa puede hacer.
 
@@ -254,6 +341,43 @@ pub fn precio(cantidad: int) -> int {
 
 fn precio_base() -> int { return 100 }   // privada de este archivo
 ```
+
+## Bibliotecas incluidas
+
+Vienen con Vampire, están escritas en Vampire y se usan con `import`. El programa solo lleva las funciones que usa.
+
+| Archivo | Qué trae |
+|---|---|
+| `math` | `PI` `TAU` `sqrt` `sin` `cos` `atan2` `pow` `floor` `ceil` `round` `clamp` `lerp` `approach` |
+| `vec` | `Vec2`, con `+` `-` `*` `/`, `.length()` `.distance(v)` `.normalized()` `.dot(v)` `.angle()` `.lerp(v, t)`; `from_angle` |
+| `random` | `from_seed(n)`, que entrega un `Random` con `.int(a, b)` `.float()` `.chance(p)` `.pick(xs)` `.shuffled(xs)` |
+| `queue` | `Queue`, que entrega primero lo de menor prioridad: `.push(x, prioridad)` `.pop()` `.size()` |
+| `grid` | `Cell` y `Grid` para mapas de casillas: `.get(c)` `.set(c, x)` `.where(f)` `.path(a, b, f)`; `filled` `from_text` `from_iso` |
+
+```vampire
+---
+import grid, random, vec
+---
+
+molly {
+    let mapa = try grid.from_text(["....", ".##.", "...."])
+    let inicio = grid.Cell(x: 0, y: 1)
+    let meta = grid.Cell(x: 3, y: 1)
+    if let camino = mapa.path(inicio, meta, (casilla) => casilla == ".") {
+        print("{len(camino) - 1} pasos")
+        print(meta.to_iso(64, 32))
+    }
+
+    var dado = random.from_seed(42)
+    print(dado.int(1, 6))
+
+    var lugar = vec.Vec2(x: 1, y: 2)
+    lugar += vec.Vec2(x: 3) * 0.5
+    print(lugar.length())
+}
+```
+
+`vampire map lib/grid.vamp`, desde el repositorio, muestra todo lo que trae una biblioteca.
 
 ## Pruebas
 
@@ -280,7 +404,13 @@ Se corren con `vampire test`. Si un `assert` falla, muestra los dos valores.
 
 **Textos:** `.contains(t)` `.starts_with(t)` `.ends_with(t)` `.trim()` `.replace(a, b)` `.split(sep)` `.chars()`
 
-**Listas:** `.push(x)` `.pop()` `.remove(i)` `.contains(x)` `.slice(desde, hasta)` `.sorted()` `.join(sep)`
+**Listas:** `.push(x)` `.pop()` `.remove(i)` `.contains(x)` `.slice(desde, hasta)` `.sorted()` `.join(sep)` `.insert(i, x)`
+
+**Listas, con una función:** `.map(f)` `.filter(f)` `.each(f)` `.reduce(inicio, f)` `.find(f)` `.any(f)` `.all(f)` `.count(f)` `.sorted_by(f)` `.min_by(f)` `.max_by(f)`
+
+**Más de listas:** `.first()` `.last()` `.index_of(x)` `.reversed()` `.sum()`
+
+`.sorted_by` ordena por lo que entrega la función: `jugadores.sorted_by((j) => j.vida)`.
 
 **Diccionarios:** `d[clave]` `.contains(clave)` `.remove(clave)` `.keys()` `.values()`
 
@@ -300,6 +430,8 @@ En un texto, `{ }` inserta un valor. Las combinaciones especiales son `\n` `\t` 
 | `xs.push(x)` | `xs.append(x)` |
 | `d[clave] ?? 0` | `d.get(clave, 0)` |
 | `for k, v in d` | `for k in d`, `d.items()` |
+| `(x) => x * 2` | `x => x * 2`, `lambda x: x * 2` |
+| `xs.sorted_by((j) => j.vida)` | `xs.sort((a, b) => ...)` |
 | `none` | `null`, `nil`, `None` |
 | `for i in 0..10` | `for (i = 0; ...)`, `range(10)` |
 | `Jugador(nombre: "Luna")` | `new Jugador("Luna")` |

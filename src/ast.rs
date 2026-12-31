@@ -7,11 +7,32 @@ use crate::diag::Span;
 pub struct Module {
     pub uses: Vec<Name>,
     pub imports: Vec<Import>,
+    pub consts: Vec<Const>,
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
     pub funcs: Vec<Func>,
     pub molly: Option<Func>,
     pub tests: Vec<Test>,
+    /// Usa alguna función de listas escrita en Vampire; ver `lib/lists.vamp`.
+    pub needs_lists: bool,
+    /// Viene con Vampire, así que puede usar funciones `native_...`.
+    pub bundled: bool,
+}
+
+/// Un valor con nombre fuera de las funciones.
+pub struct Const {
+    pub public: bool,
+    pub name: Name,
+    pub ty: Option<Type>,
+    pub value: Expr,
+}
+
+/// Un tipo por elegir: `T` en `fn primero[T](...)`.
+#[derive(Clone, Copy)]
+pub struct Generic {
+    pub name: Name,
+    /// Lo que se le exige: `key`, `order` o `number`.
+    pub bound: Option<Name>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +56,7 @@ pub struct Param {
 pub struct Struct {
     pub public: bool,
     pub name: Name,
+    pub generics: Vec<Generic>,
     pub fields: Vec<Param>,
     pub methods: Vec<Func>,
 }
@@ -42,6 +64,7 @@ pub struct Struct {
 pub struct Enum {
     pub public: bool,
     pub name: Name,
+    pub generics: Vec<Generic>,
     pub cases: Vec<(Name, Vec<Param>)>,
 }
 
@@ -57,6 +80,7 @@ pub enum SelfKind {
 pub struct Func {
     pub public: bool,
     pub name: Name,
+    pub generics: Vec<Generic>,
     pub this: SelfKind,
     pub params: Vec<Param>,
     pub ret: Ret,
@@ -75,7 +99,9 @@ pub struct Test {
 }
 
 pub enum Type {
-    Name(Option<Name>, Name),
+    /// Archivo, nombre y tipos entre corchetes: `grid.Grid[int]`.
+    Name(Option<Name>, Name, Vec<Type>),
+    Fn(Vec<Type>, Box<Ret>),
     List(Box<Type>),
     Dict(Box<Type>, Box<Type>, Span),
     Opt(Box<Type>),
@@ -163,6 +189,11 @@ pub struct Arg {
     pub value: Expr,
 }
 
+pub enum ClosureBody {
+    Expr(Box<Expr>),
+    Block(Block),
+}
+
 pub enum StrPart {
     Lit(String),
     Code(Expr),
@@ -178,6 +209,10 @@ pub enum ExprKind {
     List(Vec<Expr>),
     Dict(Vec<(Expr, Expr)>),
     Call(Name, Vec<Arg>),
+    /// Llamada a una función guardada en un valor.
+    CallValue(Box<Expr>, Vec<Arg>),
+    /// `(a, b) => a + b`
+    Closure(Vec<(Name, Option<Type>)>, ClosureBody),
     Method(Box<Expr>, Name, Vec<Arg>),
     Field(Box<Expr>, Name),
     Index(Box<Expr>, Box<Expr>),

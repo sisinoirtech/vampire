@@ -1,0 +1,90 @@
+struct Jugador {
+    nombre: text
+    vida: int = 100
+    al_morir: (fn(text) -> text)? = none
+    fuerza: fn(int) -> int = (n) => n * 2
+
+    fn golpear(self, n: int) -> int { return self.fuerza(n) }
+    fn sumador(self) -> fn(int) -> int { return (n) => n + self.vida }
+}
+
+fn doble(n: int) -> int { return n * 2 }
+fn aplicar(f: fn(int) -> int, n: int) -> int { return f(f(n)) }
+fn sumador(k: int) -> fn(int) -> int {
+    return (n) => {
+        let total = n + k
+        return total
+    }
+}
+fn leer(t: text) -> int or Error {
+    if let n = int(t) { return n }
+    return Error("`{t}` no es un número")
+}
+fn todos(xs: list[text], f: fn(text) -> int or Error) -> list[int] or Error {
+    var out: list[int] = []
+    for x in xs { out.push(try f(x)) }
+    return out
+}
+
+molly {
+    print(aplicar(doble, 3))
+    print(aplicar((x) => x + 1, 3))
+    print(sumador(10)(5))
+    let nombre = "Luna"
+    let saludar = (otro: text) => "{nombre} saluda a {otro}"
+    print(saludar("Leo"))
+    // Guarda una copia: cambiar la variable después no la afecta.
+    var n = 1
+    let mira = () => n
+    n = 2
+    print("{mira()} {n}")
+
+    let xs = [5, 3, 8, 1]
+    print(xs.map((x) => x * x))
+    print(xs.map((x) => "n{x}"))
+    print(xs.map(doble))
+    print(xs.filter((x) => x > 2).map((x) => float(x) / 2))
+    print(xs.reduce(0, (a, x) => a + x))
+    print(xs.reduce("", (a, x) => "{a}{x}"))
+    print(xs.find((x) => x > 6))
+    print(xs.find((x) => x > 60))
+    print(xs.index_of(8))
+    print(xs.any((x) => x == 1) and not xs.all((x) => x == 1))
+    print(xs.count((x) => x % 2 == 1))
+    print("{xs.first()} {xs.last()} {xs.reversed()} {xs.sum()}")
+    xs.each((x) => print("- {x}"))
+    print([1.5, 2.5].sum())
+
+    let equipo = [Jugador(nombre: "Ana", vida: 30), Jugador(nombre: "Leo", vida: 80), Jugador(nombre: "Zoe", vida: 30)]
+    print(equipo.sorted_by((j) => j.vida).map((j) => j.nombre))
+    print(equipo.sorted_by((j) => -j.vida).map((j) => j.nombre))
+    print(equipo.sorted_by((j) => j.nombre).map((j) => j.nombre))
+    if let j = equipo.max_by((j) => j.vida) { print(j.nombre) }
+    if let j = equipo.min_by((j) => j.vida) { print(j.nombre) }
+
+    var j = Jugador(nombre: "Rex", al_morir: (motivo) => "adiós: {motivo}")
+    print(j.golpear(4))
+    j.fuerza = (n) => n * 100
+    print(j.fuerza(4))
+    print(j.sumador()(1))
+    if let f = j.al_morir { print(f("caída")) }
+    print(Jugador(nombre: "x").al_morir == none)
+
+    let tabla = ["doble": doble, "triple": (n) => n * 3]
+    if let f = tabla["triple"] { print(f(5)) }
+    let fs = [doble, (n) => n - 1]
+    print(fs[1](10))
+    print(todos(["1", "2"], leer))
+    print(todos(["1", "x"], leer))
+    print(todos(["1", "x"], (t) => try leer("{t}0")))
+    // Una función dentro de otra dentro de otra.
+    let capas = (a: int) => (b: int) => (c: int) => "{a}{b}{c}{nombre}"
+    print(capas(1)(2)(3))
+    var mayor = 0
+    for x in xs {
+        let anterior = mayor
+        let elige = () => { if x > anterior { return x } else { return anterior } }
+        mayor = elige()
+    }
+    print(mayor)
+}

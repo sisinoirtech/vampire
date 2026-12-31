@@ -1,0 +1,17 @@
+2
+Caja(xs: ["primero", "2", "nuevo", "1", "2"], n: 0)
+["primero", "2", "nuevo", "1", "2"]["primero", "2", "nuevo", "1", "2"]
+["1", "2", "3"] "3"
+["1", "2"]
+["1", "2"] "2" ["1"]
+[["1"], ["1", "copia"], ["1"]]
+true
+Caja(xs: ["primero", "2", "nuevo", "1", "2", "primero", "2", "nuevo", "1", "2", "primero", "2", "nuevo", "1", "2", "primero", "2", "nuevo", "1", "2", "copia"], n: 5)
+42 21 21
+42
+43 "primero"
+Error("falla [\"5\"]")
+["7", "1", "copia", "copia", "1", "copia", "copia"]
+9
+["a": ["1", "copia"], "b": ["1", "copia"]]
+["a": ["copia", "copia"], "b": ["1", "copia"]]

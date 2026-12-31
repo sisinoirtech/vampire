@@ -83,6 +83,8 @@ test("nombres, tipos y funciones", async () => {
     await has("struct Jugador {", "Jugador", "entity.name.type");
     await has("let x: Casilla? = none", "Casilla", "entity.name.type");
     await has("print(x)", "print", "support.function");
+    await has("fn f[T: order](x: T)", "T", "entity.name.type");
+    await has("let f = (x) => x", "=>", "keyword.operator");
     await has("files.read(x)", "files", "support.function");
     await has("use files, args", "files, args", "entity.name.namespace");
     // Un nombre común no se pinta como tipo solo por parecerse.

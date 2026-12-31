@@ -16,9 +16,10 @@ Necesitas Rust y `gcc` o `clang`. Las pruebas compilan programas reales y, si el
 |---|---|
 | `src/lexer.rs` | Texto a piezas. Aquí están las palabras del lenguaje |
 | `src/parser.rs`, `src/ast.rs` | Piezas a un árbol con el programa |
-| `src/check.rs`, `src/typed.rs` | Revisa nombres, tipos y permisos |
+| `src/check/`, `src/typed.rs` | Revisa nombres, tipos y permisos |
 | `src/codegen.rs` | Programa revisado a C |
 | `runtime/` | Código C que acompaña a cada programa |
+| `lib/` | Bibliotecas incluidas, escritas en Vampire |
 | `src/cache.rs` | Guarda programas ya compilados |
 | `src/arena.rs` | Memoria rápida para el compilador |
 | `src/main.rs` | Comandos de la herramienta |

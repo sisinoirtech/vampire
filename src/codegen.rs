@@ -4,11 +4,14 @@
 //! en una variable temporal. Así el orden de evaluación es siempre el que se
 //! lee, y cada valor tiene un dueño claro que lo consume o lo libera.
 
+use crate::arena::HashMap;
 use crate::ast::BinOp;
+use crate::check::MAX_TYPE_DEPTH;
 use crate::diag::{Source, Span};
 use crate::typed::*;
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::sync::Arc;
 
 macro_rules! put {
     ($g:expr, $($arg:tt)*) => {{ writeln!($g.out, $($arg)*).unwrap(); }};
@@ -25,8 +28,21 @@ struct Gen<'a> {
     /// Los que se usan como clave de un diccionario.
     keys: BTreeSet<Ty>,
     temps: usize,
+    /// Copias de cada función, una por combinación de tipos, y su número.
+    copies: HashMap<(usize, Vec<Ty>), usize>,
+    /// Copias por escribir: función, tipos y número.
+    queue: Vec<(usize, Vec<Ty>, usize)>,
+    protos: String,
+    /// Funciones guardadas como valor y constantes, que van antes que las demás.
+    lifted: String,
+    lifted_count: usize,
+    consts: BTreeSet<usize>,
+    /// Función con nombre que ya tiene su versión como valor.
+    wrapped: BTreeSet<usize>,
+    /// Un tipo o función que crece sin fin.
+    endless: Option<String>,
     // Estado de la función que se está escribiendo.
-    func: usize,
+    cur: Arc<Func>,
     /// Variables vivas de cada bloque, para liberarlas al salir.
     scopes: Vec<Block>,
     /// Valores ya calculados que esperan a que se calcule otro.
@@ -38,8 +54,18 @@ struct Block {
     is_loop: bool,
 }
 
-/// `tests` elige qué hace el programa: abrir `molly` o correr una prueba.
-pub fn generate(p: &Program, sources: &[Source], tests: bool) -> String {
+/// `tests` elige qué hace el programa: abrir `molly` o correr una prueba. Falla
+/// si el programa necesita infinitas copias de una función.
+pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<String, String> {
+    let empty = Func {
+        name: "",
+        params: 0,
+        changes_self: false,
+        locals: vec![],
+        captures: vec![],
+        ret: Ty::Unit,
+        body: vec![],
+    };
     let mut g = Gen {
         p,
         sources,
@@ -49,27 +75,34 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool) -> String {
         types: BTreeSet::new(),
         keys: BTreeSet::new(),
         temps: 0,
-        func: 0,
+        copies: HashMap::default(),
+        queue: vec![],
+        protos: String::new(),
+        lifted: String::new(),
+        lifted_count: 0,
+        consts: BTreeSet::new(),
+        wrapped: BTreeSet::new(),
+        endless: None,
+        cur: Arc::new(empty),
         scopes: vec![],
         pending: vec![],
     };
     let text_list = Ty::List(Box::new(Ty::Text));
     g.need(&text_list);
 
-    for i in 0..p.funcs.len() {
-        g.func(i);
-    }
+    // Se parte de `molly` y se escribe solo lo que se llega a usar.
     g.main(tests);
-    let body = std::mem::take(&mut g.out);
-
-    let mut protos = String::new();
-    for i in 0..p.funcs.len() {
-        protos += &format!("{};\n", g.head(i));
+    while let Some((i, types, n)) = g.queue.pop() {
+        let f = &p.funcs[i];
+        g.func(if types.is_empty() { f.clone() } else { Arc::new(f.with(&types)) }, n);
+    }
+    if let Some(name) = g.endless {
+        return Err(format!("`{name}` se usa a sí mismo con tipos cada vez más grandes, sin fin"));
     }
     let types = g.type_definitions();
     let list = include_str!("../runtime/text_list.c");
     let base = include_str!("../runtime/base.c");
-    format!("{base}\n{types}\n{list}\n{}\n{protos}\n{body}", g.texts)
+    Ok(format!("{base}\n{types}\n{list}\n{}\n{}\n{}\n{}", g.texts, g.protos, g.lifted, g.out))
 }
 
 /// Nombre corto de un tipo, único para cada uno.
@@ -85,9 +118,15 @@ fn tag(t: &Ty) -> String {
         Ty::Dict(k, v) => format!("D{}{}", tag(k), tag(v)),
         Ty::Opt(t) => format!("O{}", tag(t)),
         Ty::Result(t) => format!("R{}", tag(t)),
-        Ty::Struct(i) => format!("S{i}"),
-        Ty::Enum(i) => format!("E{i}"),
+        Ty::Struct(i, ts) => format!("S{i}{}", tags(ts)),
+        Ty::Enum(i, ts) => format!("E{i}{}", tags(ts)),
+        Ty::Fn(ps, r) => format!("F{}{}{}", ps.len(), tags(ps), tag(r)),
+        Ty::Param(..) => unreachable!("tipo sin elegir"),
     }
+}
+
+fn tags(ts: &[Ty]) -> String {
+    ts.iter().map(tag).collect()
 }
 
 fn c_type(t: &Ty) -> String {
@@ -97,6 +136,7 @@ fn c_type(t: &Ty) -> String {
         Ty::Bool => "bool".into(),
         Ty::Text | Ty::Error => "VpText *".into(),
         Ty::Unit | Ty::Bad => "char".into(),
+        Ty::Fn(..) => "VpFn *".into(),
         Ty::List(_) | Ty::Dict(..) => format!("struct {} *", tag(t)),
         _ => format!("struct {}", tag(t)),
     }
@@ -142,7 +182,10 @@ impl Gen<'_> {
         if !self.types.insert(t.clone()) {
             return;
         }
-        let p = self.p;
+        if t.depth() > MAX_TYPE_DEPTH {
+            self.endless.get_or_insert_with(|| self.cur.name.into());
+            return;
+        }
         match t {
             Ty::List(t) | Ty::Opt(t) | Ty::Result(t) => self.need(t),
             Ty::Dict(k, v) => {
@@ -152,10 +195,28 @@ impl Gen<'_> {
                 self.need(&Ty::List(v.clone()));
                 self.need(&Ty::Opt(v.clone()));
             }
-            Ty::Struct(i) => p.structs[*i].fields.iter().for_each(|f| self.need(&f.ty)),
-            Ty::Enum(i) => p.enums[*i].cases.iter().flat_map(|c| &c.1).for_each(|(_, t)| self.need(t)),
+            Ty::Struct(..) | Ty::Enum(..) => self.parts(t).iter().for_each(|t| self.need(t)),
+            Ty::Fn(ps, r) => ps.iter().chain([&**r]).for_each(|t| self.need(t)),
             _ => {}
         }
+    }
+
+    /// Campos de un `struct`, con sus tipos ya elegidos.
+    fn fields(&self, t: &Ty) -> Vec<(&'static str, Ty)> {
+        let Ty::Struct(i, args) = t else { return vec![] };
+        self.p.structs[*i].fields.iter().map(|f| (f.name, f.ty.with(args))).collect()
+    }
+
+    /// Casos de un `enum` y los tipos de sus datos.
+    fn cases(&self, t: &Ty) -> Vec<(&'static str, Vec<Ty>)> {
+        let Ty::Enum(i, args) = t else { return vec![] };
+        let data = |c: &Case| c.1.iter().map(|d| d.1.with(args)).collect();
+        self.p.enums[*i].cases.iter().map(|c| (c.0, data(c))).collect()
+    }
+
+    fn parts(&self, t: &Ty) -> Vec<Ty> {
+        let fields = self.fields(t).into_iter().map(|f| f.1);
+        fields.chain(self.cases(t).into_iter().flat_map(|c| c.1)).collect()
     }
 
     /// Anota un tipo que se usa como clave, o dentro de una.
@@ -163,11 +224,9 @@ impl Gen<'_> {
         if !self.keys.insert(t.clone()) {
             return;
         }
-        let p = self.p;
         match t {
             Ty::List(t) | Ty::Opt(t) => self.need_hash(t),
-            Ty::Struct(i) => p.structs[*i].fields.iter().for_each(|f| self.need_hash(&f.ty)),
-            Ty::Enum(i) => p.enums[*i].cases.iter().flat_map(|c| &c.1).for_each(|(_, t)| self.need_hash(t)),
+            Ty::Struct(..) | Ty::Enum(..) => self.parts(t).iter().for_each(|t| self.need_hash(t)),
             _ => {}
         }
     }
@@ -225,26 +284,24 @@ impl Gen<'_> {
                 self.shape(v, done, out);
                 *out += &format!("struct {g} {{ bool ok; {} v; VpText *err; }};\n", c_type(v));
             }
-            Ty::Struct(i) => {
-                let fields = &self.p.structs[*i].fields;
-                fields.iter().for_each(|f| self.shape(&f.ty, done, out));
-                let body: String =
-                    fields.iter().enumerate().map(|(j, f)| format!("{} m{j}; ", c_type(&f.ty))).collect();
+            Ty::Struct(..) => {
+                let fields = self.fields(t);
+                fields.iter().for_each(|(_, t)| self.shape(t, done, out));
+                let member = |(j, (_, t)): (usize, &(&str, Ty))| format!("{} m{j}; ", c_type(t));
+                let body: String = fields.iter().enumerate().map(member).collect();
                 let body = if body.is_empty() { "char empty; ".into() } else { body };
                 *out += &format!("struct {g} {{ {body}}};\n");
             }
-            Ty::Enum(i) => {
-                let cases = &self.p.enums[*i].cases;
-                cases.iter().flat_map(|c| &c.1).for_each(|(_, t)| self.shape(t, done, out));
+            Ty::Enum(..) => {
+                let cases = self.cases(t);
+                cases.iter().flat_map(|c| &c.1).for_each(|t| self.shape(t, done, out));
                 *out += &format!("struct {g} {{ int32_t tag; union {{ char empty; ");
-                for (c, (_, data)) in cases.iter().enumerate() {
-                    if !data.is_empty() {
-                        *out += "struct { ";
-                        for (j, (_, t)) in data.iter().enumerate() {
-                            *out += &format!("{} m{j}; ", c_type(t));
-                        }
-                        *out += &format!("}} c{c}; ");
+                for (c, (_, data)) in cases.iter().enumerate().filter(|c| !c.1 .1.is_empty()) {
+                    *out += "struct { ";
+                    for (j, t) in data.iter().enumerate() {
+                        *out += &format!("{} m{j}; ", c_type(t));
                     }
+                    *out += &format!("}} c{c}; ");
                 }
                 *out += "} u; };\n";
             }
@@ -298,34 +355,40 @@ impl Gen<'_> {
                 e += &format!("return a.ok == b.ok && (a.ok ? eq_{v}(a.v, b.v) : eq_t(a.err, b.err));");
                 s += &format!("if (v.ok) show_{v}(out, v.v); else show_e(out, v.err);");
             }
-            Ty::Struct(i) => {
+            Ty::Fn(..) => {
+                r += "vp_fn_retain(v);";
+                d += "vp_fn_drop(v);";
+                e += "return a == b;";
+                s += "vp_puts(out, \"fn\");";
+            }
+            Ty::Struct(i, _) => {
                 let def = &self.p.structs[*i];
                 e += "return true";
                 s += &format!("vp_puts(out, {}); ", c_string(&format!("{}(", def.name)));
-                for (j, f) in def.fields.iter().enumerate() {
-                    let v = tag(&f.ty);
+                for (j, (name, t)) in self.fields(t).iter().enumerate() {
+                    let v = tag(t);
                     r += &format!("retain_{v}(v.m{j}); ");
                     d += &format!("drop_{v}(v.m{j}); ");
                     e += &format!(" && eq_{v}(a.m{j}, b.m{j})");
-                    let label = format!("{}{}: ", if j > 0 { ", " } else { "" }, f.name);
+                    let label = format!("{}{}: ", if j > 0 { ", " } else { "" }, name);
                     s += &format!("vp_puts(out, {}); show_{v}(out, v.m{j}); ", c_string(&label));
                 }
                 e += ";";
                 s += "vp_put(out, \")\", 1);";
             }
-            Ty::Enum(i) => {
+            Ty::Enum(i, _) => {
                 let def = &self.p.enums[*i];
                 e += "if (a.tag != b.tag) return false; switch (a.tag) { ";
                 r += "switch (v.tag) { ";
                 d += "switch (v.tag) { ";
                 s += "switch (v.tag) { ";
-                for (k, (name, data)) in def.cases.iter().enumerate() {
+                for (k, (name, data)) in self.cases(t).iter().enumerate() {
                     for x in [&mut r, &mut d, &mut s] {
                         *x += &format!("case {k}: ");
                     }
                     e += &format!("case {k}: return true");
                     s += &format!("vp_puts(out, {}); ", c_string(&format!("{}.{name}", def.name)));
-                    for (j, (_, t)) in data.iter().enumerate() {
+                    for (j, t) in data.iter().enumerate() {
                         let v = tag(t);
                         r += &format!("retain_{v}(v.u.c{k}.m{j}); ");
                         d += &format!("drop_{v}(v.u.c{k}.m{j}); ");
@@ -364,15 +427,15 @@ impl Gen<'_> {
                 tag(v)
             ),
             Ty::Opt(v) => format!("h = v.has ? hash_{}(vp_mix(h, 1), v.v) : vp_mix(h, 0);", tag(v)),
-            Ty::Struct(i) => {
-                let fields = self.p.structs[*i].fields.iter().enumerate();
-                fields.map(|(j, f)| format!("h = hash_{}(h, v.m{j}); ", tag(&f.ty))).collect()
+            Ty::Struct(..) => {
+                let fields = self.fields(t).into_iter().enumerate();
+                fields.map(|(j, (_, t))| format!("h = hash_{}(h, v.m{j}); ", tag(&t))).collect()
             }
-            Ty::Enum(i) => {
+            Ty::Enum(..) => {
                 let mut s = String::from("h = vp_mix(h, v.tag); switch (v.tag) { ");
-                for (k, (_, data)) in self.p.enums[*i].cases.iter().enumerate() {
+                for (k, (_, data)) in self.cases(t).iter().enumerate() {
                     s += &format!("case {k}: ");
-                    for (j, (_, t)) in data.iter().enumerate() {
+                    for (j, t) in data.iter().enumerate() {
                         s += &format!("h = hash_{}(h, v.u.c{k}.m{j}); ", tag(t));
                     }
                     s += "break; ";
@@ -387,13 +450,25 @@ impl Gen<'_> {
 
     // ---- Nombres y temporales ----
 
-    fn func_name(&self, i: usize) -> String {
-        format!("fn{i}_{}", c_name(self.p.funcs[i].name))
+    /// Nombre en C de una función con ciertos tipos. La primera vez la deja en
+    /// la lista por escribir.
+    fn func_name(&mut self, i: usize, types: &[Ty]) -> String {
+        let name = self.p.funcs[i].name;
+        let next = self.copies.len();
+        let n = *self.copies.entry((i, types.to_vec())).or_insert(next);
+        if n == next {
+            if types.iter().any(|t| t.depth() > MAX_TYPE_DEPTH) {
+                self.endless.get_or_insert_with(|| name.into());
+            } else {
+                self.queue.push((i, types.to_vec(), n));
+            }
+        }
+        format!("fn{n}_{}", c_name(name))
     }
 
     /// Cómo se escribe una variable en C.
     fn local(&self, id: usize) -> String {
-        let f = &self.p.funcs[self.func];
+        let f = &self.cur;
         let name = format!("v{id}_{}", c_name(f.locals[id].0));
         if id == 0 && f.changes_self {
             format!("(*{name})")
@@ -431,32 +506,36 @@ impl Gen<'_> {
 
     // ---- Funciones ----
 
-    fn head(&self, i: usize) -> String {
-        let f = &self.p.funcs[i];
+    fn params(&self, f: &Func) -> Vec<String> {
         let mut params = vec![];
         for (id, (name, t)) in f.locals[..f.params].iter().enumerate() {
             let by_ref = if id == 0 && f.changes_self { "*" } else { "" };
             params.push(format!("{} {by_ref}v{id}_{}", c_type(t), c_name(name)));
         }
-        let params = if params.is_empty() { "void".into() } else { params.join(", ") };
-        let ret = if f.ret == Ty::Unit { "void".into() } else { c_type(&f.ret) };
-        format!("static {ret} {}({params})", self.func_name(i))
+        params
     }
 
-    fn func(&mut self, i: usize) {
-        let p = self.p;
-        let f = &p.funcs[i];
-        self.func = i;
+    fn func(&mut self, f: Arc<Func>, n: usize) {
+        let params = self.params(&f);
+        let params = if params.is_empty() { "void".into() } else { params.join(", ") };
+        let head = format!("static {} fn{n}_{}({params})", ret_type(&f.ret), c_name(f.name));
+        writeln!(self.protos, "{head};").unwrap();
+        put!(self, "{head} {{");
+        self.body(f, "");
+        put!(self, "}}\n");
+    }
+
+    /// Escribe el contenido de una función. `before` va al comienzo. Los
+    /// parámetros y las copias de una función guardada son prestados: siguen
+    /// siendo de quien llamó, así que no se liberan aquí.
+    fn body(&mut self, f: Arc<Func>, before: &str) {
+        self.cur = f.clone();
         self.need(&f.ret);
         for (_, t) in &f.locals {
             self.need(t);
         }
-        put!(self, "{} {{", self.head(i));
         self.scopes = vec![Block { owned: vec![], is_loop: false }];
-        // `var self` es de quien llamó, así que no se libera aquí.
-        for (id, (_, t)) in f.locals[..f.params].iter().enumerate().skip(f.changes_self as usize) {
-            self.own(self.local(id), t);
-        }
+        self.out += before;
         self.block(&f.body, false);
         match &f.ret {
             Ty::Unit => self.leave(0),
@@ -466,7 +545,105 @@ impl Gen<'_> {
             }
             _ => put!(self, "__builtin_unreachable();"),
         }
-        put!(self, "}}\n");
+    }
+
+    /// Una función escrita como valor. Lleva consigo una copia de las variables
+    /// de afuera que usa.
+    fn closure(&mut self, f: &Arc<Func>) -> String {
+        self.lifted_count += 1;
+        let n = self.lifted_count;
+        let copies: Vec<String> = f
+            .captures
+            .iter()
+            .map(|(o, i)| format!("retain_{}({})", tag(&f.locals[*i].1), self.local(*o)))
+            .collect();
+
+        // Se escribe aparte, y después se retoma la función actual.
+        let out = std::mem::take(&mut self.out);
+        let scopes = std::mem::take(&mut self.scopes);
+        let pending = std::mem::take(&mut self.pending);
+        let cur = self.cur.clone();
+        let (mut fields, mut drops, mut loads) = (String::new(), String::new(), String::new());
+        for (j, (_, id)) in f.captures.iter().enumerate() {
+            let (name, t) = &f.locals[*id];
+            let (c, g) = (c_type(t), tag(t));
+            write!(fields, " {c} c{j};").unwrap();
+            write!(drops, " drop_{g}(((struct env{n} *)f)->c{j});").unwrap();
+            writeln!(loads, "{c} v{id}_{} = ((struct env{n} *)env)->c{j};", c_name(name)).unwrap();
+        }
+        self.body(f.clone(), &loads);
+        let body = std::mem::replace(&mut self.out, out);
+        self.scopes = scopes;
+        self.pending = pending;
+        self.cur = cur;
+
+        let params: String = self.params(f).iter().map(|p| format!(", {p}")).collect();
+        let head = format!("static {} lam{n}(VpFn *env{params})", ret_type(&f.ret));
+        if copies.is_empty() {
+            write!(self.lifted, "{head} {{\n{body}}}\n{}", static_fn(&format!("lam{n}"))).unwrap();
+            return format!("(&value_lam{n})");
+        }
+        writeln!(
+            self.lifted,
+            "struct env{n} {{ VpFn base;{fields} }};\nstatic void free_env{n}(VpFn *f) {{{drops} vp_give(f, sizeof(struct env{n})); }}\n{head} {{\n{body}}}"
+        )
+        .unwrap();
+        self.temps += 1;
+        let t = format!("t{}", self.temps);
+        put!(self, "struct env{n} *{t} = vp_get(sizeof *{t});");
+        put!(self, "{t}->base = (VpFn){{ 1, free_env{n}, (void (*)(void))lam{n} }};");
+        for (j, c) in copies.iter().enumerate() {
+            put!(self, "{t}->c{j} = {c};");
+        }
+        format!("((VpFn *){t})")
+    }
+
+    /// Una función con nombre usada como valor.
+    fn func_value(&mut self, i: usize, types: &[Ty], ty: &Ty) -> String {
+        let name = self.func_name(i, types);
+        let Ty::Fn(ps, r) = ty else { unreachable!() };
+        let n = self.copies[&(i, types.to_vec())];
+        if self.wrapped.insert(n) {
+            let params: String =
+                ps.iter().enumerate().map(|(j, t)| format!(", {} a{j}", c_type(t))).collect();
+            let args: Vec<_> = (0..ps.len()).map(|j| format!("a{j}")).collect();
+            let back = if **r == Ty::Unit { "" } else { "return " };
+            let (ret, args) = (ret_type(r), args.join(", "));
+            writeln!(self.lifted, "static {ret} wrap{n}(VpFn *env{params}) {{ {back}{name}({args}); }}")
+                .unwrap();
+            self.lifted += &static_fn(&format!("wrap{n}"));
+        }
+        format!("(&value_wrap{n})")
+    }
+
+    /// Lee una constante. Las simples se escriben directo; las demás se
+    /// calculan la primera vez que se usan.
+    fn constant(&mut self, i: usize, t: &Ty) -> String {
+        let func = self.p.consts[i];
+        let f = self.p.funcs[func].clone();
+        if let [Stmt::Return(Some(e))] = f.body.as_slice() {
+            match &e.kind {
+                Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Text(_) => return self.expr(e),
+                Kind::Neg(v) if matches!(v.kind, Kind::Float(_)) => return format!("(-{})", self.expr(v)),
+                _ => {}
+            }
+        }
+        if self.consts.insert(i) {
+            let make = self.func_name(func, &[]);
+            let c = c_type(t);
+            let Some(Stmt::Return(Some(e))) = f.body.first() else { unreachable!() };
+            let at = self.at(e.span);
+            let why = c_string(&format!("`{}` se calcula a partir de sí misma", f.name));
+            writeln!(
+                self.lifted,
+                "static {c} const{i}(void) {{\nstatic {c} value;\nstatic char state;\n\
+                 if (__builtin_expect(state != 2, 0)) {{\nif (state) vp_fail({at}, \"%s\", {why});\n\
+                 state = 1, value = {make}(), state = 2;\n}}\nreturn retain_{}(value);\n}}",
+                tag(t)
+            )
+            .unwrap();
+        }
+        self.temp(t, &format!("const{i}()"))
     }
 
     fn main(&mut self, tests: bool) {
@@ -475,11 +652,13 @@ impl Gen<'_> {
             // El primer argumento es el número de la prueba.
             put!(self, "int test = argc > 1 ? atoi(argv[1]) : -1;\nvp_argc = 0;\nswitch (test) {{");
             for (n, (_, i)) in self.p.tests.iter().enumerate() {
-                put!(self, "case {n}: {}(); break;", self.func_name(*i));
+                let name = self.func_name(*i, &[]);
+                put!(self, "case {n}: {name}(); break;");
             }
             put!(self, "}}");
         } else if let Some(i) = self.p.molly {
-            put!(self, "{}();", self.func_name(i));
+            let name = self.func_name(i, &[]);
+            put!(self, "{name}();");
         }
         put!(self, "return vp_end();\n}}");
     }
@@ -519,7 +698,7 @@ impl Gen<'_> {
     }
 
     fn declare(&mut self, id: usize, value: &str) {
-        let t = self.p.funcs[self.func].locals[id].1.clone();
+        let t = self.cur.locals[id].1.clone();
         let c = self.ty(&t);
         let name = self.local(id);
         put!(self, "{c} {name} = {value};");
@@ -545,6 +724,15 @@ impl Gen<'_> {
                     }
                     None => self.store(place, steps, &v),
                 }
+            }
+            Stmt::AssignCall { place, func, types, value } => {
+                let steps = self.indices(place);
+                let (v, owned) = self.lend(&[value]);
+                let p = self.pointer(place, steps);
+                let name = self.func_name(*func, types);
+                let new = self.temp(&place.ty, &format!("{name}(*{p}, {})", v[0]));
+                put!(self, "drop_{}(*{p});\n*{p} = {new};", tag(&place.ty));
+                self.release(owned);
             }
             Stmt::If { cond, then, other } => {
                 put!(self, "{{");
@@ -632,7 +820,7 @@ impl Gen<'_> {
                     self.open(false);
                     if let Pattern::Case(c, locals) = pattern {
                         for (j, id) in locals.iter().enumerate() {
-                            let t = tag(&self.p.funcs[self.func].locals[*id].1);
+                            let t = tag(&self.cur.locals[*id].1);
                             self.declare(*id, &format!("retain_{t}({v}.u.c{c}.m{j})"));
                         }
                     }
@@ -647,7 +835,7 @@ impl Gen<'_> {
                 put!(self, "}}");
             }
             Stmt::Return(value) => {
-                let ret = self.p.funcs[self.func].ret.clone();
+                let ret = self.cur.ret.clone();
                 match value {
                     Some(v) => {
                         let v = self.expr(v);
@@ -712,7 +900,7 @@ impl Gen<'_> {
         // En una comparación se muestran los dos lados.
         if let Kind::Binary(op, l, r) = &e.kind {
             if !matches!(op, BinOp::And | BinOp::Or | BinOp::Default) {
-                let v = self.operands(&[l, r]);
+                let (v, owned) = self.lend(&[l, r]);
                 let (a, b) = (&v[0], &v[1]);
                 let g = tag(&l.ty);
                 let test = compare(*op, &l.ty, a, b);
@@ -723,7 +911,7 @@ impl Gen<'_> {
                     "vp_fail({at}, \"no se cumple: %.*s {} %.*s\", (int)a->len, a->data, (int)b->len, b->data);\n}}",
                     op.symbol()
                 );
-                put!(self, "drop_{g}({a}); drop_{g}({b});");
+                self.release(owned);
                 return;
             }
         }
@@ -761,13 +949,12 @@ impl Gen<'_> {
             }
         }
         let mut path = self.local(p.local);
-        let mut t = self.p.funcs[self.func].locals[p.local].1.clone();
+        let mut t = self.cur.locals[p.local].1.clone();
         let mut indices = indices.into_iter();
         for s in steps {
             if let Step::Field(f) = s {
-                let Ty::Struct(i) = t else { unreachable!() };
                 path = format!("{path}.m{f}");
-                t = self.p.structs[i].fields[*f].ty.clone();
+                t = self.fields(&t).swap_remove(*f).1;
                 continue;
             }
             let g = tag(&t);
@@ -823,6 +1010,36 @@ impl Gen<'_> {
         out
     }
 
+    /// Como `operands`, pero para usar los valores sin quedárselos: lo que está
+    /// en una variable se presta en vez de anotar otro uso. El segundo resultado
+    /// son los valores que hay que liberar después con `release`.
+    fn lend(&mut self, es: &[&Expr]) -> (Vec<String>, Vec<(String, Ty)>) {
+        // Si calcular uno puede cambiar una variable, no se puede prestar otro.
+        let safe = !es.iter().any(|e| changes(e));
+        let start = self.pending.len();
+        let mut out = vec![];
+        for e in es {
+            if safe && !is_plain(&e.ty) && is_place(e) {
+                self.need(&e.ty);
+                out.push(self.read(e, false));
+                continue;
+            }
+            let v = self.expr(e);
+            if !is_plain(&e.ty) {
+                self.pending.push((v.clone(), e.ty.clone()));
+            }
+            out.push(v);
+        }
+        let owned = self.pending.split_off(start);
+        (out, owned)
+    }
+
+    fn release(&mut self, owned: Vec<(String, Ty)>) {
+        for (v, t) in owned {
+            put!(self, "drop_{}({v});", tag(&t));
+        }
+    }
+
     /// Escribe el cálculo de `e` y entrega el nombre de su valor, que pasa a
     /// ser de quien llamó.
     fn expr(&mut self, e: &Expr) -> String {
@@ -841,8 +1058,9 @@ impl Gen<'_> {
                     if let Kind::Text(s) = &p.kind {
                         put!(self, "vp_put(&{t}, {}, {});", c_string(s), s.len());
                     } else {
-                        let v = self.expr(p);
-                        self.show(&t, &v, &p.ty);
+                        let (v, owned) = self.lend(&[p]);
+                        self.show(&t, &v[0], &p.ty);
+                        self.release(owned);
                     }
                 }
                 self.pending.pop();
@@ -878,18 +1096,38 @@ impl Gen<'_> {
                 self.pending.pop();
                 d
             }
-            Kind::Call(i, args) => {
-                let args = self.operands(&args.iter().collect::<Vec<_>>()).join(", ");
-                let call = format!("{}({args})", self.func_name(*i));
-                self.call(&e.ty, &call)
+            Kind::Const(i) => self.constant(*i, &e.ty),
+            Kind::Func(i, types) => self.func_value(*i, types, &e.ty),
+            Kind::Closure(f) => self.closure(f),
+            Kind::Call(i, types, args) => {
+                // Quien recibe un parámetro no lo cambia ni lo libera.
+                let (args, owned) = self.lend(&args.iter().collect::<Vec<_>>());
+                let call = format!("{}({})", self.func_name(*i, types), args.join(", "));
+                let r = self.call(&e.ty, &call);
+                self.release(owned);
+                r
             }
-            Kind::CallChange(i, place, args) => {
+            Kind::CallChange(i, types, place, args) => {
                 let steps = self.indices(place);
-                let args = self.operands(&args.iter().collect::<Vec<_>>());
+                // Aquí no se presta: el lugar que cambia puede ser parte de un argumento.
+                let v = self.operands(&args.iter().collect::<Vec<_>>());
                 let p = self.pointer(place, steps);
-                let args: String = args.iter().map(|a| format!(", {a}")).collect();
-                let call = format!("{}({p}{args})", self.func_name(*i));
-                self.call(&e.ty, &call)
+                let all: String = v.iter().map(|a| format!(", {a}")).collect();
+                let call = format!("{}({p}{all})", self.func_name(*i, types));
+                let r = self.call(&e.ty, &call);
+                let owned = v.into_iter().zip(args).filter(|(_, a)| !is_plain(&a.ty));
+                self.release(owned.map(|(v, a)| (v, a.ty.clone())).collect());
+                r
+            }
+            Kind::CallValue(f, args) => {
+                let Ty::Fn(ps, _) = &f.ty else { unreachable!() };
+                let values: Vec<_> = [&**f].into_iter().chain(args).collect();
+                let (v, owned) = self.lend(&values);
+                let types: String = ps.iter().map(|t| format!(", {}", c_type(t))).collect();
+                let code = format!("(({} (*)(VpFn *{types})){}->code)", ret_type(&e.ty), v[0]);
+                let r = self.call(&e.ty, &format!("{code}({})", v.join(", ")));
+                self.release(owned);
+                r
             }
             Kind::New(fields) => {
                 let v = self.operands(&fields.iter().map(|f| &f.1).collect::<Vec<_>>());
@@ -919,11 +1157,15 @@ impl Gen<'_> {
                         put!(self, "if ((*{p})->len) {r}.has = true, {r}.v = remove_{g}({p}, (*{p})->len - 1, \"\");");
                         r
                     }
+                    "insert" => {
+                        put!(self, "insert_{g}({p}, {}, {}, {});", args[0], args[1], at(self));
+                        "0".into()
+                    }
                     "dict.remove" => self.temp(&e.ty, &format!("remove_{g}({p}, {})", args[0])),
                     _ => self.temp(&e.ty, &format!("remove_{g}({p}, {}, {})", args[0], at(self))),
                 }
             }
-            Kind::Field(..) | Kind::Index(..) => self.read(e),
+            Kind::Field(..) | Kind::Index(..) => self.read(e, true),
             Kind::Neg(v) => {
                 let x = self.expr(v);
                 let value =
@@ -949,7 +1191,7 @@ impl Gen<'_> {
             Kind::Try(v) => {
                 let r = self.expr(v);
                 put!(self, "if (!{r}.ok) {{");
-                let ret = self.p.funcs[self.func].ret.clone();
+                let ret = self.cur.ret.clone();
                 if let Ty::Result(_) = ret {
                     for (name, t) in self.pending.clone().iter().rev() {
                         put!(self, "drop_{}({name});", tag(t));
@@ -985,15 +1227,13 @@ impl Gen<'_> {
                 t
             }
             Kind::Binary(op, l, r) => {
-                let v = self.operands(&[l, r]);
                 if e.ty == Ty::Bool {
+                    let (v, owned) = self.lend(&[l, r]);
                     let t = self.temp(&Ty::Bool, &compare(*op, &l.ty, &v[0], &v[1]));
-                    if !is_plain(&l.ty) {
-                        let g = tag(&l.ty);
-                        put!(self, "drop_{g}({}); drop_{g}({});", v[0], v[1]);
-                    }
+                    self.release(owned);
                     t
                 } else {
+                    let v = self.operands(&[l, r]);
                     let value = self.arith(*op, &e.ty, &v[0], &v[1], e.span);
                     self.temp(&e.ty, &value)
                 }
@@ -1028,7 +1268,11 @@ impl Gen<'_> {
     }
 
     /// Lee un campo o elemento sin copiar lo que lo contiene.
-    fn read(&mut self, e: &Expr) -> String {
+    /// Con `keep` en `false` solo lo presta, y tiene que salir de una variable.
+    fn read(&mut self, e: &Expr, keep: bool) -> String {
+        if let (Kind::Local(id), false) = (&e.kind, keep) {
+            return self.local(*id);
+        }
         let mut chain = vec![];
         let mut base = e;
         while let Kind::Field(r, _) | Kind::Index(r, _) = &base.kind {
@@ -1065,7 +1309,7 @@ impl Gen<'_> {
                 _ => unreachable!(),
             };
         }
-        let value = if is_plain(&e.ty) { path } else { format!("retain_{}({path})", tag(&e.ty)) };
+        let value = if is_plain(&e.ty) || !keep { path } else { format!("retain_{}({path})", tag(&e.ty)) };
         let t = self.temp(&e.ty, &value);
         if let Some(v) = owned {
             self.pending.pop();
@@ -1074,31 +1318,42 @@ impl Gen<'_> {
         t
     }
 
-    /// Agrega un valor al texto `out` y lo consume.
+    /// Agrega un valor al texto `out`. No lo consume.
     fn show(&mut self, out: &str, v: &str, t: &Ty) {
         match t {
             Ty::Text => put!(self, "vp_put(&{out}, {v}->data, {v}->len);"),
             _ => put!(self, "show_{}(&{out}, {v});", tag(t)),
         }
-        if !is_plain(t) {
-            put!(self, "drop_{}({v});", tag(t));
-        }
     }
 
     fn builtin(&mut self, name: &str, args: &[Expr], e: &Expr) -> String {
+        if let ("len", [x]) = (name, args) {
+            if x.ty != Ty::Text {
+                let (v, owned) = self.lend(&[x]);
+                let n = self.temp(&Ty::Int, &format!("{}->len", v[0]));
+                self.release(owned);
+                return n;
+            }
+        }
+        if let ("print", [x]) = (name, args) {
+            if x.ty != Ty::Text {
+                let out = self.temp(&Ty::Text, "vp_text_new(\"\", 0)");
+                self.pending.push((out.clone(), Ty::Text));
+                let (v, owned) = self.lend(&[x]);
+                self.show(&out, &v[0], &x.ty);
+                self.release(owned);
+                self.pending.pop();
+                put!(self, "vp_print({out});");
+                return "0".into();
+            }
+        }
         let v = self.operands(&args.iter().collect::<Vec<_>>());
         let at = self.at(e.span);
         let first = args.first().map(|a| (tag(&a.ty), a.ty.clone()));
         let (g, t) = first.unwrap_or((String::new(), Ty::Unit));
         let value = match name {
             "print" => {
-                if t == Ty::Text {
-                    put!(self, "vp_print({});", v[0]);
-                } else {
-                    let out = self.temp(&Ty::Text, "vp_text_new(\"\", 0)");
-                    self.show(&out, &v[0], &t);
-                    put!(self, "vp_print({out});");
-                }
+                put!(self, "vp_print({});", v[0]);
                 return "0".into();
             }
             "panic" => {
@@ -1110,8 +1365,7 @@ impl Gen<'_> {
                 let l = self.temp(&Ty::Text, &format!("vp_input({prompt})"));
                 format!("{{ .has = {l} != NULL, .v = {l} }}")
             }
-            "len" if t == Ty::Text => format!("vp_text_len({})", v[0]),
-            "len" => format!("len_{g}({})", v[0]),
+            "len" => format!("vp_text_len({})", v[0]),
             "abs" if t == Ty::Int => format!("{0} < 0 ? vp_sub(0, {0}, {at}) : {0}", v[0]),
             "abs" => format!("fabs({})", v[0]),
             "max" => format!("{0} > {1} ? {0} : {1}", v[0], v[1]),
@@ -1141,6 +1395,11 @@ impl Gen<'_> {
             }
             "files.exists" => format!("vp_file_exists({})", v[0]),
             "args.list" => "vp_args()".into(),
+            "time.now" => "vp_time_now()".into(),
+            "time.wait" => {
+                put!(self, "vp_time_wait({});", v[0]);
+                return "0".into();
+            }
             "text.split" => format!("vp_text_split({}, {}, {at})", v[0], v[1]),
             "list.join" => format!("vp_list_join({}, {})", v[0], v[1]),
             "dict.get" => format!("get_{g}({}, {})", v[0], v[1]),
@@ -1154,6 +1413,7 @@ impl Gen<'_> {
                 put!(self, "qsort(own_{g}(&{l})->data, {l}->len, sizeof *{l}->data, vp_sort_{});", tag(item));
                 return l;
             }
+            _ if name.starts_with("native.") => format!("{}({})", &name[7..], v.join(", ")),
             // Las demás funciones de `text` se llaman igual en la biblioteca.
             _ => format!("vp_{}({})", name.replace('.', "_"), v.join(", ")),
         };
@@ -1175,5 +1435,49 @@ fn compare(op: BinOp, t: &Ty, a: &str, b: &str) -> String {
         (BinOp::Eq, _) => format!("eq_{}({a}, {b})", tag(t)),
         (BinOp::Ne, _) => format!("!eq_{}({a}, {b})", tag(t)),
         _ => format!("cmp_t({a}, {b}) {s} 0"),
+    }
+}
+
+fn ret_type(t: &Ty) -> String {
+    if *t == Ty::Unit {
+        "void".into()
+    } else {
+        c_type(t)
+    }
+}
+
+/// Un valor que apunta a `code`, no guarda nada y nunca se libera.
+fn static_fn(code: &str) -> String {
+    format!("static VpFn value_{code} = {{ -1, NULL, (void (*)(void)){code} }};\n")
+}
+
+/// Si `e` es una variable o una parte de ella.
+fn is_place(e: &Expr) -> bool {
+    match &e.kind {
+        Kind::Local(_) => true,
+        Kind::Field(r, _) | Kind::Index(r, _) => is_place(r),
+        _ => false,
+    }
+}
+
+/// Si calcular `e` puede cambiar alguna variable de la función actual.
+fn changes(e: &Expr) -> bool {
+    let any = |es: &[Expr]| es.iter().any(changes);
+    match &e.kind {
+        Kind::Change(..) | Kind::CallChange(..) => true,
+        Kind::Interp(es)
+        | Kind::List(es)
+        | Kind::Case(_, es)
+        | Kind::Builtin(_, es)
+        | Kind::Call(_, _, es) => any(es),
+        Kind::CallValue(f, es) => changes(f) || any(es),
+        Kind::Dict(pairs) => pairs.iter().any(|(k, v)| changes(k) || changes(v)),
+        Kind::New(fields) => fields.iter().any(|f| changes(&f.1)),
+        Kind::Index(a, b) | Kind::Binary(_, a, b) => changes(a) || changes(b),
+        Kind::Field(e, _) | Kind::Neg(e) | Kind::Not(e) | Kind::Some(e) | Kind::Ok(e) => changes(e),
+        Kind::Fail(e) | Kind::Try(e) => changes(e),
+        // El contenido de una función guardada no se ejecuta aquí.
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::None | Kind::Text(_) => false,
+        Kind::Local(_) | Kind::Const(_) | Kind::Func(..) | Kind::Closure(_) => false,
     }
 }

@@ -1,8 +1,9 @@
 {
   "Programa": { "prefix": "molly", "body": ["molly {", "    $0", "}"], "description": "Donde empieza el programa" },
-  "Cabecera": { "prefix": "---", "body": ["---", "use ${1|files,args|}", "---", "", "$0"], "description": "Permisos y archivos importados" },
+  "Cabecera": { "prefix": "---", "body": ["---", "use ${1|files,args,time|}", "---", "", "$0"], "description": "Permisos y archivos importados" },
   "Función": { "prefix": "fn", "body": ["fn ${1:nombre}(${2:n: int}) -> ${3:int} {", "    return $0", "}"], "description": "Función que entrega un valor" },
   "Función sin resultado": { "prefix": "fnn", "body": ["fn ${1:nombre}($2) {", "    $0", "}"], "description": "Función que no entrega nada" },
+  "Función corta": { "prefix": "=>", "body": ["(${1:x}) => $0"], "description": "Función escrita en el lugar" },
   "Struct": { "prefix": "struct", "body": ["struct ${1:Nombre} {", "    ${2:campo}: ${3:text}", "}"], "description": "Ficha de datos" },
   "Enum": { "prefix": "enum", "body": ["enum ${1:Nombre} {", "    ${2:Uno}", "    ${3:Dos}", "}"], "description": "Lista de opciones" },
   "Match": { "prefix": "match", "body": ["match ${1:valor} {", "    ${2:Caso}: $0", "    else: ", "}"], "description": "Elegir según el caso" },

@@ -1,0 +1,94 @@
+//! Lo que trae el lenguaje: tipos, funciones, métodos y permisos.
+
+use super::{list, opt, result};
+use crate::typed::{Bound, Ty};
+
+/// Permisos disponibles y para qué sirve cada uno.
+pub const PERMISSIONS: &[(&str, &str)] = &[
+    ("files", "leer y escribir archivos"),
+    ("args", "leer los argumentos con que se abrió el programa"),
+    ("time", "saber la hora y esperar"),
+];
+
+/// Permisos con nombre decidido, todavía sin funciones.
+pub const PLANNED: &[&str] = &["net", "camera", "microphone", "location"];
+
+pub const TYPE_NAMES: &[&str] = &["int", "float", "text", "bool", "list", "dict", "Error"];
+
+pub const FUNCTIONS: &[&str] = &["print", "input", "len", "max", "min", "abs", "panic"];
+
+pub const MAYBE_NONE: &str = "puede ser `none`; revísalo con `if let` o da una alternativa con `??`";
+pub const MAYBE_ERROR: &str = "puede ser un `Error`; usa `try`, `if let` o `??`";
+
+/// Nombre interno, parámetros y resultado de una función.
+pub type Signature = (&'static str, Vec<Ty>, Ty);
+
+/// Funciones que exigen un permiso: `files.read(...)`.
+pub fn guarded(module: &str, name: &str) -> Option<Signature> {
+    Some(match (module, name) {
+        ("files", "read") => ("files.read", vec![Ty::Text], result(Ty::Text)),
+        ("files", "write") => ("files.write", vec![Ty::Text, Ty::Text], result(Ty::Unit)),
+        ("files", "exists") => ("files.exists", vec![Ty::Text], Ty::Bool),
+        ("args", "list") => ("args.list", vec![], list(Ty::Text)),
+        ("time", "now") => ("time.now", vec![], Ty::Float),
+        ("time", "wait") => ("time.wait", vec![Ty::Float], Ty::Unit),
+        _ => return None,
+    })
+}
+
+/// Funciones de C que solo pueden usar las bibliotecas que vienen con Vampire.
+pub fn native(name: &str) -> Option<Signature> {
+    let f = |id| Some((id, vec![Ty::Float], Ty::Float));
+    match name {
+        "native_sqrt" => f("native.sqrt"),
+        "native_sin" => f("native.sin"),
+        "native_cos" => f("native.cos"),
+        "native_floor" => f("native.floor"),
+        "native_atan2" => Some(("native.atan2", vec![Ty::Float, Ty::Float], Ty::Float)),
+        "native_pow" => Some(("native.pow", vec![Ty::Float, Ty::Float], Ty::Float)),
+        _ => None,
+    }
+}
+
+pub struct Method {
+    pub id: &'static str,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub changes: bool,
+}
+
+pub fn method(ty: &Ty, name: &str) -> Option<Method> {
+    let m = |id, params, ret| Some(Method { id, params, ret, changes: false });
+    let c = |id, params, ret| Some(Method { id, params, ret, changes: true });
+    match (ty, name) {
+        (Ty::Text, "contains") => m("text.contains", vec![Ty::Text], Ty::Bool),
+        (Ty::Text, "starts_with") => m("text.starts_with", vec![Ty::Text], Ty::Bool),
+        (Ty::Text, "ends_with") => m("text.ends_with", vec![Ty::Text], Ty::Bool),
+        (Ty::Text, "trim") => m("text.trim", vec![], Ty::Text),
+        (Ty::Text, "replace") => m("text.replace", vec![Ty::Text, Ty::Text], Ty::Text),
+        (Ty::Text, "split") => m("text.split", vec![Ty::Text], list(Ty::Text)),
+        (Ty::Text, "chars") => m("text.chars", vec![], list(Ty::Text)),
+        (Ty::List(t), "contains") => m("list.contains", vec![(**t).clone()], Ty::Bool),
+        (Ty::List(_), "slice") => m("list.slice", vec![Ty::Int, Ty::Int], ty.clone()),
+        (Ty::List(t), "join") if **t == Ty::Text => m("list.join", vec![Ty::Text], Ty::Text),
+        (Ty::List(t), "sorted") if is_ordered(t) => m("list.sorted", vec![], ty.clone()),
+        (Ty::List(t), "push") => c("push", vec![(**t).clone()], Ty::Unit),
+        (Ty::List(t), "insert") => c("insert", vec![Ty::Int, (**t).clone()], Ty::Unit),
+        (Ty::List(t), "pop") => c("pop", vec![], opt((**t).clone())),
+        (Ty::List(t), "remove") => c("remove", vec![Ty::Int], (**t).clone()),
+        (Ty::Dict(k, _), "contains") => m("dict.contains", vec![(**k).clone()], Ty::Bool),
+        (Ty::Dict(k, _), "keys") => m("dict.keys", vec![], list((**k).clone())),
+        (Ty::Dict(_, v), "values") => m("dict.values", vec![], list((**v).clone())),
+        (Ty::Dict(k, v), "remove") => c("dict.remove", vec![(**k).clone()], opt((**v).clone())),
+        (Ty::Result(_), "error") => m("result.error", vec![], opt(Ty::Error)),
+        _ => None,
+    }
+}
+
+pub fn is_number(t: &Ty) -> bool {
+    matches!(t, Ty::Int | Ty::Float | Ty::Param(_, Bound::Number, _))
+}
+
+pub fn is_ordered(t: &Ty) -> bool {
+    is_number(t) || matches!(t, Ty::Text | Ty::Param(_, Bound::Order, _))
+}

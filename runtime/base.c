@@ -78,24 +78,95 @@ static void vp_fail(const char *at, const char *format, ...) {
     exit(101);
 }
 
-static void *vp_realloc(void *old, int64_t count, size_t size, size_t header) {
-    size_t bytes;
-    void *p = NULL;
-    if (!__builtin_mul_overflow((size_t)count, size, &bytes) &&
-        !__builtin_add_overflow(bytes, header, &bytes))
-        p = realloc(old, bytes ? bytes : 1);
-    if (!p) {
-        vp_flush();
-        fputs("error: no queda memoria\n", stderr);
-        exit(101);
-    }
+/* ---- Memoria ----
+ *
+ * Los trozos de hasta 512 bytes se reparten aquí mismo: cada tamaño tiene una
+ * lista de los que quedaron libres, y pedir uno es sacar el primero. Funciona
+ * porque siempre se sabe el tamaño de lo que se libera. Los grandes van a
+ * `malloc`. Con los detectores de errores de memoria todo va a `malloc`, para
+ * que puedan vigilarlo. */
+#if defined(__SANITIZE_ADDRESS__)
+#define VP_POOL 0
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define VP_POOL 0
+#endif
+#endif
+#ifndef VP_POOL
+#define VP_POOL 512
+#endif
+
+static void *vp_pool[33];
+
+__attribute__((noinline)) static void vp_no_memory(void) {
+    vp_flush();
+    fputs("error: no queda memoria\n", stderr);
+    exit(101);
+}
+
+static void *vp_malloc(size_t bytes) {
+    void *p = malloc(bytes);
+    if (!p) vp_no_memory();
     return p;
+}
+
+/* Llena la lista de un tamaño con trozos nuevos y entrega uno. */
+__attribute__((noinline)) static void *vp_refill(size_t class) {
+    size_t size = class * 16, count = 8192 / size;
+    char *block = vp_malloc(size * count);
+    for (size_t i = 1; i < count; i++) {
+        void **p = (void **)(block + i * size);
+        *p = vp_pool[class];
+        vp_pool[class] = p;
+    }
+    return block;
+}
+
+static inline void *vp_get(size_t bytes) {
+    if (bytes > VP_POOL) return vp_malloc(bytes);
+    size_t class = (bytes + 15) / 16;
+    void **p = vp_pool[class];
+    if (__builtin_expect(!p, 0)) return vp_refill(class ? class : 1);
+    vp_pool[class] = *p;
+    return p;
+}
+
+static inline void vp_give(void *p, size_t bytes) {
+    if (!p) return;
+    if (bytes > VP_POOL) {
+        free(p);
+        return;
+    }
+    size_t class = (bytes + 15) / 16;
+    *(void **)p = vp_pool[class];
+    vp_pool[class] = p;
+}
+
+/* Cambia el tamaño de un trozo, conservando lo que cabe. */
+static void *vp_resize(void *p, size_t old, size_t bytes) {
+    if (old > VP_POOL && bytes > VP_POOL) {
+        p = realloc(p, bytes);
+        if (!p) vp_no_memory();
+        return p;
+    }
+    void *q = vp_get(bytes);
+    if (p) memcpy(q, p, old < bytes ? old : bytes);
+    vp_give(p, old);
+    return q;
+}
+
+/* Bytes de `count` elementos después de un encabezado. */
+static inline size_t vp_bytes(int64_t count, size_t size, size_t header) {
+    size_t bytes;
+    if (__builtin_mul_overflow((size_t)count, size, &bytes) || __builtin_add_overflow(bytes, header, &bytes))
+        vp_no_memory();
+    return bytes;
 }
 
 /* ---- Textos ---- */
 
 static VpText *vp_text_new(const char *data, int64_t len) {
-    VpText *t = vp_realloc(NULL, len, 1, sizeof(VpText));
+    VpText *t = vp_get(vp_bytes(len, 1, sizeof(VpText)));
     t->rc = 1;
     t->len = t->cap = len;
     if (len) memcpy(t->data, data, len);
@@ -108,7 +179,7 @@ static inline VpText *retain_t(VpText *t) {
 }
 
 static inline void drop_t(VpText *t) {
-    if (t->rc > 0 && --t->rc == 0) free(t);
+    if (t->rc > 0 && --t->rc == 0) vp_give(t, sizeof(VpText) + t->cap);
 }
 
 /* Agrega al final de `*t`, que cambia en su lugar si nadie más lo usa. */
@@ -119,9 +190,9 @@ static void vp_put(VpText **t, const char *data, int64_t len) {
         int64_t cap = total < 16 ? 16 : total + total / 2;
         VpText *b;
         if (a->rc == 1) {
-            b = vp_realloc(a, cap, 1, sizeof(VpText));
+            b = vp_resize(a, sizeof(VpText) + a->cap, vp_bytes(cap, 1, sizeof(VpText)));
         } else {
-            b = vp_realloc(NULL, cap, 1, sizeof(VpText));
+            b = vp_get(vp_bytes(cap, 1, sizeof(VpText)));
             b->rc = 1;
             b->len = a->len;
             memcpy(b->data, a->data, a->len);
@@ -243,6 +314,24 @@ static VpText *vp_text_replace(VpText *t, VpText *old, VpText *new) {
     vp_put(&r, t->data + i, t->len - i);
     drop_t(t), drop_t(old), drop_t(new);
     return r;
+}
+
+/* ---- Funciones como valores ---- */
+
+/* Después de esto vienen las variables que la función copió de afuera. */
+typedef struct VpFn {
+    int64_t rc; /* negativo: no guarda nada y nunca se libera */
+    void (*release)(struct VpFn *); /* suelta lo que copió, y la función misma */
+    void (*code)(void);
+} VpFn;
+
+static inline VpFn *vp_fn_retain(VpFn *f) {
+    if (f->rc > 0) f->rc++;
+    return f;
+}
+
+static inline void vp_fn_drop(VpFn *f) {
+    if (f->rc > 0 && --f->rc == 0) f->release(f);
 }
 
 /* ---- Mostrar valores. No consumen. ---- */
@@ -472,7 +561,7 @@ static FILE *vp_open(VpText *path, const char *mode) {
     vp_put(&p, "", 1);
 #ifdef _WIN32
     /* `fopen` no entiende UTF-8 en Windows. Una ruta nunca crece al convertirla. */
-    wchar_t *wide = vp_realloc(NULL, p->len, sizeof *wide, 0), wide_mode[4] = {0};
+    wchar_t *wide = vp_malloc(vp_bytes(p->len, sizeof *wide, 0)), wide_mode[4] = {0};
     MultiByteToWideChar(CP_UTF8, 0, p->data, (int)p->len, wide, (int)p->len);
     for (int i = 0; mode[i]; i++) wide_mode[i] = (wchar_t)mode[i];
     FILE *f = _wfopen(wide, wide_mode);
@@ -553,6 +642,34 @@ static bool vp_file_exists(VpText *path) {
     return f != NULL;
 }
 
+/* ---- Tiempo ---- */
+
+/* Segundos desde 1970. */
+static double vp_time_now(void) {
+#ifdef _WIN32
+    FILETIME t;
+    GetSystemTimePreciseAsFileTime(&t);
+    uint64_t n = (uint64_t)t.dwHighDateTime << 32 | t.dwLowDateTime;
+    return (double)(n - UINT64_C(116444736000000000)) / 1e7;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+#endif
+}
+
+static void vp_time_wait(double seconds) {
+    vp_flush(); /* lo ya escrito se ve antes de esperar */
+    if (!(seconds > 0)) return;
+    if (seconds > 1e6) seconds = 1e6;
+#ifdef _WIN32
+    Sleep((DWORD)(seconds * 1000 + 0.5));
+#else
+    struct timespec t = { (time_t)seconds, (long)((seconds - floor(seconds)) * 1e9) };
+    while (nanosleep(&t, &t) < 0 && errno == EINTR) {}
+#endif
+}
+
 /* ---- Inicio y cierre ---- */
 
 static int vp_argc;
@@ -581,10 +698,10 @@ static void vp_wide_args(void) {
     int count;
     wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!wide) return;
-    char **args = vp_realloc(NULL, count + 1, sizeof *args, 0);
+    char **args = vp_malloc(vp_bytes(count + 1, sizeof *args, 0));
     for (int i = 0; i < count; i++) {
         int size = WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, NULL, 0, NULL, NULL);
-        args[i] = vp_realloc(NULL, size + 1, 1, 0);
+        args[i] = vp_malloc((size_t)size + 1);
         args[i][0] = 0;
         WideCharToMultiByte(CP_UTF8, 0, wide[i], -1, args[i], size, NULL, NULL);
     }

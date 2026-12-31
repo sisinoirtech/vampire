@@ -1,0 +1,3 @@
+molly {
+    [1].map(x => x) //! van entre paréntesis
+}

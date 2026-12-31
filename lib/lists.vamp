@@ -1,0 +1,150 @@
+// Funciones de listas escritas en Vampire: `xs.map(f)` es `map(xs, f)`.
+
+pub fn map[T, U](xs: list[T], f: fn(T) -> U) -> list[U] {
+    var out: list[U] = []
+    for x in xs { out.push(f(x)) }
+    return out
+}
+
+pub fn filter[T](xs: list[T], f: fn(T) -> bool) -> list[T] {
+    var out: list[T] = []
+    for x in xs {
+        if f(x) { out.push(x) }
+    }
+    return out
+}
+
+pub fn each[T](xs: list[T], f: fn(T)) {
+    for x in xs { f(x) }
+}
+
+pub fn reduce[T, U](xs: list[T], start: U, f: fn(U, T) -> U) -> U {
+    var out = start
+    for x in xs { out = f(out, x) }
+    return out
+}
+
+pub fn find[T](xs: list[T], f: fn(T) -> bool) -> T? {
+    for x in xs {
+        if f(x) { return x }
+    }
+    return none
+}
+
+pub fn index_of[T](xs: list[T], value: T) -> int? {
+    for i in 0..len(xs) {
+        if xs[i] == value { return i }
+    }
+    return none
+}
+
+pub fn any[T](xs: list[T], f: fn(T) -> bool) -> bool {
+    for x in xs {
+        if f(x) { return true }
+    }
+    return false
+}
+
+pub fn all[T](xs: list[T], f: fn(T) -> bool) -> bool {
+    for x in xs {
+        if not f(x) { return false }
+    }
+    return true
+}
+
+pub fn count[T](xs: list[T], f: fn(T) -> bool) -> int {
+    var n = 0
+    for x in xs {
+        if f(x) { n += 1 }
+    }
+    return n
+}
+
+pub fn first[T](xs: list[T]) -> T? {
+    if len(xs) == 0 { return none }
+    return xs[0]
+}
+
+pub fn last[T](xs: list[T]) -> T? {
+    if len(xs) == 0 { return none }
+    return xs[len(xs) - 1]
+}
+
+pub fn reversed[T](xs: list[T]) -> list[T] {
+    var out: list[T] = []
+    var i = len(xs)
+    while i > 0 {
+        i -= 1
+        out.push(xs[i])
+    }
+    return out
+}
+
+pub fn sum[T: number](xs: list[T]) -> T {
+    if len(xs) == 0 { panic("`sum` necesita al menos un número") }
+    var out = xs[0]
+    for i in 1..len(xs) { out += xs[i] }
+    return out
+}
+
+pub fn min_by[T, K: order](xs: list[T], key: fn(T) -> K) -> T? {
+    if len(xs) == 0 { return none }
+    var best = xs[0]
+    var best_key = key(best)
+    for i in 1..len(xs) {
+        let k = key(xs[i])
+        if k < best_key {
+            best = xs[i]
+            best_key = k
+        }
+    }
+    return best
+}
+
+pub fn max_by[T, K: order](xs: list[T], key: fn(T) -> K) -> T? {
+    if len(xs) == 0 { return none }
+    var best = xs[0]
+    var best_key = key(best)
+    for i in 1..len(xs) {
+        let k = key(xs[i])
+        if k > best_key {
+            best = xs[i]
+            best_key = k
+        }
+    }
+    return best
+}
+
+// Ordena por lo que entrega `key`. Los que empatan conservan su orden.
+pub fn sorted_by[T, K: order](xs: list[T], key: fn(T) -> K) -> list[T] {
+    let keys = map(xs, key)
+    // Se ordenan las posiciones, de a tramos cada vez más largos.
+    var from: list[int] = []
+    for i in 0..len(xs) { from.push(i) }
+    var to = from
+    var size = 1
+    while size < len(xs) {
+        var start = 0
+        while start < len(xs) {
+            let middle = min(start + size, len(xs))
+            let end = min(start + size * 2, len(xs))
+            var a = start
+            var b = middle
+            for i in start..end {
+                if a < middle and (b >= end or not (keys[from[b]] < keys[from[a]])) {
+                    to[i] = from[a]
+                    a += 1
+                } else {
+                    to[i] = from[b]
+                    b += 1
+                }
+            }
+            start = end
+        }
+        from = to
+        size *= 2
+    }
+    var out: list[T] = []
+    for i in from { out.push(xs[i]) }
+    return out
+}

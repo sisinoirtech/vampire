@@ -1,0 +1,78 @@
+---
+import grid, random
+---
+
+// Un personaje busca la llave y luego la salida, esquivando las paredes.
+//
+//   vampire run examples/aventura.vamp
+
+let MAPA = [
+    "#############",
+    "#...#.......#",
+    "#.#.#.#####.#",
+    "#.#...#...#.#",
+    "#.#####.#.#.#",
+    "#.......#...#",
+    "#############",
+]
+
+struct Personaje {
+    nombre: text
+    lugar: grid.Cell
+    pasos: int = 0
+    bolsa: list[text] = []
+
+    fn caminar(var self, camino: list[grid.Cell]) {
+        self.lugar = camino.last() ?? self.lugar
+        self.pasos += len(camino) - 1
+    }
+}
+
+fn es_piso(casilla: text) -> bool { return casilla != "#" }
+
+fn dibujar(mapa: grid.Grid[text], camino: list[grid.Cell], quien: grid.Cell) {
+    var vista = mapa
+    for c in camino { vista.set(c, "·") }
+    vista.set(quien, "@")
+    for y in 0..vista.height {
+        print(vista.items.slice(y * vista.width, (y + 1) * vista.width).join(""))
+    }
+}
+
+fn ir(mapa: grid.Grid[text], desde: grid.Cell, hasta: grid.Cell) -> list[grid.Cell] or Error {
+    if let camino = mapa.path(desde, hasta, es_piso) { return camino }
+    return Error("no hay cómo llegar")
+}
+
+test "encuentra el camino más corto" {
+    let mapa = try grid.from_text(["...", ".#.", "..."])
+    let camino = try ir(mapa, grid.Cell(x: 0, y: 1), grid.Cell(x: 2, y: 1))
+    assert len(camino) == 5
+    assert camino.all((c) => c != grid.Cell(x: 1, y: 1))
+}
+
+test "avisa si no hay camino" {
+    let mapa = try grid.from_text([".#."])
+    assert ir(mapa, grid.Cell(x: 0, y: 0), grid.Cell(x: 2, y: 0)).error() != none
+}
+
+molly {
+    let mapa = try grid.from_text(MAPA)
+    var azar = random.from_seed(7)
+    let libres = azar.shuffled(mapa.where(es_piso))
+    var luna = Personaje(nombre: "Luna", lugar: libres[0])
+    let llave = libres[1]
+    let salida = libres.max_by((c) => c.distance(llave)) ?? libres[2]
+
+    let a_la_llave = try ir(mapa, luna.lugar, llave)
+    luna.caminar(a_la_llave)
+    luna.bolsa.push("llave")
+    print("{luna.nombre} encuentra la llave:")
+    dibujar(mapa, a_la_llave, luna.lugar)
+
+    let a_la_salida = try ir(mapa, luna.lugar, salida)
+    luna.caminar(a_la_salida)
+    print("\nY llega a la salida:")
+    dibujar(mapa, a_la_salida, luna.lugar)
+    print("\n{luna.pasos} pasos. Bolsa: {luna.bolsa.join(", ")}")
+}

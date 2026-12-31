@@ -1,0 +1,41 @@
+// Matemática para juegos.
+
+pub let PI = 3.141592653589793
+pub let TAU = 6.283185307179586
+
+pub fn sqrt(x: float) -> float {
+    if x < 0.0 { panic("no existe la raíz de un número negativo: {x}") }
+    return native_sqrt(x)
+}
+
+// Los ángulos van en radianes; una vuelta completa es `TAU`.
+pub fn sin(angle: float) -> float { return native_sin(angle) }
+pub fn cos(angle: float) -> float { return native_cos(angle) }
+pub fn atan2(y: float, x: float) -> float { return native_atan2(y, x) }
+pub fn pow(base: float, exponent: float) -> float { return native_pow(base, exponent) }
+
+fn whole(x: float) -> int {
+    if let n = int(x) { return n }
+    panic("{x} no cabe en un `int`")
+}
+
+pub fn floor(x: float) -> int { return whole(native_floor(x)) }
+pub fn ceil(x: float) -> int { return whole(-native_floor(-x)) }
+pub fn round(x: float) -> int { return whole(native_floor(x + 0.5)) }
+
+pub fn clamp[T: order](x: T, low: T, high: T) -> T {
+    if x < low { return low }
+    if x > high { return high }
+    return x
+}
+
+// El punto entre `a` y `b`: 0 es `a`, 1 es `b` y 0.5 es la mitad.
+pub fn lerp(a: float, b: float, t: float) -> float {
+    return a + (b - a) * t
+}
+
+// Acerca `x` a `target`, avanzando como mucho `step`.
+pub fn approach(x: float, target: float, step: float) -> float {
+    if x < target { return min(x + step, target) }
+    return max(x - step, target)
+}

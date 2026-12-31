@@ -1,0 +1,68 @@
+// Valores que se prestan a una función mientras algo cerca de ellos cambia.
+struct Caja { xs: list[text], n: int = 0
+    fn agrega(var self, otros: list[text]) -> int {
+        self.xs.push("nuevo")
+        self.xs += otros
+        self.xs[0] = "primero"
+        return len(otros)
+    }
+    fn mira(self, otra: Caja) -> text { return "{self.xs}{otra.xs}" }
+    fn add(self, otra: Caja) -> Caja { return Caja(xs: self.xs + otra.xs, n: self.n + otra.n) }
+    fn vacia(var self) -> list[text] {
+        let antes = self.xs
+        self.xs = []
+        return antes
+    }
+}
+
+fn dos(a: list[text], b: text?) -> text { return "{a} {b}" }
+fn guarda(xs: list[text]) -> list[text] {
+    var copia = xs
+    copia.push("copia")
+    return copia
+}
+fn mismo(xs: list[text]) -> list[text] { return xs }
+fn falla(xs: list[text], f: bool) -> list[text] or Error {
+    if f { return Error("falla {xs}") }
+    return xs
+}
+fn encadena(xs: list[text]) -> int or Error {
+    return len(mismo(try falla(["a{len(xs)}"], false)) + try falla(xs, true))
+}
+
+molly {
+    var c = Caja(xs: ["{1}", "{2}"])
+    print(c.agrega(c.xs))
+    print(c)
+    print(c.mira(c))
+    // El segundo argumento cambia la lista del primero.
+    var xs = ["{1}", "{2}", "{3}"]
+    print(dos(xs, xs.pop()))
+    print(xs)
+    print("{xs} {xs.pop()} {xs}")
+    print([xs, guarda(xs), mismo(xs)])
+    xs = mismo(xs)
+    xs = guarda(xs)
+    print(xs == guarda(["1"]))
+    c += c
+    c += Caja(xs: guarda(c.xs), n: 5)
+    print(c)
+    var cs = [c, c]
+    cs[0] += cs[1]
+    print("{len(cs[0].xs)} {len(cs[1].xs)} {len(c.xs)}")
+    print(cs[0].agrega(cs[0].vacia()))
+    print("{len(cs[0].xs)} {cs[0].xs.first()}")
+    print(encadena(["{5}"]))
+    let f = (t: list[text]) => guarda(t + xs)
+    xs = []
+    print(f(f(["{7}"])))
+    let sale = (xs: list[text]) => (n: int) => xs[n]
+    print(sale(["{8}", "{9}"])(1))
+    var d = ["a": ["{1}"]]
+    d["a"] = guarda(d["a"] ?? [])
+    d["b"] = d["a"] ?? []
+    print(d)
+    for x in d["a"] ?? [] { d["a"] = [x, x] }
+    print(d)
+    assert guarda(xs) == ["copia"]
+}

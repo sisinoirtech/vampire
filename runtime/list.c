@@ -3,16 +3,16 @@
 struct @ { int64_t rc, len, cap; T *data; };
 
 static struct @ *new_@(int64_t cap) {
-    struct @ *l = vp_realloc(NULL, 1, sizeof *l, 0);
+    struct @ *l = vp_get(sizeof *l);
     l->rc = 1, l->len = 0, l->cap = cap;
-    l->data = cap ? vp_realloc(NULL, cap, sizeof(T), 0) : NULL;
+    l->data = cap ? vp_get(vp_bytes(cap, sizeof(T), 0)) : NULL;
     return l;
 }
 static struct @ *retain_@(struct @ *l) { l->rc++; return l; }
 static void drop_@(struct @ *l) {
     if (--l->rc) return;
     for (int64_t i = 0; i < l->len; i++) drop_#(l->data[i]);
-    free(l->data), free(l);
+    vp_give(l->data, l->cap * sizeof(T)), vp_give(l, sizeof *l);
 }
 static struct @ *part_@(struct @ *l, int64_t from, int64_t to) {
     struct @ *r = new_@(to - from);
@@ -27,8 +27,9 @@ static struct @ *own_@(struct @ **p) {
 }
 static void add_@(struct @ *l, T v) {
     if (l->len == l->cap) {
-        l->cap = l->cap ? l->cap * 2 : 4;
-        l->data = vp_realloc(l->data, l->cap, sizeof(T), 0);
+        int64_t cap = l->cap ? l->cap * 2 : 4;
+        l->data = vp_resize(l->data, l->cap * sizeof(T), vp_bytes(cap, sizeof(T), 0));
+        l->cap = cap;
     }
     l->data[l->len++] = v;
 }
@@ -43,6 +44,14 @@ static T remove_@(struct @ **p, int64_t i, const char *at) {
     l->len--;
     memmove(l->data + i, l->data + i + 1, (l->len - i) * sizeof(T));
     return v;
+}
+static void insert_@(struct @ **p, int64_t i, T v, const char *at) {
+    struct @ *l = own_@(p);
+    if (i < 0 || i > l->len)
+        vp_fail(at, "no se puede insertar en la posición %lld de una lista de largo %lld", (long long)i, (long long)l->len);
+    add_@(l, v);
+    memmove(l->data + i + 1, l->data + i, (l->len - 1 - i) * sizeof(T));
+    l->data[i] = v;
 }
 static struct @ *sum_@(struct @ *a, struct @ *b) {
     own_@(&a);
@@ -64,7 +73,6 @@ static bool contains_@(struct @ *l, T v) {
     drop_@(l), drop_#(v);
     return r;
 }
-static int64_t len_@(struct @ *l) { int64_t n = l->len; drop_@(l); return n; }
 static bool eq_@(struct @ *a, struct @ *b) {
     if (a == b) return true;
     if (a->len != b->len) return false;

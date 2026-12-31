@@ -1,0 +1,63 @@
+// Números al azar. La misma semilla da siempre la misma serie, así que una
+// partida se puede repetir. No sirve para contraseñas ni nada secreto.
+
+let MOD_A = 2147483563
+let MOD_B = 2147483399
+
+pub struct Random {
+    a: int
+    b: int
+
+    // Combina dos series simples para lograr una mucho más larga.
+    fn next(var self) -> int {
+        self.a = self.a * 40014 % MOD_A
+        self.b = self.b * 40692 % MOD_B
+        let n = (self.a - self.b) % (MOD_A - 1)
+        if n < 1 { return n + MOD_A - 1 }
+        return n
+    }
+
+    // Desde 0 hasta casi 1.
+    fn float(var self) -> float {
+        return float(self.next() - 1) / float(MOD_A - 1)
+    }
+
+    // De `low` a `high`, ambos incluidos.
+    fn int(var self, low: int, high: int) -> int {
+        if high < low { panic("el rango {low} a {high} está al revés") }
+        let size = high - low + 1
+        if size > 1000000000 { panic("el rango {low} a {high} es demasiado grande") }
+        return low + (self.next() - 1) * size / (MOD_A - 1)
+    }
+
+    // `true` con probabilidad `p`, entre 0 y 1.
+    fn chance(var self, p: float) -> bool {
+        return self.float() < p
+    }
+
+    fn pick[T](var self, xs: list[T]) -> T? {
+        if len(xs) == 0 { return none }
+        return xs[self.int(0, len(xs) - 1)]
+    }
+
+    fn shuffled[T](var self, xs: list[T]) -> list[T] {
+        var out = xs
+        var i = len(out) - 1
+        while i > 0 {
+            let j = self.int(0, i)
+            let x = out[i]
+            out[i] = out[j]
+            out[j] = x
+            i -= 1
+        }
+        return out
+    }
+}
+
+pub fn from_seed(seed: int) -> Random {
+    let n = seed % 1000000007
+    var r = Random(a: abs(n) + 1, b: abs(n) * 2 % 1000003 + 1)
+    // Las primeras vueltas mezclan semillas parecidas.
+    for _ in 0..8 { r.next() }
+    return r
+}

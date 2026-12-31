@@ -1,0 +1,797 @@
+//! Revisa nombres, tipos y permisos.
+//!
+//! Primero se leen las declaraciones de todos los archivos. Después cada
+//! función se revisa por separado, usando solo esas declaraciones; por eso se
+//! pueden revisar en paralelo.
+
+mod body;
+mod builtins;
+
+use crate::arena::{HashMap, HashSet};
+use crate::ast::{self, Name, SelfKind};
+use crate::diag::{Diag, Span};
+use crate::typed::*;
+use body::{Body, Out};
+use builtins::*;
+use std::sync::{Arc, Mutex, OnceLock};
+
+fn opt(t: Ty) -> Ty {
+    Ty::Opt(Box::new(t))
+}
+
+fn list(t: Ty) -> Ty {
+    Ty::List(Box::new(t))
+}
+
+fn result(t: Ty) -> Ty {
+    Ty::Result(Box::new(t))
+}
+
+// ---- Declaraciones ----
+
+#[derive(Clone, Copy)]
+enum Item {
+    Func(usize),
+    Struct(usize),
+    Enum(usize),
+    Const(usize),
+    Module(usize),
+}
+
+struct Scope {
+    names: HashMap<&'static str, (Item, bool)>,
+    uses: Vec<(&'static str, Span)>,
+    bundled: bool,
+}
+
+struct Sig {
+    name: &'static str,
+    this: SelfKind,
+    /// Los tipos por elegir: primero los del `struct` y luego los propios.
+    generics: Vec<Ty>,
+    params: Vec<(&'static str, Ty)>,
+    ret: Ty,
+}
+
+/// Un valor con nombre. Su tipo puede salir de su contenido, así que las
+/// constantes se revisan antes que las funciones.
+struct Const<'a> {
+    module: usize,
+    func: usize,
+    value: &'a ast::Expr,
+    ty: OnceLock<Ty>,
+    out: Mutex<Option<Out>>,
+}
+
+struct Decls<'a> {
+    scopes: Vec<Scope>,
+    structs: Vec<Struct>,
+    enums: Vec<Enum>,
+    consts: Vec<Const<'a>>,
+    sigs: Vec<Sig>,
+    /// Archivo con las funciones de listas escritas en Vampire.
+    lists: Option<usize>,
+}
+
+enum Code<'a> {
+    Func(&'a ast::Func),
+    /// Valor inicial de un campo.
+    Default(&'a ast::Expr),
+    Const(usize),
+    /// Un bloque `molly` o una prueba: ahí un `try` que falla cierra el programa.
+    Top(&'a ast::Block),
+}
+
+pub struct Checked {
+    /// `None` si hay errores.
+    pub program: Option<Program>,
+    pub diags: Vec<Diag>,
+    /// Resumen de cada archivo para `vampire map`.
+    pub outline: Vec<Vec<String>>,
+}
+
+/// `lists` es la posición del archivo con las funciones de listas, si se cargó.
+pub fn check(modules: &[ast::Module], lists: Option<usize>, with_outline: bool) -> Checked {
+    let mut diags = vec![];
+    let (decls, code) = declare(modules, lists, &mut diags);
+    for i in 0..decls.consts.len() {
+        const_type(&decls, i, &[]);
+    }
+
+    // Preguntar cuántos núcleos hay cuesta más que revisar un archivo chico.
+    let threads = if code.len() > 400 { crate::cores() } else { 1 };
+    let size = code.len().div_ceil(threads).max(1);
+    let run = |start: usize, part: &[(usize, Code)]| -> Vec<Out> {
+        let check = |(i, (m, c)): (usize, &(usize, Code))| match c {
+            Code::Const(n) => decls.consts[*n].out.lock().unwrap().take().unwrap(),
+            _ => Body::check(&decls, *m, start + i, c, &[]),
+        };
+        part.iter().enumerate().map(check).collect()
+    };
+    let bodies: Vec<Out> = if threads == 1 {
+        run(0, &code)
+    } else {
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = code
+                .chunks(size)
+                .enumerate()
+                .map(|(i, part)| {
+                    let run = &run;
+                    std::thread::Builder::new()
+                        .stack_size(crate::STACK)
+                        .spawn_scoped(s, move || run(i * size, part))
+                        .expect("no se pudo crear un hilo")
+                })
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        })
+    };
+
+    let mut funcs = vec![];
+    let mut used: HashSet<(usize, &'static str)> = HashSet::default();
+    for (out, (module, _)) in bodies.into_iter().zip(&code) {
+        diags.extend(out.diags);
+        used.extend(out.used.into_iter().map(|p| (*module, p)));
+        funcs.push(Arc::new(out.func));
+    }
+    imported_permissions(modules, &decls, &mut used, &mut diags);
+
+    // `molly` y las pruebas del archivo principal son lo último que se declaró
+    // para ese archivo.
+    let mut molly = None;
+    let mut tests = vec![];
+    let mut names = modules[0].tests.iter();
+    for (i, (m, c)) in code.iter().enumerate() {
+        if *m == 0 && matches!(c, Code::Top(_)) {
+            if decls.sigs[i].name == "molly" {
+                molly = Some(i);
+            } else {
+                tests.push((names.next().unwrap().name.clone(), i));
+            }
+        }
+    }
+    diags.sort_by_key(|d| (d.warning, d.span.file, d.span.start));
+    let outline = if with_outline {
+        (0..modules.len()).map(|m| outline(&modules[m], &decls, m)).collect()
+    } else {
+        vec![]
+    };
+    let ok = diags.iter().all(|d| d.warning);
+    let program = Program {
+        has_permissions: decls.scopes.iter().any(|s| !s.uses.is_empty()),
+        consts: decls.consts.iter().map(|c| c.func).collect(),
+        structs: decls.structs,
+        enums: decls.enums,
+        funcs,
+        molly,
+        tests,
+    };
+    Checked { program: ok.then_some(program), diags, outline }
+}
+
+/// El tipo de una constante. `None` si para saberlo hace falta la misma
+/// constante, que está en `visiting`.
+fn const_type(d: &Decls, i: usize, visiting: &[usize]) -> Option<Ty> {
+    let c = &d.consts[i];
+    if let (Some(t), false) = (c.ty.get(), visiting.is_empty() && c.out.lock().unwrap().is_none()) {
+        return Some(t.clone());
+    }
+    if visiting.contains(&i) {
+        return None;
+    }
+    let visiting = [visiting, &[i]].concat();
+    let out = Body::check(d, c.module, c.func, &Code::Const(i), &visiting);
+    let ty = c.ty.get_or_init(|| out.func.ret.clone()).clone();
+    *c.out.lock().unwrap() = Some(out);
+    Some(ty)
+}
+
+/// Quien importa un archivo tiene que declarar también sus permisos.
+fn imported_permissions(
+    modules: &[ast::Module],
+    decls: &Decls,
+    used: &mut HashSet<(usize, &'static str)>,
+    diags: &mut Vec<Diag>,
+) {
+    for (m, module) in modules.iter().enumerate() {
+        for i in &module.imports {
+            for (p, _) in &decls.scopes[i.module].uses {
+                if decls.scopes[m].uses.iter().any(|(q, _)| q == p) {
+                    used.insert((m, p));
+                } else {
+                    let msg = format!("`{}` necesita el permiso `{p}`", i.name.text);
+                    let help = format!("agrega `use {p}` en la cabecera de este archivo");
+                    diags.push(Diag::error(msg, i.name.span).help(help));
+                }
+            }
+        }
+        for (p, span) in &decls.scopes[m].uses {
+            if !used.contains(&(m, *p)) {
+                let msg = format!("se pide el permiso `{p}`, pero no se usa");
+                diags.push(Diag::warning(msg, *span).help("quítalo para pedir solo lo necesario"));
+            }
+        }
+    }
+}
+
+fn declare<'a>(
+    modules: &'a [ast::Module],
+    lists: Option<usize>,
+    diags: &mut Vec<Diag>,
+) -> (Decls<'a>, Vec<(usize, Code<'a>)>) {
+    let mut d = Decls { scopes: vec![], structs: vec![], enums: vec![], consts: vec![], sigs: vec![], lists };
+    let mut structs = vec![];
+    let mut enums = vec![];
+
+    // Nombres. Las funciones y constantes reciben su número más abajo.
+    let mut next_func = 0;
+    let mut next_const = 0;
+    for (m, module) in modules.iter().enumerate() {
+        let mut scope = Scope { names: HashMap::default(), uses: vec![], bundled: module.bundled };
+        let mut add = |n: &Name, item, public, diags: &mut Vec<Diag>| {
+            let own = TYPE_NAMES.contains(&n.text)
+                || FUNCTIONS.contains(&n.text)
+                || PERMISSIONS.iter().any(|p| p.0 == n.text);
+            if own {
+                diags.push(Diag::error(format!("`{}` ya es parte de Vampire", n.text), n.span));
+            } else if scope.names.insert(n.text, (item, public)).is_some() {
+                diags.push(Diag::error(format!("`{}` ya está definido", n.text), n.span));
+            }
+        };
+        for i in &module.imports {
+            add(&i.name, Item::Module(i.module), false, diags);
+        }
+        for s in &module.structs {
+            add(&s.name, Item::Struct(structs.len()), s.public, diags);
+            structs.push((m, s));
+            let generics = generics(&s.generics, 0, diags);
+            let name = s.name.text;
+            d.structs.push(Struct { name, generics, fields: vec![], methods: HashMap::default() });
+        }
+        for e in &module.enums {
+            add(&e.name, Item::Enum(enums.len()), e.public, diags);
+            enums.push((m, e));
+            let generics = generics(&e.generics, 0, diags);
+            d.enums.push(Enum { name: e.name.text, generics, cases: vec![] });
+        }
+        for c in &module.consts {
+            add(&c.name, Item::Const(next_const), c.public, diags);
+            next_const += 1;
+        }
+        for f in &module.funcs {
+            add(&f.name, Item::Func(next_func), f.public, diags);
+            next_func += 1;
+        }
+        for u in &module.uses {
+            permission(u, &mut scope, diags);
+        }
+        d.scopes.push(scope);
+    }
+
+    // Tipos de cada función, campo, caso y constante.
+    let mut code = vec![];
+    for (m, module) in modules.iter().enumerate() {
+        for f in &module.funcs {
+            let sig = signature(&d, m, f, None, diags);
+            d.sigs.push(sig);
+            code.push((m, Code::Func(f)));
+        }
+    }
+    for (i, (m, s)) in structs.iter().enumerate() {
+        let gs = d.structs[i].generics.clone();
+        let mut fields: Vec<Field> = vec![];
+        for f in &s.fields {
+            if fields.iter().any(|g| g.name == f.name.text) {
+                diags.push(Diag::error(format!("el campo `{}` está repetido", f.name.text), f.name.span));
+            }
+            let ty = d.ty(*m, &f.ty, &gs, diags);
+            let default = f.default.as_ref().map(|e| {
+                d.sigs.push(value_sig(f.name.text, gs.clone(), ty.clone()));
+                code.push((*m, Code::Default(e)));
+                code.len() - 1
+            });
+            fields.push(Field { name: f.name.text, ty, default });
+        }
+        let mut methods = HashMap::default();
+        for f in &s.methods {
+            if fields.iter().any(|g| g.name == f.name.text)
+                || methods.insert(f.name.text, code.len()).is_some()
+            {
+                diags.push(Diag::error(format!("`{}` ya está definido", f.name.text), f.name.span));
+            }
+            let sig = signature(&d, *m, f, Some(Ty::Struct(i, gs.clone().into())), diags);
+            d.sigs.push(sig);
+            code.push((*m, Code::Func(f)));
+        }
+        d.structs[i].fields = fields;
+        d.structs[i].methods = methods;
+    }
+    for (i, (m, e)) in enums.iter().enumerate() {
+        let gs = d.enums[i].generics.clone();
+        let mut cases: Vec<Case> = vec![];
+        for (name, data) in &e.cases {
+            if cases.iter().any(|c| c.0 == name.text) {
+                diags.push(Diag::error(format!("el caso `{}` está repetido", name.text), name.span));
+            }
+            let data = data.iter().map(|p| (p.name.text, d.ty(*m, &p.ty, &gs, diags))).collect();
+            cases.push((name.text, data));
+        }
+        d.enums[i].cases = cases;
+    }
+    for (m, module) in modules.iter().enumerate() {
+        for c in &module.consts {
+            let ty = OnceLock::new();
+            if let Some(t) = &c.ty {
+                let _ = ty.set(d.ty(m, t, &[], diags));
+            }
+            // Si no hay tipo escrito, el resultado se completa al revisarla.
+            let ret = ty.get().cloned().unwrap_or(body::HOLE);
+            d.sigs.push(value_sig(c.name.text, vec![], ret));
+            code.push((m, Code::Const(d.consts.len())));
+            d.consts.push(Const {
+                module: m,
+                func: code.len() - 1,
+                value: &c.value,
+                ty,
+                out: Mutex::new(None),
+            });
+        }
+    }
+
+    // Lo que solo se puede revisar cuando todos los tipos están completos.
+    let struct_names = structs.iter().enumerate().map(|(i, s)| (Item::Struct(i), &s.1.name));
+    let enum_names = enums.iter().enumerate().map(|(i, e)| (Item::Enum(i), &e.1.name));
+    for (item, name) in struct_names.chain(enum_names) {
+        if d.contains_itself(item) {
+            let n = &name.text;
+            let msg = format!("`{n}` se contiene a sí mismo, así que su tamaño sería infinito");
+            diags.push(Diag::error(msg, name.span).help(format!("guárdalo en una lista: `list[{n}]`")));
+        }
+    }
+    let sig_types = |f: &'a ast::Func| f.params.iter().map(|p| &p.ty).chain(&f.ret.ty);
+    let funcs = modules.iter().enumerate().flat_map(|(m, module)| module.funcs.iter().map(move |f| (m, f)));
+    for (i, (m, f)) in funcs.enumerate() {
+        sig_types(f).for_each(|t| d.check_type(m, t, &d.sigs[i].generics, diags));
+    }
+    for (i, (m, s)) in structs.iter().enumerate() {
+        let def = &d.structs[i];
+        s.fields.iter().for_each(|p| d.check_type(*m, &p.ty, &def.generics, diags));
+        for f in &s.methods {
+            let gs = &d.sigs[def.methods[f.name.text]].generics;
+            sig_types(f).for_each(|t| d.check_type(*m, t, gs, diags));
+        }
+    }
+    for (i, (m, e)) in enums.iter().enumerate() {
+        let data = e.cases.iter().flat_map(|c| &c.1);
+        data.for_each(|p| d.check_type(*m, &p.ty, &d.enums[i].generics, diags));
+    }
+    for (m, module) in modules.iter().enumerate() {
+        module.consts.iter().filter_map(|c| c.ty.as_ref()).for_each(|t| d.check_type(m, t, &[], diags));
+    }
+
+    for (m, module) in modules.iter().enumerate() {
+        let blocks = module.molly.iter().map(|f| ("molly", &f.body));
+        for (name, body) in blocks.chain(module.tests.iter().map(|t| ("test", &t.body))) {
+            d.sigs.push(value_sig(name, vec![], Ty::Unit));
+            code.push((m, Code::Top(body)));
+        }
+    }
+    (d, code)
+}
+
+/// La forma de algo que se calcula sin recibir nada.
+fn value_sig(name: &'static str, generics: Vec<Ty>, ret: Ty) -> Sig {
+    Sig { name, this: SelfKind::None, generics, params: vec![], ret }
+}
+
+fn generics(gs: &[ast::Generic], first: usize, diags: &mut Vec<Diag>) -> Vec<Ty> {
+    let mut out = vec![];
+    for (i, g) in gs.iter().enumerate() {
+        let bound = match g.bound.as_ref().map(|b| b.text) {
+            None => Bound::None,
+            Some("key") => Bound::Key,
+            Some("order") => Bound::Order,
+            Some("number") => Bound::Number,
+            Some(b) => {
+                let msg = format!("no existe la condición `{b}`");
+                diags.push(
+                    Diag::error(msg, g.bound.unwrap().span)
+                        .help("son `key` (sirve como clave), `order` (se puede ordenar) y `number`"),
+                );
+                Bound::None
+            }
+        };
+        out.push(Ty::Param(first + i, bound, Box::leak(Box::new(g.name.text))));
+    }
+    out
+}
+
+fn permission(u: &Name, scope: &mut Scope, diags: &mut Vec<Diag>) {
+    if let Some((p, _)) = PERMISSIONS.iter().find(|p| p.0 == u.text) {
+        if scope.uses.iter().any(|(q, _)| q == p) {
+            diags.push(Diag::error(format!("el permiso `{p}` está repetido"), u.span));
+        } else {
+            scope.uses.push((p, u.span));
+        }
+    } else if PLANNED.contains(&u.text) {
+        let msg = format!("el permiso `{}` todavía no está disponible", u.text);
+        diags.push(Diag::error(msg, u.span));
+    } else {
+        let names: Vec<_> = PERMISSIONS.iter().map(|p| format!("`{}`", p.0)).collect();
+        diags.push(Diag::error(format!("no existe el permiso `{}`", u.text), u.span).help(format!(
+            "los disponibles son {}; para usar otro archivo escribe `import {}`",
+            names.join(", "),
+            u.text
+        )));
+    }
+}
+
+fn signature(d: &Decls, m: usize, f: &ast::Func, this: Option<Ty>, diags: &mut Vec<Diag>) -> Sig {
+    let mut all = match &this {
+        Some(Ty::Struct(_, gs)) => gs.to_vec(),
+        _ => vec![],
+    };
+    all.extend(generics(&f.generics, all.len(), diags));
+    let mut params: Vec<(&'static str, Ty)> = this.into_iter().map(|t| ("self", t)).collect();
+    for p in &f.params {
+        params.push((p.name.text, d.ty(m, &p.ty, &all, diags)));
+    }
+    let ret = d.ret(m, &f.ret, &all, diags);
+    Sig { name: f.name.text, this: f.this, generics: all, params, ret }
+}
+
+fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<String> {
+    let mut out = vec![];
+    for (p, _) in &d.scopes[m].uses {
+        out.push(format!("use {p}"));
+    }
+    for i in &module.imports {
+        out.push(format!("import {}", i.name.text));
+    }
+    let public = |p: bool| if p { "pub " } else { "" };
+    let brackets = |gs: &[Ty]| {
+        let show = |g: &Ty| match g {
+            Ty::Param(_, Bound::Key, n) => format!("{n}: key"),
+            Ty::Param(_, Bound::Order, n) => format!("{n}: order"),
+            Ty::Param(_, Bound::Number, n) => format!("{n}: number"),
+            g => d.show(g),
+        };
+        let names: Vec<_> = gs.iter().map(show).collect();
+        if names.is_empty() {
+            String::new()
+        } else {
+            format!("[{}]", names.join(", "))
+        }
+    };
+    let func = |i: usize, p: bool, outer: usize| {
+        let s = &d.sigs[i];
+        let mut params = vec![];
+        for (j, (n, t)) in s.params.iter().enumerate() {
+            params.push(match s.this {
+                SelfKind::Read if j == 0 => "self".to_string(),
+                SelfKind::Change if j == 0 => "var self".to_string(),
+                _ => format!("{n}: {}", d.show(t)),
+            });
+        }
+        let ret = match &s.ret {
+            Ty::Unit => String::new(),
+            t => format!(" -> {}", d.show(t)),
+        };
+        format!("{}fn {}{}({}){ret}", public(p), s.name, brackets(&s.generics[outer..]), params.join(", "))
+    };
+    for c in &module.consts {
+        if let Some((Item::Const(i), p)) = d.scopes[m].names.get(c.name.text) {
+            let ty = d.consts[*i].ty.get().map_or("?".into(), |t| d.show(t));
+            out.push(format!("{}let {}: {ty}", public(*p), c.name.text));
+        }
+    }
+    for s in &module.structs {
+        let Some((Item::Struct(i), _)) = d.scopes[m].names.get(s.name.text) else { continue };
+        let def = &d.structs[*i];
+        out.push(format!("{}struct {}{}", public(s.public), s.name.text, brackets(&def.generics)));
+        for f in &def.fields {
+            out.push(format!("    {}: {}", f.name, d.show(&f.ty)));
+        }
+        for f in &s.methods {
+            out.push(format!("    {}", func(def.methods[f.name.text], false, def.generics.len())));
+        }
+    }
+    for e in &module.enums {
+        let Some((Item::Enum(i), _)) = d.scopes[m].names.get(e.name.text) else { continue };
+        let def = &d.enums[*i];
+        out.push(format!("{}enum {}{}", public(e.public), e.name.text, brackets(&def.generics)));
+        for (name, data) in &def.cases {
+            let data: Vec<_> = data.iter().map(|(n, t)| format!("{n}: {}", d.show(t))).collect();
+            let data = if data.is_empty() { String::new() } else { format!("({})", data.join(", ")) };
+            out.push(format!("    {name}{data}"));
+        }
+    }
+    for f in &module.funcs {
+        if let Some((Item::Func(i), p)) = d.scopes[m].names.get(f.name.text) {
+            out.push(func(*i, *p, 0));
+        }
+    }
+    if module.molly.is_some() {
+        out.push("molly".into());
+    }
+    out.extend(module.tests.iter().map(|t| format!("test {:?}", t.name)));
+    out
+}
+
+// ---- Tipos ----
+
+impl Decls<'_> {
+    fn show(&self, t: &Ty) -> String {
+        let all = |ts: &[Ty]| ts.iter().map(|t| self.show(t)).collect::<Vec<_>>().join(", ");
+        let named = |name: &str, ts: &[Ty]| match ts {
+            [] => name.to_string(),
+            ts => format!("{name}[{}]", all(ts)),
+        };
+        match t {
+            Ty::Int => "int".into(),
+            Ty::Float => "float".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Text => "text".into(),
+            Ty::Error => "Error".into(),
+            Ty::List(t) => format!("list[{}]", self.show(t)),
+            Ty::Dict(k, v) => format!("dict[{}, {}]", self.show(k), self.show(v)),
+            Ty::Opt(t) if matches!(**t, Ty::Fn(..)) => format!("({})?", self.show(t)),
+            Ty::Opt(t) => format!("{}?", self.show(t)),
+            Ty::Result(t) => format!("{} or Error", self.show(t)),
+            Ty::Struct(i, ts) => named(self.structs[*i].name, ts),
+            Ty::Enum(i, ts) => named(self.enums[*i].name, ts),
+            Ty::Fn(ps, r) if **r == Ty::Unit => format!("fn({})", all(ps)),
+            Ty::Fn(ps, r) => format!("fn({}) -> {}", all(ps), self.show(r)),
+            Ty::Param(_, _, name) => name.to_string(),
+            Ty::Unit => "none".into(),
+            Ty::Bad => "?".into(),
+        }
+    }
+
+    /// `gs` son los tipos por elegir que se conocen en ese lugar.
+    fn ty(&self, m: usize, t: &ast::Type, gs: &[Ty], diags: &mut Vec<Diag>) -> Ty {
+        let (module, n, args) = match t {
+            ast::Type::List(t) => return list(self.ty(m, t, gs, diags)),
+            ast::Type::Dict(k, v, _) => {
+                return Ty::Dict(Box::new(self.ty(m, k, gs, diags)), Box::new(self.ty(m, v, gs, diags)));
+            }
+            ast::Type::Opt(t) => return opt(self.ty(m, t, gs, diags)),
+            ast::Type::Fn(ps, r) => {
+                let ps = ps.iter().map(|p| self.ty(m, p, gs, diags)).collect();
+                return Ty::Fn(ps, Box::new(self.ret(m, r, gs, diags)));
+            }
+            ast::Type::Name(module, n, args) => (module, n, args),
+        };
+        let args: Types = args.iter().map(|t| self.ty(m, t, gs, diags)).collect();
+        let mut from = m;
+        if let Some(module) = module {
+            match self.scopes[m].names.get(module.text) {
+                Some((Item::Module(i), _)) => from = *i,
+                _ => {
+                    let msg = format!("no hay ningún archivo importado como `{}`", module.text);
+                    diags.push(Diag::error(msg, module.span));
+                    return Ty::Bad;
+                }
+            }
+        } else {
+            let simple = match n.text {
+                "int" => Some(Ty::Int),
+                "float" => Some(Ty::Float),
+                "bool" => Some(Ty::Bool),
+                "text" => Some(Ty::Text),
+                "Error" => Some(Ty::Error),
+                name => gs.iter().find(|g| matches!(g, Ty::Param(_, _, n) if **n == name)).cloned(),
+            };
+            if let Some(t) = simple {
+                if !args.is_empty() {
+                    diags.push(Diag::error(
+                        format!("`{}` no lleva otro tipo entre corchetes", n.text),
+                        n.span,
+                    ));
+                }
+                return t;
+            }
+        }
+        let found = self.scopes[from].names.get(n.text);
+        let (ty, wanted) = match found {
+            Some((Item::Struct(i), _)) => (Ty::Struct(*i, args), &self.structs[*i].generics),
+            Some((Item::Enum(i), _)) => (Ty::Enum(*i, args), &self.enums[*i].generics),
+            _ => {
+                let d = Diag::error(format!("no existe el tipo `{}`", n.text), n.span);
+                diags.push(match n.text.to_lowercase().as_str() {
+                    "str" | "string" | "text" | "texto" => d.help("los textos son de tipo `text`"),
+                    "int" | "integer" | "entero" => d.help("los números enteros son de tipo `int`"),
+                    "float" | "double" => d.help("los números con decimales son de tipo `float`"),
+                    "bool" | "boolean" => d.help("verdadero o falso es de tipo `bool`"),
+                    _ => d,
+                });
+                return Ty::Bad;
+            }
+        };
+        if from != m && !found.unwrap().1 {
+            diags.push(private(n));
+        }
+        let (Ty::Struct(_, args) | Ty::Enum(_, args)) = &ty else { unreachable!() };
+        if args.len() != wanted.len() {
+            let example: Vec<_> = wanted.iter().map(|g| self.show(g)).collect();
+            let msg = format!("`{}` lleva {} entre corchetes", n.text, count(wanted.len(), "tipo"));
+            let d = Diag::error(msg, n.span);
+            diags.push(match example.as_slice() {
+                [] => d.help(format!("escribe solo `{}`", n.text)),
+                e => d.help(format!(
+                    "se escribe `{}[{}]`, con los tipos que quieras usar",
+                    n.text,
+                    e.join(", ")
+                )),
+            });
+            return Ty::Bad;
+        }
+        ty
+    }
+
+    fn ret(&self, m: usize, r: &ast::Ret, gs: &[Ty], diags: &mut Vec<Diag>) -> Ty {
+        let t = r.ty.as_ref().map_or(Ty::Unit, |t| self.ty(m, t, gs, diags));
+        if r.fails {
+            result(t)
+        } else {
+            t
+        }
+    }
+
+    /// Revisa las claves de cada `dict` y las condiciones de cada tipo escrito.
+    /// Necesita que los campos de todos los `struct` ya estén definidos. Los
+    /// tipos que no se conocen no se informan, porque `ty` ya lo hizo.
+    fn check_type(&self, m: usize, t: &ast::Type, gs: &[Ty], diags: &mut Vec<Diag>) {
+        match t {
+            ast::Type::List(t) | ast::Type::Opt(t) => self.check_type(m, t, gs, diags),
+            ast::Type::Dict(k, v, span) => {
+                diags.extend(self.unmet(Bound::Key, &self.ty(m, k, gs, &mut vec![]), *span));
+                if let ast::Type::Opt(_) = **v {
+                    diags.push(optional_value(*span));
+                }
+                self.check_type(m, k, gs, diags);
+                self.check_type(m, v, gs, diags);
+            }
+            ast::Type::Fn(ps, r) => {
+                ps.iter().chain(&r.ty).for_each(|t| self.check_type(m, t, gs, diags));
+            }
+            ast::Type::Name(_, _, args) if args.is_empty() => {}
+            ast::Type::Name(_, n, args) => {
+                if let Ty::Struct(_, chosen) | Ty::Enum(_, chosen) = &self.ty(m, t, gs, &mut vec![]) {
+                    let ty = self.ty(m, t, gs, &mut vec![]);
+                    for (g, c) in self.generics_of(&ty).iter().zip(chosen.iter()) {
+                        diags.extend(self.unmet(bound(g), c, n.span));
+                    }
+                }
+                args.iter().for_each(|t| self.check_type(m, t, gs, diags));
+            }
+        }
+    }
+
+    fn generics_of(&self, t: &Ty) -> &[Ty] {
+        match t {
+            Ty::Struct(i, _) => &self.structs[*i].generics,
+            Ty::Enum(i, _) => &self.enums[*i].generics,
+            _ => &[],
+        }
+    }
+
+    /// El error que corresponde si `t` no cumple la condición.
+    fn unmet(&self, b: Bound, t: &Ty, span: Span) -> Option<Diag> {
+        if t.any(&|t| *t == Ty::Bad) {
+            return None;
+        }
+        let show = self.show(t);
+        match b {
+            Bound::Key => {
+                let part = self.unfit_key(t, &mut HashSet::default())?;
+                let d = Diag::error(format!("`{show}` no sirve como clave de un `dict`"), span);
+                Some(match part {
+                    Ty::Float => d.help(
+                        "un `float` se redondea, así que dos claves que parecen iguales pueden no serlo",
+                    ),
+                    Ty::Param(_, _, n) => d.help(format!("exige que sirva como clave: `[{n}: key]`")),
+                    _ => d.help(
+                        "sirven `int`, `text`, `bool`, y los `struct`, `enum` y listas hechos con ellos",
+                    ),
+                })
+            }
+            Bound::Order if !is_ordered(t) => Some(
+                Diag::error(format!("`{show}` no se puede ordenar"), span)
+                    .help("se pueden ordenar `int`, `float` y `text`"),
+            ),
+            Bound::Number if !is_number(t) => {
+                Some(Diag::error(format!("`{show}` no es un número"), span).help("sirven `int` y `float`"))
+            }
+            _ => None,
+        }
+    }
+
+    /// El primer tipo dentro de `t` que impide usarlo como clave.
+    fn unfit_key(&self, t: &Ty, seen: &mut HashSet<Ty>) -> Option<Ty> {
+        let parts: Vec<Ty> = match t {
+            Ty::Int | Ty::Text | Ty::Bool | Ty::Bad | Ty::Param(_, Bound::Key, _) => return None,
+            Ty::List(t) | Ty::Opt(t) => vec![(**t).clone()],
+            Ty::Struct(..) | Ty::Enum(..) => self.parts(t),
+            _ => return Some(t.clone()),
+        };
+        // Un tipo que crece sin fin no se puede usar de todos modos.
+        if t.depth() > MAX_TYPE_DEPTH || !seen.insert(t.clone()) {
+            return None;
+        }
+        parts.iter().find_map(|p| self.unfit_key(p, seen))
+    }
+
+    /// Los tipos que guarda un `struct` o `enum`, ya completos.
+    fn parts(&self, t: &Ty) -> Vec<Ty> {
+        match t {
+            Ty::Struct(i, args) => self.structs[*i].fields.iter().map(|f| f.ty.with(args)).collect(),
+            Ty::Enum(i, args) => {
+                self.enums[*i].cases.iter().flat_map(|c| &c.1).map(|p| p.1.with(args)).collect()
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Si guarda dentro otro valor de su mismo tipo. Las listas no cuentan,
+    /// porque su contenido vive aparte.
+    fn contains_itself(&self, item: Item) -> bool {
+        let start = match item {
+            Item::Struct(i) => Ty::Struct(i, self.structs[i].generics.clone().into()),
+            Item::Enum(i) => Ty::Enum(i, self.enums[i].generics.clone().into()),
+            _ => return false,
+        };
+        let same = |t: &Ty| match (t, &start) {
+            (Ty::Struct(a, _), Ty::Struct(b, _)) | (Ty::Enum(a, _), Ty::Enum(b, _)) => a == b,
+            _ => false,
+        };
+        let mut seen: HashSet<Ty> = HashSet::default();
+        let mut pending = self.parts(&start);
+        while let Some(t) = pending.pop() {
+            if same(&t) {
+                return true;
+            }
+            if let Ty::Opt(t) = t {
+                pending.push(*t);
+            } else if t.depth() <= MAX_TYPE_DEPTH && seen.insert(t.clone()) {
+                pending.extend(self.parts(&t));
+            }
+        }
+        false
+    }
+}
+
+/// Más allá de esto, un tipo que se usa a sí mismo crecería sin fin.
+pub const MAX_TYPE_DEPTH: usize = 24;
+
+fn bound(g: &Ty) -> Bound {
+    if let Ty::Param(_, b, _) = g {
+        *b
+    } else {
+        Bound::None
+    }
+}
+
+/// Con valores opcionales no se distinguiría una clave que falta de una que
+/// está y guarda `none`.
+fn optional_value(span: Span) -> Diag {
+    Diag::error("los valores de un `dict` no pueden ser opcionales", span)
+        .help("no hace falta: leer una clave que no está ya entrega `none`")
+}
+
+fn private(n: &Name) -> Diag {
+    Diag::error(format!("`{}` es privado de su archivo", n.text), n.span)
+        .help("escribe `pub` antes de su definición para poder usarlo desde otros")
+}
+
+fn has_bad(t: &Ty) -> bool {
+    t.any(&|t| *t == Ty::Bad)
+}
+
+fn count(n: usize, what: &str) -> String {
+    match (n, what) {
+        (1, w) => format!("1 {w}"),
+        (n, "valor") => format!("{n} valores"),
+        (n, w) => format!("{n} {w}s"),
+    }
+}

@@ -1,0 +1,40 @@
+struct P { x: int, f: fn(int) -> int }
+struct V { x: int }
+fn doble(n: int) -> int { return n * 2 }
+fn aplicar(f: fn(int) -> int) -> int { return f(1) }
+fn sin_orden(self_: int) { }
+let X = 1
+let Y: int = "a" //! se esperaba `int`, pero esto es `text`
+let A = B + 1
+let B = A + 1 //! `A` se calcula a partir de sí misma
+
+molly {
+    var n = 1
+    let f = (x) => x //! no se sabe de qué tipo es `x`
+    let g = (x: int) => { n = x } //! `n` no puede cambiar
+    aplicar((a, b) => 1) //! esta función recibe 2 valores, pero se esperaba una que reciba 1
+    aplicar((a) => "x") //! se esperaba `int`, pero esto es `text`
+    aplicar((a) => { print(a) }) //! debe entregar `int` en todos los caminos
+    aplicar(print) //! no existe `print`
+}
+test "b" {
+    let h = (a: int) => a
+    h("a") //! se esperaba `int`, pero esto es `text`
+    h() //! recibe 1 valor, pero aquí hay 0
+    print(h == doble) //! dos funciones no se pueden comparar
+    let n = 3
+    n(2) //! no existe la función `n`
+    X(1) //! `int` no es una función
+    X = 2 //! `X` no puede cambiar
+    let v = V(x: 1)
+    print(v + v) //! `+` no funciona con `V`
+    print(2 * v) //! `*` no funciona con `V`
+    let p = P(x: 1, f: (a) => a)
+    p.x(1) //! `int` no es una función
+    let r = (a: int) => { if a > 1 { return 1 } } //! en todos los caminos
+    [1].map((x) => try x) //! `try` sobra
+    let e = [(a: int) => a: 1] //! no sirve como clave
+    break //! solo funciona dentro de un ciclo
+    [1].filtrar((x) => x) //! no tiene la función `filtrar`
+    native_sqrt(1.0) //! no existe la función `native_sqrt`
+}

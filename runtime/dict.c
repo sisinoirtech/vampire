@@ -11,21 +11,27 @@ struct @ { int64_t rc, len, used, size; struct item_@ *items; int64_t *slots; };
 
 /* Hay `size` lugares en la tabla, potencia de dos, y la mitad de pares. */
 static struct @ *new_@(int64_t want) {
-    struct @ *d = vp_realloc(NULL, 1, sizeof *d, 0);
+    struct @ *d = vp_get(sizeof *d);
     int64_t size = want ? 8 : 0;
     while (size / 2 < want) size *= 2;
     d->rc = 1, d->len = d->used = 0, d->size = size;
-    d->items = size ? vp_realloc(NULL, size / 2, sizeof *d->items, 0) : NULL;
-    d->slots = size ? vp_realloc(NULL, size, sizeof *d->slots, 0) : NULL;
+    d->items = size ? vp_get(vp_bytes(size / 2, sizeof *d->items, 0)) : NULL;
+    d->slots = size ? vp_get(vp_bytes(size, sizeof *d->slots, 0)) : NULL;
     if (size) memset(d->slots, 0, size * sizeof *d->slots);
     return d;
+}
+/* Suelta la memoria del diccionario, no sus pares. */
+static void free_@(struct @ *d) {
+    vp_give(d->items, d->size / 2 * sizeof *d->items);
+    vp_give(d->slots, d->size * sizeof *d->slots);
+    vp_give(d, sizeof *d);
 }
 static struct @ *retain_@(struct @ *d) { d->rc++; return d; }
 static void drop_@(struct @ *d) {
     if (--d->rc) return;
     for (int64_t i = 0; i < d->used; i++)
         if (d->items[i].live) drop_$k(d->items[i].k), drop_$v(d->items[i].v);
-    free(d->items), free(d->slots), free(d);
+    free_@(d);
 }
 /* No consume la clave. */
 static struct item_@ *find_@(struct @ *d, KEY k, uint64_t hash) {
@@ -70,7 +76,7 @@ static void put_@(struct @ **p, KEY k, VAL v) {
         struct @ *r = new_@(d->len < 4 ? 4 : d->len + d->len / 2);
         for (int64_t i = 0; i < d->used; i++)
             if (d->items[i].live) add_@(r, d->items[i].k, d->items[i].v, d->items[i].hash);
-        free(d->items), free(d->slots), free(d);
+        free_@(d);
         *p = d = r;
     }
     add_@(d, k, v, hash);
@@ -124,7 +130,6 @@ static struct L$v *values_@(struct @ *d) {
     drop_@(d);
     return l;
 }
-static int64_t len_@(struct @ *d) { int64_t n = d->len; drop_@(d); return n; }
 /* Dos diccionarios son iguales si tienen los mismos pares, en cualquier orden. */
 static bool eq_@(struct @ *a, struct @ *b) {
     if (a == b) return true;

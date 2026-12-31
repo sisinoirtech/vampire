@@ -1,0 +1,32 @@
+struct Caja[T] { x: T }
+struct Clave[K: key] { x: K }
+struct Sola { a: Caja[Sola] } //! se contiene a sí mismo
+struct Fea { a: Caja } //! `Caja` lleva 1 tipo entre corchetes
+struct Mala { a: Clave[float] } //! `float` no sirve como clave
+struct Otra { a: int[text] } //! `int` no lleva otro tipo
+enum Quizas[T] { Si(x: T), No }
+
+fn suma[T](a: T, b: T) -> T { return a + b } //! `+` no funciona con `T`
+fn mayor[T](a: T, b: T) -> bool { return a > b } //! `>` no funciona con `T`
+fn cuenta[T](a: T) -> dict[T, int] { return [] } //! `T` no sirve como clave
+fn rara[T: grande](a: T) { } //! no existe la condición `grande`
+fn orden[T: order](xs: list[T]) -> list[T] { return xs.sorted() }
+fn numero[T: number](x: T) -> T { return x * x }
+fn nueva[T]() -> list[T] { return [] }
+fn par[T](a: T, b: T) { }
+fn guarda[K: key](k: K) -> dict[K, int] { return [k: 1] }
+
+molly {
+    orden([true]) //! `bool` no se puede ordenar
+    numero("a") //! `text` no es un número
+    nueva() //! no se sabe qué tipo es `T` aquí
+    par(1, "a") //! se esperaba `int`, pero esto es `text`
+    guarda(1.5) //! `float` no sirve como clave
+    let c: Caja[int] = Caja(x: "a") //! se esperaba `Caja[int]`, pero esto es `Caja[text]`
+    let d = Quizas.No //! no se sabe qué tipo es `T` aquí
+    let e: Quizas[int] = Quizas.No
+    print(e == Quizas.Si("a")) //! se esperaba `Quizas[int]`
+    let f: Caja[int, int] = Caja(x: 1) //! `Caja` lleva 1 tipo
+    [true].sum() //! `bool` no es un número
+    [[1]].sorted_by((x) => x) //! `list[int]` no se puede ordenar
+}

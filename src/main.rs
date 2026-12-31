@@ -69,7 +69,7 @@ fn run() {
             let file = if is_file { args.remove(0).into() } else { "main.vamp".into() };
             let (sources, p) = load(file);
             need_molly(&sources, &p);
-            let exe = compile(&codegen::generate(&p, &sources, false), false);
+            let exe = compile(&to_c(&p, &sources, false), false);
             let status = Command::new(&exe.path).args(&args).status();
             drop(exe);
             exit(code(status.unwrap_or_else(|e| fail(format!("no se pudo ejecutar: {e}")))))
@@ -87,7 +87,7 @@ fn run() {
             let out = out.unwrap_or_else(|| default_output(&file));
             let (sources, p) = load(file);
             need_molly(&sources, &p);
-            let exe = compile(&codegen::generate(&p, &sources, false), true);
+            let exe = compile(&to_c(&p, &sources, false), true);
             // Se borra antes el anterior: así se puede reemplazar aunque esté abierto.
             let _ = std::fs::remove_file(&out);
             if let Err(e) = std::fs::copy(&exe.path, &out) {
@@ -114,7 +114,8 @@ fn run() {
                 exit(1);
             }
             if !json {
-                let lines: usize = sources.iter().map(|s| s.text.lines().count()).sum();
+                let own = sources.iter().filter(|s| !s.name.starts_with(LIBRARY_DIR));
+                let lines: usize = own.map(|s| s.text.lines().count()).sum();
                 println!("Sin errores: {lines} líneas revisadas en {}.", human(time));
             }
         }
@@ -123,6 +124,9 @@ fn run() {
             let (sources, checked) = analyze_with(only_file(args), None, true);
             report(&sources, &checked.diags, false);
             for (s, lines) in sources.iter().zip(&checked.outline) {
+                if s.name.starts_with(LIBRARY_DIR) {
+                    continue;
+                }
                 println!("// {}", s.name);
                 lines.iter().for_each(|l| println!("{l}"));
                 println!();
@@ -133,7 +137,7 @@ fn run() {
         }
         "emit-c" => {
             let (sources, p) = load(only_file(args));
-            print!("{}", codegen::generate(&p, &sources, false));
+            print!("{}", to_c(&p, &sources, false));
         }
         "guide" => print!("{}", include_str!("../docs/lenguaje.md")),
         "clean" => {
@@ -148,6 +152,22 @@ fn run() {
         "version" | "-V" | "--version" => println!("vampire {}", env!("CARGO_PKG_VERSION")),
         c => fail(format!("no existe el comando `{c}`; mira la lista con `vampire help`")),
     }
+}
+
+/// Archivos que vienen dentro de la herramienta y se usan con `import`.
+const LIBRARY: &[(&str, &str)] = &[
+    ("grid", include_str!("../lib/grid.vamp")),
+    ("math", include_str!("../lib/math.vamp")),
+    ("queue", include_str!("../lib/queue.vamp")),
+    ("random", include_str!("../lib/random.vamp")),
+    ("vec", include_str!("../lib/vec.vamp")),
+];
+const LISTS: &str = include_str!("../lib/lists.vamp");
+/// Carpeta que aparece en los mensajes sobre esos archivos.
+const LIBRARY_DIR: &str = "<vampire>";
+
+fn to_c(p: &typed::Program, sources: &[Source], tests: bool) -> String {
+    codegen::generate(p, sources, tests).unwrap_or_else(|e| fail(e))
 }
 
 fn human(t: std::time::Duration) -> String {
@@ -192,6 +212,12 @@ type Parsed = (Source, Result<ast::Module, Diag>);
 
 /// Lee un archivo y lo convierte en un módulo.
 fn read(id: usize, file: &Pending) -> Parsed {
+    if let Ok(name) = file.0.strip_prefix(LIBRARY_DIR) {
+        let name = name.with_extension("");
+        let found = LIBRARY.iter().find(|l| name.as_os_str() == l.0);
+        let (source, module) = parse(id, file, Ok(found.map_or(LISTS, |l| l.1).into()));
+        return (source, module.map(|m| ast::Module { bundled: true, ..m }));
+    }
     let text = std::fs::read(&file.0).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => "no existe".to_string(),
         _ => e.to_string(),
@@ -258,6 +284,8 @@ fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec
     // Archivos ya vistos, por su ruta real, para no leer ninguno dos veces.
     let mut known: arena::HashMap<PathBuf, usize> = Default::default();
 
+    let mut lists = None;
+
     // El archivo principal, luego todo lo que importa, y así sucesivamente.
     while modules.len() < queue.len() {
         let first = modules.len();
@@ -278,7 +306,11 @@ fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec
                 }
                 let dir = queue[first + i].0.parent().unwrap_or(Path::new("")).to_path_buf();
                 for import in &mut module.imports {
-                    let path = dir.join(format!("{}.vamp", import.name.text));
+                    let mut path = dir.join(format!("{}.vamp", import.name.text));
+                    // Un archivo del proyecto tiene prioridad sobre la biblioteca.
+                    if LIBRARY.iter().any(|l| l.0 == import.name.text) && !path.is_file() {
+                        path = Path::new(LIBRARY_DIR).join(format!("{}.vamp", import.name.text));
+                    }
                     import.module = *known.entry(real(&path)).or_insert_with(|| {
                         queue.push((path, Some(import.name.span)));
                         queue.len() - 1
@@ -287,12 +319,16 @@ fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec
             }
             modules.push(module);
         }
+        if modules.len() == queue.len() && lists.is_none() && modules.iter().any(|m| m.needs_lists) {
+            lists = Some(queue.len());
+            queue.push((Path::new(LIBRARY_DIR).join("lists.vamp"), None));
+        }
     }
     if !diags.is_empty() {
         let outline = vec![vec![]; modules.len()];
         return (sources, check::Checked { program: None, diags, outline });
     }
-    let checked = check::check(&modules, outline);
+    let checked = check::check(&modules, lists, outline);
     std::mem::forget(modules);
     (sources, checked)
 }
@@ -364,11 +400,18 @@ struct Exe {
 fn compile(code: &str, release: bool) -> Exe {
     let cc = c_compiler();
     let mut flags: Vec<String> = vec!["-std=gnu11".into(), "-w".into(), "-fno-strict-aliasing".into()];
+    // Las funciones chicas se insertan donde se usan: pesa algo más y corre
+    // bastante más rápido.
     let more: &[&str] = match release {
-        true if cfg!(target_os = "linux") => {
-            &["-O2", "-ffunction-sections", "-fdata-sections", "-s", "-Wl,--gc-sections"]
-        }
-        true => &["-O2"],
+        true if cfg!(target_os = "linux") => &[
+            "-O2",
+            "-finline-limit=400",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-s",
+            "-Wl,--gc-sections",
+        ],
+        true => &["-O2", "-finline-limit=400"],
         false => &["-O0"],
     };
     flags.extend(more.iter().map(|f| f.to_string()));
@@ -483,7 +526,7 @@ fn test(file: PathBuf) {
         println!("`{}` no tiene pruebas.", sources[0].name);
         return;
     }
-    let exe = compile(&codegen::generate(&p, &sources, true), false);
+    let exe = compile(&to_c(&p, &sources, true), false);
     // Sin permisos, un programa no puede ver nada de afuera: si no cambió, sus
     // pruebas darán lo mismo.
     let mark = exe.path.with_extension("ok");
