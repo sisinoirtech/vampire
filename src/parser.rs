@@ -12,7 +12,7 @@ struct Parser {
     toks: Vec<Token>,
     pos: usize,
     depth: usize,
-    needs_lists: bool,
+    needs: [bool; 2],
 }
 
 /// Funciones de listas escritas en Vampire, en `lib/lists.vamp`. Ese archivo
@@ -20,24 +20,49 @@ struct Parser {
 pub const LIST_FUNCTIONS: &[&str] = &[
     "all",
     "any",
+    "average",
+    "chunks",
     "count",
+    "distinct",
     "each",
     "filter",
     "find",
     "first",
+    "flat_map",
+    "group_by",
     "index_of",
     "last",
     "map",
     "max_by",
     "min_by",
+    "partition",
     "reduce",
     "reversed",
+    "skip",
+    "skip_while",
     "sorted_by",
     "sum",
+    "take",
+    "take_while",
+    "windows",
+    "zip_with",
+];
+
+/// Las de textos, en `lib/texts.vamp`.
+pub const TEXT_FUNCTIONS: &[&str] = &[
+    "after",
+    "before",
+    "capitalized",
+    "lines",
+    "pad_left",
+    "pad_right",
+    "repeat",
+    "without_accents",
+    "words",
 ];
 
 pub fn parse(toks: Vec<Token>) -> Res<Module> {
-    Parser { toks, pos: 0, depth: 0, needs_lists: false }.module()
+    Parser { toks, pos: 0, depth: 0, needs: [false; 2] }.module()
 }
 
 fn describe(t: &Tok) -> String {
@@ -251,7 +276,7 @@ impl Parser {
             }
             self.end_of_line()?;
         }
-        m.needs_lists = self.needs_lists;
+        m.needs = self.needs;
         Ok(m)
     }
 
@@ -833,7 +858,8 @@ impl Parser {
             let kind = if self.eat(".") {
                 let name = self.name("nombre de campo o función")?;
                 if self.eat("(") {
-                    self.needs_lists |= LIST_FUNCTIONS.contains(&name.text);
+                    self.needs[0] |= LIST_FUNCTIONS.contains(&name.text);
+                    self.needs[1] |= TEXT_FUNCTIONS.contains(&name.text);
                     ExprKind::Method(Box::new(e), name, self.args()?)
                 } else {
                     ExprKind::Field(Box::new(e), name)
@@ -966,9 +992,9 @@ impl Parser {
                     out.push(match part {
                         StrTok::Lit(s) => StrPart::Lit(s),
                         StrTok::Code(toks) => {
-                            let mut p = Parser { toks, pos: 0, depth: self.depth + 1, needs_lists: false };
+                            let mut p = Parser { toks, pos: 0, depth: self.depth + 1, needs: [false; 2] };
                             let e = p.expr()?;
-                            self.needs_lists |= p.needs_lists;
+                            (0..2).for_each(|i| self.needs[i] |= p.needs[i]);
                             if *p.tok() != Tok::Eof {
                                 return Err(p.unexpected("`}`"));
                             }

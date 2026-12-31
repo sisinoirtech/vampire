@@ -1,0 +1,219 @@
+// Enteros de cualquier tamaño. Los `int` normales llegan hasta
+// 9.223.372.036.854.775.807 y después detienen el programa.
+
+// Cada parte guarda nueve cifras, de la menor a la mayor.
+let PART = 1000000000
+
+pub struct BigInt {
+    parts: list[int] = []
+    negative: bool = false
+
+    fn is_zero(self) -> bool { return len(self.parts) == 0 }
+
+    fn negate(self) -> BigInt { return tidy(self.parts, not self.negative) }
+    fn abs(self) -> BigInt { return tidy(self.parts, false) }
+
+    // -1, 0 o 1, si este es menor, igual o mayor.
+    fn compare(self, other: BigInt) -> int {
+        if self.negative != other.negative {
+            if self.negative { return -1 }
+            return 1
+        }
+        let c = compare_parts(self.parts, other.parts)
+        if self.negative { return -c }
+        return c
+    }
+
+    fn add(self, other: BigInt) -> BigInt {
+        if self.negative == other.negative { return tidy(add_parts(self.parts, other.parts), self.negative) }
+        if compare_parts(self.parts, other.parts) >= 0 { return tidy(sub_parts(self.parts, other.parts), self.negative) }
+        return tidy(sub_parts(other.parts, self.parts), other.negative)
+    }
+
+    fn sub(self, other: BigInt) -> BigInt { return self + other.negate() }
+
+    fn mul(self, other: BigInt) -> BigInt {
+        var out: list[int] = []
+        for _ in 0..len(self.parts) + len(other.parts) { out.push(0) }
+        for i in 0..len(self.parts) {
+            var carry = 0
+            for j in 0..len(other.parts) {
+                let n = self.parts[i] * other.parts[j] + out[i + j] + carry
+                out[i + j] = n % PART
+                carry = n / PART
+            }
+            out[i + len(other.parts)] = carry
+        }
+        return tidy(out, self.negative != other.negative)
+    }
+
+    // Descarta los decimales, como con `int`.
+    fn div(self, other: BigInt) -> BigInt { return self.split(other)[0] }
+
+    // Lo que sobra de la división.
+    fn rest(self, other: BigInt) -> BigInt { return self.split(other)[1] }
+
+    fn split(self, other: BigInt) -> list[BigInt] {
+        if other.is_zero() { panic("división por cero") }
+        if compare_parts(self.parts, other.parts) < 0 { return [BigInt(), self] }
+        var rest: list[int] = []
+        var out: list[int] = []
+        if len(other.parts) == 1 {
+            var left = 0
+            var i = len(self.parts)
+            while i > 0 {
+                i -= 1
+                let n = left * PART + self.parts[i]
+                out.push(n / other.parts[0])
+                left = n % other.parts[0]
+            }
+            rest = [left]
+        } else {
+            var i = len(self.parts)
+            while i > 0 {
+                i -= 1
+                rest = trimmed([self.parts[i]] + rest)
+                let digit = quotient(rest, other.parts)
+                if digit > 0 { rest = trimmed(sub_parts(rest, times(other.parts, digit))) }
+                out.push(digit)
+            }
+        }
+        return [tidy(out.reversed(), self.negative != other.negative), tidy(rest, self.negative)]
+    }
+
+    fn pow(self, n: int) -> BigInt {
+        if n < 0 { panic("el exponente no puede ser negativo") }
+        var out = from_int(1)
+        var base = self
+        var left = n
+        while left > 0 {
+            if left % 2 == 1 { out = out * base }
+            left /= 2
+            if left > 0 { base = base * base }
+        }
+        return out
+    }
+
+    // `none` si no cabe en un `int`.
+    fn int(self) -> int? { return int(self.write()) }
+
+    fn write(self) -> text {
+        if self.is_zero() { return "0" }
+        var out = "{self.parts[len(self.parts) - 1]}"
+        var i = len(self.parts) - 1
+        while i > 0 {
+            i -= 1
+            out += "{self.parts[i]}".pad_left(9, "0")
+        }
+        if self.negative { return "-" + out }
+        return out
+    }
+}
+
+pub fn from_int(n: int) -> BigInt {
+    var parts: list[int] = []
+    var left = n
+    while left != 0 {
+        parts.push(abs(left % PART))
+        left /= PART
+    }
+    return tidy(parts, n < 0)
+}
+
+pub fn parse(t: text) -> BigInt or Error {
+    var digits = t.replace("_", "")
+    let negative = digits.starts_with("-")
+    if negative { digits = digits.slice(1, len(digits)) }
+    let codes = digits.codes()
+    if len(codes) == 0 or codes.any((c) => c < 48 or c > 57) { return Error("no es un número entero: \"{t}\"") }
+    var parts: list[int] = []
+    var end = len(codes)
+    while end > 0 {
+        var n = 0
+        for i in max(end - 9, 0)..end { n = n * 10 + codes[i] - 48 }
+        parts.push(n)
+        end -= 9
+    }
+    return tidy(parts, negative)
+}
+
+fn trimmed(parts: list[int]) -> list[int] {
+    var out = parts
+    while len(out) > 0 and out[len(out) - 1] == 0 { out.pop() }
+    return out
+}
+
+fn tidy(parts: list[int], negative: bool) -> BigInt {
+    let clean = trimmed(parts)
+    return BigInt(parts: clean, negative: negative and len(clean) > 0)
+}
+
+fn compare_parts(a: list[int], b: list[int]) -> int {
+    if len(a) != len(b) {
+        if len(a) < len(b) { return -1 }
+        return 1
+    }
+    var i = len(a)
+    while i > 0 {
+        i -= 1
+        if a[i] < b[i] { return -1 }
+        if a[i] > b[i] { return 1 }
+    }
+    return 0
+}
+
+fn add_parts(a: list[int], b: list[int]) -> list[int] {
+    var out: list[int] = []
+    var carry = 0
+    for i in 0..max(len(a), len(b)) {
+        var n = carry
+        if i < len(a) { n += a[i] }
+        if i < len(b) { n += b[i] }
+        out.push(n % PART)
+        carry = n / PART
+    }
+    if carry > 0 { out.push(carry) }
+    return out
+}
+
+// `a` tiene que ser el mayor.
+fn sub_parts(a: list[int], b: list[int]) -> list[int] {
+    var out: list[int] = []
+    var borrow = 0
+    for i in 0..len(a) {
+        var n = a[i] - borrow
+        if i < len(b) { n -= b[i] }
+        borrow = 0
+        if n < 0 {
+            n += PART
+            borrow = 1
+        }
+        out.push(n)
+    }
+    return out
+}
+
+fn times(a: list[int], k: int) -> list[int] {
+    var out: list[int] = []
+    var carry = 0
+    for x in a {
+        let n = x * k + carry
+        out.push(n % PART)
+        carry = n / PART
+    }
+    if carry > 0 { out.push(carry) }
+    return out
+}
+
+// Cuántas veces cabe `b` en `a`, que es menos de `PART`. Busca partiendo por la
+// mitad.
+fn quotient(a: list[int], b: list[int]) -> int {
+    if compare_parts(a, b) < 0 { return 0 }
+    var low = 0
+    var high = PART
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if compare_parts(trimmed(times(b, middle)), a) <= 0 { low = middle } else { high = middle }
+    }
+    return low
+}

@@ -1,0 +1,83 @@
+---
+import disfraz
+---
+
+// Claves, códigos e identificadores que nadie puede adivinar. Para un juego usa
+// `random`, que es más rápido y se puede repetir.
+
+extern "secret.c" { fn secret_byte() -> int }
+extern "hash.c" { fn hash_slow(key: list[int], salt: list[int], rounds: int) -> text }
+
+pub fn bytes(count: int) -> list[int] {
+    var out: list[int] = []
+    for _ in 0..count {
+        unsafe {
+            let b = secret_byte()
+            if b < 0 { panic("el sistema no pudo entregar números al azar") }
+            out.push(b)
+        }
+    }
+    return out
+}
+
+// De `low` a `high`, ambos incluidos.
+pub fn number(low: int, high: int) -> int {
+    let size = high - low + 1
+    if size < 1 or size > 281474976710656 { panic("el rango {low} a {high} no sirve") }
+    // Los valores que sobran se descartan, para que todos salgan igual.
+    let limit = 281474976710656 / size * size
+    while true {
+        var n = 0
+        for b in bytes(6) { n = n * 256 + b }
+        if n < limit { return low + n % size }
+    }
+    return low
+}
+
+// Un código para sesiones o invitaciones, de letras y cifras.
+pub fn token(size: int) -> text {
+    var out: list[int] = []
+    for _ in 0..size { out.push(LETTERS[number(0, len(LETTERS) - 1)]) }
+    return out.to_text()
+}
+
+let LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".codes()
+
+// Un identificador único, como "3f2b8c1e-9d4a-4c77-8b2e-5a6f7d8e9c01".
+pub fn uuid() -> text {
+    var b = bytes(16)
+    b[6] = 64 + b[6] % 16
+    b[8] = 128 + b[8] % 64
+    let h = disfraz.hex(b)
+    return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20, 32)].join("-")
+}
+
+// Compara sin que el tiempo que toma delate en qué letra se diferencian.
+pub fn same(a: text, b: text) -> bool {
+    let x = a.bytes()
+    let y = b.bytes()
+    if len(x) != len(y) { return false }
+    var different = 0
+    for i in 0..len(x) { different += abs(x[i] - y[i]) }
+    return different == 0
+}
+
+let ROUNDS = 200000
+
+// Lo que se guarda en vez de una contraseña. Cada vez sale distinto.
+pub fn hash_password(password: text) -> text {
+    let salt = disfraz.hex(bytes(16))
+    return "v1.{ROUNDS}.{salt}.{slow(password, salt, ROUNDS)}"
+}
+
+pub fn check_password(password: text, saved: text) -> bool {
+    let parts = saved.split(".")
+    if len(parts) != 4 or parts[0] != "v1" { return false }
+    let rounds = int(parts[1]) ?? 0
+    if rounds < 1 or rounds > 10000000 { return false }
+    return same(slow(password, parts[2], rounds), parts[3])
+}
+
+fn slow(password: text, salt: text, rounds: int) -> text {
+    unsafe { return hash_slow(password.bytes(), salt.bytes(), rounds) }
+}

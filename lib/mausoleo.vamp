@@ -1,0 +1,31 @@
+---
+use files
+import sendero
+---
+
+// Trabajo con carpetas completas.
+
+// Todos los archivos de una carpeta y de las que tiene dentro, en orden.
+pub fn walk(folder: text) -> list[text] or Error {
+    var out: list[text] = []
+    for name in (try files.list(folder)).sorted() {
+        let p = sendero.join([folder, name])
+        if files.is_folder(p) { out += try walk(p) } else { out.push(p) }
+    }
+    return out
+}
+
+// Los que calzan con un patrón: `find("mapas", "**/*.txt")`.
+pub fn find(folder: text, pattern: text) -> list[text] or Error {
+    let whole = sendero.join([folder, pattern])
+    return (try walk(folder)).filter((p) => sendero.matches(p, whole))
+}
+
+pub fn copy(from: text, to: text) -> none or Error {
+    try files.make_folder(to)
+    for name in try files.list(from) {
+        let a = sendero.join([from, name])
+        let b = sendero.join([to, name])
+        if files.is_folder(a) { try copy(a, b) } else { try files.copy(a, b) }
+    }
+}

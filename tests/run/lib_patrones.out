@@ -1,0 +1,49 @@
+Luna: 80! 0-9 ["Luna: 80!", "Luna", "80", "!"] "Luna" none
+["Luna: 80!", "Álvaro:7"] 80=Luna$ y 7=Álvaro$ false
+["a", "b", "c", "", "d"] -a-b--c- ["ñandú", "Z"]
+true none [0, 13]
+true
+false
+Error("patrón, letra 2: falta un `)`")
+Error("patrón, letra 1: sobra un `)`")
+Error("patrón, letra 3: falta un `]`")
+Error("patrón, letra 2: `*` no tiene qué repetir")
+Error("patrón, letra 3: hay dos repeticiones seguidas")
+Error("patrón, letra 5: el tramo está al revés")
+Error("patrón, letra 3: no existe `\\q`")
+Error("patrón, letra 7: las veces están al revés")
+Error("patrón, letra 3: después de `(?` va `:` o `<nombre>`")
+Error("patrón, letra 13: el nombre `a` está repetido")
+Error("patrón, letra 2: falta algo después de `\\`")
+Error("patrón: es demasiado grande")
+mapa "3" "a\"ñ" none 2
+uno < dos "1"
+<mapa ancho="3" n="a&quot;ñ"><capa id="1">uno &lt; dos</capa><capa/>&lt;crudo&gt;</mapa>
+true
+Error("XML, línea 1: se esperaba `<`")
+Error("XML, línea 1: falta `</a>`")
+Error("XML, línea 1: se esperaba `</a>`")
+Error("XML, línea 1: el valor de `b` va entre comillas")
+Error("XML, línea 1: `b` está repetido")
+Error("XML, línea 1: no existe `&nada;`")
+Error("XML, línea 1: sobra texto después del final")
+Error("XML, línea 1: no se aceptan definiciones dentro de `<!DOCTYPE`")
+Error("XML, línea 1: a un `&` le falta su `;`")
+Error("XML, línea 1: falta un nombre")
+Error("XML, línea 1: falta `'`")
+123456789012345678900246913569 123456789012345678902222222211 -121932631124828532112482853211126352690 -124999998873437499901 574845669
+1606938044258990275541962092341162602522202993782792835301376 -987654321 none 1 0 Error("no es un número entero: \"12x\"")
+-9223372036854775808
+59.70 0.3 3.33 -0.67
+-3 2.45 0 19.9 Error("no es un número: \"1.\"") Error("no es un número: \"1.2.3\"")
+b221d9dbb083a7f33428d7c2a3c3198ae925614d70210e28716ccaa7cd4ddb79 99800b85d3383e3a2fb45eb7d0066a4879a9dad0 4d186321c1a7f0f354b297e8914ab240 1872820616
+16fe5b4a86c5c60c6e1dae111d13c12a871de9a445200daef69ea9bd167dbbc3
+3800 true true true 0
+true
+Error("los datos comprimidos están dañados") Error("no es un archivo ZIP") Error("no son datos gzip") Error("los datos comprimidos están dañados")
+1 1 none 1 2
+5.000 2.000 0.000 | 0.000 2.000 0.000
+1.000 2.000 3.000
+none
+1.000 0.000 -5.000 | 0.200 1.000 0.616
+0.000 0.000 1.000

@@ -1,0 +1,8 @@
+true false false
+36 4 true 20 true
+true 4 9
+0 true false
+Error("no se pudo abrir `programa-que-no-existe`: no existe")
+Error("`file:///etc/hostname` no es una dirección: empieza con https:// o http://")
+Error("una dirección no lleva espacios; se escriben %20")
+Error("el dato `A` no puede tener saltos de línea")

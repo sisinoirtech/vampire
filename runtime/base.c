@@ -20,8 +20,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #ifdef _WIN32
+#include <direct.h>
 #include <fcntl.h>
 #include <io.h>
 #include <windows.h>
@@ -29,6 +31,7 @@
 #define write _write
 #define isatty _isatty
 #else
+#include <dirent.h>
 #include <unistd.h>
 #endif
 
@@ -281,6 +284,107 @@ static int64_t vp_find(VpText *a, VpText *b, int64_t from) {
     }
     return -1;
 }
+
+/* El byte donde empieza la letra número `n`, o -1 si hay menos. No consume. */
+static int64_t vp_letter(VpText *t, int64_t n) {
+    int64_t i = 0;
+    if (n < 0) return -1;
+    for (; n > 0; n--) {
+        if (i >= t->len) return -1;
+        i++;
+        while (i < t->len && (t->data[i] & 0xC0) == 0x80) i++;
+    }
+    return i;
+}
+
+static VpText *vp_text_slice(VpText *t, int64_t from, int64_t to, const char *at) {
+    int64_t a = vp_letter(t, from), b = from <= to ? vp_letter(t, to) : -1;
+    if (a < 0 || b < 0) {
+        int64_t n = vp_text_len(t);
+        vp_fail(at, "no se puede tomar de %lld a %lld en un texto de %lld letras", (long long)from, (long long)to, (long long)n);
+    }
+    VpText *r = vp_text_new(t->data + a, b - a);
+    drop_t(t);
+    return r;
+}
+
+/* Cuántas letras hay antes de `b`, o -1 si no está. */
+static int64_t vp_text_index_of(VpText *a, VpText *b) {
+    int64_t end = vp_find(a, b, 0), n = end < 0 ? -1 : 0;
+    for (int64_t i = 0; i < end; i++) n += (a->data[i] & 0xC0) != 0x80;
+    drop_t(a), drop_t(b);
+    return n;
+}
+
+/* El número de la letra que empieza en `*i`, que avanza a la siguiente. */
+static int64_t vp_code(const char *s, int64_t *i) {
+    const unsigned char *p = (const unsigned char *)s + *i;
+    int size = p[0] < 0x80 ? 1 : p[0] < 0xE0 ? 2 : p[0] < 0xF0 ? 3 : 4;
+    int64_t c = size == 1 ? p[0] : p[0] & (0x7F >> size);
+    for (int k = 1; k < size; k++) c = c << 6 | (p[k] & 0x3F);
+    *i += size;
+    return c;
+}
+
+static void vp_put_code(VpText **t, int64_t c) {
+    char b[4];
+    int n = 0;
+    if (c < 0x80) b[n++] = (char)c;
+    else if (c < 0x800) b[n++] = (char)(0xC0 | c >> 6);
+    else if (c < 0x10000) b[n++] = (char)(0xE0 | c >> 12);
+    else b[n++] = (char)(0xF0 | c >> 18), b[n++] = (char)(0x80 | (c >> 12 & 0x3F));
+    if (c >= 0x800) b[n++] = (char)(0x80 | (c >> 6 & 0x3F));
+    if (c >= 0x80) b[n++] = (char)(0x80 | (c & 0x3F));
+    vp_put(t, b, n);
+}
+
+/* Mayúsculas y minúsculas de los alfabetos latino, griego y cirílico. */
+static int64_t vp_code_case(int64_t c, bool up) {
+    if (c < 0x80) return up ? (c >= 'a' && c <= 'z' ? c - 32 : c) : (c >= 'A' && c <= 'Z' ? c + 32 : c);
+    if (up ? c >= 0xE0 && c <= 0xFE && c != 0xF7 : c >= 0xC0 && c <= 0xDE && c != 0xD7) return up ? c - 32 : c + 32;
+    if (c == 0xFF && up) return 0x178;
+    if (c == 0x178 && !up) return 0xFF;
+    /* En estos tramos se alternan: mayúscula, minúscula, mayúscula... */
+    bool even = (c >= 0x100 && c <= 0x137 && c != 0x130 && c != 0x131) || (c >= 0x14A && c <= 0x177) ||
+                (c >= 0x218 && c <= 0x21B) || (c >= 0x460 && c <= 0x481) || (c >= 0x48A && c <= 0x4BF) ||
+                (c >= 0x4D0 && c <= 0x52F) || (c >= 0x1E00 && c <= 0x1E95) || (c >= 0x1EA0 && c <= 0x1EFF);
+    bool odd = (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
+    if (even || odd) {
+        bool is_up = (c % 2 == 0) == even;
+        return is_up == up ? c : up ? c - 1 : c + 1;
+    }
+    if (up) {
+        if ((c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) || (c >= 0x430 && c <= 0x44F)) return c - 32;
+        if (c >= 0x450 && c <= 0x45F) return c - 80;
+        if (c == 0x3C2) return 0x3A3;
+        if (c == 0x3AC) return 0x386;
+        if (c >= 0x3AD && c <= 0x3AF) return c - 37;
+        if (c == 0x3CC) return 0x38C;
+        if (c == 0x3CD || c == 0x3CE) return c - 63;
+    } else {
+        if ((c >= 0x391 && c <= 0x3A9 && c != 0x3A2) || (c >= 0x410 && c <= 0x42F)) return c + 32;
+        if (c >= 0x400 && c <= 0x40F) return c + 80;
+        if (c == 0x386) return 0x3AC;
+        if (c >= 0x388 && c <= 0x38A) return c + 37;
+        if (c == 0x38C) return 0x3CC;
+        if (c == 0x38E || c == 0x38F) return c + 63;
+    }
+    return c;
+}
+
+static VpText *vp_text_case(VpText *t, bool up) {
+    VpText *r = vp_text_new("", 0);
+    for (int64_t i = 0; i < t->len;) {
+        int64_t c = vp_code(t->data, &i);
+        /* La `ß` se escribe SS en mayúsculas. */
+        if (up && c == 0xDF) vp_puts(&r, "SS");
+        else vp_put_code(&r, vp_code_case(c, up));
+    }
+    drop_t(t);
+    return r;
+}
+static VpText *vp_text_upper(VpText *t) { return vp_text_case(t, true); }
+static VpText *vp_text_lower(VpText *t) { return vp_text_case(t, false); }
 
 static bool vp_text_contains(VpText *a, VpText *b) {
     bool r = vp_find(a, b, 0) >= 0;
@@ -660,6 +764,206 @@ static VpText *vp_file_write(VpText *path, VpText *t) {
     return NULL;
 }
 
+/* Los bytes de un archivo, sin revisar que sean texto. */
+static VpText *vp_file_bytes(VpText *path, VpText **error) {
+    FILE *f = vp_open(path, "rb");
+    VpText *t = vp_text_new("", 0);
+    char b[16384];
+    size_t n;
+    while (f && (n = fread(b, 1, sizeof b, f)) > 0) vp_put(&t, b, (int64_t)n);
+    if (!f || ferror(f)) {
+        *error = vp_file_error("no se pudo leer", path, vp_errno());
+        if (f) fclose(f);
+        drop_t(t);
+        return NULL;
+    }
+    fclose(f);
+    drop_t(path);
+    return t;
+}
+
+static VpText *vp_file_append(VpText *path, VpText *t) {
+    FILE *f = vp_open(path, "ab");
+    bool ok = f && fwrite(t->data, 1, t->len, f) == (size_t)t->len;
+    int e = errno;
+    if (f && fclose(f) != 0 && ok) ok = false, e = errno;
+    drop_t(t);
+    errno = e;
+    if (!ok) return vp_file_error("no se pudo escribir", path, vp_errno());
+    drop_t(path);
+    return NULL;
+}
+
+static VpText *vp_file_copy(VpText *from, VpText *to) {
+    VpText *error = NULL, *t = vp_file_bytes(from, &error);
+    if (t) return vp_file_write(to, t);
+    drop_t(to);
+    return error;
+}
+
+/* Una ruta como la pide el sistema. En Windows se libera con `free`. */
+#ifdef _WIN32
+typedef struct _stat64 VpStat;
+static wchar_t *vp_path(VpText *t) {
+    int size = MultiByteToWideChar(CP_UTF8, 0, t->data, (int)t->len, NULL, 0);
+    wchar_t *w = vp_malloc(((size_t)size + 1) * sizeof *w);
+    MultiByteToWideChar(CP_UTF8, 0, t->data, (int)t->len, w, size);
+    w[size] = 0;
+    return w;
+}
+#define VP_CALL(name) _w##name
+#define vp_mkdir(p) _wmkdir(p)
+#define vp_stat(p, s) _wstat64(p, s)
+#else
+typedef struct stat VpStat;
+static char *vp_path(VpText *t) {
+    char *s = vp_malloc((size_t)t->len + 1);
+    memcpy(s, t->data, t->len);
+    s[t->len] = 0;
+    return s;
+}
+#define VP_CALL(name) name
+#define vp_mkdir(p) mkdir(p, 0777)
+#define vp_stat(p, s) stat(p, s)
+#endif
+
+/* Datos de un archivo. No consume la ruta. */
+static bool vp_file_stat(VpText *path, int64_t *size, double *modified, bool *folder) {
+    VpStat s;
+    void *p = vp_path(path);
+    bool ok = vp_stat(p, &s) == 0;
+    free(p);
+    if (ok) *size = s.st_size, *modified = (double)s.st_mtime, *folder = (s.st_mode & S_IFMT) == S_IFDIR;
+    return ok;
+}
+
+static bool vp_file_is_folder(VpText *path) {
+    int64_t size;
+    double modified;
+    bool folder, ok = vp_file_stat(path, &size, &modified, &folder);
+    drop_t(path);
+    return ok && folder;
+}
+
+static VpText *vp_file_size(VpText *path, int64_t *size) {
+    double modified;
+    bool folder;
+    if (!vp_file_stat(path, size, &modified, &folder)) return vp_file_error("no se pudo leer", path, vp_errno());
+    if (folder) return vp_file_error("no se pudo leer", path, "es una carpeta");
+    drop_t(path);
+    return NULL;
+}
+
+static VpText *vp_file_modified(VpText *path, double *modified) {
+    int64_t size;
+    bool folder;
+    if (!vp_file_stat(path, &size, modified, &folder)) return vp_file_error("no se pudo leer", path, vp_errno());
+    drop_t(path);
+    return NULL;
+}
+
+/* Borra un archivo o una carpeta vacía. */
+static VpText *vp_file_delete(VpText *path) {
+    int64_t size;
+    double modified;
+    bool folder = false;
+    void *p = vp_path(path);
+    bool ok = vp_file_stat(path, &size, &modified, &folder);
+    if (ok) ok = (folder ? VP_CALL(rmdir)(p) : VP_CALL(unlink)(p)) == 0;
+    int e = errno;
+    free(p);
+    if (!ok) return vp_file_error("no se pudo borrar", path, e == ENOTEMPTY || e == EEXIST ? "la carpeta no está vacía" : (errno = e, vp_errno()));
+    drop_t(path);
+    return NULL;
+}
+
+/* Crea la carpeta y las que falten antes de ella. */
+static VpText *vp_file_make_folder(VpText *path) {
+    const char *why = NULL;
+    for (int64_t i = 1; !why && i <= path->len; i++) {
+        if (i < path->len && path->data[i] != '/' && path->data[i] != '\\') continue;
+        VpText *part = vp_text_new(path->data, i);
+        void *p = vp_path(part);
+        bool made = vp_mkdir(p) == 0, folder = false;
+        int e = errno;
+        int64_t size;
+        double modified;
+        free(p);
+        if (!made && vp_file_stat(part, &size, &modified, &folder)) {
+            if (!folder) why = i == path->len ? "ya hay un archivo con ese nombre" : "la ruta pasa por algo que no es una carpeta";
+        } else if (!made && i == path->len) {
+            errno = e, why = vp_errno();
+        }
+        drop_t(part);
+    }
+    if (why) return vp_file_error("no se pudo crear la carpeta", path, why);
+    drop_t(path);
+    return NULL;
+}
+
+static VpText *vp_file_move(VpText *from, VpText *to) {
+    void *a = vp_path(from), *b = vp_path(to);
+#ifdef _WIN32
+    bool ok = MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED);
+    if (!ok) errno = GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
+#else
+    bool ok = rename(a, b) == 0;
+#endif
+    int e = errno;
+    free(a), free(b), drop_t(to);
+    errno = e;
+    if (!ok) return vp_file_error("no se pudo mover", from, vp_errno());
+    drop_t(from);
+    return NULL;
+}
+
+/* Los nombres de una carpeta separados por `/`, que ninguno puede llevar. */
+static VpText *vp_file_names(VpText *path, VpText **error) {
+    VpText *out = vp_text_new("", 0);
+#ifdef _WIN32
+    VpText *all = vp_text_new(path->data, path->len);
+    vp_puts(&all, "\\*");
+    wchar_t *p = vp_path(all);
+    drop_t(all);
+    WIN32_FIND_DATAW found;
+    HANDLE h = FindFirstFileW(p, &found);
+    free(p);
+    if (h == INVALID_HANDLE_VALUE) {
+        drop_t(out);
+        *error = vp_file_error("no se pudo abrir la carpeta", path, GetLastError() == ERROR_PATH_NOT_FOUND ? "no existe" : "no se puede usar");
+        return NULL;
+    }
+    do {
+        char name[1024];
+        WideCharToMultiByte(CP_UTF8, 0, found.cFileName, -1, name, sizeof name, NULL, NULL);
+#else
+    char *p = vp_path(path);
+    DIR *d = opendir(p);
+    free(p);
+    if (!d) {
+        drop_t(out);
+        *error = vp_file_error("no se pudo abrir la carpeta", path, errno == ENOTDIR ? "es un archivo" : vp_errno());
+        return NULL;
+    }
+    for (struct dirent *e; (e = readdir(d));) {
+        const char *name = e->d_name;
+#endif
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        if (out->len) vp_puts(&out, "/");
+        VpText *clean = vp_text_clean(name, (int64_t)strlen(name));
+        vp_put(&out, clean->data, clean->len);
+        drop_t(clean);
+#ifdef _WIN32
+    } while (FindNextFileW(h, &found));
+    FindClose(h);
+#else
+    }
+    closedir(d);
+#endif
+    drop_t(path);
+    return out;
+}
+
 static bool vp_file_exists(VpText *path) {
     FILE *f = vp_open(path, "rb");
     if (f) fclose(f);
@@ -681,6 +985,14 @@ static double vp_time_now(void) {
     clock_gettime(CLOCK_REALTIME, &t);
     return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 #endif
+}
+
+/* Minutos entre la hora de aquí y la universal. */
+static int64_t vp_time_zone(void) {
+    time_t now = time(NULL);
+    struct tm here = *localtime(&now), utc = *gmtime(&now);
+    int days = here.tm_year != utc.tm_year ? (here.tm_year > utc.tm_year ? 1 : -1) : here.tm_yday - utc.tm_yday;
+    return days * 1440 + (here.tm_hour - utc.tm_hour) * 60 + here.tm_min - utc.tm_min;
 }
 
 static void vp_time_wait(double seconds) {

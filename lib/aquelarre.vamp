@@ -1,0 +1,63 @@
+// Conjuntos: valores sin repetir y sin importar el orden.
+
+pub struct Set[T: key] {
+    items: dict[T, bool] = []
+
+    // `true` si no estaba.
+    fn add(var self, x: T) -> bool {
+        if self.items.contains(x) { return false }
+        self.items[x] = true
+        return true
+    }
+
+    // `true` si estaba.
+    fn remove(var self, x: T) -> bool {
+        if let _ = self.items.remove(x) { return true }
+        return false
+    }
+
+    fn contains(self, x: T) -> bool { return self.items.contains(x) }
+    fn size(self) -> int { return len(self.items) }
+
+    // En el orden en que se agregaron.
+    fn list(self) -> list[T] { return self.items.keys() }
+
+    // Los que están en alguno de los dos.
+    fn union(self, other: Set[T]) -> Set[T] {
+        var out = self
+        for x in other.items.keys() { out.items[x] = true }
+        return out
+    }
+
+    // Los que están en los dos.
+    fn common(self, other: Set[T]) -> Set[T] {
+        var out: Set[T] = Set()
+        for x in self.items.keys() {
+            if other.items.contains(x) { out.items[x] = true }
+        }
+        return out
+    }
+
+    // Los que no están en el otro.
+    fn without(self, other: Set[T]) -> Set[T] {
+        var out: Set[T] = Set()
+        for x in self.items.keys() {
+            if not other.items.contains(x) { out.items[x] = true }
+        }
+        return out
+    }
+
+    // Si el otro tiene todos los de este.
+    fn is_inside(self, other: Set[T]) -> bool {
+        for x in self.items.keys() {
+            if not other.items.contains(x) { return false }
+        }
+        return true
+    }
+}
+
+pub fn from_list[T: key](xs: list[T]) -> Set[T] {
+    var out: Set[T] = Set()
+    for x in xs { out.items[x] = true }
+    return out
+}

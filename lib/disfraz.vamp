@@ -1,0 +1,192 @@
+// Formas de escribir datos como texto: base64, hexadecimal, direcciones web y
+// HTML.
+
+let BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".codes()
+let HEX = "0123456789abcdef".codes()
+let HEX_URL = "0123456789ABCDEF".codes()
+
+pub fn base64(data: list[int]) -> text {
+    var out: list[int] = []
+    var i = 0
+    while i < len(data) {
+        let left = len(data) - i
+        var n = data[i] * 65536
+        if left > 1 { n += data[i + 1] * 256 }
+        if left > 2 { n += data[i + 2] }
+        out.push(BASE64[n / 262144])
+        out.push(BASE64[n / 4096 % 64])
+        if left > 1 { out.push(BASE64[n / 64 % 64]) } else { out.push(61) }
+        if left > 2 { out.push(BASE64[n % 64]) } else { out.push(61) }
+        i += 3
+    }
+    return out.to_text()
+}
+
+fn sextet(c: int) -> int {
+    if c >= 65 and c <= 90 { return c - 65 }
+    if c >= 97 and c <= 122 { return c - 71 }
+    if c >= 48 and c <= 57 { return c + 4 }
+    // También la variante para direcciones web, con `-` y `_`.
+    if c == 43 or c == 45 { return 62 }
+    if c == 47 or c == 95 { return 63 }
+    return -1
+}
+
+pub fn from_base64(t: text) -> list[int] or Error {
+    var out: list[int] = []
+    var n = 0
+    var count = 0
+    for c in t.trim().replace("=", "").codes() {
+        if c == 10 or c == 13 { continue }
+        let v = sextet(c)
+        if v < 0 { return Error("base64 no usa `{[c].to_text()}`") }
+        n = n * 64 + v
+        count += 1
+        if count == 4 {
+            out.push(n / 65536)
+            out.push(n / 256 % 256)
+            out.push(n % 256)
+            n = 0
+            count = 0
+        }
+    }
+    if count == 1 { return Error("el texto en base64 está cortado") }
+    if count >= 2 {
+        if count == 2 { n *= 64 }
+        n *= 64
+        out.push(n / 65536)
+        if count == 3 { out.push(n / 256 % 256) }
+    }
+    return out
+}
+
+pub fn hex(data: list[int]) -> text {
+    var out: list[int] = []
+    for b in data {
+        out.push(HEX[b / 16])
+        out.push(HEX[b % 16])
+    }
+    return out.to_text()
+}
+
+fn hex_digit(c: int) -> int {
+    if c >= 48 and c <= 57 { return c - 48 }
+    if c >= 97 and c <= 102 { return c - 87 }
+    if c >= 65 and c <= 70 { return c - 55 }
+    return -1
+}
+
+pub fn from_hex(t: text) -> list[int] or Error {
+    let codes = t.codes()
+    if len(codes) % 2 == 1 { return Error("en hexadecimal cada byte lleva dos cifras") }
+    var out: list[int] = []
+    for i in 0..len(codes) / 2 {
+        let a = hex_digit(codes[i * 2])
+        let b = hex_digit(codes[i * 2 + 1])
+        if a < 0 or b < 0 { return Error("no son cifras hexadecimales: \"{codes.slice(i * 2, i * 2 + 2).to_text()}\"") }
+        out.push(a * 16 + b)
+    }
+    return out
+}
+
+// El texto que forman unos bytes en UTF-8. Al revés es `t.bytes()`.
+pub fn utf8(data: list[int]) -> text or Error {
+    var out: list[int] = []
+    var i = 0
+    while i < len(data) {
+        let b = data[i]
+        var more = 0
+        var code = b
+        var least = 0
+        if b >= 240 and b < 248 {
+            more = 3
+            code = b - 240
+            least = 65536
+        } elif b >= 224 and b < 240 {
+            more = 2
+            code = b - 224
+            least = 2048
+        } elif b >= 192 and b < 224 {
+            more = 1
+            code = b - 192
+            least = 128
+        } elif b < 0 or b >= 128 {
+            return Error("el byte {i} no es texto UTF-8")
+        }
+        if i + more >= len(data) { return Error("el texto UTF-8 está cortado") }
+        for k in 1..more + 1 {
+            let c = data[i + k]
+            if c < 128 or c > 191 { return Error("el byte {i + k} no es texto UTF-8") }
+            code = code * 64 + c - 128
+        }
+        if code < least or code > 1114111 or (code >= 55296 and code <= 57343) {
+            return Error("el byte {i} no es texto UTF-8")
+        }
+        out.push(code)
+        i += more + 1
+    }
+    return out.to_text()
+}
+
+fn is_plain(c: int) -> bool {
+    let letter = (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57)
+    return letter or c == 45 or c == 46 or c == 95 or c == 126
+}
+
+// Para poner un texto dentro de una dirección web.
+pub fn url(t: text) -> text {
+    var out: list[int] = []
+    for b in t.bytes() {
+        if is_plain(b) {
+            out.push(b)
+        } else {
+            out += [37, HEX_URL[b / 16], HEX_URL[b % 16]]
+        }
+    }
+    return out.to_text()
+}
+
+pub fn from_url(t: text) -> text or Error {
+    let codes = t.replace("+", " ").bytes()
+    var out: list[int] = []
+    var i = 0
+    while i < len(codes) {
+        if codes[i] == 37 {
+            if i + 2 >= len(codes) { return Error("falta algo después de `%`") }
+            let a = hex_digit(codes[i + 1])
+            let b = hex_digit(codes[i + 2])
+            if a < 0 or b < 0 { return Error("después de `%` van dos cifras") }
+            out.push(a * 16 + b)
+            i += 3
+        } else {
+            out.push(codes[i])
+            i += 1
+        }
+    }
+    return utf8(out)
+}
+
+// `query(["q": "lobo gris", "p": "2"])` es "q=lobo%20gris&p=2".
+pub fn query(fields: dict[text, text]) -> text {
+    var out: list[text] = []
+    for k, v in fields { out.push(url(k) + "=" + url(v)) }
+    return out.join("&")
+}
+
+pub fn from_query(t: text) -> dict[text, text] or Error {
+    var out: dict[text, text] = []
+    for part in t.split("&") {
+        if part != "" { out[try from_url(part.before("="))] = try from_url(part.after("=")) }
+    }
+    return out
+}
+
+// Deja un texto listo para mostrarse en una página, sin que se tome por código.
+pub fn html(t: text) -> text {
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+pub fn from_html(t: text) -> text {
+    let out = t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'")
+    return out.replace("&amp;", "&")
+}

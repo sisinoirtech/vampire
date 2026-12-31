@@ -29,7 +29,8 @@ molly {
 - **Revisión en microsegundos.** Un archivo de 100 líneas se revisa en unas 0,2 milésimas de segundo.
 - **Los cambios se ven al instante.** Con `vampire live`, guardas el archivo y el juego abierto sigue donde estaba, con el código nuevo. Suele tomar unas 45 milésimas de segundo.
 - **Programas rápidos y chicos.** Se compila a código nativo, sin intérprete ni recolector de basura. Un programa simple pesa unos 15 KB.
-- **Listo para juegos.** Incluye ventana, imágenes, animaciones, sonido, teclado y ratón, cámara, vectores, números al azar y mapas de casillas con búsqueda de caminos.
+- **Listo para juegos.** Incluye ventana, imágenes, animaciones, sonido, teclado y ratón, cámara, física, vectores, números al azar y mapas de casillas con búsqueda de caminos.
+- **35 bibliotecas incluidas.** JSON, internet, fechas, expresiones regulares, ZIP y [muchas más](docs/bibliotecas.md), con nombres fáciles de recordar: `ataud` comprime, `cuervo` trae mensajes, `golem` se encarga de la física.
 - **Se entiende con C.** Puede usar cualquier biblioteca escrita en C, y ese código queda a la vista.
 - **Sin sorpresas.** No hay valores nulos, los errores no se pueden ignorar, y salirse de una lista o pasarse del número máximo detiene el programa con un mensaje claro.
 
@@ -37,7 +38,7 @@ molly {
 
 _[`examples/isometrico.vamp`](examples/isometrico.vamp): unas 250 líneas, en un ejecutable de 120 KB._
 
-> Vampire recién empieza; esta es la versión 0.5. La sintaxis todavía puede cambiar.
+> Vampire recién empieza; esta es la versión 0.6. La sintaxis todavía puede cambiar.
 
 ## Instalar
 
@@ -69,6 +70,7 @@ cd juego && vampire run
 | `vampire test` | Corre las pruebas |
 | `vampire build` | Crea un ejecutable optimizado |
 | `vampire map` | Resume permisos, tipos y funciones |
+| `vampire libs` | Muestra las bibliotecas incluidas |
 | `vampire guide` | Muestra la guía del lenguaje |
 
 Para abrir ventanas hace falta también [SDL 3](docs/lenguaje.md#sdl).
@@ -84,7 +86,7 @@ cd vampire/editors/vscode && npm run package
 ```
 
 ```bash
-code --install-extension vampire-0.5.0.vsix
+code --install-extension vampire-0.6.0.vsix
 ```
 
 ## Errores que ayudan

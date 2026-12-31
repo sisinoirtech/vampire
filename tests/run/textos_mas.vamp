@@ -1,0 +1,21 @@
+molly {
+    let t = "Ñandú y murciélago 🦇"
+    print("{t.upper()} | {t.lower()} | {"straße ΑΒΓ Привет Žluťoučký".upper()} | {"ΆΈ ПРИВЕТ ŽŤ".lower()}")
+    print("{t.slice(0, 5)}|{t.slice(19, 20)}|{t.slice(3, 3)}|{t.slice(0, len(t)) == t}")
+    print("{t.index_of("y")} {t.index_of("🦇")} {t.index_of("z")} {t.index_of("")}")
+    print("{"añ🦇".codes()} {"añ".bytes()} {[241, 129415, 97].to_text()} {t.codes().to_text() == t}")
+    print("{"ab".repeat(3)}|{"x".repeat(0)}|{"x".repeat(-1)}|{"7".pad_left(3, "0")}|{"ñ".pad_right(4, ".")}|{"largo".pad_left(2, " ")}")
+    print("a\r\nb\n\nc\n".lines())
+    print("{"".lines()} {"sola".lines()}")
+    print("  hola \t que\n tal ".words())
+    print("{"clave=va=lor".before("=")}|{"clave=va=lor".after("=")}|{"nada".before("=")}|{"nada".after("=")}|")
+    print("{"ñu".capitalized()} {"".capitalized()} {"Ángel Müller Ñuñoa".without_accents()}")
+
+    let n = [5, 3, 8, 3, 1]
+    print("{n.take(2)} {n.take(9)} {n.take(-1)} {n.skip(3)} {n.skip(9)}")
+    print("{n.take_while((x) => x > 2)} {n.skip_while((x) => x > 2)} {n.distinct()}")
+    print(n.group_by((x) => x % 2 == 0))
+    print("{n.partition((x) => x > 3)} {n.chunks(2)} {n.windows(4)} {n.windows(9)}")
+    print("{n.flat_map((x) => [x, -x])} {n.zip_with(["a", "b"], (x, t) => "{t}{x}")}")
+    print("{n.average((x) => float(x))} {[1].skip(1).average((x) => float(x))}")
+}

@@ -1,5 +1,5 @@
 ---
-import grid, random
+import laberinto, destino
 ---
 
 // Un personaje busca la llave y luego la salida, esquivando las paredes.
@@ -18,11 +18,11 @@ let MAPA = [
 
 struct Personaje {
     nombre: text
-    lugar: grid.Cell
+    lugar: laberinto.Cell
     pasos: int = 0
     bolsa: list[text] = []
 
-    fn caminar(var self, camino: list[grid.Cell]) {
+    fn caminar(var self, camino: list[laberinto.Cell]) {
         self.lugar = camino.last() ?? self.lugar
         self.pasos += len(camino) - 1
     }
@@ -30,7 +30,7 @@ struct Personaje {
 
 fn es_piso(casilla: text) -> bool { return casilla != "#" }
 
-fn dibujar(mapa: grid.Grid[text], camino: list[grid.Cell], quien: grid.Cell) {
+fn dibujar(mapa: laberinto.Grid[text], camino: list[laberinto.Cell], quien: laberinto.Cell) {
     var vista = mapa
     for c in camino { vista.set(c, "·") }
     vista.set(quien, "@")
@@ -39,26 +39,26 @@ fn dibujar(mapa: grid.Grid[text], camino: list[grid.Cell], quien: grid.Cell) {
     }
 }
 
-fn ir(mapa: grid.Grid[text], desde: grid.Cell, hasta: grid.Cell) -> list[grid.Cell] or Error {
+fn ir(mapa: laberinto.Grid[text], desde: laberinto.Cell, hasta: laberinto.Cell) -> list[laberinto.Cell] or Error {
     if let camino = mapa.path(desde, hasta, es_piso) { return camino }
     return Error("no hay cómo llegar")
 }
 
 test "encuentra el camino más corto" {
-    let mapa = try grid.from_text(["...", ".#.", "..."])
-    let camino = try ir(mapa, grid.Cell(x: 0, y: 1), grid.Cell(x: 2, y: 1))
+    let mapa = try laberinto.from_text(["...", ".#.", "..."])
+    let camino = try ir(mapa, laberinto.Cell(x: 0, y: 1), laberinto.Cell(x: 2, y: 1))
     assert len(camino) == 5
-    assert camino.all((c) => c != grid.Cell(x: 1, y: 1))
+    assert camino.all((c) => c != laberinto.Cell(x: 1, y: 1))
 }
 
 test "avisa si no hay camino" {
-    let mapa = try grid.from_text([".#."])
-    assert ir(mapa, grid.Cell(x: 0, y: 0), grid.Cell(x: 2, y: 0)).error() != none
+    let mapa = try laberinto.from_text([".#."])
+    assert ir(mapa, laberinto.Cell(x: 0, y: 0), laberinto.Cell(x: 2, y: 0)).error() != none
 }
 
 molly {
-    let mapa = try grid.from_text(MAPA)
-    var azar = random.from_seed(7)
+    let mapa = try laberinto.from_text(MAPA)
+    var azar = destino.from_seed(7)
     let libres = azar.shuffled(mapa.where(es_piso))
     var luna = Personaje(nombre: "Luna", lugar: libres[0])
     let llave = libres[1]

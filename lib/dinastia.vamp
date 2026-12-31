@@ -1,0 +1,215 @@
+// Lee y escribe XML.
+
+pub struct Node {
+    // Vacío si es solo texto.
+    name: text = ""
+    attributes: dict[text, text] = []
+    children: list[Node] = []
+    // El contenido, cuando es solo texto.
+    content: text = ""
+
+    // Todo el texto que tiene dentro.
+    fn text(self) -> text {
+        if self.name == "" { return self.content }
+        return self.children.map((c) => c.text()).join("")
+    }
+
+    fn get(self, attribute: text) -> text? { return self.attributes[attribute] }
+
+    // El primer hijo que se llama así.
+    fn child(self, name: text) -> Node? { return self.children.find((c) => c.name == name) }
+
+    // Todos los hijos que se llaman así.
+    fn all(self, name: text) -> list[Node] { return self.children.filter((c) => c.name == name) }
+
+    fn write(self) -> text {
+        if self.name == "" { return escape(self.content) }
+        var out = "<" + self.name
+        for k, v in self.attributes { out += " {k}=\"" + escape(v).replace("\"", "&quot;") + "\"" }
+        if len(self.children) == 0 { return out + "/>" }
+        return out + ">" + self.children.map((c) => c.write()).join("") + "</" + self.name + ">"
+    }
+}
+
+pub fn from_text(t: text) -> Node { return Node(content: t) }
+
+fn escape(t: text) -> text { return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+// El elemento principal de un documento.
+pub fn parse(t: text) -> Node or Error {
+    var r = Reader(codes: t.replace("\u{FEFF}", "").codes())
+    try r.skip()
+    if r.peek() != 60 { return r.fail("se esperaba `<`") }
+    let out = try r.element(0)
+    try r.skip()
+    if r.pos < len(r.codes) { return r.fail("sobra texto después del final") }
+    return out
+}
+
+struct Reader {
+    codes: list[int]
+    pos: int = 0
+
+    fn fail(self, what: text) -> Error {
+        return Error("XML, línea {self.codes.slice(0, min(self.pos, len(self.codes))).count((c) => c == 10) + 1}: {what}")
+    }
+
+    fn peek(self) -> int {
+        if self.pos < len(self.codes) { return self.codes[self.pos] }
+        return -1
+    }
+
+    fn space(var self) {
+        while [32, 10, 13, 9].contains(self.peek()) { self.pos += 1 }
+    }
+
+    fn sees(self, t: text) -> bool {
+        let want = t.codes()
+        if self.pos + len(want) > len(self.codes) { return false }
+        for i in 0..len(want) {
+            if self.codes[self.pos + i] != want[i] { return false }
+        }
+        return true
+    }
+
+    // Avanza hasta después de `t`, y entrega lo que había antes.
+    fn until(var self, t: text) -> text or Error {
+        let start = self.pos
+        while self.pos < len(self.codes) {
+            if self.sees(t) {
+                let out = self.codes.slice(start, self.pos).to_text()
+                self.pos += len(t)
+                return out
+            }
+            self.pos += 1
+        }
+        self.pos = start
+        return self.fail("falta `{t}`")
+    }
+
+    // Lo que va fuera del elemento principal: espacios, comentarios y avisos.
+    fn skip(var self) -> none or Error {
+        while true {
+            self.space()
+            if self.sees("<!--") {
+                try self.until("-->")
+            } elif self.sees("<?") {
+                try self.until("?>")
+            } elif self.sees("<!DOCTYPE") {
+                let kind = try self.until(">")
+                // Podría definir abreviaturas que crecen sin fin.
+                if kind.contains("[") { return self.fail("no se aceptan definiciones dentro de `<!DOCTYPE`") }
+            } else {
+                return
+            }
+        }
+    }
+
+    fn name(var self) -> text or Error {
+        let start = self.pos
+        while self.peek() >= 0 and not [32, 10, 13, 9, 47, 62, 61, 60, 34, 39].contains(self.peek()) { self.pos += 1 }
+        if self.pos == start { return self.fail("falta un nombre") }
+        return self.codes.slice(start, self.pos).to_text()
+    }
+
+    fn element(var self, depth: int) -> Node or Error {
+        if depth > 200 { return self.fail("hay demasiados niveles, uno dentro de otro") }
+        self.pos += 1
+        var out = Node(name: try self.name())
+        while true {
+            self.space()
+            if self.sees("/>") {
+                self.pos += 2
+                return out
+            }
+            if self.peek() == 62 {
+                self.pos += 1
+                break
+            }
+            let key = try self.name()
+            self.space()
+            if self.peek() != 61 { return self.fail("después de `{key}` falta `=`") }
+            self.pos += 1
+            self.space()
+            let quote = self.peek()
+            if quote != 34 and quote != 39 { return self.fail("el valor de `{key}` va entre comillas") }
+            self.pos += 1
+            if out.attributes.contains(key) { return self.fail("`{key}` está repetido") }
+            out.attributes[key] = try self.plain(try self.until([quote].to_text()))
+        }
+        while true {
+            if self.sees("</") {
+                self.pos += 2
+                let end = try self.name()
+                self.space()
+                if end != out.name or self.peek() != 62 { return self.fail("se esperaba `</{out.name}>`") }
+                self.pos += 1
+                return out
+            }
+            if self.sees("<!--") {
+                try self.until("-->")
+            } elif self.sees("<![CDATA[") {
+                self.pos += 9
+                out.children.push(from_text(try self.until("]]>")))
+            } elif self.sees("<?") {
+                try self.until("?>")
+            } elif self.peek() == 60 {
+                out.children.push(try self.element(depth + 1))
+            } elif self.peek() < 0 {
+                return self.fail("falta `</{out.name}>`")
+            } else {
+                let start = self.pos
+                while self.peek() >= 0 and self.peek() != 60 { self.pos += 1 }
+                let t = self.codes.slice(start, self.pos).to_text()
+                // Los espacios que solo ordenan el archivo no cuentan.
+                if t.trim() != "" { out.children.push(from_text(try self.plain(t))) }
+            }
+        }
+        return out
+    }
+
+    // Cambia `&lt;`, `&#241;` y las demás por su letra.
+    fn plain(self, t: text) -> text or Error {
+        if not t.contains("&") { return t }
+        let parts = t.split("&")
+        var out = parts[0]
+        for i in 1..len(parts) {
+            let name = parts[i].before(";")
+            if not parts[i].contains(";") { return self.fail("a un `&` le falta su `;`") }
+            match name {
+                "lt": out += "<"
+                "gt": out += ">"
+                "amp": out += "&"
+                "quot": out += "\""
+                "apos": out += "'"
+                else: {
+                    let n = number(name)
+                    if n < 1 or n > 1114111 or (n >= 55296 and n <= 57343) { return self.fail("no existe `&{name};`") }
+                    out += [n].to_text()
+                }
+            }
+            out += parts[i].after(";")
+        }
+        return out
+    }
+}
+
+// El número de `#241` o `#xF1`, o -1.
+fn number(name: text) -> int {
+    if not name.starts_with("#x") {
+        if name.starts_with("#") and len(name) < 9 { return int(name.after("#")) ?? -1 }
+        return -1
+    }
+    var out = 0
+    if len(name) < 3 or len(name) > 9 { return -1 }
+    for c in name.after("#x").lower().codes() {
+        if c >= 48 and c <= 57 {
+            out = out * 16 + c - 48
+        } elif c >= 97 and c <= 102 {
+            out = out * 16 + c - 87
+        } else {
+            return -1
+        }
+    }
+    return out
+}

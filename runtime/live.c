@@ -66,6 +66,7 @@ static void *vp_live_watch(void *unused) {
         if (!vp_live_ready && vp_exists(vp_live_file[0])) vp_live_ready = 1;
         vp_time_wait(0.002);
     }
+    return 0;
 }
 
 static void vp_live_start(void) {
@@ -105,14 +106,19 @@ __attribute__((noinline)) static bool vp_running(VpEntry *entries) {
 #ifdef _WIN32
     void *calls[62];
     int n = CaptureStackBackTrace(0, 62, calls, NULL);
-    for (int i = 0; i < n; i++)
-        if (vp_has(entries, vp_function_at((uintptr_t)calls[i]))) return true;
+    for (int i = 0; i < n; i++) {
+        const char *name = vp_function_at((uintptr_t)calls[i]);
+        if (name && strcmp(name, "main") == 0) break;
+        if (vp_has(entries, name)) return true;
+    }
     return false;
 #elif defined(__x86_64__) || defined(__aarch64__)
     /* Cada llamada guarda dónde está la anterior y a dónde vuelve. */
     void **frame = __builtin_frame_address(0);
     while ((void *)frame < vp_stack_top) {
-        if (vp_has(entries, vp_function_at((uintptr_t)frame[1]))) return true;
+        const char *name = vp_function_at((uintptr_t)frame[1]);
+        if (name && strcmp(name, "main") == 0) break;
+        if (vp_has(entries, name)) return true;
         void **next = frame[0];
         if (next <= frame || (uintptr_t)next % sizeof(void *)) break;
         frame = next;

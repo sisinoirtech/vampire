@@ -148,3 +148,94 @@ pub fn sorted_by[T, K: order](xs: list[T], key: fn(T) -> K) -> list[T] {
     for i in from { out.push(xs[i]) }
     return out
 }
+
+// Los primeros `n`, o todos si hay menos.
+pub fn take[T](xs: list[T], n: int) -> list[T] { return xs.slice(0, max(0, min(n, len(xs)))) }
+
+// Todos menos los primeros `n`.
+pub fn skip[T](xs: list[T], n: int) -> list[T] { return xs.slice(max(0, min(n, len(xs))), len(xs)) }
+
+// Los primeros, hasta que uno no cumpla.
+pub fn take_while[T](xs: list[T], f: fn(T) -> bool) -> list[T] {
+    var n = 0
+    while n < len(xs) and f(xs[n]) { n += 1 }
+    return xs.slice(0, n)
+}
+
+// Desde el primero que no cumple.
+pub fn skip_while[T](xs: list[T], f: fn(T) -> bool) -> list[T] {
+    var n = 0
+    while n < len(xs) and f(xs[n]) { n += 1 }
+    return xs.slice(n, len(xs))
+}
+
+// Sin repetidos. Queda el primero de cada uno.
+pub fn distinct[T: key](xs: list[T]) -> list[T] {
+    var seen: dict[T, bool] = []
+    for x in xs { seen[x] = true }
+    return seen.keys()
+}
+
+// Junta los que dan la misma clave, en el orden en que aparecen.
+pub fn group_by[T, K: key](xs: list[T], key: fn(T) -> K) -> dict[K, list[T]] {
+    var out: dict[K, list[T]] = []
+    for x in xs {
+        let k = key(x)
+        if not out.contains(k) { out[k] = [] }
+        out[k].push(x)
+    }
+    return out
+}
+
+// Los que cumplen y los que no.
+pub fn partition[T](xs: list[T], f: fn(T) -> bool) -> list[list[T]] {
+    var yes: list[T] = []
+    var no: list[T] = []
+    for x in xs {
+        if f(x) { yes.push(x) } else { no.push(x) }
+    }
+    return [yes, no]
+}
+
+pub fn flat_map[T, U](xs: list[T], f: fn(T) -> list[U]) -> list[U] {
+    var out: list[U] = []
+    for x in xs {
+        for y in f(x) { out.push(y) }
+    }
+    return out
+}
+
+// Combina uno a uno con otra lista, hasta que se acabe la más corta.
+pub fn zip_with[T, U, V](xs: list[T], ys: list[U], f: fn(T, U) -> V) -> list[V] {
+    var out: list[V] = []
+    for i in 0..min(len(xs), len(ys)) { out.push(f(xs[i], ys[i])) }
+    return out
+}
+
+// En grupos de `size`. El último puede traer menos.
+pub fn chunks[T](xs: list[T], size: int) -> list[list[T]] {
+    if size < 1 { panic("cada grupo necesita al menos un elemento") }
+    var out: list[list[T]] = []
+    var i = 0
+    while i < len(xs) {
+        out.push(xs.slice(i, min(i + size, len(xs))))
+        i += size
+    }
+    return out
+}
+
+// Todos los tramos de `size` elementos seguidos.
+pub fn windows[T](xs: list[T], size: int) -> list[list[T]] {
+    if size < 1 { panic("cada tramo necesita al menos un elemento") }
+    var out: list[list[T]] = []
+    for i in 0..len(xs) - size + 1 { out.push(xs.slice(i, i + size)) }
+    return out
+}
+
+// El promedio de lo que entrega `f`, o `none` en una lista vacía.
+pub fn average[T](xs: list[T], f: fn(T) -> float) -> float? {
+    if len(xs) == 0 { return none }
+    var total = 0.0
+    for x in xs { total += f(x) }
+    return total / float(len(xs))
+}

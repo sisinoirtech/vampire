@@ -1,6 +1,6 @@
 ---
 use files
-import math
+import alquimia
 ---
 
 // Efectos y música, en archivos WAV o hechos con código.
@@ -26,7 +26,7 @@ pub struct Sound {
     // `volume` 1 es el normal. `pitch` 2 suena el doble de rápido y más agudo;
     // variarlo un poco evita que un efecto repetido canse.
     fn play_with(self, volume: float, pitch: float) -> Voice {
-        unsafe { return Voice(id: snd_play(self.data, max(volume, 0), math.clamp(pitch, 0.01, 100), false)) }
+        unsafe { return Voice(id: snd_play(self.data, max(volume, 0), alquimia.clamp(pitch, 0.01, 100), false)) }
     }
 
     // Se repite sin parar, como la música.
@@ -68,7 +68,7 @@ pub fn tone(frequency: float, seconds: float) -> Sound or Error {
         let left = 1 - float(i) / float(count)
         // Un comienzo suave evita que se oiga un golpe.
         let start = min(1, float(i) / 100)
-        samples.push(math.sin(float(i) / float(rate) * frequency * math.TAU) * 0.4 * left * left * start)
+        samples.push(alquimia.sin(float(i) / float(rate) * frequency * alquimia.TAU) * 0.4 * left * left * start)
     }
     return from_samples(samples, rate)
 }

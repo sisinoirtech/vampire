@@ -1766,7 +1766,12 @@ impl<'d> Body<'d> {
                 return self.call_value(f, name.text, args, span);
             }
         }
-        if let (Ty::List(t), Some(m)) = (&r.ty, self.d.lists) {
+        if let (Ty::Text, Some(m)) = (&r.ty, self.d.auto[1]) {
+            if let Some((Item::Func(i), true)) = self.d.scopes[m].names.get(name.text) {
+                return self.call_func(*i, Some(r), vec![], args, expected, span);
+            }
+        }
+        if let (Ty::List(t), Some(m)) = (&r.ty, self.d.auto[0]) {
             if let Some((Item::Func(i), true)) = self.d.scopes[m].names.get(name.text) {
                 // El primer parámetro de estas funciones siempre es la lista.
                 let mut types = vec![HOLE; self.d.sigs[*i].generics.len()];

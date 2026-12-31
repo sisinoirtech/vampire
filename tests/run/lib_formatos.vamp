@@ -1,0 +1,70 @@
+---
+use time, files
+import eternidad, disfraz, catacumba, ritual, conjuro, quimera, cronica
+---
+
+molly {
+    // dates
+    let d = try eternidad.parse("2024-01-31 23:59")
+    print("{d.write()} {d.weekday()} {d.weekday_name()} {d.day_of_year()} {d.is_leap_year()}")
+    print("{d.add_months(1).write()} {d.add_months(-2).write()} {d.add_years(1).write()} {d.add_minutes(1).write()} {d.add_days(-31).write()}")
+    print(d.format("dddd d 'de' MMMM 'de' yyyy, H:mm:ss | ddd dd/MM/yyyy | MMM M"))
+    let fin = try eternidad.new(2025, 1, 1)
+    print("{d.days_until(fin)} {d.seconds_until(fin)} {d.is_before(fin)} {eternidad.from_seconds(-1).write()} {eternidad.from_seconds(951782400).write()}")
+    for mal in ["2023-02-29", "2024-13-01", "hoy", "2024-01-01 24:00", "2024-01-01 10", "2024-1"] { print(eternidad.parse(mal).error()) }
+    print("{(try eternidad.parse("2024-02-29T07:08:09Z")).write()} {(try eternidad.parse("1969-12-31 23:59:59")).seconds()}")
+    print(abs(eternidad.now_utc().seconds_until(eternidad.now())) <= 14 * 3600 + 5)
+    let t = eternidad.timer()
+    time.wait(0.02)
+    print(t.seconds() > 0.01 and t.seconds() < 5.0)
+
+    // encoding
+    for x in ["", "f", "fo", "foo", "ñandú 🦇"] {
+        let b = disfraz.base64(x.bytes())
+        print("{b} {disfraz.hex(x.bytes())} {try disfraz.utf8(try disfraz.from_base64(b)) == x} {try disfraz.from_hex(disfraz.hex(x.bytes())) == x.bytes()}")
+    }
+    print("{try disfraz.from_base64("_-8")} {disfraz.from_base64("a").error()} {disfraz.from_base64("a*bc").error()} {disfraz.from_hex("abc").error()} {disfraz.from_hex("0g").error()}")
+    print("{disfraz.url("a b/ñ?&=~")} {try disfraz.from_url("a%20b%2f%C3%B1+x")} {disfraz.from_url("%C3").error()} {disfraz.from_url("%2").error()} {disfraz.from_url("%zz").error()}")
+    print("{disfraz.query(["q": "lobo gris", "p&": "2"])} {try disfraz.from_query("q=lobo%20gris&p%26=2&vac%C3%ADo&=x")}")
+    print("{disfraz.html("<a href=\"x\">'&amp;'</a>")} {disfraz.from_html("&lt;b&gt; &amp;lt; &#39;")}")
+    for mal in [[128], [195], [195, 40], [237, 160, 128], [192, 128], [244, 144, 128, 128], [240, 159], [255]] {
+        print(disfraz.utf8(mal).error() != none)
+    }
+
+    // csv
+    let tabla = "nombre,nota\r\n\"Ana, María\",7\nLuis,\"dijo \"\"hola\"\"\ny chao\"\n,\n"
+    let filas = try catacumba.parse(tabla, ",")
+    print(filas)
+    print("{catacumba.write(filas, ",") == tabla.replace("\r", "")} {try catacumba.parse("a;b", ";")} {try catacumba.parse("", ",")} {try catacumba.parse("a,", ",")} {try catacumba.parse("\"\"", ",")}")
+    print(try catacumba.records("x,y\n1,2\n3,4", ","))
+    print("{catacumba.records("x,y\n1", ",").error()} {catacumba.parse("\"a", ",").error()} {catacumba.parse("\"a\"b", ",").error()}")
+
+    // config
+    var c = try ritual.parse("// nota\nvolumen = 80\n\n[controles]\nsaltar = barra = espacio\nmudo=sí\n")
+    print("{c.int("volumen")} {c.get("controles.saltar")} {c.bool("controles.mudo")} {c.get("controles.x")} {c.get("x.y")} {c.float("volumen")}")
+    c.set("video.ancho", "640")
+    c.set("volumen", "75")
+    print(c.write())
+    print("{(try ritual.parse(c.write())) == c} {ritual.parse("[a").error()} {ritual.parse("\nhola").error()}")
+
+    // options
+    let o = conjuro.parse(["mapa.txt", "--vidas=3", "--mudo", "-v", "--", "--no"])
+    print("{o.values} {o.named} {o.has("mudo")} {try o.int("vidas", 1)} {try o.int("nivel", 1)} {o.int("mudo", 1).error()}")
+    print(o.only(["vidas", "mudo"]).error())
+
+    // complex
+    let a = quimera.Complex(re: 1, im: 2)
+    let b = quimera.Complex(re: 3, im: -1)
+    print("{(a + b).write()} | {(a - b).write()} | {(a * b).write()} | {(a * b / b).write()} | {quimera.Complex(re: 3, im: 4).size()} | {a.conjugate().write()}")
+    let r = quimera.Complex(re: -4).sqrt()
+    print("{abs(r.re) < 0.000001} {abs(r.im - 2.0) < 0.000001}")
+
+    // log
+    let archivo = "prueba-log-vampire.txt"
+    let l = cronica.Log(file: archivo, level: cronica.Level.Warning)
+    l.info("no sale")
+    l.warning("cuidado")
+    l.problem("grave")
+    print((try files.read(archivo)).lines().map((x) => x.slice(20, len(x))))
+    try files.delete(archivo)
+}

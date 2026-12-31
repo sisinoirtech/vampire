@@ -72,7 +72,8 @@ struct Decls<'a> {
     consts: Vec<Const<'a>>,
     sigs: Vec<Sig>,
     /// Archivo con las funciones de listas escritas en Vampire.
-    lists: Option<usize>,
+    /// Archivos con las funciones de listas y de textos, si se cargaron.
+    auto: [Option<usize>; 2],
 }
 
 enum Code<'a> {
@@ -92,10 +93,11 @@ pub struct Checked {
     pub outline: Vec<Vec<String>>,
 }
 
-/// `lists` es la posición del archivo con las funciones de listas, si se cargó.
-pub fn check(modules: &[ast::Module], lists: Option<usize>, with_outline: bool) -> Checked {
+/// `auto` son las posiciones de los archivos con funciones de listas y de textos,
+/// si se cargaron.
+pub fn check(modules: &[ast::Module], auto: [Option<usize>; 2], with_outline: bool) -> Checked {
     let mut diags = vec![];
-    let (decls, code) = declare(modules, lists, &mut diags);
+    let (decls, code) = declare(modules, auto, &mut diags);
     for i in 0..decls.consts.len() {
         const_type(&decls, i, &[]);
     }
@@ -228,10 +230,10 @@ fn imported_permissions(
 
 fn declare<'a>(
     modules: &'a [ast::Module],
-    lists: Option<usize>,
+    auto: [Option<usize>; 2],
     diags: &mut Vec<Diag>,
 ) -> (Decls<'a>, Vec<(usize, Code<'a>)>) {
-    let mut d = Decls { scopes: vec![], structs: vec![], enums: vec![], consts: vec![], sigs: vec![], lists };
+    let mut d = Decls { scopes: vec![], structs: vec![], enums: vec![], consts: vec![], sigs: vec![], auto };
     let mut structs = vec![];
     let mut enums = vec![];
 

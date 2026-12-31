@@ -1,0 +1,83 @@
+// Archivos de configuración simples:
+//
+//   // un comentario
+//   volumen = 80
+//
+//   [controles]
+//   saltar = espacio
+
+pub struct Config {
+    // Lo que va antes de la primera sección está en "".
+    sections: dict[text, dict[text, text]] = []
+
+    // El valor de `name`. Para una sección: "controles.saltar".
+    fn get(self, name: text) -> text? {
+        let parts = split_name(name)
+        if let s = self.sections[parts[0]] { return s[parts[1]] }
+        return none
+    }
+
+    fn int(self, name: text) -> int? {
+        if let v = self.get(name) { return int(v) }
+        return none
+    }
+
+    fn float(self, name: text) -> float? {
+        if let v = self.get(name) { return float(v) }
+        return none
+    }
+
+    // Entiende "sí" y "no", y también "true" y "false".
+    fn bool(self, name: text) -> bool? {
+        let v = (self.get(name) ?? "").lower()
+        if ["sí", "si", "true", "1"].contains(v) { return true }
+        if ["no", "false", "0"].contains(v) { return false }
+        return none
+    }
+
+    fn set(var self, name: text, value: text) {
+        let parts = split_name(name)
+        if not self.sections.contains(parts[0]) { self.sections[parts[0]] = [] }
+        self.sections[parts[0]][parts[1]] = value.replace("\n", " ")
+    }
+
+    fn write(self) -> text {
+        var out = ""
+        for name, values in self.sections {
+            // Los que no tienen sección van primero.
+            if name == "" { out = pairs(values) + out } else { out += "\n[{name}]\n" + pairs(values) }
+        }
+        return out.trim() + "\n"
+    }
+}
+
+fn pairs(values: dict[text, text]) -> text {
+    var out = ""
+    for k, v in values { out += "{k} = {v}\n" }
+    return out
+}
+
+fn split_name(name: text) -> list[text] {
+    if name.contains(".") { return [name.before("."), name.after(".")] }
+    return ["", name]
+}
+
+pub fn parse(t: text) -> Config or Error {
+    var out = Config()
+    var section = ""
+    var number = 0
+    for raw in t.lines() {
+        number += 1
+        let line = raw.trim()
+        if line == "" or line.starts_with("//") or line.starts_with("#") or line.starts_with(";") { continue }
+        if line.starts_with("[") {
+            if not line.ends_with("]") { return Error("configuración, línea {number}: falta `]`") }
+            section = line.slice(1, len(line) - 1).trim()
+            continue
+        }
+        if not line.contains("=") { return Error("configuración, línea {number}: se esperaba `nombre = valor`") }
+        if not out.sections.contains(section) { out.sections[section] = [] }
+        out.sections[section][line.before("=").trim()] = line.after("=").trim()
+    }
+    return out
+}

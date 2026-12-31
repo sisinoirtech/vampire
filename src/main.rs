@@ -8,6 +8,7 @@ mod codegen;
 mod diag;
 mod lexer;
 mod live;
+mod names;
 mod parser;
 mod parts;
 mod typed;
@@ -37,6 +38,7 @@ Uso:
   vampire test [archivo]          corre las pruebas del archivo
   vampire map [archivo]           resume permisos, tipos y funciones
   vampire guide                   muestra la guía del lenguaje
+  vampire libs                    muestra las bibliotecas incluidas
   vampire emit-c [archivo]        muestra el código C generado
   vampire clean                   borra los programas guardados para no recompilar
 
@@ -150,6 +152,7 @@ fn run() {
             let (sources, p) = load(only_file(args));
             print!("{}", to_c(&p, &sources, false, false).code);
         }
+        "libs" => print!("{}", names::list()),
         "guide" => print!("{}", include_str!("../docs/lenguaje.md")),
         "clean" => {
             if let Some(dir) = cache::dir().filter(|d| d.exists()) {
@@ -167,27 +170,59 @@ fn run() {
 
 /// Archivos que vienen dentro de la herramienta y se usan con `import`.
 const LIBRARY: &[(&str, &str)] = &[
-    ("camera", include_str!("../lib/camera.vamp")),
-    ("grid", include_str!("../lib/grid.vamp")),
-    ("image", include_str!("../lib/image.vamp")),
-    ("math", include_str!("../lib/math.vamp")),
-    ("queue", include_str!("../lib/queue.vamp")),
-    ("random", include_str!("../lib/random.vamp")),
-    ("sound", include_str!("../lib/sound.vamp")),
-    ("sprite", include_str!("../lib/sprite.vamp")),
-    ("vec", include_str!("../lib/vec.vamp")),
-    ("window", include_str!("../lib/window.vamp")),
+    ("acecho", include_str!("../lib/acecho.vamp")),
+    ("aleteo", include_str!("../lib/aleteo.vamp")),
+    ("alquimia", include_str!("../lib/alquimia.vamp")),
+    ("aquelarre", include_str!("../lib/aquelarre.vamp")),
+    ("ataud", include_str!("../lib/ataud.vamp")),
+    ("aullido", include_str!("../lib/aullido.vamp")),
+    ("castillo", include_str!("../lib/castillo.vamp")),
+    ("catacumba", include_str!("../lib/catacumba.vamp")),
+    ("conjuro", include_str!("../lib/conjuro.vamp")),
+    ("cortejo", include_str!("../lib/cortejo.vamp")),
+    ("cronica", include_str!("../lib/cronica.vamp")),
+    ("cuervo", include_str!("../lib/cuervo.vamp")),
+    ("destino", include_str!("../lib/destino.vamp")),
+    ("dinastia", include_str!("../lib/dinastia.vamp")),
+    ("disfraz", include_str!("../lib/disfraz.vamp")),
+    ("esbirro", include_str!("../lib/esbirro.vamp")),
+    ("espejo", include_str!("../lib/espejo.vamp")),
+    ("eternidad", include_str!("../lib/eternidad.vamp")),
+    ("gala", include_str!("../lib/gala.vamp")),
+    ("golem", include_str!("../lib/golem.vamp")),
+    ("guarida", include_str!("../lib/guarida.vamp")),
+    ("laberinto", include_str!("../lib/laberinto.vamp")),
+    ("leviatan", include_str!("../lib/leviatan.vamp")),
+    ("linaje", include_str!("../lib/linaje.vamp")),
+    ("mausoleo", include_str!("../lib/mausoleo.vamp")),
+    ("olfato", include_str!("../lib/olfato.vamp")),
+    ("pergamino", include_str!("../lib/pergamino.vamp")),
+    ("quimera", include_str!("../lib/quimera.vamp")),
+    ("retrato", include_str!("../lib/retrato.vamp")),
+    ("ritual", include_str!("../lib/ritual.vamp")),
+    ("sangre", include_str!("../lib/sangre.vamp")),
+    ("sendero", include_str!("../lib/sendero.vamp")),
+    ("sombra", include_str!("../lib/sombra.vamp")),
+    ("tesoro", include_str!("../lib/tesoro.vamp")),
+    ("vuelo", include_str!("../lib/vuelo.vamp")),
 ];
 /// Archivos de C que usan esas bibliotecas.
 const LIBRARY_C: &[(&str, &str)] = &[
     ("asset.h", include_str!("../lib/asset.h")),
     ("font.h", include_str!("../lib/font.h")),
+    ("hash.c", include_str!("../lib/hash.c")),
+    ("http.c", include_str!("../lib/http.c")),
     ("image.c", include_str!("../lib/image.c")),
+    ("inflate.h", include_str!("../lib/inflate.h")),
+    ("process.c", include_str!("../lib/process.c")),
     ("sdl.h", include_str!("../lib/sdl.h")),
+    ("secret.c", include_str!("../lib/secret.c")),
     ("sound.c", include_str!("../lib/sound.c")),
     ("window.c", include_str!("../lib/window.c")),
+    ("zip.c", include_str!("../lib/zip.c")),
 ];
-const LISTS: &str = include_str!("../lib/lists.vamp");
+const AUTO: [(&str, &str); 2] =
+    [("lists", include_str!("../lib/lists.vamp")), ("texts", include_str!("../lib/texts.vamp"))];
 /// Carpeta que aparece en los mensajes sobre esos archivos.
 const LIBRARY_DIR: &str = "<vampire>";
 
@@ -246,8 +281,8 @@ type Parsed = (Source, Result<ast::Module, Diag>);
 fn read(id: usize, file: &Pending) -> Parsed {
     if let Ok(name) = file.0.strip_prefix(LIBRARY_DIR) {
         let name = name.with_extension("");
-        let found = LIBRARY.iter().find(|l| name.as_os_str() == l.0);
-        let (source, module) = parse(id, file, Ok(found.map_or(LISTS, |l| l.1).into()));
+        let found = LIBRARY.iter().chain(&AUTO).find(|l| name.as_os_str() == l.0);
+        let (source, module) = parse(id, file, Ok(found.unwrap().1.into()));
         return (source, module.map(|m| ast::Module { bundled: true, ..m }));
     }
     let text = std::fs::read(&file.0).map_err(|e| match e.kind() {
@@ -272,7 +307,13 @@ fn parse(id: usize, (path, from): &Pending, text: Result<Vec<u8>, String>) -> Pa
         }
         (Err(e), None) => fail(format!("no se pudo leer `{name}`: {e}")),
         (Err(e), Some(span)) => {
-            let d = Diag::error(format!("no se pudo leer `{name}`: {e}"), *span);
+            let mut d = Diag::error(format!("no se pudo leer `{name}`: {e}"), *span);
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            if let Some(library) = names::find(stem) {
+                d = d.help(format!(
+                    "la biblioteca de Vampire para eso se llama `{library}`; mira todas con `vampire libs`"
+                ));
+            }
             (Source::new(name, ""), Err(d))
         }
     }
@@ -316,7 +357,7 @@ fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec
     // Archivos ya vistos, por su ruta real, para no leer ninguno dos veces.
     let mut known: arena::HashMap<PathBuf, usize> = Default::default();
 
-    let mut lists = None;
+    let mut auto = [None; 2];
 
     // El archivo principal, luego todo lo que importa, y así sucesivamente.
     while modules.len() < queue.len() {
@@ -351,16 +392,18 @@ fn analyze_with(file: PathBuf, mut text: Option<Vec<u8>>, outline: bool) -> (Vec
             }
             modules.push(module);
         }
-        if modules.len() == queue.len() && lists.is_none() && modules.iter().any(|m| m.needs_lists) {
-            lists = Some(queue.len());
-            queue.push((Path::new(LIBRARY_DIR).join("lists.vamp"), None));
+        for i in 0..2 {
+            if modules.len() == queue.len() && auto[i].is_none() && modules.iter().any(|m| m.needs[i]) {
+                auto[i] = Some(queue.len());
+                queue.push((Path::new(LIBRARY_DIR).join(format!("{}.vamp", AUTO[i].0)), None));
+            }
         }
     }
     if !diags.is_empty() {
         let outline = vec![vec![]; modules.len()];
         return (sources, check::Checked { program: None, diags, outline });
     }
-    let checked = check::check(&modules, lists, outline);
+    let checked = check::check(&modules, auto, outline);
     std::mem::forget(modules);
     (sources, checked)
 }

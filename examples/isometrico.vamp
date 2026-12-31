@@ -1,6 +1,6 @@
 ---
 use files
-import window, vec, grid, image, sprite, sound, camera
+import castillo, vuelo, laberinto, retrato, aleteo, aullido, acecho
 ---
 
 // Luna camina por un mapa isométrico, choca con los muros y junta monedas.
@@ -31,22 +31,22 @@ let MAPA = [
 ]
 
 struct Juego {
-    mapa: grid.Grid[text]
+    mapa: laberinto.Grid[text]
     // En casillas; los decimales indican el lugar dentro de la casilla.
-    lugar: vec.Vec2
-    ruta: list[grid.Cell] = []
+    lugar: vuelo.Vec2
+    ruta: list[laberinto.Cell] = []
     monedas: int = 0
 
-    fn casilla(self) -> grid.Cell { return en_casilla(self.lugar) }
+    fn casilla(self) -> laberinto.Cell { return en_casilla(self.lugar) }
 
     fn quedan(self) -> int { return len(self.mapa.where((c) => c == "o")) }
 
     // Avanza sin atravesar muros. Dice si encontró una moneda.
-    fn mover(var self, paso: vec.Vec2) -> bool {
+    fn mover(var self, paso: vuelo.Vec2) -> bool {
         // Cada eje por separado, para resbalar por los muros.
-        let x = vec.Vec2(x: self.lugar.x + paso.x, y: self.lugar.y)
+        let x = vuelo.Vec2(x: self.lugar.x + paso.x, y: self.lugar.y)
         if cabe(self.mapa, x) { self.lugar = x }
-        let y = vec.Vec2(x: self.lugar.x, y: self.lugar.y + paso.y)
+        let y = vuelo.Vec2(x: self.lugar.x, y: self.lugar.y + paso.y)
         if cabe(self.mapa, y) { self.lugar = y }
         if self.mapa.get(self.casilla()) != "o" { return false }
         self.mapa.set(self.casilla(), ".")
@@ -55,47 +55,47 @@ struct Juego {
     }
 
     // El paso hacia la próxima casilla de la ruta.
-    fn paso_de_ruta(var self, distancia: float) -> vec.Vec2 {
+    fn paso_de_ruta(var self, distancia: float) -> vuelo.Vec2 {
         if let c = self.ruta.first() {
             let falta = centro(c) - self.lugar
             if falta.length() > distancia { return falta.normalized() * distancia }
             self.ruta.remove(0)
             return falta
         }
-        return vec.Vec2()
+        return vuelo.Vec2()
     }
 }
 
-fn en_casilla(p: vec.Vec2) -> grid.Cell { return grid.Cell(x: int(p.x) ?? 0, y: int(p.y) ?? 0) }
-fn centro(c: grid.Cell) -> vec.Vec2 { return vec.Vec2(x: float(c.x) + 0.5, y: float(c.y) + 0.5) }
+fn en_casilla(p: vuelo.Vec2) -> laberinto.Cell { return laberinto.Cell(x: int(p.x) ?? 0, y: int(p.y) ?? 0) }
+fn centro(c: laberinto.Cell) -> vuelo.Vec2 { return vuelo.Vec2(x: float(c.x) + 0.5, y: float(c.y) + 0.5) }
 fn libre(casilla: text) -> bool { return casilla != "#" }
 
 // El personaje ocupa un poco de espacio alrededor de su centro.
-fn cabe(mapa: grid.Grid[text], p: vec.Vec2) -> bool {
+fn cabe(mapa: laberinto.Grid[text], p: vuelo.Vec2) -> bool {
     for dx in [-0.25, 0.25] {
         for dy in [-0.25, 0.25] {
-            if not libre(mapa.get(en_casilla(p + vec.Vec2(x: dx, y: dy))) ?? "#") { return false }
+            if not libre(mapa.get(en_casilla(p + vuelo.Vec2(x: dx, y: dy))) ?? "#") { return false }
         }
     }
     return true
 }
 
 // De casillas a puntos, en la vista isométrica.
-fn iso(p: vec.Vec2) -> vec.Vec2 { return vec.Vec2(x: (p.x - p.y) * ANCHO / 2, y: (p.x + p.y) * ALTO / 2) }
+fn iso(p: vuelo.Vec2) -> vuelo.Vec2 { return vuelo.Vec2(x: (p.x - p.y) * ANCHO / 2, y: (p.x + p.y) * ALTO / 2) }
 
 struct Dibujos {
-    luna: sprite.Sheet
-    suelo: sprite.Sheet
-    moneda: sprite.Sheet
+    luna: aleteo.Sheet
+    suelo: aleteo.Sheet
+    moneda: aleteo.Sheet
 }
 
 struct Caminata {
-    pasos: sprite.Animation = sprite.Animation(frames: [0, 1, 2, 3], speed: 9)
+    pasos: aleteo.Animation = aleteo.Animation(frames: [0, 1, 2, 3], speed: 9)
     quieta: bool = true
     de_espaldas: bool = false
     al_reves: bool = false
 
-    fn actualizar(var self, avance: vec.Vec2, dt: float) {
+    fn actualizar(var self, avance: vuelo.Vec2, dt: float) {
         self.quieta = avance.length() < 0.001
         if self.quieta {
             self.pasos.restart()
@@ -114,21 +114,21 @@ struct Caminata {
 }
 
 // Qué dibujo de suelo le toca a cada casilla; siempre el mismo.
-fn pasto(c: grid.Cell) -> int {
+fn pasto(c: laberinto.Cell) -> int {
     let n = (c.x * 7 + c.y * 13 + c.x * c.y) % 11
     if n == 0 { return 2 }
     return min(n % 3, 1)
 }
 
-fn dibujar(w: window.Window, juego: Juego, d: Dibujos, camara: camera.Camera, luna: Caminata) {
-    w.clear(window.rgb(28, 20, 32))
-    let esquina = window.Look(scale: AUMENTO)
+fn dibujar(w: castillo.Window, juego: Juego, d: Dibujos, camara: acecho.Camera, luna: Caminata) {
+    w.clear(castillo.rgb(28, 20, 32))
+    let esquina = castillo.Look(scale: AUMENTO)
     // La parte de abajo del dibujo de una casilla empieza en el punto 16, 17.
-    let origen = camara.to_screen(vec.Vec2()) - vec.Vec2(x: 32, y: 34)
+    let origen = camara.to_screen(vuelo.Vec2()) - vuelo.Vec2(x: 32, y: 34)
     let mapa = juego.mapa
     for y in 0..mapa.height {
         for x in 0..mapa.width {
-            let c = grid.Cell(x: x, y: y)
+            let c = laberinto.Cell(x: x, y: y)
             if libre(mapa.get(c) ?? "#") {
                 d.suelo.draw_with(w, pasto(c), origen + c.to_iso(ANCHO, ALTO), esquina)
             }
@@ -136,47 +136,47 @@ fn dibujar(w: window.Window, juego: Juego, d: Dibujos, camara: camera.Camera, lu
     }
     // De atrás hacia adelante, para que los muros tapen lo que corresponde.
     let suya = juego.casilla()
-    let pie = window.Look(scale: AUMENTO, pivot: vec.Vec2(x: 0.5, y: 1))
+    let pie = castillo.Look(scale: AUMENTO, pivot: vuelo.Vec2(x: 0.5, y: 1))
     for y in 0..mapa.height {
         for x in 0..mapa.width {
-            let c = grid.Cell(x: x, y: y)
+            let c = laberinto.Cell(x: x, y: y)
             let cosa = mapa.get(c) ?? ""
             if cosa == "#" { d.suelo.draw_with(w, 3, origen + c.to_iso(ANCHO, ALTO), esquina) }
             if cosa == "o" {
-                let giro = sprite.Animation(frames: [0, 1, 2, 3, 4, 5], speed: 9, time: w.time + float(x))
-                d.moneda.draw_with(w, giro.frame(), camara.to_screen(iso(centro(c))) - vec.Vec2(y: 4), pie)
+                let giro = aleteo.Animation(frames: [0, 1, 2, 3, 4, 5], speed: 9, time: w.time + float(x))
+                d.moneda.draw_with(w, giro.frame(), camara.to_screen(iso(centro(c))) - vuelo.Vec2(y: 4), pie)
             }
             if c == suya {
                 let lugar = camara.to_screen(iso(juego.lugar))
-                w.circle(lugar, 11, window.BLACK.fade(70))
-                d.luna.draw_with(w, luna.cuadro(), lugar + vec.Vec2(y: 6), window.Look(
+                w.circle(lugar, 11, castillo.BLACK.fade(70))
+                d.luna.draw_with(w, luna.cuadro(), lugar + vuelo.Vec2(y: 6), castillo.Look(
                     scale: AUMENTO,
                     flip: luna.al_reves,
-                    pivot: vec.Vec2(x: 0.5, y: 1),
+                    pivot: vuelo.Vec2(x: 0.5, y: 1),
                 ))
             }
         }
     }
     let total = juego.monedas + juego.quedan()
-    d.moneda.draw_with(w, 0, vec.Vec2(x: 28, y: 38), pie)
-    w.text(48, 18, "{juego.monedas}/{total}", 16, window.WHITE)
-    if juego.quedan() == 0 { w.text(16, 50, "¡Ganaste, Luna!", 24, window.rgb(245, 200, 66)) }
+    d.moneda.draw_with(w, 0, vuelo.Vec2(x: 28, y: 38), pie)
+    w.text(48, 18, "{juego.monedas}/{total}", 16, castillo.WHITE)
+    if juego.quedan() == 0 { w.text(16, 50, "¡Ganaste, Luna!", 24, castillo.rgb(245, 200, 66)) }
 }
 
 fn nuevo() -> Juego or Error {
-    return Juego(mapa: try grid.from_text(MAPA), lugar: centro(grid.Cell(x: 2, y: 4)))
+    return Juego(mapa: try laberinto.from_text(MAPA), lugar: centro(laberinto.Cell(x: 2, y: 4)))
 }
 
 test "los muros detienen y las monedas se juntan" {
     var juego = try nuevo()
-    juego.mover(vec.Vec2(x: -10))
-    assert juego.casilla() == grid.Cell(x: 2, y: 4)
-    juego.ruta = juego.mapa.path(juego.casilla(), grid.Cell(x: 2, y: 2), libre) ?? []
+    juego.mover(vuelo.Vec2(x: -10))
+    assert juego.casilla() == laberinto.Cell(x: 2, y: 4)
+    juego.ruta = juego.mapa.path(juego.casilla(), laberinto.Cell(x: 2, y: 2), libre) ?? []
     var encontradas = 0
     for _ in 0..200 {
         if juego.mover(juego.paso_de_ruta(0.05)) { encontradas += 1 }
     }
-    assert juego.casilla() == grid.Cell(x: 2, y: 2)
+    assert juego.casilla() == laberinto.Cell(x: 2, y: 2)
     assert encontradas == 1
 }
 
@@ -188,37 +188,37 @@ test "se puede llegar a todas las monedas" {
 }
 
 molly {
-    var w = try window.open("Luna", 800, 480)
+    var w = try castillo.open("Luna", 800, 480)
     let dibujos = Dibujos(
-        luna: sprite.Sheet(image: try image.load("isometrico/luna.png"), columns: 4, rows: 2),
-        suelo: sprite.Sheet(image: try image.load("isometrico/suelo.png"), columns: 4),
-        moneda: sprite.Sheet(image: try image.load("isometrico/moneda.png"), columns: 6),
+        luna: aleteo.Sheet(image: try retrato.load("isometrico/luna.png"), columns: 4, rows: 2),
+        suelo: aleteo.Sheet(image: try retrato.load("isometrico/suelo.png"), columns: 4),
+        moneda: aleteo.Sheet(image: try retrato.load("isometrico/moneda.png"), columns: 6),
     )
-    let campana = try sound.load("isometrico/moneda.wav")
-    let pisada = try sound.load("isometrico/paso.wav")
-    let musica = (try sound.load("isometrico/musica.wav")).loop(0.5)
+    let campana = try aullido.load("isometrico/moneda.wav")
+    let pisada = try aullido.load("isometrico/paso.wav")
+    let musica = (try aullido.load("isometrico/musica.wav")).loop(0.5)
     var con_musica = true
 
     var juego = try nuevo()
     var luna = Caminata()
-    var camara = camera.Camera(center: iso(juego.lugar), view: vec.Vec2(x: 800, y: 480))
+    var camara = acecho.Camera(center: iso(juego.lugar), view: vuelo.Vec2(x: 800, y: 480))
     var desde_pisada = 0.0
 
     while w.next_frame() {
         // En pantalla, arriba es atrás en los dos ejes del mapa.
-        var rumbo = vec.Vec2()
-        if w.is_down("up") or w.is_down("w") { rumbo += vec.Vec2(x: -1, y: -1) }
-        if w.is_down("down") or w.is_down("s") { rumbo += vec.Vec2(x: 1, y: 1) }
-        if w.is_down("left") or w.is_down("a") { rumbo += vec.Vec2(x: -1, y: 1) }
-        if w.is_down("right") or w.is_down("d") { rumbo += vec.Vec2(x: 1, y: -1) }
+        var rumbo = vuelo.Vec2()
+        if w.is_down("up") or w.is_down("w") { rumbo += vuelo.Vec2(x: -1, y: -1) }
+        if w.is_down("down") or w.is_down("s") { rumbo += vuelo.Vec2(x: 1, y: 1) }
+        if w.is_down("left") or w.is_down("a") { rumbo += vuelo.Vec2(x: -1, y: 1) }
+        if w.is_down("right") or w.is_down("d") { rumbo += vuelo.Vec2(x: 1, y: -1) }
         if w.mouse_pressed("left") {
-            let meta = grid.from_iso(camara.to_world(w.mouse()), ANCHO, ALTO)
+            let meta = laberinto.from_iso(camara.to_world(w.mouse()), ANCHO, ALTO)
             juego.ruta = juego.mapa.path(juego.casilla(), meta, libre) ?? []
         }
 
         let distancia = VELOCIDAD * w.dt
         var paso = rumbo.normalized() * distancia
-        if rumbo == vec.Vec2() { paso = juego.paso_de_ruta(distancia) } else { juego.ruta = [] }
+        if rumbo == vuelo.Vec2() { paso = juego.paso_de_ruta(distancia) } else { juego.ruta = [] }
         let antes = juego.lugar
         if juego.mover(paso) { campana.play() }
 

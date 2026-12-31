@@ -1,0 +1,50 @@
+2024-01-31 23:59:00 3 miércoles 31 true
+2024-02-29 23:59:00 2023-11-30 23:59:00 2025-01-31 23:59:00 2024-02-01 00:00:00 2023-12-31 23:59:00
+miércoles 31 de enero de 2024, 23:59:00 | mié 31/01/2024 | ene 1
+336 28944060 true 1969-12-31 23:59:59 2000-02-29 00:00:00
+Error("no existe el 29 de febrero de 2023")
+Error("no existe el mes 13")
+Error("no es una fecha: \"hoy\"; se escribe como 2026-12-31 23:59:00")
+Error("no es una fecha: \"2024-01-01 24:00\"; se escribe como 2026-12-31 23:59:00")
+Error("no es una fecha: \"2024-01-01 10\"; se escribe como 2026-12-31 23:59:00")
+Error("no es una fecha: \"2024-1\"; se escribe como 2026-12-31 23:59:00")
+2024-02-29 07:08:09 -1
+true
+true
+  true true
+Zg== 66 true true
+Zm8= 666f true true
+Zm9v 666f6f true true
+w7FhbmTDuiDwn6aH c3b1616e64c3ba20f09fa687 true true
+[255, 239] Error("el texto en base64 está cortado") Error("base64 no usa `*`") Error("en hexadecimal cada byte lleva dos cifras") Error("no son cifras hexadecimales: \"0g\"")
+a%20b%2F%C3%B1%3F%26%3D~ a b/ñ x Error("el texto UTF-8 está cortado") Error("falta algo después de `%`") Error("después de `%` van dos cifras")
+q=lobo%20gris&p%26=2 ["q": "lobo gris", "p&": "2", "vacío": "", "": "x"]
+&lt;a href=&quot;x&quot;&gt;&#39;&amp;amp;&#39;&lt;/a&gt; <b> &lt; '
+true
+true
+true
+true
+true
+true
+true
+true
+[["nombre", "nota"], ["Ana, María", "7"], ["Luis", "dijo \"hola\"\ny chao"], ["", ""]]
+true [["a", "b"]] [] [["a", ""]] [[""]]
+[["x": "1", "y": "2"], ["x": "3", "y": "4"]]
+Error("CSV, fila 2: tiene 1 celdas y se esperaban 2") Error("CSV, fila 1: falta cerrar unas comillas") Error("CSV, fila 1: sobra texto después de unas comillas")
+80 "barra = espacio" true none none 80.0
+volumen = 75
+
+[controles]
+saltar = barra = espacio
+mudo = sí
+
+[video]
+ancho = 640
+
+true Error("configuración, línea 1: falta `]`") Error("configuración, línea 2: se esperaba `nombre = valor`")
+["mapa.txt", "--no"] ["vidas": "3", "mudo": "", "v": ""] true 3 1 Error("`--mudo` necesita un número, y tiene \"\"")
+Error("no existe la opción `--v`; hay: --vidas, --mudo")
+4.0 + 1.0i | -2.0 + 3.0i | 5.0 + 5.0i | 1.0 + 2.0i | 5.0 | 1.0 - 2.0i
+true true
+["AVISO    cuidado", "PROBLEMA grave"]

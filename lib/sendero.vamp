@@ -1,0 +1,98 @@
+// Rutas de archivos. Trabaja solo con el texto: no toca el disco, así que no
+// pide permisos. Usa `/`, que también sirve en Windows.
+
+fn clean(p: text) -> text { return p.replace("\\", "/") }
+
+// `join(["datos", "mapas", "uno.txt"])` es "datos/mapas/uno.txt".
+pub fn join(parts: list[text]) -> text {
+    var out = ""
+    for p in parts {
+        let next = clean(p)
+        if next == "" { continue }
+        if out == "" or next.starts_with("/") {
+            out = next
+        } elif out.ends_with("/") {
+            out += next
+        } else {
+            out += "/" + next
+        }
+    }
+    return out
+}
+
+// "mapas/uno.txt" es "uno.txt".
+pub fn name(p: text) -> text { return clean(p).split("/").last() ?? "" }
+
+// "mapas/uno.txt" es "mapas". Vacío si no tiene carpeta.
+pub fn folder(p: text) -> text {
+    let all = clean(p)
+    let size = len(all) - len(name(p))
+    if size <= 1 { return all.slice(0, size) }
+    return all.slice(0, size - 1)
+}
+
+// "uno.tar.gz" es "gz". Vacío si no tiene.
+pub fn extension(p: text) -> text {
+    let parts = name(p).split(".")
+    if len(parts) < 2 or (len(parts) == 2 and parts[0] == "") { return "" }
+    return parts[len(parts) - 1]
+}
+
+pub fn without_extension(p: text) -> text {
+    let e = extension(p)
+    if e == "" { return clean(p) }
+    return clean(p).slice(0, len(p) - len(e) - 1)
+}
+
+pub fn is_absolute(p: text) -> bool {
+    let all = clean(p)
+    return all.starts_with("/") or (len(all) > 2 and all.slice(1, 3) == ":/")
+}
+
+// Resuelve los `.` y `..`: "a/./b/../c" es "a/c".
+pub fn simple(p: text) -> text {
+    let root = clean(p).starts_with("/")
+    var out: list[text] = []
+    for part in clean(p).split("/") {
+        if part == "" or part == "." { continue }
+        if part == ".." and len(out) > 0 and out[len(out) - 1] != ".." {
+            out.pop()
+        } elif part != ".." or not root {
+            out.push(part)
+        }
+    }
+    if root { return "/" + out.join("/") }
+    if len(out) == 0 { return "." }
+    return out.join("/")
+}
+
+// Si una ruta calza con un patrón: `*` es cualquier cosa dentro de una carpeta,
+// `**` también pasa por carpetas y `?` es una letra.
+pub fn matches(p: text, pattern: text) -> bool {
+    return fits(clean(p).chars(), 0, clean(pattern).chars(), 0)
+}
+
+fn fits(p: list[text], start_p: int, m: list[text], start_m: int) -> bool {
+    var i = start_p
+    var j = start_m
+    while j < len(m) {
+        if m[j] == "*" {
+            let deep = j + 1 < len(m) and m[j + 1] == "*"
+            var next = j + 1
+            if deep {
+                next = j + 2
+                // `**/` también calza con ninguna carpeta.
+                if next < len(m) and m[next] == "/" and fits(p, i, m, next + 1) { return true }
+            }
+            while true {
+                if fits(p, i, m, next) { return true }
+                if i >= len(p) or (p[i] == "/" and not deep) { return false }
+                i += 1
+            }
+        }
+        if i >= len(p) or (m[j] != p[i] and (m[j] != "?" or p[i] == "/")) { return false }
+        i += 1
+        j += 1
+    }
+    return i == len(p)
+}

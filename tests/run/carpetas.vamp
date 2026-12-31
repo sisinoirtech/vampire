@@ -1,0 +1,46 @@
+---
+use files, time
+---
+
+fn falla(e: Error?) { if let x = e { print(x.message) } else { print("no falló") } }
+
+molly {
+    let base = "prueba-carpetas-vampire"
+    if files.is_folder(base) {
+        for n in try files.list(base + "/uno/dos") { try files.delete("{base}/uno/dos/{n}") }
+        try files.delete(base + "/uno/dos")
+        try files.delete(base + "/uno")
+        try files.delete(base)
+    }
+    let dentro = base + "/uno/dos"
+    try files.make_folder(dentro)
+    try files.make_folder(dentro)
+    print("{files.is_folder(dentro)} {files.exists(dentro + "/a.txt")} {try files.list(dentro)}")
+    let a = dentro + "/añ o.txt"
+    try files.write(a, "uno\n")
+    try files.append(a, "dos\n")
+    try files.append(dentro + "/b.txt", "nuevo")
+    print("{(try files.read(a)).lines()} {try files.size(a)} {try files.size(dentro + "/b.txt")}")
+    print((try files.list(dentro)).sorted())
+    try files.copy(a, dentro + "/c.txt")
+    try files.move(dentro + "/c.txt", dentro + "/b.txt")
+    print("{(try files.list(dentro)).sorted()} {(try files.read(dentro + "/b.txt")).lines()}")
+    print(abs(try files.modified(a) - time.now()) < 100.0)
+    try files.write_bytes(dentro + "/b.txt", [0, 255, 10, 13, 65])
+    print(try files.read_bytes(dentro + "/b.txt"))
+    falla(files.delete(base + "/uno").error())
+    falla(files.delete(base + "/no").error())
+    falla(files.make_folder(a).error())
+    falla(files.make_folder(a + "/x").error())
+    falla(files.move(base + "/no", base + "/si").error())
+    falla(files.copy(base + "/no", base + "/si").error())
+    print(files.list(base + "/no").error())
+    print(files.size(base).error())
+    print(files.read_bytes(base + "/no").error())
+    try files.delete(a)
+    try files.delete(dentro + "/b.txt")
+    try files.delete(dentro)
+    try files.delete(base + "/uno")
+    try files.delete(base)
+    print(files.is_folder(base))
+}

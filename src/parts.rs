@@ -220,7 +220,11 @@ impl Parts {
         }
         let funcs: Vec<&str> = self.funcs.iter().map(|f| f.name.as_str()).collect();
         let library = Unit { code: runtime().code.clone(), defines: vec![] };
-        let table = Unit { code: table("vp_table", &funcs, |_| true), defines: vec![] };
+        // `main` marca hasta dónde llegan las funciones del programa.
+        let mut code = table("vp_table", &funcs, |_| true);
+        let end = code.rfind("{0}").unwrap();
+        code.insert_str(end, "{\"main\", (VpCode *)main, 0},\n");
+        let table = Unit { code: format!("int main(int, char **);\n{code}"), defines: vec![] };
         let units = groups.iter().map(|g| self.unit(&g.1));
         [library].into_iter().chain(units).chain([table]).collect()
     }

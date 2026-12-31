@@ -34,3 +34,8 @@ static struct Lt *vp_args(void) {
     for (int i = 1; i < vp_argc; i++) add_Lt(l, vp_text_clean(vp_argv[i], (int64_t)strlen(vp_argv[i])));
     return l;
 }
+static struct Lt *vp_names(VpText *t) {
+    if (t->len) return vp_text_split(t, vp_text_new("/", 1), "");
+    drop_t(t);
+    return new_Lt(0);
+}

@@ -1,0 +1,67 @@
+// Funciones de textos escritas en Vampire: `t.repeat(3)` es `repeat(t, 3)`.
+
+pub fn repeat(t: text, times: int) -> text {
+    var out = ""
+    for _ in 0..times { out += t }
+    return out
+}
+
+// Las líneas, sin el salto del final. Acepta los saltos de Windows.
+pub fn lines(t: text) -> list[text] {
+    var out = t.replace("\r\n", "\n").split("\n")
+    if len(out) > 0 and out[len(out) - 1] == "" { out.pop() }
+    return out
+}
+
+// Lo que está separado por espacios, tabulaciones o saltos.
+pub fn words(t: text) -> list[text] {
+    var out: list[text] = []
+    for w in t.replace("\t", " ").replace("\n", " ").replace("\r", " ").split(" ") {
+        if w != "" { out.push(w) }
+    }
+    return out
+}
+
+// Agrega `fill` delante hasta completar `size` letras.
+pub fn pad_left(t: text, size: int, fill: text) -> text { return missing(t, size, fill) + t }
+
+// Agrega `fill` detrás hasta completar `size` letras.
+pub fn pad_right(t: text, size: int, fill: text) -> text { return t + missing(t, size, fill) }
+
+fn missing(t: text, size: int, fill: text) -> text {
+    if len(fill) != 1 { panic("se rellena con una sola letra, no con \"{fill}\"") }
+    return repeat(fill, size - len(t))
+}
+
+// Lo que hay antes de la primera vez que aparece `mark`; todo si no está.
+pub fn before(t: text, mark: text) -> text {
+    if let i = t.index_of(mark) { return t.slice(0, i) }
+    return t
+}
+
+// Lo que hay después de la primera vez que aparece `mark`; nada si no está.
+pub fn after(t: text, mark: text) -> text {
+    if let i = t.index_of(mark) { return t.slice(i + len(mark), len(t)) }
+    return ""
+}
+
+// Con la primera letra en mayúscula.
+pub fn capitalized(t: text) -> text {
+    if t == "" { return t }
+    return t.slice(0, 1).upper() + t.slice(1, len(t))
+}
+
+let PLAIN = [
+    "aáàâäãå", "eéèêë", "iíìîï", "oóòôöõ", "uúùûü", "nñ", "cç", "yýÿ",
+    "AÁÀÂÄÃÅ", "EÉÈÊË", "IÍÌÎÏ", "OÓÒÔÖÕ", "UÚÙÛÜ", "NÑ", "CÇ", "YÝ",
+]
+
+// Sirve para buscar sin que importen las tildes.
+pub fn without_accents(t: text) -> text {
+    var out = t
+    for row in PLAIN {
+        let letters = row.chars()
+        for i in 1..len(letters) { out = out.replace(letters[i], letters[0]) }
+    }
+    return out
+}

@@ -1,0 +1,59 @@
+---
+import aquelarre, cortejo, pergamino, gala, sendero
+---
+
+molly {
+    // set
+    var a = aquelarre.from_list([1, 2, 2, 3])
+    let b = aquelarre.from_list([3, 4])
+    print("{a.size()} {a.add(3)} {a.add(9)} {a.remove(1)} {a.remove(1)} {a.list()}")
+    print("{a.union(b).list()} {a.common(b).list()} {a.without(b).list()} {a.common(b).is_inside(a)} {a.is_inside(b)}")
+    print(aquelarre.from_list([1, 2]) == aquelarre.from_list([2, 1]))
+
+    // deque
+    var d = cortejo.from_list([1, 2, 3])
+    d.push_first(0)
+    d.push_last(4)
+    print("{d.list()} {d.first()} {d.last()} {d.at(2)} {d.at(5)}")
+    print("{d.pop_first()} {d.pop_first()} {d.pop_last()} {d.list()}")
+    print("{d.pop_last()} {d.pop_last()} {d.pop_last()} {d.pop_first()} {d.size()}")
+    var suma = 0
+    for i in 0..20000 { d.push_last(i) }
+    for i in 0..10000 {
+        suma += d.pop_first() ?? 0
+        suma -= d.pop_last() ?? 0
+    }
+    print("{suma} {d.size()}")
+
+    // json
+    let j = try pergamino.parse("\{\"nombre\": \"Lun\\u0061 \\ud83e\\udd87\\n\", \"vida\": 80, \"x\": -1.5e2, \"vivo\": true, \"nada\": null, \"bolsa\": [1, [2], \{\}], \"z\": \{\"w\": []\}\}")
+    print("{j.get("nombre")} {j.path(["z", "w"])}")
+    if let v = j.get("vida") { print("{v.int()} {v.float()} {v.text()} {v.bool()}") }
+    if let x = j.get("x") { print("{x.int()} {x.float()}") }
+    if let n = j.get("nada") { print("{n.is_null()} {j.get("no")}") }
+    print(j.write())
+    print((try pergamino.parse(j.write())) == j)
+    print(pergamino.from_fields([
+        "a": pergamino.from_list([pergamino.from_int(1), pergamino.from_text("q\"\\\t\u{1}")]),
+        "b": pergamino.from_bool(false),
+        "c": pergamino.from_float(0.1),
+        "d": pergamino.null(),
+    ]).pretty())
+    for mal in ["", "[1,]", "[1 2]", "\{a:1\}", "\{\"a\" 1\}", "01", "1.", "\"a", "tru", "[1]x", "\"\\q\"", "\"\\ud800\"", "-", "1e999", "\n\n["] {
+        if let e = pergamino.parse(mal).error() { print(e.message) } else { print("aceptó {mal}") }
+    }
+    print(pergamino.parse("[".repeat(5000)).error())
+
+    // format
+    print("{gala.decimals(3.14159, 2)} {gala.decimals(-0.5, 0)} {gala.decimals(-0.001, 2)} {gala.decimals(2, 3)} {gala.decimals(0.05, 1)}")
+    print("{gala.thousands(1500000, ".")} {gala.thousands(-999, ".")} {gala.thousands(-1000, ",")} {gala.percent(0.256, 1)}")
+    print("{gala.size(12)} {gala.size(1536)} {gala.size(1048576)} {gala.clock(75)} {gala.clock(3675)} {gala.clock(-5)}")
+    print("{gala.base(255, 16)} {gala.base(-5, 2)} {gala.base(0, 2)} {gala.from_base("FF", 16)} {gala.from_base("-101", 2)} {gala.from_base("12", 2)}")
+
+    // path
+    print("{sendero.join(["a", "b/", "c.txt"])} {sendero.join(["a", "/b"])} {sendero.join(["", "a\\b"])} {sendero.name("a/b.tar.gz")} {sendero.folder("a/b/c")}|{sendero.folder("c")}|{sendero.folder("/c")}")
+    print("{sendero.extension("a.b/c")}|{sendero.extension("x.tar.gz")}|{sendero.extension(".oculto")}|{sendero.without_extension("a/x.txt")}|{sendero.simple("a/./b/../../../c/")}|{sendero.simple("/../x")}|{sendero.simple("a/..")}")
+    print("{sendero.is_absolute("/a")} {sendero.is_absolute("C:\\a")} {sendero.is_absolute("a")}")
+    print([sendero.matches("a/b.txt", "a/*.txt"), sendero.matches("a/c/b.txt", "a/*.txt"), sendero.matches("a/c/b.txt", "a/**/*.txt"), sendero.matches("a/b.txt", "a/**/*.txt")])
+    print([sendero.matches("ab", "a?"), sendero.matches("a/", "a?"), sendero.matches("aaab", "*b"), sendero.matches("", "*")])
+}

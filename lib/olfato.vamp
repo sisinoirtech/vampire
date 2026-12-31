@@ -1,0 +1,580 @@
+// Expresiones regulares: buscan textos que siguen un patrón.
+//
+//   let r = try olfato.compile("(\\d+) puntos")
+//   if let m = r.find("ganó 80 puntos") { print(m.groups[1]) }
+//
+// Entiende `.` `[a-z]` `[^a]` `\d` `\w` `\s` `\b` `^` `$` `|` `( )` `(?: )`
+// `(?<nombre> )` `*` `+` `?` `{2,5}` y sus formas cortas con `?` al final. Si
+// el patrón empieza con `(?i)`, no distingue mayúsculas.
+//
+// Avanza por todas las posibilidades a la vez, así que ningún patrón se vuelve
+// lentísimo con ciertos textos.
+
+enum Node {
+    Char(code: int)
+    Any
+    Set(index: int)
+    Start
+    End
+    Edge(inside: bool)
+    Sequence(parts: list[Node])
+    Choice(parts: list[Node])
+    // De `least` a `most` veces; `most` es -1 si no hay límite.
+    Repeat(part: list[Node], least: int, most: int, greedy: bool)
+    Group(part: list[Node], number: int)
+}
+
+// Letras de `low` a `high`, de dos en dos.
+struct Letters {
+    ranges: list[int] = []
+    negated: bool = false
+
+    fn has(self, c: int) -> bool {
+        var i = 0
+        while i < len(self.ranges) {
+            if c >= self.ranges[i] and c <= self.ranges[i + 1] { return not self.negated }
+            i += 2
+        }
+        return self.negated
+    }
+}
+
+// Un paso del patrón ya preparado. `a` y `b` dependen de cada uno.
+struct Step {
+    kind: int
+    a: int = 0
+    b: int = 0
+}
+
+let CHAR = 0
+let ANY = 1
+let SET = 2
+let START = 3
+let END = 4
+let EDGE = 5
+let SPLIT = 6
+let JUMP = 7
+let SAVE = 8
+let DONE = 9
+
+let MAX_STEPS = 5000
+let MAX_CODE = 1114111
+
+pub struct Match {
+    // Lo que calzó y dónde está, en letras.
+    text: text
+    start: int
+    end: int
+    // Lo que calzó en cada paréntesis. El 0 es todo.
+    groups: list[text?]
+    names: dict[text, int]
+
+    // Lo que calzó en `(?<name> )`.
+    fn get(self, name: text) -> text? {
+        if let i = self.names[name] { return self.groups[i] }
+        return none
+    }
+}
+
+pub struct Regex {
+    steps: list[Step]
+    sets: list[Letters]
+    group_count: int
+    names: dict[text, int]
+    any_case: bool
+
+    // Si el patrón aparece en alguna parte.
+    fn matches(self, t: text) -> bool { return self.find(t) != none }
+
+    // La primera vez que aparece.
+    fn find(self, t: text) -> Match? { return self.search(t.codes(), 0) }
+
+    fn find_all(self, t: text) -> list[Match] {
+        let codes = t.codes()
+        var out: list[Match] = []
+        var from = 0
+        while from <= len(codes) {
+            if let m = self.search(codes, from) {
+                out.push(m)
+                from = m.end
+                // Uno vacío no avanza solo.
+                if m.end == m.start { from += 1 }
+            } else {
+                break
+            }
+        }
+        return out
+    }
+
+    // Cambia todas las veces que aparece. `$1` es lo del primer paréntesis,
+    // `$0` todo, y `$$` un signo `$`.
+    fn replace(self, t: text, with: text) -> text {
+        return self.replace_with(t, (m) => fill(with, m))
+    }
+
+    fn replace_with(self, t: text, f: fn(Match) -> text) -> text {
+        let codes = t.codes()
+        var out = ""
+        var from = 0
+        for m in self.find_all(t) {
+            out += codes.slice(from, m.start).to_text() + f(m)
+            from = m.end
+        }
+        return out + codes.slice(from, len(codes)).to_text()
+    }
+
+    // Lo que hay entre las veces que aparece.
+    fn split(self, t: text) -> list[text] {
+        let codes = t.codes()
+        var out: list[text] = []
+        var from = 0
+        for m in self.find_all(t) {
+            if m.end > m.start {
+                out.push(codes.slice(from, m.start).to_text())
+                from = m.end
+            }
+        }
+        out.push(codes.slice(from, len(codes)).to_text())
+        return out
+    }
+
+    fn search(self, codes: list[int], from: int) -> Match? {
+        var r = Runner(steps: self.steps, codes: codes, seen: [])
+        for _ in self.steps { r.seen.push(-1) }
+        var none_saved: list[int] = []
+        for _ in 0..self.group_count * 2 + 2 { none_saved.push(-1) }
+        var threads: list[Thread] = []
+        var best: list[int] = []
+        var pos = from
+        while true {
+            r.next = []
+            r.pos = pos
+            // Los que ya venían van antes: gana el que empezó primero.
+            for t in threads { r.add(t.step, t.saved) }
+            if len(best) == 0 { r.add(0, none_saved) }
+            threads = r.next
+            var after: list[Thread] = []
+            var c = -1
+            if pos < len(codes) { c = codes[pos] }
+            for t in threads {
+                let s = self.steps[t.step]
+                if s.kind == DONE {
+                    best = t.saved
+                    // Los que siguen tienen menos preferencia.
+                    break
+                }
+                if c >= 0 and self.accepts(s, c) { after.push(Thread(step: t.step + 1, saved: t.saved)) }
+            }
+            threads = after
+            pos += 1
+            if pos > len(codes) or (len(threads) == 0 and len(best) > 0) { break }
+        }
+        if len(best) == 0 { return none }
+        var groups: list[text?] = []
+        for g in 0..self.group_count + 1 {
+            if best[g * 2 + 1] < 0 { groups.push(none) } else { groups.push(codes.slice(best[g * 2], best[g * 2 + 1]).to_text()) }
+        }
+        return Match(text: groups[0] ?? "", start: best[0], end: best[1], groups: groups, names: self.names)
+    }
+
+    fn accepts(self, s: Step, c: int) -> bool {
+        if s.kind == ANY { return c != 10 }
+        if s.kind == CHAR { return s.a == c or (self.any_case and s.a == other_case(c)) }
+        let set = self.sets[s.a]
+        if self.any_case and not set.negated { return set.has(c) or set.has(other_case(c)) }
+        if self.any_case { return set.has(c) and set.has(other_case(c)) }
+        return set.has(c)
+    }
+}
+
+fn other_case(c: int) -> int {
+    let t = [c].to_text()
+    let low = t.lower().codes()[0]
+    if low != c { return low }
+    let up = t.upper().codes()
+    if len(up) == 1 { return up[0] }
+    return c
+}
+
+struct Thread {
+    step: int
+    saved: list[int]
+}
+
+struct Runner {
+    steps: list[Step]
+    codes: list[int]
+    seen: list[int]
+    next: list[Thread] = []
+    pos: int = 0
+
+    // Sigue los pasos que no consumen letras.
+    fn add(var self, step: int, saved: list[int]) {
+        if self.seen[step] == self.pos { return }
+        self.seen[step] = self.pos
+        let s = self.steps[step]
+        match s.kind {
+            6: {
+                self.add(s.a, saved)
+                self.add(s.b, saved)
+            }
+            7: self.add(s.a, saved)
+            8: {
+                var now = saved
+                now[s.a] = self.pos
+                self.add(step + 1, now)
+            }
+            3: { if self.pos == 0 { self.add(step + 1, saved) } }
+            4: { if self.pos == len(self.codes) { self.add(step + 1, saved) } }
+            5: { if (self.is_word(self.pos - 1) != self.is_word(self.pos)) == (s.a == 1) { self.add(step + 1, saved) } }
+            else: self.next.push(Thread(step: step, saved: saved))
+        }
+    }
+
+    fn is_word(self, i: int) -> bool { return i >= 0 and i < len(self.codes) and word().has(self.codes[i]) }
+}
+
+fn fill(with: text, m: Match) -> text {
+    if not with.contains("$") { return with }
+    let codes = with.codes()
+    var out: list[int] = []
+    var i = 0
+    while i < len(codes) {
+        if codes[i] == 36 and i + 1 < len(codes) {
+            let d = codes[i + 1] - 48
+            if codes[i + 1] == 36 {
+                out.push(36)
+                i += 2
+                continue
+            }
+            if d >= 0 and d < min(10, len(m.groups)) {
+                out += (m.groups[d] ?? "").codes()
+                i += 2
+                continue
+            }
+        }
+        out.push(codes[i])
+        i += 1
+    }
+    return out.to_text()
+}
+
+fn digit() -> Letters { return Letters(ranges: [48, 57]) }
+// Incluye las letras con tilde y las de otros alfabetos.
+fn word() -> Letters { return Letters(ranges: [48, 57, 65, 90, 95, 95, 97, 122, 170, 170, 181, 181, 186, 186, 192, 214, 216, 246, 248, 1423, 1488, 8191, 11264, 12287, 12352, 55203]) }
+fn space() -> Letters { return Letters(ranges: [9, 13, 32, 32, 160, 160, 8192, 8202, 8232, 8233]) }
+
+// Prepara un patrón. Falla si está mal escrito.
+pub fn compile(pattern: text) -> Regex or Error {
+    var p = Parser(codes: pattern.codes())
+    let any_case = pattern.starts_with("(?i)")
+    if any_case { p.pos = 4 }
+    let node = try p.choice()
+    if p.pos < len(p.codes) { return p.fail("sobra un `)`") }
+    var b = Builder()
+    b.steps.push(Step(kind: SAVE, a: 0))
+    b.emit(node)
+    b.steps.push(Step(kind: SAVE, a: 1))
+    b.steps.push(Step(kind: DONE))
+    if len(b.steps) > MAX_STEPS { return Error("patrón: es demasiado grande") }
+    return Regex(steps: b.steps, sets: p.sets, group_count: p.group_count, names: p.names, any_case: any_case)
+}
+
+// Un texto tal cual, para usarlo dentro de un patrón.
+pub fn escape(t: text) -> text {
+    var out: list[int] = []
+    let special = "\\.+*?()[]\{\}^$|".codes()
+    for c in t.codes() {
+        if special.contains(c) { out.push(92) }
+        out.push(c)
+    }
+    return out.to_text()
+}
+
+struct Builder {
+    steps: list[Step] = []
+
+    fn emit(var self, n: Node) {
+        if len(self.steps) > MAX_STEPS { return }
+        match n {
+            Char(c): self.steps.push(Step(kind: CHAR, a: c))
+            Any: self.steps.push(Step(kind: ANY))
+            Set(i): self.steps.push(Step(kind: SET, a: i))
+            Start: self.steps.push(Step(kind: START))
+            End: self.steps.push(Step(kind: END))
+            Edge(inside): {
+                if inside { self.steps.push(Step(kind: EDGE, a: 1)) } else { self.steps.push(Step(kind: EDGE)) }
+            }
+            Sequence(parts): { for p in parts { self.emit(p) } }
+            Group(part, number): {
+                self.steps.push(Step(kind: SAVE, a: number * 2))
+                self.emit(part[0])
+                self.steps.push(Step(kind: SAVE, a: number * 2 + 1))
+            }
+            Choice(parts): {
+                var ends: list[int] = []
+                for i in 0..len(parts) {
+                    if i == len(parts) - 1 {
+                        self.emit(parts[i])
+                        break
+                    }
+                    let split = len(self.steps)
+                    self.steps.push(Step(kind: SPLIT, a: split + 1))
+                    self.emit(parts[i])
+                    ends.push(len(self.steps))
+                    self.steps.push(Step(kind: JUMP))
+                    self.steps[split].b = len(self.steps)
+                }
+                for e in ends { self.steps[e].a = len(self.steps) }
+            }
+            Repeat(part, least, most, greedy): {
+                for _ in 0..least { self.emit(part[0]) }
+                if most < 0 {
+                    let split = len(self.steps)
+                    self.steps.push(Step(kind: SPLIT))
+                    self.emit(part[0])
+                    self.steps.push(Step(kind: JUMP, a: split))
+                    self.point(split, len(self.steps), greedy)
+                }
+                var splits: list[int] = []
+                for _ in 0..most - least {
+                    splits.push(len(self.steps))
+                    self.steps.push(Step(kind: SPLIT))
+                    self.emit(part[0])
+                }
+                for s in splits { self.point(s, len(self.steps), greedy) }
+            }
+        }
+    }
+
+    // Prefiere seguir adentro si es `greedy`, o salir si no.
+    fn point(var self, split: int, out: int, greedy: bool) {
+        if greedy {
+            self.steps[split].a = split + 1
+            self.steps[split].b = out
+        } else {
+            self.steps[split].a = out
+            self.steps[split].b = split + 1
+        }
+    }
+}
+
+struct Parser {
+    codes: list[int]
+    pos: int = 0
+    sets: list[Letters] = []
+    group_count: int = 0
+    names: dict[text, int] = []
+    depth: int = 0
+
+    fn fail(self, what: text) -> Error { return Error("patrón, letra {min(self.pos, len(self.codes)) + 1}: {what}") }
+
+    fn peek(self) -> int {
+        if self.pos < len(self.codes) { return self.codes[self.pos] }
+        return -1
+    }
+
+    fn eat(var self, c: int) -> bool {
+        if self.peek() != c { return false }
+        self.pos += 1
+        return true
+    }
+
+    fn choice(var self) -> Node or Error {
+        if self.depth > 100 { return self.fail("hay demasiados paréntesis, uno dentro de otro") }
+        self.depth += 1
+        var parts: list[Node] = []
+        while true {
+            parts.push(try self.sequence())
+            if not self.eat(124) { break }
+        }
+        self.depth -= 1
+        if len(parts) == 1 { return parts[0] }
+        return Node.Choice(parts)
+    }
+
+    fn sequence(var self) -> Node or Error {
+        var parts: list[Node] = []
+        while self.peek() >= 0 and self.peek() != 124 and self.peek() != 41 {
+            let one = try self.single()
+            parts.push(try self.repeated(one))
+        }
+        return Node.Sequence(parts)
+    }
+
+    fn repeated(var self, n: Node) -> Node or Error {
+        var least = 0
+        var most = -1
+        match self.peek() {
+            42: self.pos += 1
+            43: {
+                self.pos += 1
+                least = 1
+            }
+            63: {
+                self.pos += 1
+                most = 1
+            }
+            123: {
+                let start = self.pos
+                self.pos += 1
+                let a = self.number()
+                least = max(a, 0)
+                most = a
+                if self.eat(44) { most = self.number() }
+                if not self.eat(125) or (a < 0 and most < 0) {
+                    // `{` suelto es una letra más.
+                    self.pos = start
+                    return n
+                }
+                if most >= 0 and most < least { return self.fail("las veces están al revés") }
+                if max(least, most) > 1000 { return self.fail("son demasiadas veces") }
+            }
+            else: return n
+        }
+        let greedy = not self.eat(63)
+        if [42, 43, 63].contains(self.peek()) { return self.fail("hay dos repeticiones seguidas") }
+        return Node.Repeat([n], least, most, greedy)
+    }
+
+    fn number(var self) -> int {
+        var out = -1
+        while self.peek() >= 48 and self.peek() <= 57 {
+            out = min(max(out, 0) * 10 + self.peek() - 48, 100000)
+            self.pos += 1
+        }
+        return out
+    }
+
+    fn add_set(var self, s: Letters) -> Node {
+        self.sets.push(s)
+        return Node.Set(len(self.sets) - 1)
+    }
+
+    fn single(var self) -> Node or Error {
+        let c = self.peek()
+        self.pos += 1
+        match c {
+            46: return Node.Any
+            94: return Node.Start
+            36: return Node.End
+            40: return self.group()
+            91: return self.letters()
+            92: {
+                let e = self.peek()
+                if e == 98 or e == 66 {
+                    self.pos += 1
+                    return Node.Edge(e == 98)
+                }
+                if let s = self.class() { return self.add_set(s) }
+                return Node.Char(try self.escaped())
+            }
+            42: return self.fail("`*` no tiene qué repetir")
+            43: return self.fail("`+` no tiene qué repetir")
+            63: return self.fail("`?` no tiene qué repetir")
+            else: return Node.Char(c)
+        }
+    }
+
+    // `\d`, `\w`, `\s` y sus contrarios. La posición está en la letra.
+    fn class(var self) -> Letters? {
+        let c = self.peek()
+        var out = Letters()
+        if c == 100 or c == 68 {
+            out = digit()
+        } elif c == 119 or c == 87 {
+            out = word()
+        } elif c == 115 or c == 83 {
+            out = space()
+        } else {
+            return none
+        }
+        self.pos += 1
+        out.negated = c < 97
+        return out
+    }
+
+    fn escaped(var self) -> int or Error {
+        let c = self.peek()
+        if c < 0 { return self.fail("falta algo después de `\\`") }
+        self.pos += 1
+        match c {
+            110: return 10
+            116: return 9
+            114: return 13
+            else: {}
+        }
+        if (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) {
+            return self.fail("no existe `\\{[c].to_text()}`")
+        }
+        return c
+    }
+
+    fn group(var self) -> Node or Error {
+        var number = 0
+        if self.eat(63) {
+            if self.eat(60) {
+                let start = self.pos
+                while self.peek() >= 0 and self.peek() != 62 { self.pos += 1 }
+                let name = self.codes.slice(start, self.pos).to_text()
+                if not self.eat(62) or name == "" { return self.fail("el nombre se escribe `(?<nombre> )`") }
+                if self.names.contains(name) { return self.fail("el nombre `{name}` está repetido") }
+                self.group_count += 1
+                number = self.group_count
+                self.names[name] = number
+            } elif not self.eat(58) {
+                return self.fail("después de `(?` va `:` o `<nombre>`")
+            }
+        } else {
+            self.group_count += 1
+            number = self.group_count
+        }
+        let node = try self.choice()
+        if not self.eat(41) { return self.fail("falta un `)`") }
+        if number == 0 { return node }
+        return Node.Group([node], number)
+    }
+
+    fn letters(var self) -> Node or Error {
+        var out = Letters(negated: self.eat(94))
+        var first = true
+        while first or self.peek() != 93 {
+            first = false
+            if self.peek() < 0 { return self.fail("falta un `]`") }
+            var low = self.peek()
+            self.pos += 1
+            if low == 92 {
+                if let s = self.class() {
+                    out.ranges += positive(s)
+                    continue
+                }
+                low = try self.escaped()
+            }
+            var high = low
+            if self.peek() == 45 and self.pos + 1 < len(self.codes) and self.codes[self.pos + 1] != 93 {
+                self.pos += 1
+                high = self.peek()
+                self.pos += 1
+                if high == 92 { high = try self.escaped() }
+                if high < low { return self.fail("el tramo está al revés") }
+            }
+            out.ranges += [low, high]
+        }
+        self.pos += 1
+        return self.add_set(out)
+    }
+}
+
+// Los mismos, sin negación.
+fn positive(s: Letters) -> list[int] {
+    if not s.negated { return s.ranges }
+    var out: list[int] = []
+    var from = 0
+    var i = 0
+    while i < len(s.ranges) {
+        if s.ranges[i] > from { out += [from, s.ranges[i] - 1] }
+        from = s.ranges[i + 1] + 1
+        i += 2
+    }
+    return out + [from, MAX_CODE]
+}

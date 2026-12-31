@@ -1,0 +1,47 @@
+3 false true true false [2, 3, 9]
+[2, 3, 9, 4] [3] [2, 9] true false
+true
+[0, 1, 2, 3, 4] 0 4 2 none
+0 1 4 [2, 3]
+3 2 none none 0
+-100000000 0
+Json(value: Value.Text("Luna 🦇\n")) Json(value: Value.List([]))
+80 80.0 none none
+-150 -150.0
+true none
+{"nombre":"Luna 🦇\n","vida":80,"x":-150,"vivo":true,"nada":null,"bolsa":[1,[2],{}],"z":{"w":[]}}
+true
+{
+  "a": [
+    1,
+    "q\"\\\t\u0001"
+  ],
+  "b": false,
+  "c": 0.1,
+  "d": null
+}
+JSON, línea 1: falta un valor
+JSON, línea 1: no se entiende `]`
+JSON, línea 1: en la lista falta una coma o `]`
+JSON, línea 1: el nombre de un campo va entre comillas
+JSON, línea 1: después de "a" faltan los dos puntos
+JSON, línea 1: número mal escrito
+JSON, línea 1: faltan los decimales
+JSON, línea 1: falta cerrar unas comillas
+JSON, línea 1: se esperaba `true`
+JSON, línea 1: sobra texto después del valor
+JSON, línea 1: `\` seguido de algo que no existe
+JSON, línea 1: letra mal escrita
+JSON, línea 1: número mal escrito
+JSON, línea 1: número demasiado grande
+JSON, línea 3: falta un valor
+Error("JSON, línea 1: hay demasiados niveles, uno dentro de otro")
+3.14 -1 0.00 2.000 0.1
+1.500.000 -999 -1,000 25.6%
+12 B 1.5 KB 1 MB 1:15 1:01:15 -0:05
+ff -101 0 255 -5 none
+a/b/c.txt /b a/b b.tar.gz a/b||/
+|gz||a/x|../c|/x|.
+true true false
+[true, false, true, true]
+[true, false, true, true]

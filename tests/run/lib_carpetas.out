@@ -1,0 +1,7 @@
+["prueba-mausoleo-vampire/a/1.txt", "prueba-mausoleo-vampire/a/b/2.txt", "prueba-mausoleo-vampire/a/b/3.png", "prueba-mausoleo-vampire/z.txt"]
+["prueba-mausoleo-vampire/a/1.txt", "prueba-mausoleo-vampire/a/b/2.txt", "prueba-mausoleo-vampire/z.txt"]
+["prueba-mausoleo-vampire/z.txt"]
+["prueba-mausoleo-vampire/copia/x/1.txt", "prueba-mausoleo-vampire/copia/x/b/2.txt", "prueba-mausoleo-vampire/copia/x/b/3.png"]
+a/b/2.txt
+Error("no se pudo abrir la carpeta `prueba-mausoleo-vampire/no`: no existe")
+false

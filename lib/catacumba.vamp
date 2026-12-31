@@ -1,0 +1,76 @@
+// Tablas en CSV, el formato que abren las hojas de cálculo.
+
+// Las filas, cada una con sus celdas. `mark` separa las celdas: "," o ";".
+pub fn parse(t: text, mark: text) -> list[list[text]] or Error {
+    if len(mark) != 1 or mark == "\"" { return Error("las celdas se separan con una sola letra") }
+    let separator = mark.codes()[0]
+    let codes = t.replace("\r\n", "\n").codes()
+    var rows: list[list[text]] = []
+    var row: list[text] = []
+    var cell: list[int] = []
+    var i = 0
+    while i < len(codes) {
+        let c = codes[i]
+        if c == 34 and len(cell) == 0 {
+            // Entre comillas puede ir cualquier cosa; dos seguidas son una.
+            i += 1
+            while true {
+                if i >= len(codes) { return Error("CSV, fila {len(rows) + 1}: falta cerrar unas comillas") }
+                if codes[i] == 34 {
+                    if i + 1 < len(codes) and codes[i + 1] == 34 { i += 1 } else { break }
+                }
+                cell.push(codes[i])
+                i += 1
+            }
+            i += 1
+            if i < len(codes) and codes[i] != separator and codes[i] != 10 {
+                return Error("CSV, fila {len(rows) + 1}: sobra texto después de unas comillas")
+            }
+            continue
+        }
+        if c == separator or c == 10 {
+            row.push(cell.to_text())
+            cell = []
+            if c == 10 {
+                rows.push(row)
+                row = []
+            }
+        } else {
+            cell.push(c)
+        }
+        i += 1
+    }
+    if len(cell) > 0 or len(row) > 0 or (len(codes) > 0 and codes[len(codes) - 1] == 34) {
+        row.push(cell.to_text())
+        rows.push(row)
+    }
+    return rows
+}
+
+// Usa la primera fila como nombres: cada una de las demás queda como un
+// diccionario.
+pub fn records(t: text, mark: text) -> list[dict[text, text]] or Error {
+    let rows = try parse(t, mark)
+    var out: list[dict[text, text]] = []
+    for i in 1..len(rows) {
+        if len(rows[i]) != len(rows[0]) {
+            return Error("CSV, fila {i + 1}: tiene {len(rows[i])} celdas y se esperaban {len(rows[0])}")
+        }
+        var r: dict[text, text] = []
+        for k in 0..len(rows[0]) { r[rows[0][k]] = rows[i][k] }
+        out.push(r)
+    }
+    return out
+}
+
+pub fn write(rows: list[list[text]], mark: text) -> text {
+    var out = ""
+    for row in rows { out += row.map((c) => quoted(c, mark)).join(mark) + "\n" }
+    return out
+}
+
+fn quoted(cell: text, mark: text) -> text {
+    let special = cell.contains(mark) or cell.contains("\"") or cell.contains("\n") or cell.contains("\r")
+    if special { return "\"" + cell.replace("\"", "\"\"") + "\"" }
+    return cell
+}

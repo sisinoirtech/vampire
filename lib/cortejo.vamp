@@ -1,0 +1,63 @@
+// Una fila a la que se agrega y se quita por los dos lados, siempre rápido.
+// Quitar el primero de una lista, en cambio, mueve a todos los demás.
+
+pub struct Deque[T] {
+    // El principio va al revés, para que los dos lados crezcan al final de una
+    // lista.
+    front: list[T] = []
+    back: list[T] = []
+
+    fn size(self) -> int { return len(self.front) + len(self.back) }
+
+    fn push_first(var self, x: T) { self.front.push(x) }
+    fn push_last(var self, x: T) { self.back.push(x) }
+
+    fn first(self) -> T? { return self.at(0) }
+    fn last(self) -> T? { return self.at(self.size() - 1) }
+
+    // El que está en la posición `i`, si existe.
+    fn at(self, i: int) -> T? {
+        if i < 0 or i >= self.size() { return none }
+        if i < len(self.front) { return self.front[len(self.front) - 1 - i] }
+        return self.back[i - len(self.front)]
+    }
+
+    fn pop_first(var self) -> T? {
+        if len(self.front) == 0 {
+            // Pasa la mitad al otro lado; así cada valor se mueve pocas veces.
+            let half = (len(self.back) + 1) / 2
+            var i = half
+            while i > 0 {
+                i -= 1
+                self.front.push(self.back[i])
+            }
+            self.back = self.back.slice(half, len(self.back))
+        }
+        return self.front.pop()
+    }
+
+    fn pop_last(var self) -> T? {
+        if len(self.back) == 0 {
+            let half = (len(self.front) + 1) / 2
+            var i = half
+            while i > 0 {
+                i -= 1
+                self.back.push(self.front[i])
+            }
+            self.front = self.front.slice(half, len(self.front))
+        }
+        return self.back.pop()
+    }
+
+    fn list(self) -> list[T] {
+        var out: list[T] = []
+        var i = len(self.front)
+        while i > 0 {
+            i -= 1
+            out.push(self.front[i])
+        }
+        return out + self.back
+    }
+}
+
+pub fn from_list[T](xs: list[T]) -> Deque[T] { return Deque(back: xs) }

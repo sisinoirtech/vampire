@@ -1,0 +1,130 @@
+---
+import alquimia, vuelo
+---
+
+// Matrices para mover, girar y proyectar puntos en 3D. `a * b` aplica primero
+// `b` y después `a`. Los ángulos van en radianes, y `z` negativo es adelante.
+
+pub struct Matrix {
+    // Cuatro filas de cuatro.
+    cells: list[float]
+
+    fn mul(self, o: Matrix) -> Matrix {
+        var out: list[float] = []
+        for r in 0..4 {
+            for c in 0..4 {
+                var n = 0.0
+                for k in 0..4 { n += self.cells[r * 4 + k] * o.cells[k * 4 + c] }
+                out.push(n)
+            }
+        }
+        return Matrix(cells: out)
+    }
+
+    // Dónde queda un punto. Con una proyección, ya dividido por la distancia.
+    fn point(self, p: vuelo.Vec3) -> vuelo.Vec3 {
+        let out = self.direction(p) + vuelo.Vec3(x: self.cells[3], y: self.cells[7], z: self.cells[11])
+        let w = self.cells[12] * p.x + self.cells[13] * p.y + self.cells[14] * p.z + self.cells[15]
+        if w == 0.0 or w == 1.0 { return out }
+        return out / w
+    }
+
+    // Hacia dónde queda una dirección: no la afecta mover.
+    fn direction(self, p: vuelo.Vec3) -> vuelo.Vec3 {
+        let m = self.cells
+        return vuelo.Vec3(
+            x: m[0] * p.x + m[1] * p.y + m[2] * p.z,
+            y: m[4] * p.x + m[5] * p.y + m[6] * p.z,
+            z: m[8] * p.x + m[9] * p.y + m[10] * p.z,
+        )
+    }
+
+    fn transposed(self) -> Matrix {
+        var out: list[float] = []
+        for r in 0..4 {
+            for c in 0..4 { out.push(self.cells[c * 4 + r]) }
+        }
+        return Matrix(cells: out)
+    }
+
+    // La que deshace lo que hace esta, si existe.
+    fn inverse(self) -> Matrix? {
+        var a = self.cells
+        var b = identity().cells
+        for c in 0..4 {
+            // La fila con el número más grande, para perder menos exactitud.
+            var best = c
+            for r in c..4 {
+                if abs(a[r * 4 + c]) > abs(a[best * 4 + c]) { best = r }
+            }
+            let size = a[best * 4 + c]
+            if abs(size) < 0.000000000001 { return none }
+            for k in 0..4 {
+                let x = a[c * 4 + k]
+                a[c * 4 + k] = a[best * 4 + k] / size
+                if best != c { a[best * 4 + k] = x }
+                let y = b[c * 4 + k]
+                b[c * 4 + k] = b[best * 4 + k] / size
+                if best != c { b[best * 4 + k] = y }
+            }
+            for r in 0..4 {
+                let n = a[r * 4 + c]
+                if r == c or n == 0.0 { continue }
+                for k in 0..4 {
+                    a[r * 4 + k] -= n * a[c * 4 + k]
+                    b[r * 4 + k] -= n * b[c * 4 + k]
+                }
+            }
+        }
+        return Matrix(cells: b)
+    }
+}
+
+pub fn identity() -> Matrix { return scale(vuelo.Vec3(x: 1, y: 1, z: 1)) }
+
+pub fn scale(v: vuelo.Vec3) -> Matrix {
+    return Matrix(cells: [v.x, 0, 0, 0, 0, v.y, 0, 0, 0, 0, v.z, 0, 0, 0, 0, 1])
+}
+
+pub fn move(v: vuelo.Vec3) -> Matrix {
+    return Matrix(cells: [1, 0, 0, v.x, 0, 1, 0, v.y, 0, 0, 1, v.z, 0, 0, 0, 1])
+}
+
+// Gira alrededor de un eje.
+pub fn rotate(axis: vuelo.Vec3, angle: float) -> Matrix {
+    let a = axis.normalized()
+    let c = alquimia.cos(angle)
+    let s = alquimia.sin(angle)
+    let k = 1.0 - c
+    return Matrix(cells: [
+        c + a.x * a.x * k, a.x * a.y * k - a.z * s, a.x * a.z * k + a.y * s, 0,
+        a.y * a.x * k + a.z * s, c + a.y * a.y * k, a.y * a.z * k - a.x * s, 0,
+        a.z * a.x * k - a.y * s, a.z * a.y * k + a.x * s, c + a.z * a.z * k, 0,
+        0, 0, 0, 1,
+    ])
+}
+
+// Una cámara en `eye` que mira hacia `target`. `up` es hacia arriba.
+pub fn look_at(eye: vuelo.Vec3, target: vuelo.Vec3, up: vuelo.Vec3) -> Matrix {
+    let back = (eye - target).normalized()
+    let right = up.cross(back).normalized()
+    let top = back.cross(right)
+    return Matrix(cells: [
+        right.x, right.y, right.z, -right.dot(eye),
+        top.x, top.y, top.z, -top.dot(eye),
+        back.x, back.y, back.z, -back.dot(eye),
+        0, 0, 0, 1,
+    ])
+}
+
+// Lo lejano se ve más chico. `angle` es cuánto se ve de arriba a abajo y
+// `aspect`, el ancho dividido por el alto. El resultado va de -1 a 1.
+pub fn perspective(angle: float, aspect: float, near: float, far: float) -> Matrix {
+    let f = alquimia.cos(angle / 2) / alquimia.sin(angle / 2)
+    return Matrix(cells: [
+        f / aspect, 0, 0, 0,
+        0, f, 0, 0,
+        0, 0, (far + near) / (near - far), 2.0 * far * near / (near - far),
+        0, 0, -1, 0,
+    ])
+}

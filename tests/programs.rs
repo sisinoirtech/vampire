@@ -57,22 +57,29 @@ fn sanitizers() -> &'static str {
 #[test]
 fn programs_print_what_is_expected() {
     let flags = sanitizers();
-    for file in files("tests/run") {
+    let files = files("tests/run");
+    let check = |file: &Path| {
         // Los archivos sin `.out` solo existen para que otros los importen.
-        let Ok(expected) = std::fs::read_to_string(file.with_extension("out")) else { continue };
+        let Ok(expected) = std::fs::read_to_string(file.with_extension("out")) else { return };
         let input = std::fs::read_to_string(file.with_extension("in")).unwrap_or_default();
-        let o = vampire(&["run"], &file, &input, flags);
+        let o = vampire(&["run"], file, &input, flags);
         assert_eq!(text(&o.stderr), "", "{}", file.display());
         assert_eq!(text(&o.stdout), expected, "{}", file.display());
         assert!(o.status.success(), "{}", file.display());
-    }
+    };
+    std::thread::scope(|s| {
+        for k in 0..3 {
+            let (files, check) = (&files, &check);
+            s.spawn(move || files.iter().skip(k).step_by(3).for_each(|f| check(f)));
+        }
+    });
 }
 
 #[test]
 fn optimized_programs_behave_the_same() {
     let dir = std::env::temp_dir().join(format!("vampire-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for name in ["basico", "listas", "objetos", "textos"] {
+    for name in ["basico", "listas", "objetos", "textos", "lib_datos", "lib_patrones", "lib_golem"] {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/run/{name}.vamp"));
         let exe = dir.join(name);
         let o = vampire(&["build", "-o", exe.to_str().unwrap()], &file, "", "");
@@ -343,4 +350,71 @@ molly {
     assert_eq!(problem, None, "{end}");
     assert!(same, "un cambio simple cerró el programa");
     assert!(end.contains("vivo.vamp:11: adiós"), "{end}");
+}
+
+/// Pide páginas a un servidor de prueba, en este mismo equipo.
+#[test]
+fn internet_requests_work() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in server.incoming().flatten() {
+            let mut got = vec![];
+            let mut b = [0; 4096];
+            // Hasta tener el encabezado y todo el contenido.
+            loop {
+                let n = s.read(&mut b).unwrap_or(0);
+                got.extend(&b[..n]);
+                let all = String::from_utf8_lossy(&got).to_string();
+                let size = all
+                    .to_lowercase()
+                    .split("content-length: ")
+                    .nth(1)
+                    .map_or(0, |t| t.split("\r\n").next().unwrap().parse::<usize>().unwrap());
+                if n == 0 || all.split_once("\r\n\r\n").is_some_and(|p| p.1.len() >= size) {
+                    break;
+                }
+            }
+            let got = String::from_utf8_lossy(&got).to_string();
+            let path = got.split(' ').nth(1).unwrap_or("");
+            let (status, extra, body) = match path {
+                "/json" => ("200 OK", "X-Dato: uno\r\n", "[1, \"ñ\"]".to_string()),
+                "/salto" => ("302 Found", "Location: /json\r\n", String::new()),
+                "/eco" => ("200 OK", "", format!("{} {}", &got[..4], got.split("\r\n\r\n").nth(1).unwrap())),
+                _ => ("404 Not Found", "", "nada".to_string()),
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let file = std::env::temp_dir().join(format!("vampire-red-{}.vamp", std::process::id()));
+    let code = format!(
+        "---\nuse net\nimport cuervo, pergamino\n---\nmolly {{\n    let u = \"http://127.0.0.1:{port}\"\n{}",
+        r#"    let r = cuervo.get(u + "/salto")
+    if let e = r.error() {
+        print(e.message)
+        return
+    }
+    let j = try cuervo.get(u + "/json")
+    print("{(try r).status} {(try j.json()).write()} {j.header("X-Dato")}")
+    print((try cuervo.post_json(u + "/eco", pergamino.from_int(7))).text)
+    print("{(try cuervo.get(u + "/otra")).status} {(try cuervo.get(u + "/otra")).is_ok()}")
+}
+"#
+    );
+    std::fs::write(&file, code).unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_vampire"));
+    let o =
+        c.arg("run").arg(&file).env("VAMPIRE_CACHE_DIR", "").env("no_proxy", "127.0.0.1").output().unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let out = text(&o.stdout);
+    if out.contains("falta la biblioteca libcurl") {
+        eprintln!("libcurl no está instalada; no se probó internet");
+        return;
+    }
+    assert_eq!(out, "200 [1,\"ñ\"] \"uno\"\nPOST 7\n404 false\n", "{}", text(&o.stderr));
 }

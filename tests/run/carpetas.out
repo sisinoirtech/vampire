@@ -1,0 +1,16 @@
+true false []
+["uno", "dos"] 8 5
+["añ o.txt", "b.txt"]
+["añ o.txt", "b.txt"] ["uno", "dos"]
+true
+[0, 255, 10, 13, 65]
+no se pudo borrar `prueba-carpetas-vampire/uno`: la carpeta no está vacía
+no se pudo borrar `prueba-carpetas-vampire/no`: no existe
+no se pudo crear la carpeta `prueba-carpetas-vampire/uno/dos/añ o.txt`: ya hay un archivo con ese nombre
+no se pudo crear la carpeta `prueba-carpetas-vampire/uno/dos/añ o.txt/x`: la ruta pasa por algo que no es una carpeta
+no se pudo mover `prueba-carpetas-vampire/no`: no existe
+no se pudo leer `prueba-carpetas-vampire/no`: no existe
+Error("no se pudo abrir la carpeta `prueba-carpetas-vampire/no`: no existe")
+Error("no se pudo leer `prueba-carpetas-vampire`: es una carpeta")
+Error("no se pudo leer `prueba-carpetas-vampire/no`: no existe")
+false

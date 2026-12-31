@@ -1,6 +1,6 @@
 # Hacia dónde va Vampire
 
-La meta es que cualquiera pueda hacer un videojuego rápido en un lenguaje fácil de leer. Se avanza por módulos, y cada uno termina con una prueba concreta: si no la pasa, no se sigue con el próximo. Las librerías van aparte y crecen con ellos.
+La meta es que cualquiera pueda hacer un videojuego rápido en un lenguaje fácil de leer. Se avanza por módulos, y cada uno termina con una prueba concreta: si no la pasa, no se sigue con el próximo. Las librerías van aparte y crecen con ellos: [aquí](bibliotecas.md) está cuáles hay y cuáles faltan.
 
 Dos reglas valen para todos:
 
@@ -24,7 +24,7 @@ Dos reglas valen para todos:
 - [x] Funciones como valores
 - [x] Valores fijos fuera de las funciones
 - [x] Operadores para `struct`
-- [x] Primeras bibliotecas: `math`, `vec`, `random`, `queue` y `grid`
+- [x] Primeras bibliotecas: `alquimia`, `vuelo`, `destino`, `linaje` y `laberinto`
 
 ## 2. Puente con C
 
@@ -42,7 +42,8 @@ Dos reglas valen para todos:
 - [x] Letras simples con tildes
 - [ ] Tipografías propias
 - [ ] Música en OGG, que pesa diez veces menos
-- [ ] Física: choques, gravedad, rebotes y empujes
+- [x] Física: choques, gravedad, rebotes y empujes
+- [ ] Física: cuerpos que giran y uniones
 - [ ] Guardar y cargar partidas
 - [ ] Mapas hechos con un editor como Tiled
 
@@ -62,13 +63,13 @@ Dos reglas valen para todos:
 
 ## 6. Conexión
 
-- [ ] Permiso `net` y peticiones a internet
-- [ ] JSON y fechas
+- [x] Permiso `net` y peticiones a internet
+- [x] JSON y fechas
+- [ ] Conexiones directas, para partidas en línea
 - [ ] Tareas en paralelo
 
 ## Pendientes sin módulo
 
-- [ ] `.upper()` y `.lower()` que respeten tildes y otros alfabetos
 - [ ] Informar varios errores de sintaxis a la vez
 - [ ] Reemplazar archivos reales por unos de prueba dentro de un `test`
 - [ ] Permisos más finos, como leer archivos sin poder escribirlos

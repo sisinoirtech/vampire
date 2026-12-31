@@ -1,0 +1,44 @@
+// Huellas: un texto corto que identifica unos datos. Si cambia una sola letra,
+// la huella es otra, y desde ella no se puede volver al original.
+
+extern "hash.c" {
+    fn hash_hex(kind: int, data: list[int]) -> text
+    fn hash_crc32(data: list[int]) -> int
+    fn hash_hmac(key: list[int], data: list[int]) -> text
+}
+
+fn check(data: list[int]) {
+    for b in data {
+        if b < 0 or b > 255 { panic("{b} no es un byte: van de 0 a 255") }
+    }
+}
+
+// La recomendada. Para los bytes de un texto: `sha256("hola".bytes())`.
+pub fn sha256(data: list[int]) -> text {
+    check(data)
+    unsafe { return hash_hex(0, data) }
+}
+
+// Estas dos son antiguas y se pueden falsificar: solo para trabajar con
+// programas que las piden.
+pub fn sha1(data: list[int]) -> text {
+    check(data)
+    unsafe { return hash_hex(1, data) }
+}
+
+pub fn md5(data: list[int]) -> text {
+    check(data)
+    unsafe { return hash_hex(2, data) }
+}
+
+// Un número rápido de calcular, para detectar archivos dañados.
+pub fn crc32(data: list[int]) -> int {
+    check(data)
+    unsafe { return hash_crc32(data) }
+}
+
+// Firma unos datos con una clave: quien no la tiene no puede hacer la misma.
+pub fn sign(key: text, data: list[int]) -> text {
+    check(data)
+    unsafe { return hash_hmac(key.bytes(), data) }
+}

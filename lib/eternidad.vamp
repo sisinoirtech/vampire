@@ -1,0 +1,221 @@
+---
+use time
+---
+
+// Fechas y horas. `now()` da la hora de este equipo y `now_utc()`, la universal.
+
+pub struct Date {
+    year: int
+    month: int = 1
+    day: int = 1
+    hour: int = 0
+    minute: int = 0
+    second: int = 0
+
+    // Segundos desde 1970, como si la fecha fuera universal. Sirve para restar
+    // y comparar.
+    fn seconds(self) -> int {
+        return days_from(self.year, self.month, self.day) * 86400 + self.hour * 3600 + self.minute * 60 + self.second
+    }
+
+    fn add_seconds(self, n: int) -> Date { return from_seconds(self.seconds() + n) }
+    fn add_minutes(self, n: int) -> Date { return self.add_seconds(n * 60) }
+    fn add_hours(self, n: int) -> Date { return self.add_seconds(n * 3600) }
+    fn add_days(self, n: int) -> Date { return self.add_seconds(n * 86400) }
+
+    // Un mes después del 31 de enero es el último día de febrero.
+    fn add_months(self, n: int) -> Date {
+        let all = self.year * 12 + self.month - 1 + n
+        let year = floor_div(all, 12)
+        let month = all - year * 12 + 1
+        return Date(
+            year: year,
+            month: month,
+            day: min(self.day, days_in(year, month)),
+            hour: self.hour,
+            minute: self.minute,
+            second: self.second,
+        )
+    }
+
+    fn add_years(self, n: int) -> Date { return self.add_months(n * 12) }
+
+    fn is_before(self, other: Date) -> bool { return self.seconds() < other.seconds() }
+
+    // Segundos que faltan para la otra; negativo si ya pasó.
+    fn seconds_until(self, other: Date) -> int { return other.seconds() - self.seconds() }
+
+    // Días completos en el calendario, sin mirar la hora.
+    fn days_until(self, other: Date) -> int {
+        return days_from(other.year, other.month, other.day) - days_from(self.year, self.month, self.day)
+    }
+
+    // 1 es lunes y 7 es domingo.
+    fn weekday(self) -> int {
+        let n = (days_from(self.year, self.month, self.day) + 3) % 7
+        if n < 0 { return n + 8 }
+        return n + 1
+    }
+
+    fn day_of_year(self) -> int { return Date(year: self.year).days_until(self) + 1 }
+    fn is_leap_year(self) -> bool { return is_leap(self.year) }
+
+    fn weekday_name(self) -> text { return WEEKDAYS[self.weekday() - 1] }
+    fn month_name(self) -> text { return MONTHS[self.month - 1] }
+
+    // "2026-12-31 23:59:00", que además se ordena bien como texto.
+    fn write(self) -> text { return self.format("yyyy-MM-dd HH:mm:ss") }
+
+    // `yyyy` año, `MM` mes, `dd` día, `HH` hora, `mm` minuto y `ss` segundo, con
+    // dos cifras; `M` y `d` sin el cero. `MMMM` y `dddd` son los nombres. Lo que
+    // va entre comillas simples se deja igual: "d 'de' MMMM".
+    fn format(self, pattern: text) -> text {
+        var out = ""
+        let letters = pattern.chars()
+        var i = 0
+        while i < len(letters) {
+            let c = letters[i]
+            if c == "'" {
+                i += 1
+                while i < len(letters) and letters[i] != "'" {
+                    out += letters[i]
+                    i += 1
+                }
+                i += 1
+                continue
+            }
+            var n = 1
+            while i + n < len(letters) and letters[i + n] == c { n += 1 }
+            i += n
+            match c {
+                "y": out += two(self.year, n)
+                "M": {
+                    if n >= 4 {
+                        out += self.month_name()
+                    } elif n == 3 {
+                        out += self.month_name().slice(0, 3)
+                    } else {
+                        out += two(self.month, n)
+                    }
+                }
+                "d": {
+                    if n >= 4 {
+                        out += self.weekday_name()
+                    } elif n == 3 {
+                        out += self.weekday_name().slice(0, 3)
+                    } else {
+                        out += two(self.day, n)
+                    }
+                }
+                "H": out += two(self.hour, n)
+                "m": out += two(self.minute, n)
+                "s": out += two(self.second, n)
+                else: out += c.repeat(n)
+            }
+        }
+        return out
+    }
+}
+
+let WEEKDAYS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+let MONTHS = [
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+]
+let LENGTHS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+fn two(n: int, size: int) -> text { return "{n}".pad_left(size, "0") }
+
+fn floor_div(a: int, b: int) -> int {
+    if a % b < 0 { return a / b - 1 }
+    return a / b
+}
+
+fn is_leap(year: int) -> bool { return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) }
+
+pub fn days_in(year: int, month: int) -> int {
+    if month == 2 and is_leap(year) { return 29 }
+    return LENGTHS[month - 1]
+}
+
+// Días desde el 1 de enero de 1970. Cuenta los años desde marzo, para que el
+// día extra de los bisiestos quede al final.
+fn days_from(year: int, month: int, day: int) -> int {
+    var y = year
+    var m = month - 3
+    if month <= 2 {
+        y -= 1
+        m += 12
+    }
+    let era = floor_div(y, 400)
+    let of_era = y - era * 400
+    return era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + (153 * m + 2) / 5 + day - 1 - 719468
+}
+
+pub fn from_seconds(seconds: int) -> Date {
+    let days = floor_div(seconds, 86400)
+    let rest = seconds - days * 86400
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let d = z - era * 146097
+    let y = (d - d / 1460 + d / 36524 - d / 146096) / 365
+    let in_year = d - (365 * y + y / 4 - y / 100)
+    let m = (5 * in_year + 2) / 153
+    var month = m + 3
+    var year = y + era * 400
+    if m >= 10 {
+        month = m - 9
+        year += 1
+    }
+    return Date(
+        year: year,
+        month: month,
+        day: in_year - (153 * m + 2) / 5 + 1,
+        hour: rest / 3600,
+        minute: rest / 60 % 60,
+        second: rest % 60,
+    )
+}
+
+pub fn now_utc() -> Date { return from_seconds(int(time.now()) ?? 0) }
+
+pub fn now() -> Date { return from_seconds((int(time.now()) ?? 0) + time.zone() * 60) }
+
+// Falla si la fecha no existe, como el 30 de febrero.
+pub fn new(year: int, month: int, day: int) -> Date or Error {
+    if month < 1 or month > 12 { return Error("no existe el mes {month}") }
+    if day < 1 or day > days_in(year, month) { return Error("no existe el {day} de {MONTHS[month - 1]} de {year}") }
+    return Date(year: year, month: month, day: day)
+}
+
+// Lee "2026-12-31", y si está la hora: "2026-12-31 23:59" o con segundos. En
+// vez del espacio puede ir una `T`.
+pub fn parse(t: text) -> Date or Error {
+    let bad = Error("no es una fecha: \"{t}\"; se escribe como 2026-12-31 23:59:00")
+    let parts = t.trim().replace("T", " ").replace("Z", "").split(" ")
+    let day = parts[0].split("-")
+    if len(day) != 3 or len(parts) > 2 { return bad }
+    var n: list[int] = []
+    for p in day { n.push(int(p) ?? -1) }
+    if n.contains(-1) { return bad }
+    var out = try new(n[0], n[1], n[2])
+    if len(parts) == 2 {
+        let clock = parts[1].split(":")
+        if len(clock) < 2 or len(clock) > 3 { return bad }
+        out.hour = int(clock[0]) ?? -1
+        out.minute = int(clock[1]) ?? -1
+        if len(clock) == 3 { out.second = int(clock[2].before(".")) ?? -1 }
+        if min(min(out.hour, out.minute), out.second) < 0 or out.hour > 23 or max(out.minute, out.second) > 59 { return bad }
+    }
+    return out
+}
+
+// Mide cuánto pasa.
+pub struct Timer {
+    start: float
+
+    fn seconds(self) -> float { return time.now() - self.start }
+    fn restart(var self) { self.start = time.now() }
+}
+
+pub fn timer() -> Timer { return Timer(start: time.now()) }

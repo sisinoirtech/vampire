@@ -1,0 +1,22 @@
+---
+use files
+import mausoleo
+---
+
+molly {
+    let base = "prueba-mausoleo-vampire"
+    let archivos = ["z.txt", "a/1.txt", "a/b/2.txt", "a/b/3.png"]
+    let copias = ["copia/x/1.txt", "copia/x/b/2.txt", "copia/x/b/3.png"]
+    try files.make_folder(base + "/a/b")
+    for f in archivos { try files.write("{base}/{f}", f) }
+    print(try mausoleo.walk(base))
+    print(try mausoleo.find(base, "**/*.txt"))
+    print(try mausoleo.find(base, "*.txt"))
+    try mausoleo.copy(base + "/a", base + "/copia/x")
+    print(try mausoleo.find(base, "copia/**"))
+    print(try files.read(base + "/copia/x/b/2.txt"))
+    print(mausoleo.walk(base + "/no").error())
+    for f in archivos + copias { try files.delete("{base}/{f}") }
+    for f in ["/copia/x/b", "/copia/x", "/copia", "/a/b", "/a", ""] { try files.delete(base + f) }
+    print(files.exists(base))
+}

@@ -9,11 +9,13 @@ pub const PERMISSIONS: &[(&str, &str)] = &[
     ("files", "leer y escribir archivos"),
     ("args", "leer los argumentos con que se abrió el programa"),
     ("time", "saber la hora y esperar"),
+    ("net", "conectarse a internet"),
+    ("programs", "abrir otros programas"),
     ("c", "usar código en C, que puede hacer cualquier cosa"),
 ];
 
 /// Permisos con nombre decidido, todavía sin funciones.
-pub const PLANNED: &[&str] = &["net", "camera", "microphone", "location"];
+pub const PLANNED: &[&str] = &["camera", "microphone", "location"];
 
 pub const TYPE_NAMES: &[&str] = &["int", "float", "text", "bool", "list", "dict", "pointer", "Error"];
 
@@ -31,8 +33,20 @@ pub fn guarded(module: &str, name: &str) -> Option<Signature> {
         ("files", "read") => ("files.read", vec![Ty::Text], result(Ty::Text)),
         ("files", "write") => ("files.write", vec![Ty::Text, Ty::Text], result(Ty::Unit)),
         ("files", "exists") => ("files.exists", vec![Ty::Text], Ty::Bool),
+        ("files", "append") => ("files.append", vec![Ty::Text, Ty::Text], result(Ty::Unit)),
+        ("files", "delete") => ("files.delete", vec![Ty::Text], result(Ty::Unit)),
+        ("files", "copy") => ("files.copy", vec![Ty::Text, Ty::Text], result(Ty::Unit)),
+        ("files", "move") => ("files.move", vec![Ty::Text, Ty::Text], result(Ty::Unit)),
+        ("files", "list") => ("files.list", vec![Ty::Text], result(list(Ty::Text))),
+        ("files", "make_folder") => ("files.make_folder", vec![Ty::Text], result(Ty::Unit)),
+        ("files", "is_folder") => ("files.is_folder", vec![Ty::Text], Ty::Bool),
+        ("files", "size") => ("files.size", vec![Ty::Text], result(Ty::Int)),
+        ("files", "modified") => ("files.modified", vec![Ty::Text], result(Ty::Float)),
+        ("files", "read_bytes") => ("files.read_bytes", vec![Ty::Text], result(list(Ty::Int))),
+        ("files", "write_bytes") => ("files.write_bytes", vec![Ty::Text, list(Ty::Int)], result(Ty::Unit)),
         ("args", "list") => ("args.list", vec![], list(Ty::Text)),
         ("time", "now") => ("time.now", vec![], Ty::Float),
+        ("time", "zone") => ("time.zone", vec![], Ty::Int),
         ("time", "wait") => ("time.wait", vec![Ty::Float], Ty::Unit),
         _ => return None,
     })
@@ -108,6 +122,13 @@ pub fn method(ty: &Ty, name: &str) -> Option<Method> {
         (Ty::Text, "replace") => m("text.replace", vec![Ty::Text, Ty::Text], Ty::Text),
         (Ty::Text, "split") => m("text.split", vec![Ty::Text], list(Ty::Text)),
         (Ty::Text, "chars") => m("text.chars", vec![], list(Ty::Text)),
+        (Ty::Text, "codes") => m("text.codes", vec![], list(Ty::Int)),
+        (Ty::Text, "bytes") => m("text.bytes", vec![], list(Ty::Int)),
+        (Ty::Text, "slice") => m("text.slice", vec![Ty::Int, Ty::Int], Ty::Text),
+        (Ty::Text, "index_of") => m("text.index_of", vec![Ty::Text], opt(Ty::Int)),
+        (Ty::Text, "upper") => m("text.upper", vec![], Ty::Text),
+        (Ty::Text, "lower") => m("text.lower", vec![], Ty::Text),
+        (Ty::List(t), "to_text") if **t == Ty::Int => m("list.to_text", vec![], Ty::Text),
         (Ty::List(t), "contains") => m("list.contains", vec![(**t).clone()], Ty::Bool),
         (Ty::List(_), "slice") => m("list.slice", vec![Ty::Int, Ty::Int], ty.clone()),
         (Ty::List(t), "join") if **t == Ty::Text => m("list.join", vec![Ty::Text], Ty::Text),

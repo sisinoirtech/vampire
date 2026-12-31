@@ -21,7 +21,8 @@ Necesitas Rust y `gcc` o `clang`. Las pruebas compilan programas reales y, si el
 | `src/parts.rs` | Divide ese C para compilar solo lo que cambió |
 | `src/live.rs` | `vampire live`: cambios con el programa abierto |
 | `runtime/` | Código C que acompaña a cada programa |
-| `lib/` | Bibliotecas incluidas, escritas en Vampire; las de ventana, imagen y sonido se apoyan en archivos `.c` |
+| `lib/` | Bibliotecas incluidas, escritas en Vampire; algunas se apoyan en archivos `.c` |
+| `src/names.rs` | El nombre de cada biblioteca y cómo se la suele buscar |
 | `src/cache.rs` | Guarda programas ya compilados |
 | `src/arena.rs` | Memoria rápida para el compilador |
 | `src/main.rs` | Comandos de la herramienta |

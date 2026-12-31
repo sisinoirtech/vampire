@@ -134,7 +134,11 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
     let types = g.type_definitions();
     let list = include_str!("../runtime/text_list.c");
     let base = if parts { "" } else { include_str!("../runtime/base.c") };
-    let code = format!("{base}\n{types}\n{list}\n{}\n{}\n{}\n{}", g.texts, g.protos, g.lifted, g.out);
+    let ints = match g.types.contains(&Ty::List(Box::new(Ty::Int))) {
+        true => include_str!("../runtime/int_list.c"),
+        false => "",
+    };
+    let code = format!("{base}\n{types}\n{list}\n{ints}\n{}\n{}\n{}\n{}", g.texts, g.protos, g.lifted, g.out);
     let own = |names: &mut dyn Iterator<Item = &'static str>| names.map(c_name).collect();
     // Dos funciones pueden llamarse igual si están en archivos distintos.
     let mut seen: HashMap<&str, usize> = HashMap::default();
@@ -1623,8 +1627,40 @@ impl Gen<'_> {
                 let err = self.temp(&Ty::Text, &format!("vp_file_write({}, {})", v[0], v[1]));
                 format!("{{ .ok = {err} == NULL, .err = {err} }}")
             }
+            "files.append" | "files.delete" | "files.copy" | "files.move" | "files.make_folder" => {
+                let call = format!("vp_file_{}({})", &name[6..], v.join(", "));
+                let err = self.temp(&Ty::Text, &call);
+                format!("{{ .ok = {err} == NULL, .err = {err} }}")
+            }
+            "files.size" | "files.modified" => {
+                let r = self.temp(&e.ty, "{ .ok = false }");
+                put!(self, "{r}.err = vp_file_{}({}, &{r}.v), {r}.ok = !{r}.err;", &name[6..], v[0]);
+                return r;
+            }
+            "files.list" | "files.read_bytes" => {
+                let (get, list) = match name {
+                    "files.list" => ("vp_file_names", "vp_names"),
+                    _ => ("vp_file_bytes", "vp_text_bytes"),
+                };
+                let err = self.temp(&Ty::Text, "NULL");
+                let r = self.temp(&Ty::Text, &format!("{get}({}, &{err})", v[0]));
+                format!("{{ .ok = {r} != NULL, .v = {r} ? {list}({r}) : NULL, .err = {err} }}")
+            }
+            "files.write_bytes" => {
+                let raw = self.temp(&Ty::Text, &format!("vp_list_raw({}, {at})", v[1]));
+                let err = self.temp(&Ty::Text, &format!("vp_file_write({}, {raw})", v[0]));
+                format!("{{ .ok = {err} == NULL, .err = {err} }}")
+            }
+            "files.is_folder" => format!("vp_file_is_folder({})", v[0]),
+            "text.index_of" => {
+                let n = self.temp(&Ty::Int, &format!("vp_text_index_of({}, {})", v[0], v[1]));
+                format!("{{ .has = {n} >= 0, .v = {n} }}")
+            }
+            "text.slice" => format!("vp_text_slice({}, {}, {}, {at})", v[0], v[1], v[2]),
+            "list.to_text" => format!("vp_list_to_text({}, {at})", v[0]),
             "files.exists" => format!("vp_file_exists({})", v[0]),
             "args.list" => "vp_args()".into(),
+            "time.zone" => "vp_time_zone()".into(),
             "time.now" => "vp_time_now()".into(),
             "time.wait" => {
                 put!(self, "vp_time_wait({});", v[0]);

@@ -1,5 +1,5 @@
 ---
-import math, queue, vec
+import alquimia, linaje, vuelo
 ---
 
 // Mapas de casillas.
@@ -27,8 +27,8 @@ pub struct Cell {
     }
 
     // Dónde se dibuja en una vista isométrica.
-    fn to_iso(self, tile_width: float, tile_height: float) -> vec.Vec2 {
-        return vec.Vec2(
+    fn to_iso(self, tile_width: float, tile_height: float) -> vuelo.Vec2 {
+        return vuelo.Vec2(
             x: float(self.x - self.y) * tile_width / 2,
             y: float(self.x + self.y) * tile_height / 2,
         )
@@ -36,10 +36,10 @@ pub struct Cell {
 }
 
 // La casilla que está en un punto de la vista isométrica.
-pub fn from_iso(point: vec.Vec2, tile_width: float, tile_height: float) -> Cell {
+pub fn from_iso(point: vuelo.Vec2, tile_width: float, tile_height: float) -> Cell {
     let a = point.x / tile_width
     let b = point.y / tile_height
-    return Cell(x: math.floor(b + a), y: math.floor(b - a))
+    return Cell(x: alquimia.floor(b + a), y: alquimia.floor(b - a))
 }
 
 pub struct Grid[T] {
@@ -85,7 +85,7 @@ pub struct Grid[T] {
         let first = start.y * self.width + start.x
         let last = goal.y * self.width + goal.x
         steps[first] = 0
-        var pending: queue.Queue[Cell] = queue.Queue()
+        var pending: linaje.Queue[Cell] = linaje.Queue()
         pending.push(start, start.distance(goal))
         while let c = pending.pop() {
             let i = c.y * self.width + c.x

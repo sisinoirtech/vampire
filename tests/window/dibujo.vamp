@@ -1,31 +1,31 @@
 ---
-import window, vec
+import castillo, vuelo
 ---
 
 // Dibuja sin pantalla y lee los colores de vuelta.
-fn cerca(w: window.Window, x: int, y: int, r: int, g: int, b: int) -> bool {
+fn cerca(w: castillo.Window, x: int, y: int, r: int, g: int, b: int) -> bool {
     if let c = w.pixel(x, y) { return abs(c.r - r) < 8 and abs(c.g - g) < 8 and abs(c.b - b) < 8 }
     return false
 }
 
-fn dibuja(w: window.Window) {
-    w.clear(window.rgb(10, 20, 30))
-    w.rect(10, 10, 50, 50, window.rgb(200, 0, 0))
-    let centro = vec.Vec2(x: 160, y: 80)
-    w.polygon([centro - vec.Vec2(y: 20), centro + vec.Vec2(x: 40), centro + vec.Vec2(y: 20), centro - vec.Vec2(x: 40)], window.rgb(0, 200, 0))
-    w.circle(vec.Vec2(x: 260, y: 100), 30, window.rgb(0, 0, 250).fade(128))
-    w.line(vec.Vec2(x: 0, y: 190), vec.Vec2(x: 319, y: 190), window.WHITE)
-    w.text(10, 120, "Hola", 16, window.rgb(500, 200, 0))
+fn dibuja(w: castillo.Window) {
+    w.clear(castillo.rgb(10, 20, 30))
+    w.rect(10, 10, 50, 50, castillo.rgb(200, 0, 0))
+    let centro = vuelo.Vec2(x: 160, y: 80)
+    w.polygon([centro - vuelo.Vec2(y: 20), centro + vuelo.Vec2(x: 40), centro + vuelo.Vec2(y: 20), centro - vuelo.Vec2(x: 40)], castillo.rgb(0, 200, 0))
+    w.circle(vuelo.Vec2(x: 260, y: 100), 30, castillo.rgb(0, 0, 250).fade(128))
+    w.line(vuelo.Vec2(x: 0, y: 190), vuelo.Vec2(x: 319, y: 190), castillo.WHITE)
+    w.text(10, 120, "Hola", 16, castillo.rgb(500, 200, 0))
 }
 
 molly {
-    if let e = window.open("", 0, 10).error() { print(e.message) }
-    var w = window.Window(width: 1, height: 1)
-    if let abierta = window.open("Prueba", 320, 200) { w = abierta } else {
+    if let e = castillo.open("", 0, 10).error() { print(e.message) }
+    var w = castillo.Window(width: 1, height: 1)
+    if let abierta = castillo.open("Prueba", 320, 200) { w = abierta } else {
         print("sin SDL")
         return
     }
-    print(window.open("Otra", 10, 10).error())
+    print(castillo.open("Otra", 10, 10).error())
     var cuadros = 0
     while w.next_frame() {
         cuadros += 1
@@ -42,7 +42,7 @@ molly {
     }
     print("{cuadros} {w.time > 0.0 and w.time < 5.0}")
     // Después de cerrar se puede abrir otra.
-    let otra = try window.open("Otra", 10, 10)
+    let otra = try castillo.open("Otra", 10, 10)
     otra.close()
     print("listo")
 }

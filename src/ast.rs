@@ -15,8 +15,9 @@ pub struct Module {
     pub funcs: Vec<Func>,
     pub molly: Option<Func>,
     pub tests: Vec<Test>,
-    /// Usa alguna función de listas escrita en Vampire; ver `lib/lists.vamp`.
-    pub needs_lists: bool,
+    /// Usa alguna función de listas o de textos escrita en Vampire; ver
+    /// `lib/lists.vamp` y `lib/texts.vamp`.
+    pub needs: [bool; 2],
     /// Viene con Vampire, así que puede usar funciones `native_...`.
     pub bundled: bool,
 }

@@ -1,0 +1,91 @@
+---
+use net
+import disfraz, pergamino
+---
+
+// Pide y envía datos por internet.
+//
+//   let r = try cuervo.get("https://ejemplo.com/puntajes")
+//   if r.is_ok() { print(r.text) }
+//
+// Mientras espera la respuesta el programa se detiene, así que en un juego
+// conviene usarlo fuera de una partida.
+
+extern "http.c" {
+    fn net_start(method: text, url: text)
+    fn net_header(line: text)
+    fn net_body(data: list[int])
+    fn net_send(seconds: float) -> int
+    fn net_problem() -> text
+    fn net_answer_headers() -> text
+    fn net_size() -> int
+    fn net_at(i: int) -> int
+}
+
+pub struct Request {
+    url: text
+    method: text = "GET"
+    headers: dict[text, text] = []
+    body: list[int] = []
+    // Segundos que espera antes de rendirse.
+    patience: float = 30
+
+    fn send(self) -> Response or Error {
+        if not (self.url.starts_with("http://") or self.url.starts_with("https://")) {
+            return Error("`{self.url}` no es una dirección: empieza con https:// o http://")
+        }
+        if len(self.url.words()) != 1 { return Error("una dirección no lleva espacios; se escriben %20") }
+        for k, v in self.headers {
+            if (k + v).contains("\n") or (k + v).contains("\r") { return Error("el dato `{k}` no puede tener saltos de línea") }
+        }
+        unsafe {
+            net_start(self.method.upper(), self.url)
+            for k, v in self.headers { net_header(k + ": " + v) }
+            net_body(self.body)
+            let status = net_send(self.patience)
+            if status < 0 { return Error("no se pudo conectar con {self.url.after("://").before("/")}: {net_problem()}") }
+            var bytes: list[int] = []
+            for i in 0..net_size() { bytes.push(net_at(i)) }
+            var headers: dict[text, text] = []
+            for line in net_answer_headers().lines().skip(1) {
+                if line.contains(":") { headers[line.before(":").lower()] = line.after(":").trim() }
+            }
+            return Response(status: status, headers: headers, bytes: bytes, text: disfraz.utf8(bytes) ?? "")
+        }
+    }
+}
+
+pub struct Response {
+    // 200 es que todo salió bien; 404, que no existe.
+    status: int
+    // Con los nombres en minúsculas.
+    headers: dict[text, text]
+    bytes: list[int]
+    // Vacío si la respuesta no es texto.
+    text: text
+
+    fn is_ok(self) -> bool { return self.status >= 200 and self.status < 300 }
+    fn header(self, name: text) -> text? { return self.headers[name.lower()] }
+    fn json(self) -> pergamino.Json or Error { return pergamino.parse(self.text) }
+}
+
+pub fn get(url: text) -> Response or Error { return Request(url: url).send() }
+
+pub fn post_json(url: text, data: pergamino.Json) -> Response or Error {
+    return Request(
+        url: url,
+        method: "POST",
+        headers: ["Content-Type": "application/json"],
+        body: data.write().bytes(),
+    ).send()
+}
+
+// Como lo envía un formulario de una página.
+pub fn post_form(url: text, fields: dict[text, text]) -> Response or Error {
+    return Request(
+        url: url,
+        method: "POST",
+        headers: ["Content-Type": "application/x-www-form-urlencoded"],
+        body: disfraz.query(fields).bytes(),
+    ).send()
+}

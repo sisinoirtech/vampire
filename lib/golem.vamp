@@ -1,0 +1,382 @@
+---
+import vuelo, alquimia
+---
+
+// Física en 2D: gravedad, choques, rebotes, roce y empujes.
+//
+//   var mundo = golem.World(gravity: vuelo.Vec2(y: 900))
+//   let piso = mundo.add(golem.wall(vuelo.Vec2(x: 400, y: 580), 800, 40))
+//   let luna = mundo.add(golem.Body(position: vuelo.Vec2(x: 100), shape: golem.box(24, 40)))
+//   mundo.step(w.dt)
+//   mundo.bodies[luna].position
+//
+// En pantalla `y` crece hacia abajo, así que la gravedad es positiva. Para un
+// juego visto desde arriba se deja en cero. Las cajas no giran.
+
+pub enum Shape {
+    Circle(radius: float)
+    // Mide el doble de esto por lado.
+    Box(half: vuelo.Vec2)
+}
+
+pub fn circle(radius: float) -> Shape { return Shape.Circle(radius) }
+pub fn box(width: float, height: float) -> Shape { return Shape.Box(vuelo.Vec2(x: width / 2, y: height / 2)) }
+
+pub struct Body {
+    // El centro.
+    position: vuelo.Vec2 = vuelo.Vec2()
+    velocity: vuelo.Vec2 = vuelo.Vec2()
+    shape: Shape = Shape.Circle(10)
+    // Cuánto cuesta moverlo. Con 0 nada lo mueve: sirve para muros y pisos, y
+    // para plataformas, que sí avanzan según su velocidad.
+    mass: float = 1
+    // De 0, que no rebota, a 1, que rebota entero.
+    bounce: float = 0
+    // Cuánto frena al rozar con otro.
+    friction: float = 0.4
+    // Cuánto frena solo, por segundo. Útil en juegos vistos desde arriba.
+    drag: float = 0
+    // Cuánto le afecta la gravedad del mundo.
+    weight: float = 1
+    // Avisa de los choques, pero lo atraviesan: monedas, puertas, zonas.
+    ghost: bool = false
+    // Solo choca con los de su misma capa, o con todos si alguno es 0.
+    layer: int = 0
+    active: bool = true
+
+    fn half(self) -> vuelo.Vec2 {
+        match self.shape {
+            Circle(r): return vuelo.Vec2(x: r, y: r)
+            Box(h): return h
+        }
+    }
+
+    // Un golpe instantáneo.
+    fn push(var self, impulse: vuelo.Vec2) {
+        if self.mass > 0.0 { self.velocity += impulse / self.mass }
+    }
+
+    fn contains(self, p: vuelo.Vec2) -> bool {
+        let d = p - self.position
+        match self.shape {
+            Circle(r): return d.dot(d) <= r * r
+            Box(h): return abs(d.x) <= h.x and abs(d.y) <= h.y
+        }
+    }
+}
+
+// Un cuerpo que no se mueve.
+pub fn wall(position: vuelo.Vec2, width: float, height: float) -> Body {
+    return Body(position: position, shape: box(width, height), mass: 0)
+}
+
+pub struct Contact {
+    // Posición en `bodies` de los dos que se tocan.
+    a: int
+    b: int
+    // Hacia dónde empuja a `b`, con largo 1.
+    normal: vuelo.Vec2
+    // Cuánto se metieron uno en otro.
+    depth: float
+}
+
+pub struct Hit {
+    body: int
+    point: vuelo.Vec2
+    normal: vuelo.Vec2
+    distance: float
+}
+
+pub struct World {
+    gravity: vuelo.Vec2 = vuelo.Vec2()
+    bodies: list[Body] = []
+    // Los que se tocaron en el último paso, cada par una sola vez.
+    contacts: list[Contact] = []
+
+    // Agrega un cuerpo y entrega su posición en `bodies`.
+    fn add(var self, b: Body) -> int {
+        self.bodies.push(b)
+        return len(self.bodies) - 1
+    }
+
+    // Avanza `dt` segundos, en pasos chicos para que los choques sean firmes.
+    fn step(var self, dt: float) {
+        if dt <= 0.0 { return }
+        let parts = max(alquimia.ceil(min(dt, 0.25) * 240 - 0.01), 1)
+        let part = min(dt, 0.25) / float(parts)
+        var seen: dict[Pair, bool] = []
+        var all: list[Contact] = []
+        for _ in 0..parts {
+            for c in self.advance(part) {
+                let pair = Pair(a: c.a, b: c.b)
+                if not seen.contains(pair) {
+                    seen[pair] = true
+                    all.push(c)
+                }
+            }
+        }
+        self.contacts = all
+    }
+
+    fn advance(var self, dt: float) -> list[Contact] {
+        for i in 0..len(self.bodies) {
+            if not self.bodies[i].active { continue }
+            if self.bodies[i].mass > 0.0 {
+                self.bodies[i].velocity += self.gravity * self.bodies[i].weight * dt
+                self.bodies[i].velocity *= 1.0 / (1.0 + self.bodies[i].drag * dt)
+            }
+            self.bodies[i].position += self.free_way(i, self.bodies[i].velocity * dt)
+        }
+        let found = self.touching()
+        // Varias vueltas, para que un choque se note en los que están detrás.
+        for turn in 0..6 {
+            for c in found { self.bounce_off(c, turn == 0) }
+        }
+        for c in found { self.separate(c) }
+        return found
+    }
+
+    // Cuánto puede avanzar un cuerpo antes de chocar. Solo hace falta mirarlo en
+    // los que van tan rápido que saltarían por encima de otro.
+    fn free_way(self, i: int, way: vuelo.Vec2) -> vuelo.Vec2 {
+        let b = self.bodies[i]
+        let half = b.half()
+        let size = min(half.x, half.y)
+        let far = way.length()
+        if far <= size or b.ghost { return way }
+        if let h = self.ray(b.position, b.position + way, i) {
+            let other = self.bodies[h.body].layer
+            if other == b.layer or other == 0 or b.layer == 0 { return way * (max(h.distance - size + 0.1, 0.0) / far) }
+        }
+        return way
+    }
+
+    // Los pares que se tocan ahora.
+    fn touching(self) -> list[Contact] {
+        var edges: list[Edge] = []
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            if b.active { edges.push(Edge(low: b.position.x - b.half().x, high: b.position.x + b.half().x, body: i)) }
+        }
+        // De izquierda a derecha: cada uno se compara solo con los que alcanza.
+        edges = edges.sorted_by((e) => e.low)
+        var out: list[Contact] = []
+        for i in 0..len(edges) {
+            var j = i + 1
+            while j < len(edges) and edges[j].low < edges[i].high {
+                let a = min(edges[i].body, edges[j].body)
+                let b = max(edges[i].body, edges[j].body)
+                if let c = self.meet(a, b) { out.push(c) }
+                j += 1
+            }
+        }
+        return out
+    }
+
+    fn meet(self, a: int, b: int) -> Contact? {
+        let x = self.bodies[a]
+        let y = self.bodies[b]
+        if x.mass == 0.0 and y.mass == 0.0 and not x.ghost and not y.ghost { return none }
+        if x.layer != y.layer and x.layer != 0 and y.layer != 0 { return none }
+        if let o = overlap(x, y) { return Contact(a: a, b: b, normal: o.normal, depth: o.depth) }
+        return none
+    }
+
+    fn bounce_off(var self, c: Contact, first: bool) {
+        let a = self.bodies[c.a]
+        let b = self.bodies[c.b]
+        if a.ghost or b.ghost { return }
+        let give_a = inverse(a.mass)
+        let give_b = inverse(b.mass)
+        let speed = (b.velocity - a.velocity).dot(c.normal)
+        // Ya se están alejando.
+        if speed >= 0.0 { return }
+        // Los toques suaves no rebotan: así las cosas se quedan quietas.
+        var bounce = 0.0
+        if first and speed < -20.0 { bounce = max(a.bounce, b.bounce) }
+        let j = -(1.0 + bounce) * speed / (give_a + give_b)
+        self.bodies[c.a].velocity -= c.normal * (j * give_a)
+        self.bodies[c.b].velocity += c.normal * (j * give_b)
+
+        let side = vuelo.Vec2(x: -c.normal.y, y: c.normal.x)
+        let slide = (self.bodies[c.b].velocity - self.bodies[c.a].velocity).dot(side)
+        let limit = j * alquimia.sqrt(a.friction * b.friction)
+        let f = max(-limit, min(limit, -slide / (give_a + give_b)))
+        self.bodies[c.a].velocity -= side * (f * give_a)
+        self.bodies[c.b].velocity += side * (f * give_b)
+    }
+
+    // Saca a uno de adentro del otro, según su masa.
+    fn separate(var self, c: Contact) {
+        let a = self.bodies[c.a]
+        let b = self.bodies[c.b]
+        if a.ghost or b.ghost { return }
+        if let o = overlap(a, b) {
+            // Se deja un poco para que sigan tocándose.
+            let move = o.normal * (max(o.depth - 0.01, 0.0) / (inverse(a.mass) + inverse(b.mass)))
+            self.bodies[c.a].position -= move * inverse(a.mass)
+            self.bodies[c.b].position += move * inverse(b.mass)
+        }
+    }
+
+    // Los que tocaron a este cuerpo en el último paso.
+    fn touched_by(self, body: int) -> list[int] {
+        var out: list[int] = []
+        for c in self.contacts {
+            if c.a == body { out.push(c.b) }
+            if c.b == body { out.push(c.a) }
+        }
+        return out
+    }
+
+    // Si está apoyado en algo, según hacia dónde cae. Sirve para saltar.
+    fn is_on_ground(self, body: int) -> bool {
+        let down = self.gravity.normalized()
+        for c in self.contacts {
+            if self.bodies[c.a].ghost or self.bodies[c.b].ghost { continue }
+            if c.a == body and c.normal.dot(down) > 0.5 { return true }
+            if c.b == body and c.normal.dot(down) < -0.5 { return true }
+        }
+        return false
+    }
+
+    // Los que cubren un punto, por ejemplo el del ratón.
+    fn at(self, p: vuelo.Vec2) -> list[int] {
+        var out: list[int] = []
+        for i in 0..len(self.bodies) {
+            if self.bodies[i].active and self.bodies[i].contains(p) { out.push(i) }
+        }
+        return out
+    }
+
+    // Lo primero que encuentra una línea recta entre dos puntos. Sirve para
+    // disparos y para saber si alguien ve a otro. `skip` es quien dispara; -1
+    // si nadie.
+    fn ray(self, from: vuelo.Vec2, to: vuelo.Vec2, skip: int) -> Hit? {
+        var best: Hit? = none
+        var near = (to - from).length()
+        let way = (to - from).normalized()
+        for i in 0..len(self.bodies) {
+            let b = self.bodies[i]
+            if i == skip or not b.active or b.ghost { continue }
+            if let h = cross(b, from, way) {
+                if h.distance <= near {
+                    near = h.distance
+                    best = Hit(body: i, point: h.point, normal: h.normal, distance: h.distance)
+                }
+            }
+        }
+        return best
+    }
+}
+
+struct Pair {
+    a: int
+    b: int
+}
+
+struct Edge {
+    low: float
+    high: float
+    body: int
+}
+
+struct Overlap {
+    normal: vuelo.Vec2
+    depth: float
+}
+
+fn inverse(mass: float) -> float {
+    if mass <= 0.0 { return 0 }
+    return 1.0 / mass
+}
+
+fn side_of(x: float) -> float {
+    if x < 0.0 { return -1 }
+    return 1
+}
+
+fn overlap(a: Body, b: Body) -> Overlap? {
+    let d = b.position - a.position
+    match a.shape {
+        Circle(ra): {
+            match b.shape {
+                Circle(rb): {
+                    let far = d.length()
+                    if far >= ra + rb { return none }
+                    if far == 0.0 { return Overlap(normal: vuelo.Vec2(y: 1), depth: ra + rb) }
+                    return Overlap(normal: d / far, depth: ra + rb - far)
+                }
+                Box(h): {
+                    if let o = circle_in_box(d * -1.0, ra, h) { return Overlap(normal: o.normal * -1.0, depth: o.depth) }
+                    return none
+                }
+            }
+        }
+        Box(ha): {
+            match b.shape {
+                Circle(rb): return circle_in_box(d, rb, ha)
+                Box(hb): {
+                    let x = ha.x + hb.x - abs(d.x)
+                    let y = ha.y + hb.y - abs(d.y)
+                    if x <= 0.0 or y <= 0.0 { return none }
+                    // Se separan por donde están menos metidas.
+                    if x < y { return Overlap(normal: vuelo.Vec2(x: side_of(d.x)), depth: x) }
+                    return Overlap(normal: vuelo.Vec2(y: side_of(d.y)), depth: y)
+                }
+            }
+        }
+    }
+}
+
+// Un círculo en `d`, visto desde el centro de una caja.
+fn circle_in_box(d: vuelo.Vec2, r: float, h: vuelo.Vec2) -> Overlap? {
+    let near = vuelo.Vec2(x: max(-h.x, min(h.x, d.x)), y: max(-h.y, min(h.y, d.y)))
+    let gap = d - near
+    let far = gap.length()
+    if far >= r { return none }
+    if far > 0.0 { return Overlap(normal: gap / far, depth: r - far) }
+    // El centro está adentro.
+    let x = h.x - abs(d.x)
+    let y = h.y - abs(d.y)
+    if x < y { return Overlap(normal: vuelo.Vec2(x: side_of(d.x)), depth: x + r) }
+    return Overlap(normal: vuelo.Vec2(y: side_of(d.y)), depth: y + r)
+}
+
+fn cross(b: Body, from: vuelo.Vec2, way: vuelo.Vec2) -> Hit? {
+    let d = b.position - from
+    match b.shape {
+        Circle(r): {
+            let along = d.dot(way)
+            let away = d.dot(d) - along * along
+            if away > r * r { return none }
+            let t = along - alquimia.sqrt(r * r - away)
+            if t < 0.0 { return none }
+            let p = from + way * t
+            return Hit(body: 0, point: p, normal: (p - b.position) / r, distance: t)
+        }
+        Box(h): {
+            var enter = -1.0
+            var leave = 1000000000000.0
+            var normal = vuelo.Vec2()
+            for axis in [vuelo.Vec2(x: 1), vuelo.Vec2(y: 1)] {
+                let speed = way.dot(axis)
+                let middle = d.dot(axis)
+                let half = h.dot(axis)
+                if speed == 0.0 {
+                    if abs(middle) > half { return none }
+                    continue
+                }
+                let t = middle / speed
+                let width = half / abs(speed)
+                if t - width > enter {
+                    enter = t - width
+                    normal = axis * -side_of(speed)
+                }
+                leave = min(leave, t + width)
+            }
+            if enter < 0.0 or enter > leave { return none }
+            return Hit(body: 0, point: from + way * enter, normal: normal, distance: enter)
+        }
+    }
+}

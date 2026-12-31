@@ -1,6 +1,6 @@
 ---
 use files
-import window
+import castillo
 ---
 
 // Imágenes: dibujos en archivos PNG, o hechos con código.
@@ -22,13 +22,13 @@ extern "window.c" {
 
 let CLOSED = "abre la ventana antes de cargar imágenes"
 
-fn ready(id: int, width: int, height: int) -> window.Image or Error {
+fn ready(id: int, width: int, height: int) -> castillo.Image or Error {
     if id == 0 { return Error("la tarjeta de video no aceptó una imagen de {width} por {height}") }
-    return window.Image(id: id, width: width, height: height)
+    return castillo.Image(id: id, width: width, height: height)
 }
 
 // Una ruta relativa parte de la carpeta del programa.
-pub fn load(path: text) -> window.Image or Error {
+pub fn load(path: text) -> castillo.Image or Error {
     unsafe {
         if not vw_is_open() { return Error(CLOSED) }
         if let image = img_load(path) {
@@ -44,7 +44,7 @@ pub fn load(path: text) -> window.Image or Error {
 
 // Un dibujo hecho con letras: cada una es un punto del color que le da `colors`.
 // Las que no están ahí, como el espacio, quedan transparentes.
-pub fn from_text(rows: list[text], colors: dict[text, window.Color]) -> window.Image or Error {
+pub fn from_text(rows: list[text], colors: dict[text, castillo.Color]) -> castillo.Image or Error {
     if len(rows) == 0 or len(rows[0]) == 0 { return Error("el dibujo está vacío") }
     let width = len(rows[0])
     var pixels: list[int] = []

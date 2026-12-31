@@ -1,5 +1,5 @@
 ---
-import vec
+import vuelo
 ---
 
 // Ventana, dibujo, teclado y ratón.
@@ -78,7 +78,7 @@ pub struct Look {
     color: Color = WHITE
     // Qué punto de la imagen queda en el lugar pedido y sirve de eje al girar:
     // 0, 0 es la esquina de arriba a la izquierda, y 0.5, 1 el centro de abajo.
-    pivot: vec.Vec2 = vec.Vec2()
+    pivot: vuelo.Vec2 = vuelo.Vec2()
 }
 
 fn key_code(name: text) -> int {
@@ -121,7 +121,7 @@ pub struct Window {
     // La tecla se apretó en este cuadro.
     fn was_pressed(self, key: text) -> bool { unsafe { return vw_key_pressed(key_code(key)) } }
 
-    fn mouse(self) -> vec.Vec2 { unsafe { return vec.Vec2(x: vw_mouse_x(), y: vw_mouse_y()) } }
+    fn mouse(self) -> vuelo.Vec2 { unsafe { return vuelo.Vec2(x: vw_mouse_x(), y: vw_mouse_y()) } }
     fn mouse_down(self, button: text) -> bool { unsafe { return vw_mouse_down(button_code(button)) } }
     fn mouse_pressed(self, button: text) -> bool { unsafe { return vw_mouse_pressed(button_code(button)) } }
 
@@ -132,12 +132,12 @@ pub struct Window {
         unsafe { vw_rect(x, y, width, height, color.r, color.g, color.b, color.a) }
     }
 
-    fn line(self, from: vec.Vec2, to: vec.Vec2, color: Color) {
+    fn line(self, from: vuelo.Vec2, to: vuelo.Vec2, color: Color) {
         unsafe { vw_line(from.x, from.y, to.x, to.y, color.r, color.g, color.b, color.a) }
     }
 
     // Una figura sin entradas, como un triángulo o un rombo.
-    fn polygon(self, points: list[vec.Vec2], color: Color) {
+    fn polygon(self, points: list[vuelo.Vec2], color: Color) {
         var flat: list[float] = []
         for p in points {
             flat.push(p.x)
@@ -146,24 +146,24 @@ pub struct Window {
         unsafe { vw_polygon(flat, color.r, color.g, color.b, color.a) }
     }
 
-    fn circle(self, center: vec.Vec2, radius: float, color: Color) {
+    fn circle(self, center: vuelo.Vec2, radius: float, color: Color) {
         let sides = max(12, min(96, int(radius) ?? 96))
-        var points: list[vec.Vec2] = []
+        var points: list[vuelo.Vec2] = []
         for i in 0..sides {
-            points.push(center + vec.from_angle(float(i) * 6.283185307179586 / float(sides)) * radius)
+            points.push(center + vuelo.from_angle(float(i) * 6.283185307179586 / float(sides)) * radius)
         }
         self.polygon(points, color)
     }
 
     // Dibuja una imagen con su esquina de arriba a la izquierda en `at`.
-    fn image(self, image: Image, at: vec.Vec2) {
+    fn image(self, image: Image, at: vuelo.Vec2) {
         self.image_part(image, Part(x: 0, y: 0, width: float(image.width), height: float(image.height)), at, Look())
     }
 
     // Dibuja una parte de una imagen, con todas las opciones.
-    fn image_part(self, image: Image, part: Part, at: vec.Vec2, look: Look) {
-        let size = vec.Vec2(x: part.width, y: part.height) * look.scale
-        let pivot = vec.Vec2(x: size.x * look.pivot.x, y: size.y * look.pivot.y)
+    fn image_part(self, image: Image, part: Part, at: vuelo.Vec2, look: Look) {
+        let size = vuelo.Vec2(x: part.width, y: part.height) * look.scale
+        let pivot = vuelo.Vec2(x: size.x * look.pivot.x, y: size.y * look.pivot.y)
         let corner = at - pivot
         let c = look.color
         unsafe {
