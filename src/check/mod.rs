@@ -815,7 +815,8 @@ pub fn permissions() -> &'static [(&'static str, &'static str)] {
 
 fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<Line> {
     let mut out: Vec<Line> = vec![];
-    let mut add = |text: String, at: Option<&'static str>, private: bool| out.push(Line { text, at, private });
+    let mut add =
+        |text: String, at: Option<&'static str>, private: bool| out.push(Line { text, at, private });
     for (p, _) in &d.scopes[m].uses {
         add(format!("use {p}"), None, true);
     }
@@ -832,7 +833,11 @@ fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<Line> {
     for s in &module.structs {
         let Some((Item::Struct(i), _)) = d.scopes[m].names.get(s.name.text) else { continue };
         let def = &d.structs[*i];
-        add(format!("{}struct {}{}", public(s.public), s.name.text, d.brackets(&def.generics)), Some(s.name.text), !s.public);
+        add(
+            format!("{}struct {}{}", public(s.public), s.name.text, d.brackets(&def.generics)),
+            Some(s.name.text),
+            !s.public,
+        );
         for f in &def.fields {
             add(format!("    {}: {}", f.name, d.show(&f.ty)), Some(f.name), f.private);
         }
@@ -844,7 +849,11 @@ fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<Line> {
     for e in &module.enums {
         let Some((Item::Enum(i), _)) = d.scopes[m].names.get(e.name.text) else { continue };
         let def = &d.enums[*i];
-        add(format!("{}enum {}{}", public(e.public), e.name.text, d.brackets(&def.generics)), Some(e.name.text), !e.public);
+        add(
+            format!("{}enum {}{}", public(e.public), e.name.text, d.brackets(&def.generics)),
+            Some(e.name.text),
+            !e.public,
+        );
         for (name, data) in &def.cases {
             let data: Vec<_> = data.iter().map(|(n, t)| format!("{n}: {}", d.show(t))).collect();
             let data = if data.is_empty() { String::new() } else { format!("({})", data.join(", ")) };
@@ -869,7 +878,11 @@ fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<Line> {
         let Some((Item::Alias(i), _)) = d.scopes[m].names.get(a.name.text) else { continue };
         let gs = &d.aliases[*i].generics;
         let ty = d.show(&d.ty(m, &a.ty, gs, &mut vec![]));
-        add(format!("{}type {}{} = {ty}", public(a.public), a.name.text, d.brackets(gs)), Some(a.name.text), !a.public);
+        add(
+            format!("{}type {}{} = {ty}", public(a.public), a.name.text, d.brackets(gs)),
+            Some(a.name.text),
+            !a.public,
+        );
     }
     for f in &module.funcs {
         if let Some((Item::Func(i), p)) = d.scopes[m].names.get(f.name.text) {

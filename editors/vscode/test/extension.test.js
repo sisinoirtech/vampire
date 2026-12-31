@@ -77,10 +77,47 @@ const vscode = {
         }
     },
     TaskScope: { Global: 1 },
+    CompletionItem: class {
+        constructor(label, kind) {
+            Object.assign(this, { label, kind });
+        }
+    },
+    Hover: class {
+        constructor(contents) {
+            this.contents = contents;
+        }
+    },
+    MarkdownString: class {
+        constructor(value) {
+            this.value = value;
+        }
+    },
+    Location: class {
+        constructor(uri, range) {
+            Object.assign(this, { uri, range });
+        }
+    },
+    SignatureHelp: class {},
+    SignatureInformation: class {
+        constructor(label) {
+            this.label = label;
+        }
+    },
+    ParameterInformation: class {
+        constructor(label) {
+            this.label = label;
+        }
+    },
+    TextEdit: { replace: (range, text) => ({ range, text }) },
     languages: {
         createDiagnosticCollection: () => ({ set: (u, l) => shown.set(u.toString(), l), dispose() {} }),
         registerCodeLensProvider: (_, p) => ((providers.lenses = p), disposable),
         registerDocumentSymbolProvider: (_, p) => ((providers.symbols = p), disposable),
+        registerCompletionItemProvider: (_, p) => ((providers.complete = p), disposable),
+        registerHoverProvider: (_, p) => ((providers.hover = p), disposable),
+        registerDefinitionProvider: (_, p) => ((providers.definition = p), disposable),
+        registerSignatureHelpProvider: (_, p) => ((providers.signature = p), disposable),
+        registerDocumentFormattingEditProvider: (_, p) => ((providers.format = p), disposable),
     },
     window: {
         createOutputChannel: () => ({ appendLine() {}, dispose() {} }),
@@ -105,10 +142,14 @@ const load = Module._load;
 Module._load = (name, ...rest) => (name === "vscode" ? vscode : load(name, ...rest));
 
 const extension = require("../extension.js");
-extension.activate({ subscriptions: [] });
+const context = { subscriptions: [] };
+extension.activate(context);
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vampire-ext-"));
-test.after(() => fs.rmSync(dir, { recursive: true }));
+test.after(() => {
+    context.subscriptions.forEach((s) => s.dispose());
+    fs.rmSync(dir, { recursive: true });
+});
 
 function open(name, code) {
     const file = path.join(dir, name);
@@ -158,6 +199,24 @@ test("muestra y borra errores sin guardar", async () => {
     edit(doc, "molly {\n    let n = 1\n    n = 2\n}\n");
     const [e] = await until(doc.fileName, (l) => l.length === 1);
     assert.match(e.message, /no puede cambiar\nAyuda: .*`var n`/);
+});
+
+test("sugiere, muestra tipos, salta y ordena", async () => {
+    const code = "// Un gato.\nstruct Gato {\n    vidas: int = 7\n    // Hace miau.\n    fn miau(self, veces: int) -> text { return \"ñ\" }\n}\nmolly {\n    let g = Gato()\n    g.\n}\n";
+    const doc = open("sugiere.vamp", code);
+    const items = await providers.complete.provideCompletionItems(doc, { line: 8, character: 6 });
+    assert.deepEqual(items.map((i) => i.label).sort(), ["miau", "vidas"]);
+    assert.equal(items.find((i) => i.label === "miau").documentation, "Hace miau.");
+
+    doc.code = code.replace("g.\n", "print( g.miau(2) )\n");
+    const hover = await providers.hover.provideHover(doc, { line: 8, character: 15 });
+    assert.match(hover.contents.value, /fn miau\(veces: int\) -> text[^]*Hace miau\./);
+    const jump = await providers.definition.provideDefinition(doc, { line: 8, character: 15 });
+    assert.deepEqual([jump.uri.fsPath, jump.range.start], [doc.fileName, { line: 4, character: 7 }]);
+    const help = await providers.signature.provideSignatureHelp(doc, { line: 8, character: 18 });
+    assert.deepEqual(help.signatures[0].parameters.map((p) => p.label), ["veces: int"]);
+    const [edit] = await providers.format.provideDocumentFormattingEdits(doc);
+    assert.ok(edit.text.includes("    print(g.miau(2))\n"));
 });
 
 test("escribir rápido deja solo el último resultado", async () => {

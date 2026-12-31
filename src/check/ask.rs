@@ -40,9 +40,44 @@ pub(super) fn found(hints: Vec<Hint>) {
 }
 
 const KEYWORDS: &[&str] = &[
-    "let", "var", "if", "elif", "else", "for", "in", "while", "match", "return", "break", "continue", "fn", "struct",
-    "enum", "interface", "type", "pub", "private", "and", "or", "not", "true", "false", "none", "try", "defer",
-    "yield", "unsafe", "import", "use", "test", "molly", "as", "step", "when", "module", "extern",
+    "let",
+    "var",
+    "if",
+    "elif",
+    "else",
+    "for",
+    "in",
+    "while",
+    "match",
+    "return",
+    "break",
+    "continue",
+    "fn",
+    "struct",
+    "enum",
+    "interface",
+    "type",
+    "pub",
+    "private",
+    "and",
+    "or",
+    "not",
+    "true",
+    "false",
+    "none",
+    "try",
+    "defer",
+    "yield",
+    "unsafe",
+    "import",
+    "use",
+    "test",
+    "molly",
+    "as",
+    "step",
+    "when",
+    "module",
+    "extern",
 ];
 
 /// Las funciones del lenguaje, y cómo se llaman.
@@ -61,10 +96,22 @@ const SIGNATURES: &[(&str, &str)] = &[
 ];
 
 const TEXT_METHODS: &[&str] = &[
-    "contains", "starts_with", "ends_with", "trim", "replace", "split", "chars", "codes", "bytes", "slice", "index_of",
-    "upper", "lower",
+    "contains",
+    "starts_with",
+    "ends_with",
+    "trim",
+    "replace",
+    "split",
+    "chars",
+    "codes",
+    "bytes",
+    "slice",
+    "index_of",
+    "upper",
+    "lower",
 ];
-const LIST_METHODS: &[&str] = &["to_text", "contains", "slice", "join", "sorted", "push", "insert", "pop", "remove"];
+const LIST_METHODS: &[&str] =
+    &["to_text", "contains", "slice", "join", "sorted", "push", "insert", "pop", "remove"];
 
 impl Decls<'_> {
     pub(super) fn brackets(&self, gs: &[Ty]) -> String {
@@ -105,9 +152,21 @@ impl Decls<'_> {
     fn hint(&self, name: &'static str, item: Item) -> Hint {
         let (kind, detail, at) = match item {
             Item::Func(i) => ("function", self.signature(i, 0, 0), self.sigs[i].name),
-            Item::Struct(i) => ("struct", format!("struct {}{}", name, self.brackets(&self.structs[i].generics)), self.structs[i].name),
-            Item::Enum(i) => ("enum", format!("enum {}{}", name, self.brackets(&self.enums[i].generics)), self.enums[i].name),
-            Item::Const(i) => ("const", format!("let {name}: {}", self.consts[i].ty.get().map_or("?".into(), |t| self.show(t))), name),
+            Item::Struct(i) => (
+                "struct",
+                format!("struct {}{}", name, self.brackets(&self.structs[i].generics)),
+                self.structs[i].name,
+            ),
+            Item::Enum(i) => (
+                "enum",
+                format!("enum {}{}", name, self.brackets(&self.enums[i].generics)),
+                self.enums[i].name,
+            ),
+            Item::Const(i) => (
+                "const",
+                format!("let {name}: {}", self.consts[i].ty.get().map_or("?".into(), |t| self.show(t))),
+                name,
+            ),
             Item::Module(_) => ("module", format!("import {name}"), name),
             Item::Interface(i) => ("type", format!("interface {name}"), self.interfaces[i].name),
             Item::Alias(_) => ("type", format!("type {name}"), name),
@@ -118,18 +177,41 @@ impl Decls<'_> {
     /// Lo que ofrece un archivo a los demás.
     pub(super) fn module_hints(&self, m: usize) -> Vec<Hint> {
         let names = self.scopes[m].names.iter();
-        names.filter(|(_, (i, p))| *p && !matches!(i, Item::Module(_))).map(|(n, (i, _))| self.hint(n, *i)).collect()
+        names
+            .filter(|(_, (i, p))| *p && !matches!(i, Item::Module(_)))
+            .map(|(n, (i, _))| self.hint(n, *i))
+            .collect()
     }
 
     pub(super) fn permission_hints(&self, name: &str) -> Vec<Hint> {
         const ALL: &[&str] = &[
-            "read", "write", "exists", "append", "delete", "copy", "move", "list", "make_folder", "is_folder", "size",
-            "modified", "read_bytes", "write_bytes", "now", "zone", "wait",
+            "read",
+            "write",
+            "exists",
+            "append",
+            "delete",
+            "copy",
+            "move",
+            "list",
+            "make_folder",
+            "is_folder",
+            "size",
+            "modified",
+            "read_bytes",
+            "write_bytes",
+            "now",
+            "zone",
+            "wait",
         ];
         let mut out = vec![];
         for n in ALL {
             if let Some((_, params, ret)) = guarded(name, n) {
-                out.push(Hint { name: (*n).into(), kind: "function", detail: self.call(n, &params, &ret), at: None });
+                out.push(Hint {
+                    name: (*n).into(),
+                    kind: "function",
+                    detail: self.call(n, &params, &ret),
+                    at: None,
+                });
             }
         }
         out
@@ -145,7 +227,12 @@ impl Decls<'_> {
         let show = |(name, data): &(&'static str, Vec<(&'static str, Ty)>)| {
             let data: Vec<_> = data.iter().map(|(n, t)| format!("{n}: {}", self.show(t))).collect();
             let data = if data.is_empty() { String::new() } else { format!("({})", data.join(", ")) };
-            Hint { name: name.to_string(), kind: "case", detail: format!("{}.{name}{data}", self.enums[e].name), at: Some(name) }
+            Hint {
+                name: name.to_string(),
+                kind: "case",
+                detail: format!("{}.{name}{data}", self.enums[e].name),
+                at: Some(name),
+            }
         };
         self.enums[e].cases.iter().map(show).collect()
     }
@@ -154,7 +241,16 @@ impl Decls<'_> {
     pub(super) fn field_hints(&self, s: usize) -> Vec<Hint> {
         let def = &self.structs[s];
         let show = |t: &Ty| self.show(t);
-        def.fields.iter().filter(|f| !f.private).map(|f| Hint { name: f.name.into(), kind: "field", detail: format!("{}: {}", f.name, show(&f.ty)), at: Some(f.name) }).collect()
+        def.fields
+            .iter()
+            .filter(|f| !f.private)
+            .map(|f| Hint {
+                name: f.name.into(),
+                kind: "field",
+                detail: format!("{}: {}", f.name, show(&f.ty)),
+                at: Some(f.name),
+            })
+            .collect()
     }
 
     /// Lo que va después de un punto. `from` es el archivo que pregunta.
@@ -165,7 +261,12 @@ impl Decls<'_> {
                 let s = &self.structs[*i];
                 for f in s.fields.iter().filter(|f| !f.private || s.module == from) {
                     let detail = format!("{}: {}", f.name, self.show(&f.ty.with(args)));
-                    out.push(Hint { name: f.name.into(), kind: "field", detail, at: (!s.tuple).then_some(f.name) });
+                    out.push(Hint {
+                        name: f.name.into(),
+                        kind: "field",
+                        detail,
+                        at: (!s.tuple).then_some(f.name),
+                    });
                 }
                 (Some(&s.methods), s.module, s.generics.len())
             }
@@ -173,7 +274,12 @@ impl Decls<'_> {
             Ty::Interface(i) => {
                 for m in &self.interfaces[*i].methods {
                     let params: Vec<_> = m.params.iter().map(|p| p.1.clone()).collect();
-                    out.push(Hint { name: m.name.into(), kind: "function", detail: self.call(m.name, &params, &m.ret), at: Some(m.name) });
+                    out.push(Hint {
+                        name: m.name.into(),
+                        kind: "function",
+                        detail: self.call(m.name, &params, &m.ret),
+                        at: Some(m.name),
+                    });
                 }
                 (None, 0, 0)
             }
@@ -182,7 +288,12 @@ impl Decls<'_> {
         for (name, i) in methods.into_iter().flatten() {
             let s = &self.sigs[*i];
             if s.this != SelfKind::None && (!s.private || module == from) {
-                out.push(Hint { name: name.to_string(), kind: "function", detail: self.signature(*i, outer, 1), at: Some(s.name) });
+                out.push(Hint {
+                    name: name.to_string(),
+                    kind: "function",
+                    detail: self.signature(*i, outer, 1),
+                    at: Some(s.name),
+                });
             }
         }
         let builtin: &[&str] = match ty {
@@ -195,7 +306,12 @@ impl Decls<'_> {
         };
         for n in builtin {
             if let Some(m) = method(ty, n) {
-                out.push(Hint { name: (*n).into(), kind: "function", detail: self.call(n, &m.params, &m.ret), at: None });
+                out.push(Hint {
+                    name: (*n).into(),
+                    kind: "function",
+                    detail: self.call(n, &m.params, &m.ret),
+                    at: None,
+                });
             }
         }
         // Las que están escritas en Vampire.
@@ -207,7 +323,12 @@ impl Decls<'_> {
         if let Some((Some(m), names)) = auto {
             for n in names {
                 if let Some((Item::Func(i), _)) = self.scopes[m].names.get(n) {
-                    out.push(Hint { name: (*n).into(), kind: "function", detail: self.signature(*i, 0, 1), at: Some(self.sigs[*i].name) });
+                    out.push(Hint {
+                        name: (*n).into(),
+                        kind: "function",
+                        detail: self.signature(*i, 0, 1),
+                        at: Some(self.sigs[*i].name),
+                    });
                 }
             }
         }
@@ -216,8 +337,16 @@ impl Decls<'_> {
 
     pub(super) fn type_hints(&self, from: usize) -> Vec<Hint> {
         let names = self.scopes[from].names.iter();
-        let mut out: Vec<Hint> = names.filter(|(_, (i, _))| !matches!(i, Item::Func(_) | Item::Const(_))).map(|(n, (i, _))| self.hint(n, *i)).collect();
-        out.extend(TYPE_NAMES.iter().map(|n| Hint { name: (*n).into(), kind: "type", detail: String::new(), at: None }));
+        let mut out: Vec<Hint> = names
+            .filter(|(_, (i, _))| !matches!(i, Item::Func(_) | Item::Const(_)))
+            .map(|(n, (i, _))| self.hint(n, *i))
+            .collect();
+        out.extend(TYPE_NAMES.iter().map(|n| Hint {
+            name: (*n).into(),
+            kind: "type",
+            detail: String::new(),
+            at: None,
+        }));
         out
     }
 
@@ -229,9 +358,19 @@ impl Decls<'_> {
             out.push(Hint { name: (*n).into(), kind: "function", detail: detail.into(), at: None });
         }
         for (n, about) in PERMISSIONS.iter().filter(|p| self.scopes[from].uses.iter().any(|u| u.0 == p.0)) {
-            out.push(Hint { name: (*n).into(), kind: "module", detail: format!("use {n}: {about}"), at: None });
+            out.push(Hint {
+                name: (*n).into(),
+                kind: "module",
+                detail: format!("use {n}: {about}"),
+                at: None,
+            });
         }
-        out.extend(KEYWORDS.iter().map(|k| Hint { name: (*k).into(), kind: "keyword", detail: String::new(), at: None }));
+        out.extend(KEYWORDS.iter().map(|k| Hint {
+            name: (*k).into(),
+            kind: "keyword",
+            detail: String::new(),
+            at: None,
+        }));
         out
     }
 }

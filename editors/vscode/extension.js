@@ -179,6 +179,158 @@ function diagnostic(m, lines) {
     return d;
 }
 
+// ---- Sugerencias, tipos y saltos ----
+
+/** Conversa con `vampire lsp`, que contesta las preguntas del editor. */
+class Server {
+    constructor(log) {
+        this.log = log;
+        this.process = null;
+        this.count = 0;
+        this.waiting = new Map();
+        /** El texto que el servidor conoce de cada documento. */
+        this.known = new Map();
+        this.data = Buffer.alloc(0);
+        this.failures = 0;
+    }
+
+    start() {
+        if (this.process || this.failures > 3) return this.process !== null;
+        const child = spawn(tool(), ["lsp"], { cwd: os.homedir(), windowsHide: true });
+        this.process = child;
+        const end = () => {
+            if (this.process !== child) return;
+            this.process = null;
+            this.failures++;
+            this.known.clear();
+            this.data = Buffer.alloc(0);
+            for (const done of this.waiting.values()) done(null);
+            this.waiting.clear();
+        };
+        child.on("error", end);
+        child.on("close", end);
+        child.stdin.on("error", () => {});
+        child.stderr.on("data", (d) => this.log?.append(String(d)));
+        child.stdout.on("data", (d) => this.read(d));
+        this.send("initialize", { initializationOptions: { diagnostics: false } }, () => {});
+        return true;
+    }
+
+    /** Los mensajes vienen con su largo adelante, y pueden llegar en pedazos. */
+    read(chunk) {
+        this.data = Buffer.concat([this.data, chunk]);
+        for (;;) {
+            const head = this.data.indexOf("\r\n\r\n");
+            if (head < 0) return;
+            const size = Number(/content-length: *(\d+)/i.exec(this.data.toString("latin1", 0, head))?.[1] ?? 0);
+            const start = head + 4;
+            if (this.data.length < start + size) return;
+            const message = JSON.parse(this.data.toString("utf8", start, start + size));
+            this.data = this.data.subarray(start + size);
+            this.failures = 0;
+            this.waiting.get(message.id)?.(message.result ?? null);
+            this.waiting.delete(message.id);
+        }
+    }
+
+    send(method, params, done) {
+        const message = { jsonrpc: "2.0", method, params };
+        if (done) {
+            message.id = ++this.count;
+            this.waiting.set(message.id, done);
+        }
+        const body = Buffer.from(JSON.stringify(message));
+        this.process.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
+        this.process.stdin.write(body);
+    }
+
+    /** Pregunta algo de un documento, con su texto al día. */
+    ask(method, doc, extra) {
+        if (!this.start()) return Promise.resolve(null);
+        const uri = (doc.isUntitled ? vscode.Uri.file(path.join(os.homedir(), "sin-guardar.vamp")) : doc.uri).toString();
+        const text = doc.getText();
+        if (this.known.get(uri) !== text) {
+            this.known.set(uri, text);
+            this.send("textDocument/didOpen", { textDocument: { uri, languageId: "vampire", version: 1, text } });
+        }
+        return new Promise((done) => this.send(method, { textDocument: { uri }, ...extra }, done));
+    }
+
+    at(method, doc, p) {
+        return this.ask(method, doc, { position: { line: p.line, character: p.character } });
+    }
+
+    dispose() {
+        const child = this.process;
+        this.process = null;
+        child?.kill();
+    }
+}
+
+const range = (r) => new vscode.Range(r.start.line, r.start.character, r.end.line, r.end.character);
+
+/** Lo que VS Code pide, contestado por `server`. */
+function providers(server) {
+    const all = [
+        vscode.languages.registerCompletionItemProvider(
+            "vampire",
+            {
+                async provideCompletionItems(doc, p) {
+                    const found = (await server.at("textDocument/completion", doc, p)) ?? [];
+                    return found.map((i) => {
+                        // VS Code numera las clases desde 0; el protocolo, desde 1.
+                        const item = new vscode.CompletionItem(i.label, i.kind - 1);
+                        item.detail = i.detail;
+                        item.documentation = i.documentation;
+                        item.sortText = i.sortText;
+                        return item;
+                    });
+                },
+            },
+            ".",
+        ),
+        vscode.languages.registerHoverProvider("vampire", {
+            async provideHover(doc, p) {
+                const h = await server.at("textDocument/hover", doc, p);
+                return h && new vscode.Hover(new vscode.MarkdownString(h.contents.value));
+            },
+        }),
+        vscode.languages.registerDefinitionProvider("vampire", {
+            async provideDefinition(doc, p) {
+                const d = await server.at("textDocument/definition", doc, p);
+                return d && new vscode.Location(vscode.Uri.parse(d.uri), range(d.range));
+            },
+        }),
+        vscode.languages.registerSignatureHelpProvider(
+            "vampire",
+            {
+                async provideSignatureHelp(doc, p) {
+                    const h = await server.at("textDocument/signatureHelp", doc, p);
+                    if (!h) return null;
+                    const help = new vscode.SignatureHelp();
+                    help.signatures = h.signatures.map((s) => {
+                        const one = new vscode.SignatureInformation(s.label, s.documentation);
+                        one.parameters = s.parameters.map((q) => new vscode.ParameterInformation(q.label));
+                        return one;
+                    });
+                    help.activeSignature = 0;
+                    help.activeParameter = h.activeParameter;
+                    return help;
+                },
+            },
+            "(",
+            ",",
+        ),
+        vscode.languages.registerDocumentFormattingEditProvider("vampire", {
+            async provideDocumentFormattingEdits(doc) {
+                const edits = (await server.ask("textDocument/formatting", doc, {})) ?? [];
+                return edits.map((e) => vscode.TextEdit.replace(range(e.range), e.newText));
+            },
+        }),
+    ];
+    return all;
+}
+
 // ---- Ejecutar ----
 
 async function execute(command, title, uri) {
@@ -271,9 +423,12 @@ function blockEnd(doc, start, indent) {
 
 function activate(context) {
     const checker = new Checker();
+    const server = new Server(checker.log);
     const all = (delay) => vscode.workspace.textDocuments.forEach((d) => checker.schedule(d, delay));
     context.subscriptions.push(
         checker,
+        server,
+        ...providers(server),
         vscode.workspace.onDidOpenTextDocument((d) => checker.schedule(d, 0)),
         vscode.workspace.onDidChangeTextDocument((e) => e.contentChanges.length && checker.schedule(e.document)),
         // Al guardar un archivo cambian los que lo importan.
@@ -282,6 +437,10 @@ function activate(context) {
         vscode.workspace.onDidChangeConfiguration((e) => {
             if (!e.affectsConfiguration("vampire")) return;
             checker.warned = false;
+            // Puede haber cambiado dónde está la herramienta.
+            server.dispose();
+            server.failures = 0;
+            server.known.clear();
             all(0);
         }),
         vscode.languages.registerCodeLensProvider("vampire", lenses),

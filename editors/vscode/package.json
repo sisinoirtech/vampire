@@ -1,14 +1,14 @@
 {
   "name": "vampire",
   "displayName": "Vampire",
-  "description": "Colores, errores mientras escribes y botones para ejecutar programas Vampire (.vamp)",
+  "description": "Colores, errores, sugerencias y botones para ejecutar programas Vampire (.vamp)",
   "version": "0.10.0",
   "publisher": "sisinoirtech",
   "license": "MIT",
   "icon": "icon.png",
   "repository": { "type": "git", "url": "https://github.com/sisinoirtech/vampire", "directory": "editors/vscode" },
   "engines": { "vscode": "^1.80.0" },
-  "categories": ["Programming Languages", "Linters", "Snippets"],
+  "categories": ["Programming Languages", "Linters", "Formatters", "Snippets"],
   "keywords": ["vampire", "vamp"],
   "main": "./extension.js",
   "capabilities": {

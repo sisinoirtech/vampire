@@ -26,7 +26,8 @@ fn is_word(c: char) -> bool {
 
 /// Donde empieza y termina la palabra que toca una posición.
 fn word_at(text: &str, at: usize) -> (usize, usize) {
-    let start = text[..at].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(at, |(i, _)| i);
+    let start =
+        text[..at].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(at, |(i, _)| i);
     let end = at + text[at..].chars().take_while(|c| is_word(*c)).map(char::len_utf8).sum::<usize>();
     (start, end)
 }
@@ -116,7 +117,10 @@ fn complete(file: &Path, text: &str, at: usize) -> String {
     }
     if first.starts_with("use ") {
         let all = crate::check::permissions();
-        return format!("[{}]", all.iter().map(|(n, about)| item(n, "module", about, "")).collect::<Vec<_>>().join(","));
+        return format!(
+            "[{}]",
+            all.iter().map(|(n, about)| item(n, "module", about, "")).collect::<Vec<_>>().join(",")
+        );
     }
     let (sources, found) = hints(file, text, at);
     let typed = text[start..at].to_lowercase();
@@ -126,13 +130,19 @@ fn complete(file: &Path, text: &str, at: usize) -> String {
 }
 
 fn item(name: &str, kind: &str, detail: &str, about: &str) -> String {
-    format!("{{\"name\":{},\"kind\":\"{kind}\",\"detail\":{},\"about\":{}}}", quote(name), quote(detail), quote(about))
+    format!(
+        "{{\"name\":{},\"kind\":\"{kind}\",\"detail\":{},\"about\":{}}}",
+        quote(name),
+        quote(detail),
+        quote(about)
+    )
 }
 
 /// El archivo y la posición de un nombre, según a qué texto apunta.
 fn place<'a>(sources: &'a [Source], at: Option<&'static str>) -> Option<(&'a Source, usize)> {
     let p = at?.as_ptr() as usize;
-    let inside = |s: &&Source| (s.text.as_ptr() as usize..s.text.as_ptr() as usize + s.text.len()).contains(&p);
+    let inside =
+        |s: &&Source| (s.text.as_ptr() as usize..s.text.as_ptr() as usize + s.text.len()).contains(&p);
     let s = sources.iter().find(inside)?;
     Some((s, p - s.text.as_ptr() as usize))
 }
@@ -168,7 +178,8 @@ fn hover(file: &Path, text: &str, at: usize) -> String {
     if line.trim_start().starts_with("import ") {
         let known = crate::names::GROUPS.iter().flat_map(|g| g.1).find(|l| l.0 == name);
         let own = file.with_file_name(format!("{name}.vamp"));
-        let path = if own.is_file() { own.display().to_string() } else { library_path(name).unwrap_or_default() };
+        let path =
+            if own.is_file() { own.display().to_string() } else { library_path(name).unwrap_or_default() };
         return answer(&format!("import {name}"), known.map_or("", |l| l.2), &path, 0, 0);
     }
     let (sources, found) = hints(file, text, end);
@@ -194,14 +205,22 @@ fn hover(file: &Path, text: &str, at: usize) -> String {
     }
     // El cursor puede estar justo donde se declara.
     let (sources, checked) = crate::analyze_with(file.into(), Some(text.as_bytes().to_vec()), true, true);
-    let here = checked.outline.iter().flatten().find(|l| {
-        place(&sources, l.at).is_some_and(|(s, at)| s.name == sources[0].name && at == start)
-    });
+    let here = checked
+        .outline
+        .iter()
+        .flatten()
+        .find(|l| place(&sources, l.at).is_some_and(|(s, at)| s.name == sources[0].name && at == start));
     match here {
         Some(l) => {
             let line_start = text[..start].rfind('\n').map_or(0, |n| n + 1);
             let column = text[line_start..start].encode_utf16().count();
-            answer(l.text.trim(), &comment_over(text, start), &sources[0].name, text[..start].matches('\n').count(), column)
+            answer(
+                l.text.trim(),
+                &comment_over(text, start),
+                &sources[0].name,
+                text[..start].matches('\n').count(),
+                column,
+            )
         }
         None => "null".into(),
     }
@@ -277,15 +296,27 @@ impl Json {
     }
 
     pub fn text(&self) -> &str {
-        if let Json::Text(t) = self { t } else { "" }
+        if let Json::Text(t) = self {
+            t
+        } else {
+            ""
+        }
     }
 
     pub fn number(&self) -> usize {
-        if let Json::Number(n) = self { *n as usize } else { 0 }
+        if let Json::Number(n) = self {
+            *n as usize
+        } else {
+            0
+        }
     }
 
     pub fn list(&self) -> &[Json] {
-        if let Json::List(l) = self { l } else { &[] }
+        if let Json::List(l) = self {
+            l
+        } else {
+            &[]
+        }
     }
 
     fn write(&self) -> String {
@@ -443,7 +474,8 @@ fn path_of(uri: &str) -> PathBuf {
     let raw = uri.strip_prefix("file://").unwrap_or(uri).as_bytes();
     let (mut out, mut i) = (vec![], 0);
     while i < raw.len() {
-        let hex = raw.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        let hex =
+            raw.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
         match (raw[i], hex) {
             (b'%', Some(b)) => {
                 out.push(b);
@@ -484,7 +516,12 @@ fn send(body: &str) {
 /// Abre un `vampire` con el texto en la entrada, y entrega lo que contesta.
 fn child(args: &[&str], text: &str) -> String {
     let Ok(me) = std::env::current_exe() else { return String::new() };
-    let made = Command::new(me).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    let made = Command::new(me)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
     let Ok(mut c) = made else { return String::new() };
     let mut input = c.stdin.take().unwrap();
     // Se escribe desde otro hilo: los dos pueden estar llenos a la vez.
@@ -500,11 +537,13 @@ struct Server {
     docs: HashMap<String, String>,
     /// A qué archivos les mandó errores cada documento.
     marked: HashMap<String, Vec<String>>,
+    /// La extensión de VS Code busca los errores por su cuenta.
+    quiet: bool,
 }
 
 pub fn serve() {
     let mut input = std::io::stdin().lock();
-    let mut s = Server { docs: HashMap::new(), marked: HashMap::new() };
+    let mut s = Server { docs: HashMap::new(), marked: HashMap::new(), quiet: false };
     loop {
         let mut size = 0;
         loop {
@@ -545,14 +584,17 @@ impl Server {
     fn handle(&mut self, method: &str, p: &Json) -> Option<String> {
         let uri = p.get("textDocument").get("uri").text().to_string();
         match method {
-            "initialize" => Some(format!(
+            "initialize" => {
+                self.quiet = *p.get("initializationOptions").get("diagnostics") == Json::Bool(false);
+                Some(format!(
                 "{{\"capabilities\":{{\"textDocumentSync\":{{\"openClose\":true,\"change\":2,\"save\":true}},\
                  \"completionProvider\":{{\"triggerCharacters\":[\".\"]}},\"hoverProvider\":true,\
                  \"definitionProvider\":true,\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}},\
                  \"documentSymbolProvider\":true,\"documentFormattingProvider\":true}},\
                  \"serverInfo\":{{\"name\":\"vampire\",\"version\":\"{}\"}}}}",
                 env!("CARGO_PKG_VERSION")
-            )),
+            ))
+            }
             "shutdown" => Some("null".into()),
             "textDocument/didOpen" => {
                 self.docs.insert(uri.clone(), p.get("textDocument").get("text").text().into());
@@ -618,6 +660,9 @@ impl Server {
     }
 
     fn check(&mut self, uri: &str) {
+        if self.quiet {
+            return;
+        }
         let Some(text) = self.docs.get(uri) else { return };
         let path = path_of(uri).display().to_string();
         let out = child(&["check", "--json", "--stdin", &path], text);
@@ -703,7 +748,8 @@ impl Server {
         if path.is_empty() {
             return "null".into();
         }
-        let spot = format!("{{\"line\":{},\"character\":{}}}", h.get("line").number(), h.get("column").number());
+        let spot =
+            format!("{{\"line\":{},\"character\":{}}}", h.get("line").number(), h.get("column").number());
         let own = Path::new(path) == path_of(uri);
         let to = if own { uri.to_string() } else { uri_of(path) };
         format!("{{\"uri\":{},\"range\":{{\"start\":{spot},\"end\":{spot}}}}}", quote(&to))
@@ -791,7 +837,8 @@ impl Server {
                 None => out.push((one, vec![])),
             }
         }
-        let all: Vec<_> = out.iter().map(|(o, c)| format!("{{{o},\"children\":[{}]}}", c.join(","))).collect();
+        let all: Vec<_> =
+            out.iter().map(|(o, c)| format!("{{{o},\"children\":[{}]}}", c.join(","))).collect();
         format!("[{}]", all.join(","))
     }
 }
