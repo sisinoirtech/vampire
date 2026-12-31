@@ -8,7 +8,9 @@ mod codegen;
 mod debug;
 mod diag;
 mod doc;
+mod export;
 mod format;
+mod icon;
 mod ide;
 mod lexer;
 mod live;
@@ -44,6 +46,7 @@ Uso:
   vampire build [archivo] [-o x]  crea un ejecutable optimizado; con --with carpeta lleva
                                   adentro los dibujos y sonidos, y con --target windows
                                   lo crea para otro sistema
+  vampire export [--target x]     deja el juego listo para repartir, con su ícono
   vampire check [archivo]         revisa el código sin ejecutarlo
   vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
   vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
@@ -96,6 +99,10 @@ fn run() {
             target::choose(&args.remove(i + 1).to_string_lossy());
             args.remove(i);
         }
+    }
+    // Este elige su destino después, cuando sabe cuál es.
+    if command == "export" {
+        return export::export(args);
     }
     let _ = parser::TARGET.set(parser::Target {
         os: target::aim().os,
@@ -642,6 +649,11 @@ fn compile(program: &codegen::Output, sources: &[Source]) -> Exe {
 }
 
 fn compile_with(program: &codegen::Output, sources: &[Source], how: &[&str]) -> Exe {
+    compile_linked(program, sources, how, &[])
+}
+
+/// `extra` son archivos ya compilados que se unen también.
+fn compile_linked(program: &codegen::Output, sources: &[Source], how: &[&str], extra: &[PathBuf]) -> Exe {
     // Las funciones chicas se insertan donde se usan: pesa algo más y corre
     // bastante más rápido.
     let mut build = Build::new(&[how, &["-ffunction-sections", "-fdata-sections"]].concat());
@@ -652,6 +664,8 @@ fn compile_with(program: &codegen::Output, sources: &[Source], how: &[&str]) -> 
     link.extend(build.libraries(&program.links, &program.bridge, sources));
     let mut key = build.key(program.code.as_bytes());
     link.iter().for_each(|f| key.add(f));
+    extra.iter().for_each(|f| key.add_file(f));
+    link.extend(extra.iter().map(|f| f.as_os_str().to_os_string()));
     let name = format!("{}{}", key.finish(), target::suffix());
     build.once(&name, |b, out| {
         let source = b.temp().join("program.c");

@@ -13,6 +13,7 @@
 #undef CreateWindow /* Windows le da otro significado a este nombre. */
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #define SDL_DECLARE(ret, name, params) ret (*name) params;
@@ -27,11 +28,22 @@ static void *sdl_library(void) {
 #else
     static const char *const names[] = {
 #ifdef __APPLE__
-        "libSDL3.0.dylib", "/opt/homebrew/lib/libSDL3.0.dylib", "/usr/local/lib/libSDL3.0.dylib",
+        "@executable_path/../Frameworks/libSDL3.0.dylib", "@executable_path/libSDL3.0.dylib", "libSDL3.0.dylib", "/opt/homebrew/lib/libSDL3.0.dylib", "/usr/local/lib/libSDL3.0.dylib",
 #else
         "libSDL3.so.0",
 #endif
     };
+#ifndef __APPLE__
+    /* La que viene junto al juego, antes que la del sistema. */
+    char beside[4200];
+    ssize_t n = readlink("/proc/self/exe", beside, 4096);
+    while (n > 0 && beside[n - 1] != '/') n--;
+    if (n > 0) {
+        strcpy(beside + n, "libSDL3.so.0");
+        void *lib = dlopen(beside, RTLD_NOW | RTLD_LOCAL);
+        if (lib) return lib;
+    }
+#endif
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         void *lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
         if (lib) return lib;

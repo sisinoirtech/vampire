@@ -279,7 +279,7 @@ mod tests {
     fn goes_and_comes_back() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         // `printf 'hola hola hola hola' | zlib` sin su encabezado.
-        let packed = [0xcb, 0xc8, 0xcf, 0x49, 0x54, 0xc8, 0x40, 0x25, 0x00];
+        let packed = [0xcb, 0xc8, 0xcf, 0x49, 0x54, 0xc8, 0x40, 0x21, 0x00];
         assert_eq!(inflate(&packed, 19).unwrap(), b"hola hola hola hola");
         assert!(inflate(&packed, 18).is_none() && inflate(&[7, 7], 5).is_none());
         let zip = create(&[("a/ñ.txt".into(), b"uno".to_vec(), false), ("b".into(), vec![0; 9], true)]);
