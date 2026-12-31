@@ -465,7 +465,7 @@ void ws_send(Ws *w, const int64_t *bytes, int64_t len, bool text) {
     for (int64_t i = 0; b && i < len; i++) b[i] = (uint8_t)bytes[i];
 #ifdef _WIN32
     if (native(w)) {
-        if (b && w->state == OPEN && w->curl) pWinHttpWebSocketSend(w->curl, text ? WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE : WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE, b, (DWORD)len);
+        if (b && w->state == OPEN && w->curl) pWinHttpWebSocketSend(w->curl, text ? WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE : WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE, len ? b : NULL, (DWORD)len);
         free(b);
         return;
     }
