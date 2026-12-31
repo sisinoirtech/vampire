@@ -1,0 +1,167 @@
+---
+import geometry, platformer
+import juego, robot
+---
+
+// Las mecánicas de «Luna», una por una, y el bosque entero jugado por un robot.
+//
+//   vampire test pruebas.vamp
+
+let DT = 1.0 / 60
+
+fn en(x: float, y: float) -> juego.Juego {
+    var j = juego.crear()
+    j.mundo.bodies[j.yo].position = geometry.vec2(x, y)
+    return j
+}
+fn pasar(j: juego.Juego, b: platformer.Buttons, cuadros: int) -> juego.Juego {
+    var q = j
+    for _ in 0..cuadros { q.avanzar(b, DT) }
+    return q
+}
+// Lo más alto que llega apretando el salto esos cuadros, y otra vez en el aire si se pide.
+fn altura(aprieta: int, doble: bool) -> float {
+    var j = pasar(juego.crear(), platformer.Buttons(), 30)
+    let piso = j.lugar().y
+    var arriba = piso
+    for i in 0..90 {
+        let salta = i < aprieta or doble and i > 22 and i < 48
+        j.avanzar(platformer.Buttons(jump: salta), DT)
+        arriba = min(arriba, j.lugar().y)
+    }
+    return piso - arriba
+}
+
+test "mantener el salto llega más alto, y el doble salto, más todavía" {
+    let corto = altura(4, false)
+    let largo = altura(24, false)
+    let doble = altura(20, true)
+    assert corto > 40 and corto < 130
+    assert largo > 175 and largo < 215
+    assert doble > largo + 90
+}
+
+test "alcanza a saltar un instante después de caer del borde" {
+    var j = pasar(juego.crear(), platformer.Buttons(), 20)
+    // El primer pozo empieza en la casilla 8.
+    j.mundo.bodies[j.yo].position = geometry.vec2(8 * 60.0 + 10, j.lugar().y)
+    j = pasar(j, platformer.Buttons(move: 1), 4)
+    assert not j.luna.on_floor
+    j.avanzar(platformer.Buttons(move: 1, jump: true), DT)
+    assert j.luna.velocity.y < -500 and j.luna.jumps() == 1
+}
+
+test "resbala por el muro y salta desde él" {
+    // El muro alto del tercer tramo.
+    var j = en(50 * 60.0 - 18, 480)
+    j = pasar(j, platformer.Buttons(move: 1), 40)
+    assert j.luna.wall == 1
+    assert j.luna.velocity.y <= 151
+    j.avanzar(platformer.Buttons(move: 1, jump: true), DT)
+    assert j.luna.velocity.y < -500 and j.luna.velocity.x < 0
+}
+
+test "la embestida cruza de golpe y deshace a las sombras" {
+    var j = juego.crear()
+    let e = j.sombras[0].lugar
+    j.mundo.bodies[j.yo].position = geometry.vec2(e.x - 110, e.y - 2)
+    j = pasar(j, platformer.Buttons(), 3)
+    j = pasar(j, platformer.Buttons(move: 1, dash: true), 8)
+    assert not j.sombras[0].vive
+    assert j.muerta < 0
+    // Sin embestida, la sombra gana.
+    var k = juego.crear()
+    k.mundo.bodies[k.yo].position = geometry.vec2(k.sombras[0].lugar.x - 90, e.y - 2)
+    k = pasar(k, platformer.Buttons(move: 1), 14)
+    assert k.muerta >= 0
+}
+
+test "con el salto apretado planea como murciélago, y las alas se cansan" {
+    var j = en(65 * 60.0, 100)
+    j.luna.velocity = geometry.vec2(0, 0)
+    j = pasar(j, platformer.Buttons(), 14)
+    j = pasar(j, platformer.Buttons(jump: true), 3)
+    // Primero gasta el doble salto.
+    var volo = 0
+    for _ in 0..160 {
+        j.avanzar(platformer.Buttons(jump: true), DT)
+        if j.vuela {
+            volo += 1
+            assert j.luna.velocity.y <= 125
+        }
+    }
+    assert volo > 80 and volo < 95
+    assert j.alas == 0 or j.luna.on_floor
+}
+
+test "el hongo la lanza más alto que cualquier salto" {
+    var j = juego.crear()
+    let h = j.hongos[0]
+    j.mundo.bodies[j.yo].position = geometry.vec2(h.x, h.y - 60)
+    var arriba = h.y
+    for _ in 0..120 {
+        j.avanzar(platformer.Buttons(), DT)
+        arriba = min(arriba, j.lugar().y)
+    }
+    assert h.y - arriba > 420
+}
+
+test "el sol quema de a poco, y en la sombra se recupera" {
+    var j = juego.crear()
+    let r = j.rayos[0]
+    j.mundo.bodies[j.yo].position = geometry.vec2(r.x, 11 * 60.0 - 31)
+    j.tiempo = 4.0 - r.fase % 4.0 + 0.3
+    j = pasar(j, platformer.Buttons(), 12)
+    assert j.quema > 0.2 and j.muerta < 0
+    let tenia = j.quema
+    j.mundo.bodies[j.yo].position = geometry.vec2(r.x + 200, 11 * 60.0 - 31)
+    j = pasar(j, platformer.Buttons(), 6)
+    assert j.quema < tenia
+    j.mundo.bodies[j.yo].position = geometry.vec2(r.x, 11 * 60.0 - 31)
+    j.tiempo = 4.0 - r.fase % 4.0 + 0.3
+    j = pasar(j, platformer.Buttons(), 40)
+    assert j.muerta >= 0
+}
+
+test "la plataforma que se mueve la lleva encima" {
+    var j = juego.crear()
+    let m = j.moviles[0]
+    let q = j.mundo.bodies[m.cuerpo].position
+    j.mundo.bodies[j.yo].position = geometry.vec2(q.x, q.y - 60)
+    j = pasar(j, platformer.Buttons(), 30)
+    assert j.luna.on_floor
+    let corre = j.lugar().x - j.mundo.bodies[m.cuerpo].position.x
+    j = pasar(j, platformer.Buttons(), 90)
+    assert j.luna.on_floor
+    assert abs(j.lugar().x - j.mundo.bodies[m.cuerpo].position.x - corre) < 3
+}
+
+test "la rama frágil avisa, se cae y vuelve" {
+    var j = juego.crear()
+    let f = j.fragiles[0]
+    j.mundo.bodies[j.yo].position = geometry.vec2(f.lugar.x, f.lugar.y - 42)
+    j = pasar(j, platformer.Buttons(), 12)
+    assert j.luna.on_floor and j.fragiles[0].t >= 0
+    j = pasar(j, platformer.Buttons(), 40)
+    assert not j.luna.on_floor
+    assert not j.mundo.bodies[f.cuerpo].active
+}
+
+test "al morir vuelve al último farol" {
+    var j = juego.crear()
+    let f = j.faroles[0]
+    j.mundo.bodies[j.yo].position = f
+    j = pasar(j, platformer.Buttons(), 5)
+    assert j.prendidos == 1
+    j.mundo.bodies[j.yo].position = geometry.vec2(j.espinas[5].x + 20, j.espinas[5].y)
+    j = pasar(j, platformer.Buttons(), 2)
+    assert j.muerta >= 0
+    j = pasar(j, platformer.Buttons(), 80)
+    assert j.lugar().distance(f) < 5 and j.muertes == 1
+}
+
+test "un robot cruza el bosque entero" {
+    let j = robot.partida(150)
+    assert j.ganada >= 0
+    assert j.muertes <= 3
+}

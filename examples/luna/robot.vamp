@@ -1,0 +1,88 @@
+---
+import geometry, math, platformer
+import juego
+---
+
+// Alguien que sabe jugar «Luna»: corre a la derecha y resuelve lo que encuentra. Las
+// pruebas lo usan para comprobar que el bosque se puede terminar.
+
+let C = juego.CASILLA
+
+pub struct Robot {
+    // Segundos que sigue apretado el salto.
+    private salta: float = 0
+    private suelta: float = 0
+    private atasco: float = 0
+    private antes: float = 0
+
+    fn pensar(var self, j: juego.Juego, dt: float) -> platformer.Buttons {
+        var b = platformer.Buttons(move: 1)
+        let p = j.lugar()
+        let h = j.luna
+        let pies = p.y + juego.MEDIO.y
+        self.salta -= dt
+        self.suelta -= dt
+        let cx = math.floor(p.x / C)
+        let cy = math.floor((pies - 4) / C)
+
+        // Un rayo encendido delante: espera en la sombra.
+        for r in j.rayos {
+            let d = r.x - p.x
+            let t = (j.tiempo + r.fase) % 4.0
+            if d > 60 and d < 190 and (t > 3.4 or t < 1.9) and h.on_floor { return platformer.Buttons(move: if d < 120 { -0.4 } else { 0 }) }
+        }
+        // Una sombra a mano: la atraviesa.
+        for e in j.sombras {
+            let d = e.lugar - p
+            if e.vive and d.x > 20 and d.x < 170 and abs(d.y) < 60 { b.dash = true }
+        }
+        let hay = (dx: int, dy: int) => juego.es_tierra(cx + dx, cy + dy)
+        let suelo = self.apoyo(j, p.x + 58, pies)
+        if h.on_floor {
+            // Espera a la plataforma en vez de lanzarse al vacío.
+            if not suelo and not hay(1, 0) {
+                let alcance = self.proximo(j, p.x + 40, pies)
+                if alcance > 520 { return platformer.Buttons(move: 0) }
+                if self.suelta <= 0 { self.salta = 0.34 }
+            }
+            if hay(1, 0) and self.suelta <= 0 { self.salta = 0.36 }
+        } else {
+            // Contra un muro, salta de él; si no, gasta el segundo salto al caer.
+            if h.wall != 0 and self.salta <= 0 and self.suelta <= 0 { self.salta = 0.3 }
+            let bajo = self.apoyo(j, p.x + 10, pies) or self.apoyo(j, p.x + 50, pies)
+            if h.velocity.y > 120 and not bajo and h.jumps() > 0 and self.salta <= 0 and self.suelta <= 0 { self.salta = 0.34 }
+            // Sin saltos y sobre el vacío: a volar.
+            if h.velocity.y > 60 and not bajo and h.jumps() == 0 and h.wall == 0 { b.jump = true }
+        }
+        if self.salta > 0 { b.jump = true } elif self.salta > -dt * 2 and not b.jump { self.suelta = 0.06 }
+
+        // Si no avanza, toma vuelo.
+        self.atasco = if p.x > self.antes + 0.5 { 0.0 } else { self.atasco + dt }
+        self.antes = max(self.antes - 400 * dt, p.x)
+        return b
+    }
+
+    // Si hay algo donde caer debajo de ese lugar.
+    fn apoyo(self, j: juego.Juego, x: float, desde: float) -> bool {
+        if let c = j.mundo.ray(geometry.vec2(x, desde - 6), geometry.vec2(x, desde + 420), j.yo) { return not j.espinas.any((e) => abs(e.x + 26 - x) < 40 and c.point.y > e.y) }
+        return false
+    }
+    // A qué distancia está el próximo apoyo hacia la derecha.
+    fn proximo(self, j: juego.Juego, x: float, pies: float) -> float {
+        for k in 1..24 {
+            let d = float(k) * 30
+            if let c = j.mundo.ray(geometry.vec2(x + d, pies - 200), geometry.vec2(x + d, pies + 260), j.yo) { if not j.espinas.any((e) => abs(e.x + 26 - x - d) < 40 and c.point.y > e.y) { return d } }
+        }
+        return 9999
+    }
+}
+
+pub fn partida(segundos: float) -> juego.Juego {
+    var j = juego.crear()
+    var r = Robot()
+    for _ in 0..math.round(segundos * 60) {
+        j.avanzar(r.pensar(j, 1.0 / 60), 1.0 / 60)
+        if j.ganada >= 0 { break }
+    }
+    return j
+}
