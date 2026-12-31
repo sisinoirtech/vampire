@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [src/phones.rs, src/phone/**, src/target.rs, src/export.rs, lib/**, runtime/**, tests/phone/**, .github/workflows/telefonos.yml]
+    paths: [src/**, lib/**, runtime/**, tests/phone/**, .github/workflows/telefonos.yml]
 
 permissions:
   contents: read
