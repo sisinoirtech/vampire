@@ -1,0 +1,65 @@
+---
+import particles, particles3d, effects2d, shader_graph, geometry, math, random, tween, window
+---
+fn v(x: float, y: float) -> geometry.Vec2 { return geometry.vec2(x, y) }
+molly {
+    // Una bengala que sube, muere y suelta otras.
+    var cohete = particles.firework(window.rgb(255, 0, 0))
+    cohete.at = v(0, 0)
+    cohete.burst(1)
+    var alto = 0.0
+    for _ in 0..60 {
+        cohete.update(1.0 / 60)
+        if cohete.count() > 0 { alto = min(alto, cohete.specks[0].at.y) }
+    }
+    for _ in 0..30 { cohete.update(1.0 / 60) }
+    print("{alto < -200} {cohete.count()} {cohete.on_end[0].count()} {len(cohete.on_end[0].specks[0].past)} {len(cohete.lights(4))}")
+
+    // Nacen en un anillo, y un remolino las hace girar.
+    var anillo = particles.Emitter(source: particles.Source.Ring(50), speed: 0, life: 9, variety: 0, forces: [particles.Force.Vortex(v(0, 0), 200, 100)])
+    anillo.burst(20)
+    print(anillo.specks.all((s) => abs(s.at.length() - 50) < 0.001))
+    let antes = anillo.specks[0].at.angle()
+    for _ in 0..20 { anillo.update(1.0 / 60) }
+    print(math.wrap(anillo.specks[0].at.angle() - antes, -math.PI, math.PI) > 0.03)
+    var curva = particles.Emitter(speed: 100, variety: 0, spread: 0, life: 1, speed_curve: tween.Curve(points: [v(0, 1), v(0.5, 0)]))
+    curva.burst(1)
+    for _ in 0..50 { curva.update(1.0 / 60) }
+    print("{curva.specks[0].at.x > 20} {curva.specks[0].at.x < 35}")
+
+    // En 3D: colas y las que salen al morir.
+    var bomba = particles3d.Emitter(life: 0.2, variety: 0, trail: 3, on_end: [particles3d.Emitter(life: 1)], end_count: 5)
+    bomba.burst(4)
+    for _ in 0..5 { bomba.update(1.0 / 60) }
+    print("{len(bomba.tails())} {len(bomba.tails()[0].0)} {len(bomba.lights(3, 2))}")
+    for _ in 0..10 { bomba.update(1.0 / 60) }
+    print("{bomba.count()} {bomba.on_end[0].count()}")
+
+    // Rayos y ondas.
+    let (lineas, _) = effects2d.bolt(v(0, 0), v(100, 0), random.from_seed(3))
+    print("{len(lineas)} {lineas[0][0]} {lineas[0].last() ?? v(0, 0)} {lineas[0].all((p) => abs(p.y) < 40)}")
+    var onda = effects2d.Shockwave(at: v(0, 0), radius: 100, life: 1)
+    onda.update(0.5)
+    print("{onda.reach() > 50} {onda.is_done()}")
+
+    // Una transición avisa una vez, cuando está todo tapado.
+    var cambio = effects2d.Transition(time: 0.5, hold: 0.2)
+    cambio.start()
+    var avisos: list[float] = []
+    for _ in 0..15 { if cambio.update(0.1) { avisos.push(cambio.cover()) } }
+    print("{avisos} {cambio.is_running()}")
+    var pausa = effects2d.HitStop()
+    pausa.hit(0.05)
+    print("{pausa.update(0.03)} {pausa.update(0.03)} {pausa.update(0.03)}")
+
+    // Un efecto armado con piezas.
+    var g = shader_graph.Graph()
+    let uv = g.add(shader_graph.Node.Uv)
+    let ruido = g.add(shader_graph.Node.Noise(uv, 4))
+    let fuerza = g.add(shader_graph.Node.Value("fuerza"))
+    g.link("color", g.add(shader_graph.Node.Multiply(ruido, fuerza)))
+    let codigo = g.effect_code() ?? "malo"
+    print("{codigo.contains("uniform float fuerza;")} {codigo.contains("vec4 n3 = n1 * n2;")} {codigo.contains("return n3;")}")
+    let mala = shader_graph.Graph(nodes: [shader_graph.Node.Sin(0)], outputs: ["color": 0])
+    print(mala.effect_code().error()?.message)
+}

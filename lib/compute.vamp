@@ -1,0 +1,78 @@
+---
+import render3d
+---
+
+// Cuentas enormes en la tarjeta de video: miles a la vez. Necesita OpenGL 4.3, que tienen
+// casi todos los equipos con Windows o Linux desde 2013, pero no los Mac: revisa `is_ready`
+// y ten otra forma de hacerlo.
+//
+//   let double = try compute.compile("void each(uint i) \{ a[i] *= 2.0; \}", 1)
+//   let numbers = try compute.upload([1, 2, 3])
+//   try double.run([numbers], 3)
+//   print(numbers.read())
+
+extern "render3d.c", "window.c" {
+    fn r3_problem() -> text
+    fn r3_can_compute() -> bool
+    fn r3_compute(code: text) -> int
+    fn r3_numbers(values: list[float]) -> int
+    fn r3_run(id: int, lists: list[int], x: int, y: int, z: int, names: text, values: list[float]) -> bool
+    fn r3_bring(id: int) -> int
+    fn r3_number(i: int) -> float
+}
+
+// Si este equipo puede. La ventana tiene que estar abierta con `render3d.open`.
+pub fn is_ready() -> bool { unsafe { return r3_can_compute() } }
+
+pub struct Numbers {
+    id: int
+    count: int
+
+    // Los trae de vuelta. Es lento: úsalo solo cuando haga falta.
+    fn read(self) -> list[float] or Error {
+        unsafe {
+            let n = r3_bring(self.id)
+            if n < 0 { return Error(r3_problem()) }
+            var out: list[float] = []
+            for i in 0..n { out.push(r3_number(i)) }
+            return out
+        }
+    }
+}
+pub fn upload(values: list[float]) -> Numbers or Error {
+    unsafe {
+        let id = r3_numbers(values)
+        if id == 0 { return Error(r3_problem()) }
+        return Numbers(id: id, count: len(values))
+    }
+}
+
+pub struct Program {
+    id: int
+
+    // Llama a `each` para cada `i` desde 0 hasta `count`. Las listas se llaman `a`, `b`,
+    // `c`... en el orden en que van.
+    fn run(self, lists: list[Numbers], count: int, values: dict[text, list[float]] = []) -> none or Error {
+        var all = values
+        all["count"] = [float(count)]
+        var numbers: list[float] = []
+        for _, v in all { for k in 0..4 { numbers.push(if k < len(v) { v[k] } else { 0 }) } }
+        unsafe { if not r3_run(self.id, lists.map((l) => l.id), (count + 63) / 64, 1, 1, all.keys().join(" "), numbers) { return Error(r3_problem()) } }
+    }
+}
+// `code` es GLSL con una función `void each(uint i)`; `lists` es cuántas listas usa, y
+// `values`, los nombres de los números sueltos que recibe.
+pub fn compile(code: text, lists: int, values: list[text] = []) -> Program or Error {
+    if lists < 1 or lists > 8 { return Error("un cálculo usa de 1 a 8 listas") }
+    var head = "#version 430\nlayout(local_size_x = 64) in;\nuniform float count;\n"
+    for i in 0..lists {
+        let name = "abcdefgh".chars()[i]
+        head += "layout(std430, binding = {i}) buffer List{i} \{ float {name}[]; \};\n"
+    }
+    for v in values { head += "uniform float {v};\n" }
+    unsafe {
+        let id = r3_compute(head + code + "\nvoid main() \{ uint i = gl_GlobalInvocationID.x; if (float(i) < count) each(i); \}\n")
+        if id == 0 { return Error("el cálculo no se pudo usar: {r3_problem()}") }
+        return Program(id: id)
+    }
+}

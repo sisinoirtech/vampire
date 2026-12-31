@@ -1,0 +1,12 @@
+true 0 70 6 0
+true
+true
+true true
+4 4 2
+0 20
+4 Vec2(x: 0.0, y: 0.0) Vec2(x: 100.0, y: 0.0) true
+true false
+[1.0] false
+0.0 0.0 0.03
+true true true
+"la pieza 0 usa la 0, que no está antes"

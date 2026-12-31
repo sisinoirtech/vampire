@@ -42,6 +42,8 @@ pub const GROUPS: &[Group] = &[
                 "íconos, avisos, pantallas y lo demás del sistema",
             ),
             ("shaping", "bidi arabic harfbuzz", "árabe, hebreo y dónde cortar una línea en cada idioma"),
+            ("effects2d", "transition flash laser lightning", "rayos, láseres, ondas, destellos y cambios de escena"),
+            ("normal_lighting2d", "normalmap2d", "luz con relieve en dibujos 2D"),
         ],
     ),
     (
@@ -86,6 +88,9 @@ pub const GROUPS: &[Group] = &[
             ("text3d", "textmesh label3d", "letras con grosor"),
             ("panel3d", "worldspace_ui subviewport", "menús y pantallas dentro del mundo"),
             ("portal", "teleport", "puertas que dejan ver otro lugar"),
+            ("gpu_particles", "gpuparticles3d vfxgraph", "cientos de miles de partículas en la tarjeta de video"),
+            ("shader_graph", "shadergraph visualshader", "efectos armados con piezas, sin escribir código"),
+            ("compute", "computeshader gpgpu", "cuentas enormes en la tarjeta de video"),
         ],
     ),
     (

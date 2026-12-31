@@ -1293,3 +1293,83 @@ bool r3_sprite(int64_t id, int64_t from, int64_t second, const double *corners, 
     return true;
 }
 #undef U_
+
+/* ---- Cálculo en la tarjeta de video ---- */
+
+/* Necesita OpenGL 4.3: no todos los equipos pueden, y se avisa. */
+static void (GLAPI *run_groups)(U, U, U);
+static void (GLAPI *wait_all)(U);
+static void (GLAPI *buffer_place)(U, U, U);
+static void (GLAPI *read_back)(U, ptrdiff_t, ptrdiff_t, void *);
+static U pads_[64], sums[64];
+static int pad_count, sum_count, pad_size[64];
+static int64_t compute_generation;
+
+bool r3_can_compute(void) {
+    if (!begin()) return false;
+    *(void **)&run_groups = sdl.GL_GetProcAddress("glDispatchCompute"), *(void **)&wait_all = sdl.GL_GetProcAddress("glMemoryBarrier");
+    *(void **)&buffer_place = sdl.GL_GetProcAddress("glBindBufferBase"), *(void **)&read_back = sdl.GL_GetProcAddress("glGetBufferSubData");
+    if (compute_generation != generation) pad_count = sum_count = 0, compute_generation = generation;
+    int major = 0, minor = 0;
+    while (gl.GetError()) {}
+    gl.GetIntegerv(0x821B, &major), gl.GetIntegerv(0x821C, &minor);
+    while (gl.GetError()) {}
+    hand_back();
+    if (run_groups && wait_all && buffer_place && read_back && (major > 4 || (major == 4 && minor >= 3))) return true;
+    return fail("este equipo no puede calcular en la tarjeta de video: necesita OpenGL 4.3");
+}
+int64_t r3_compute(const char *code) {
+    if (!r3_can_compute()) return 0;
+    if (sum_count == 64) return fail("hay demasiados cálculos; caben 64"), 0;
+    U program = gl.CreateProgram(), part = gl.CreateShader(0x91B9);
+    int ok = 0;
+    gl.ShaderSource(part, 1, &code, NULL), gl.CompileShader(part), gl.GetShaderiv(part, 0x8B81, &ok);
+    if (!ok) return gl.GetShaderInfoLog(part, sizeof problem, NULL, problem), hand_back(), 0;
+    gl.AttachShader(program, part), gl.DeleteShader(part), gl.LinkProgram(program), gl.GetProgramiv(program, 0x8B82, &ok);
+    if (!ok) return gl.GetProgramInfoLog(program, sizeof problem, NULL, problem), hand_back(), 0;
+    sums[sum_count++] = program, hand_back();
+    return generation << 32 | sum_count;
+}
+/* Una lista de decimales en la tarjeta. */
+int64_t r3_numbers(const double *v, int64_t n) {
+    if (!r3_can_compute()) return 0;
+    if (pad_count == 64) return fail("hay demasiadas listas en la tarjeta de video; caben 64"), 0;
+    float *f = malloc((size_t)n * 4 + 1);
+    if (!f) return fail("no queda memoria"), 0;
+    for (int64_t i = 0; i < n; i++) f[i] = (float)v[i];
+    gl.GenBuffers(1, &pads_[pad_count]), gl.BindBuffer(0x90D2, pads_[pad_count]), gl.BufferData(0x90D2, (ptrdiff_t)n * 4, f, 0x88EA), gl.BindBuffer(0x90D2, 0);
+    pad_size[pad_count] = (int)n, free(f), hand_back();
+    return generation << 32 | ++pad_count;
+}
+static int kept(int64_t id, int count) {
+    int i = (int)(id & 0xFFFFFFFF) - 1;
+    return id >> 32 == generation && i >= 0 && i < count ? i : -1;
+}
+bool r3_run(int64_t id, const int64_t *lists, int64_t list_count, int64_t x, int64_t y, int64_t z, const char *names, const double *values, int64_t count) {
+    int i = kept(id, sum_count);
+    if (i < 0 || !begin()) return fail("ese cálculo ya no existe");
+    gl.UseProgram(sums[i]);
+    for (int64_t k = 0; k < list_count; k++) {
+        int p = kept(lists[k], pad_count);
+        if (p < 0) return hand_back(), fail("esa lista ya no está en la tarjeta de video");
+        buffer_place(0x90D2, (U)k, pads_[p]);
+    }
+    give_all(sums[i], names, values, count);
+    run_groups((U)x, (U)y, (U)z), wait_all(0xFFFFFFFF);
+    for (int64_t k = 0; k < list_count; k++) buffer_place(0x90D2, (U)k, 0);
+    hand_back();
+    return true;
+}
+/* Trae una lista de vuelta; cada número se pide con `r3_number`. */
+static float *brought;
+static int brought_len;
+int64_t r3_bring(int64_t id) {
+    int i = kept(id, pad_count);
+    if (i < 0 || !begin()) return fail("esa lista ya no está en la tarjeta de video"), -1;
+    float *more = realloc(brought, (size_t)pad_size[i] * 4 + 1);
+    if (!more) return fail("no queda memoria"), -1;
+    brought = more, brought_len = pad_size[i];
+    gl.BindBuffer(0x90D2, pads_[i]), read_back(0x90D2, 0, (ptrdiff_t)brought_len * 4, brought), gl.BindBuffer(0x90D2, 0), hand_back();
+    return brought_len;
+}
+double r3_number(int64_t i) { return i >= 0 && i < brought_len ? brought[i] : 0; }

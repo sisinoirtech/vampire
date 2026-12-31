@@ -1,0 +1,174 @@
+---
+import render3d, shader
+---
+
+// Efectos y materiales armados con piezas que se conectan, sin escribir GLSL. Es la base
+// para un editor con cajas y flechas: el dibujo se guarda, se lee y se convierte en código.
+//
+//   var g = shader_graph.Graph()
+//   let where = g.add(shader_graph.Node.Place)
+//   let grain = g.add(shader_graph.Node.Noise(where, 6))
+//   let hot = g.add(shader_graph.Node.Mix(g.color(0.2, 0, 0), g.color(1, 0.8, 0.2), grain))
+//   g.link("glow", hot)
+//   let lava = try g.material()
+
+// Cada pieza usa el número de otras. Todo valor tiene cuatro partes; un número suelto se
+// repite en las cuatro.
+pub enum Node {
+    Number(value: float)
+    Color(r: float, g: float, b: float, a: float)
+    // Un valor que cambia desde el juego: `values: ["fuerza": [2]]`.
+    Value(name: text)
+    Time
+    // El lugar en la imagen; en un material, `World` es el lugar en el mundo.
+    Uv
+    Place
+    // La imagen del dibujo en ese lugar.
+    Image(at: int)
+    Add(a: int, b: int)
+    Subtract(a: int, b: int)
+    Multiply(a: int, b: int)
+    Divide(a: int, b: int)
+    Mix(a: int, b: int, t: int)
+    Power(a: int, b: int)
+    Min(a: int, b: int)
+    Max(a: int, b: int)
+    Sin(a: int)
+    Fract(a: int)
+    Abs(a: int)
+    // De 0 a 1 entre dos límites, suave.
+    Smooth(low: float, high: float, a: int)
+    Step(edge: float, a: int)
+    // Ruido suave; `size` es cuántas veces se repite.
+    Noise(at: int, size: float)
+    // Varias capas de ruido: nubes, mármol.
+    Clouds(at: int, size: float)
+    // Una sola parte: 0 a 3.
+    Part(a: int, which: int)
+    Join(x: int, y: int, z: int)
+    Length(a: int)
+    Dot(a: int, b: int)
+    // Los bordes de lo que se mira de lado. Solo en materiales.
+    Edge(power: float)
+    // GLSL propio, para lo que falte: usa `A` y `B`.
+    Code(code: text, a: int, b: int)
+}
+
+pub struct Graph {
+    nodes: list[Node] = []
+    // Qué pieza va a cada salida: "color", "alpha", "glow", "rough", "metal", "normal" y
+    // "occlusion" en un material, y solo "color" en un efecto.
+    outputs: dict[text, int] = []
+
+    fn add(var self, n: Node) -> int {
+        self.nodes.push(n)
+        return len(self.nodes) - 1
+    }
+    fn number(var self, v: float) -> int { return self.add(Node.Number(v)) }
+    fn color(var self, r: float, g: float, b: float, a: float = 1) -> int { return self.add(Node.Color(r, g, b, a)) }
+    fn link(var self, output: text, node: int) { self.outputs[output] = node }
+
+    // El código de todo lo que usan las salidas, y los nombres de los valores.
+    fn code(self, world: bool) -> (text, list[text]) or Error {
+        var names: list[text] = []
+        var lines: list[text] = []
+        // Cada pieza solo puede usar las anteriores: así no hay vueltas sin fin.
+        for i, n in self.nodes {
+            for u in uses(n) { if u < 0 or u >= i { return Error("la pieza {i} usa la {u}, que no está antes") } }
+            let v = (k: int) => "n{k}"
+            let e = match n {
+                Number(x): "vec4({x})"
+                Color(r, g, b, a): "vec4({r}, {g}, {b}, {a})"
+                Value(name): {
+                    if not names.contains(name) { names.push(name) }
+                    "vec4({name})"
+                }
+                Time: "vec4(time)"
+                Uv: if world { "vec4(image_at, 0.0, 0.0)" } else { "vec4(at, 0.0, 0.0)" }
+                Place: if world { "vec4(place.xz, place.y, 0.0)" } else { "vec4(at * size / size.y, 0.0, 0.0)" }
+                Image(a): "texture2D(image, {v(a)}.xy)"
+                Add(a, b): "{v(a)} + {v(b)}"
+                Subtract(a, b): "{v(a)} - {v(b)}"
+                Multiply(a, b): "{v(a)} * {v(b)}"
+                Divide(a, b): "{v(a)} / max(abs({v(b)}), 0.0001) * sign({v(b)} + 0.00001)"
+                Mix(a, b, t): "mix({v(a)}, {v(b)}, clamp({v(t)}.x, 0.0, 1.0))"
+                Power(a, b): "pow(max({v(a)}, 0.0), {v(b)})"
+                Min(a, b): "min({v(a)}, {v(b)})"
+                Max(a, b): "max({v(a)}, {v(b)})"
+                Sin(a): "sin({v(a)})"
+                Fract(a): "fract({v(a)})"
+                Abs(a): "abs({v(a)})"
+                Smooth(low, high, a): "smoothstep({low}, {high}, {v(a)})"
+                Step(edge, a): "step({edge}, {v(a)})"
+                Noise(a, size_): "vec4(g_noise({v(a)}.xy * {size_}))"
+                Clouds(a, size_): "vec4(g_fbm({v(a)}.xy * {size_}))"
+                Part(a, which): "vec4({v(a)}.{["x", "y", "z", "w"][which % 4]})"
+                Join(x, y, z): "vec4({v(x)}.x, {v(y)}.x, {v(z)}.x, 1.0)"
+                Length(a): "vec4(length({v(a)}.xyz))"
+                Dot(a, b): "vec4(dot({v(a)}.xyz, {v(b)}.xyz))"
+                Edge(power): if world { "vec4(pow(1.0 - max(dot(s.normal, normalize(eye - place)), 0.0), {power}))" } else { "vec4(0.0)" }
+                Code(code, a, b): code.replace("A", v(a)).replace("B", v(b))
+            }
+            lines.push("vec4 {v(i)} = {e};")
+        }
+        return (lines.join("\n"), names)
+    }
+
+    // Un efecto para `shader`: necesita la salida "color".
+    fn effect(self) -> shader.Shader or Error { return shader.compile(try self.effect_code()) }
+    fn effect_code(self) -> text or Error {
+        let (body, names) = try self.code(false)
+        let out = self.outputs["color"] ?? -1
+        if out < 0 { return Error("falta conectar la salida `color`") }
+        return names.map((n) => "uniform float {n};\n").join("") + "uniform float time;\n" + NOISE + "vec4 effect(vec2 at) \{\n{body}\nreturn n{out};\n\}"
+    }
+    // Un material para `render3d`.
+    fn material(self) -> render3d.Look or Error {
+        let (body, names) = try self.code(true)
+        return render3d.look(self.surface_code(body, names), "", names)
+    }
+    fn surface_code(self, body: text, names: list[text]) -> text {
+        var ends = ""
+        for name, i in self.outputs {
+            ends += match name {
+                "color": "s.color = n{i}.rgb;\n"
+                "glow": "s.glow = n{i}.rgb;\n"
+                "alpha": "s.alpha = n{i}.x;\n"
+                "rough": "s.rough = clamp(n{i}.x, 0.05, 1.0);\n"
+                "metal": "s.metal = clamp(n{i}.x, 0.0, 1.0);\n"
+                "normal": "s.normal = normalize(s.normal + n{i}.xyz);\n"
+                "occlusion": "s.occlusion = n{i}.x;\n"
+                else: panic("no existe la salida `{name}`")
+            }
+        }
+        return names.map((n) => "uniform float {n};\n").join("") + NOISE + "void surface(inout Surface s) \{\n{body}\n{ends}\}"
+    }
+}
+let NOISE = "float g_h(vec2 p) \{ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); \}\nfloat g_noise(vec2 p) \{ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(g_h(i), g_h(i + vec2(1.0, 0.0)), f.x), mix(g_h(i + vec2(0.0, 1.0)), g_h(i + vec2(1.0, 1.0)), f.x), f.y); \}\nfloat g_fbm(vec2 p) \{ float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++) \{ s += g_noise(p) * a; p = p * 2.03 + 17.1; a *= 0.5; \} return s; \}\n"
+
+fn uses(n: Node) -> list[int] {
+    return match n {
+        Image(a): [a]
+        Add(a, b): [a, b]
+        Subtract(a, b): [a, b]
+        Multiply(a, b): [a, b]
+        Divide(a, b): [a, b]
+        Mix(a, b, t): [a, b, t]
+        Power(a, b): [a, b]
+        Min(a, b): [a, b]
+        Max(a, b): [a, b]
+        Sin(a): [a]
+        Fract(a): [a]
+        Abs(a): [a]
+        Smooth(_, _, a): [a]
+        Step(_, a): [a]
+        Noise(a, _): [a]
+        Clouds(a, _): [a]
+        Part(a, _): [a]
+        Join(x, y, z): [x, y, z]
+        Length(a): [a]
+        Dot(a, b): [a, b]
+        Code(_, a, b): [a, b]
+        else: []
+    }
+}

@@ -1,0 +1,90 @@
+---
+import geometry, mesh, render3d, window
+---
+
+// Cientos de miles de partículas: la tarjeta de video las mueve sola, sin que el programa
+// toque cada una. Son para efectos que no chocan con nada: lluvia, polvo, enjambres, magia.
+//
+//   let rain = try gpu_particles.make(20000, gpu_particles.Motion(area: vec3(30, 12, 30), velocity: vec3(0, -9, 0), life: 1.4))
+//   frame = rain.draw(frame, camera.at)
+
+pub struct Motion {
+    // Nacen en una caja de este tamaño alrededor del centro.
+    area: geometry.Vec3 = geometry.Vec3(x: 1, y: 1, z: 1)
+    velocity: geometry.Vec3 = geometry.Vec3(y: 1)
+    // Cuánto cambia la velocidad de una a otra, en cada eje.
+    variety: geometry.Vec3 = geometry.Vec3(x: 0.3, y: 0.3, z: 0.3)
+    gravity: geometry.Vec3 = geometry.Vec3()
+    life: float = 2
+    size: float = 0.06
+    end_size: float = 0.02
+    // Se estiran hacia donde van, en metros.
+    stretch: float = 0
+    // Se agitan: cuánto, y qué tan seguido.
+    swirl: float = 0
+    swirl_speed: float = 1
+    start: window.Color = window.WHITE
+    end: window.Color = window.WHITE.fade(0)
+    // Cuánto brillan, para que `post` las haga resplandecer.
+    glow: float = 1
+}
+
+let MOVE = """
+    uniform vec4 area, velocity, variety, gravity, sizes, swirl, start_, end_;
+    float h(float n) \{ return fract(sin(n) * 43758.5453); \}
+    void move(inout vec3 p, inout vec3 n, inout vec2 at, inout vec4 dye, mat4 full) \{
+        float id = dye.x * 255.0 + dye.y * 65280.0 + dye.z * 16711680.0; vec4 r = vec4(h(id * 0.137 + 1.1), h(id * 0.731 + 2.3), h(id * 0.419 + 3.7), h(id * 0.877 + 4.9));
+        float life = area.w * (0.7 + 0.6 * r.w), t = mod(time + r.x * life * 7.0, life), k = t / life, turn = floor((time + r.x * life * 7.0) / life); vec3 q = vec3(h(id + turn * 1.7), h(id * 1.3 + turn * 2.9), h(id * 1.7 + turn * 3.1)) - 0.5;
+        vec3 v = velocity.xyz + variety.xyz * (r.xyz * 2.0 - 1.0), c = q * area.xyz + v * t + gravity.xyz * t * t * 0.5 + vec3(sin(t * swirl.y + r.x * 40.0), cos(t * swirl.y * 0.8 + r.y * 40.0), sin(t * swirl.y * 1.2 + r.z * 40.0)) * swirl.x;
+        vec3 world = full[3].xyz + c, look = normalize(eye - world), way = v + gravity.xyz * t; float s = mix(sizes.x, sizes.y, k); vec3 up = sizes.z > 0.0 ? normalize(way) : abs(look.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0); vec3 side = normalize(cross(up, look)); if (sizes.z <= 0.0) up = cross(look, side);
+        p = c + side * p.x * s + up * p.y * (s + sizes.z); n = look; dye = mix(start_, end_, k); dye.a *= smoothstep(0.0, 0.08, k);
+    \}
+"""
+let LOOK = "uniform vec4 sizes; void surface(inout Surface s) \{ vec4 t = texture2D(image, image_at); float d = length(image_at - 0.5) * 2.0; s.alpha = paint.a * (sizes.w < 0.0 ? t.a : clamp(1.0 - d * d, 0.0, 1.0)); s.color = paint.rgb * paint.rgb * abs(sizes.w) * (sizes.w < 0.0 ? t.rgb * t.rgb : vec3(1.0)); \}"
+
+pub struct Cloud {
+    motion: Motion
+    // Un dibujo para cada una; sin él son puntos suaves.
+    image: window.Image? = none
+    count: int
+    private model: render3d.Model
+    private look: render3d.Look
+
+    // `center` puede seguir a la cámara: la lluvia siempre cae donde se mira.
+    fn draw(self, f: render3d.Frame, center: geometry.Vec3) -> render3d.Frame {
+        let m = self.motion
+        let v = (p: geometry.Vec3, w: float) => [p.x, p.y, p.z, w]
+        let c = (x: window.Color) => [float(x.r) / 255, float(x.g) / 255, float(x.b) / 255, float(x.a) / 255]
+        var out = f
+        out.draw(self.model, geometry.Transform3D(position: center), render3d.Material(
+            image: self.image, transparent: true, unlit: true, two_sided: true, casts_shadow: false, look: self.look,
+            values: [
+                "area": v(m.area, m.life), "velocity": v(m.velocity, 0), "variety": v(m.variety, 0), "gravity": v(m.gravity, 0),
+                "sizes": [m.size, m.end_size, m.stretch, if self.image == none { m.glow } else { -m.glow }], "swirl": [m.swirl, m.swirl_speed], "start_": c(m.start), "end_": c(m.end),
+            ],
+        ))
+        return out
+    }
+}
+// Todas van en una sola malla: cada una sabe su número, y la tarjeta calcula dónde está.
+pub fn make(count: int, motion: Motion, image: window.Image? = none) -> Cloud or Error {
+    var m = mesh.Mesh()
+    for i in 0..count {
+        let c = window.Color(r: i & 255, g: i >> 8 & 255, b: i >> 16 & 255)
+        let first = len(m.points)
+        for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
+            let k = m.add_point(geometry.vec3(x, y, 0), geometry.vec3(0, 0, 1), geometry.vec2(x + 0.5, 0.5 - y))
+            m.colors[k] = c
+        }
+        m.order += [first, first + 1, first + 2, first, first + 2, first + 3]
+    }
+    return Cloud(
+        motion: motion, image: image, count: count, model: try render3d.upload(m),
+        look: try render3d.look(LOOK, MOVE, ["area", "velocity", "variety", "gravity", "sizes", "swirl", "start_", "end_"]),
+    )
+}
+
+pub fn rain(size: float = 30) -> Motion { return Motion(area: geometry.vec3(size, size * 0.4, size), velocity: geometry.vec3(0.6, -11, 0), variety: geometry.vec3(0.2, 1.5, 0.2), life: size * 0.05, size: 0.012, end_size: 0.012, stretch: 0.35, start: window.rgb(190, 210, 235).fade(130), end: window.rgb(190, 210, 235).fade(110)) }
+pub fn snow(size: float = 24) -> Motion { return Motion(area: geometry.vec3(size, size * 0.5, size), velocity: geometry.vec3(0.3, -1.1, 0), variety: geometry.vec3(0.3, 0.3, 0.3), life: size * 0.4, size: 0.05, end_size: 0.05, swirl: 0.35, swirl_speed: 1.3, end: window.WHITE.fade(200)) }
+pub fn fireflies(size: float = 16) -> Motion { return Motion(area: geometry.vec3(size, 2, size), velocity: geometry.Vec3(), variety: geometry.vec3(0.2, 0.15, 0.2), life: 5, size: 0.07, end_size: 0.03, swirl: 0.7, swirl_speed: 0.9, start: window.rgb(215, 255, 120), end: window.rgb(140, 230, 60).fade(0), glow: 6) }
+pub fn embers(size: float = 1.5) -> Motion { return Motion(area: geometry.vec3(size, 0.2, size), velocity: geometry.vec3(0, 1.6, 0), variety: geometry.vec3(0.5, 0.7, 0.5), life: 2.2, size: 0.045, end_size: 0.01, swirl: 0.25, swirl_speed: 3, start: window.rgb(255, 210, 120), end: window.rgb(230, 50, 10).fade(0), glow: 7) }

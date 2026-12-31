@@ -1,6 +1,6 @@
 ---
 use files
-import window
+import geometry, math, window
 ---
 
 // Imágenes: dibujos en PNG, JPG, BMP, TGA o GIF, o hechos con código.
@@ -243,6 +243,51 @@ pub struct Bitmap {
     }
 
     // Para dibujarlo en la ventana.
+    // La imagen de relieve (normales) a partir de lo claro y lo oscuro: para
+    // `Material.normal_map` y `normal_lighting2d`. Con `puffy` se infla desde los bordes, que
+    // queda mejor en dibujos con fondo transparente. `repeats` une los lados opuestos.
+    fn relief(self, strength: float = 2, puffy: int = 0, repeats: bool = false) -> Bitmap {
+        var heights: list[float] = []
+        for i, p in self.pixels {
+            let c = self.get(i % self.width, i / self.width)
+            heights.push((float(c.r) * 0.3 + float(c.g) * 0.59 + float(c.b) * 0.11) / 255 * float(c.a) / 255)
+        }
+        if puffy > 0 {
+            // A cuántos puntos está de lo transparente, hasta `puffy`.
+            var far = heights.map((h) => 0.0)
+            for i in 0..len(far) { if self.get(i % self.width, i / self.width).a > 20 { far[i] = float(puffy) } }
+            // Dos pasadas, una de ida y otra de vuelta, mirando también en diagonal.
+            let near = (x: int, y: int, way: int, all: list[float]) => {
+                var best = all[y * self.width + x]
+                for (dx, dy, d) in [(-1, 0, 1.0), (0, -1, 1.0), (-1, -1, 1.4142), (1, -1, 1.4142)] {
+                    let i = x + dx * way
+                    let j = y + dy * way
+                    best = min(best, d + if self.contains(i, j) { all[j * self.width + i] } else { 0 })
+                }
+                return best
+            }
+            for y in 0..self.height { for x in 0..self.width { far[y * self.width + x] = near(x, y, 1, far) } }
+            for y in 0..self.height { for x in 0..self.width {
+                let i = len(far) - 1 - y * self.width - x
+                far[i] = near(i % self.width, i / self.width, -1, far)
+            } }
+            for i in 0..len(far) {
+                let t = far[i] / float(puffy)
+                heights[i] = heights[i] * 0.25 + math.sqrt(max(1 - (1 - t) * (1 - t), 0.0)) * float(puffy) * 0.3
+            }
+        }
+        let at = (x: int, y: int) => {
+            let i = if repeats { (x + self.width) % self.width } else { math.clamp(x, 0, self.width - 1) }
+            let j = if repeats { (y + self.height) % self.height } else { math.clamp(y, 0, self.height - 1) }
+            return heights[j * self.width + i]
+        }
+        return build(self.width, self.height, (x, y) => {
+            let n = geometry.vec3((at(x - 1, y) - at(x + 1, y)) * strength, (at(x, y + 1) - at(x, y - 1)) * strength, 1).normalized()
+            let c = (v: float) => math.clamp(math.round(v * 127 + 128), 0, 255)
+            return window.Color(r: c(n.x), g: c(n.y), b: c(n.z), a: self.get(x, y).a)
+        })
+    }
+
     fn to_image(self) -> window.Image or Error {
         unsafe {
             if not vw_is_open() { return Error(CLOSED) }

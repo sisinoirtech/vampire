@@ -1,5 +1,5 @@
 ---
-import math, window, random, color, geometry
+import color, geometry, lighting2d, math, random, tween, window
 ---
 
 // Partículas: fuego, humo, chispas, lluvia, polvo.
@@ -14,6 +14,48 @@ struct Speck {
     velocity: geometry.Vec2
     age: float
     life: float
+    turn: float = 0
+    // Qué cuadro de la lámina le tocó.
+    frame: int = 0
+    // Por dónde pasó, para la cola.
+    past: list[geometry.Vec2] = []
+}
+
+// Desde dónde nacen, alrededor de `at`.
+pub enum Source {
+    // Un punto, o la zona `area`.
+    Area
+    Disc(radius: float)
+    // Solo en la orilla, y salen hacia afuera.
+    Ring(radius: float)
+    Line(from: geometry.Vec2, to: geometry.Vec2)
+    // Por el borde de una figura.
+    Shape(points: list[geometry.Vec2])
+}
+
+// Los cuadros de una lámina que usa cada partícula.
+pub struct Sheet {
+    image: window.Image
+    parts: list[window.Part]
+    // Pasa por todos durante su vida; si no, le toca uno al azar.
+    plays: bool = false
+}
+// Una lámina repartida en cuadros iguales.
+pub fn sheet(image: window.Image, columns: int = 1, rows: int = 1, plays: bool = false) -> Sheet {
+    let w = float(image.width) / float(columns)
+    let h = float(image.height) / float(rows)
+    var parts: list[window.Part] = []
+    for y in 0..rows { for x in 0..columns { parts.push(window.Part(x: float(x) * w, y: float(y) * h, width: w, height: h)) } }
+    return Sheet(image: image, parts: parts, plays: plays)
+}
+
+// Lo que empuja a las partículas.
+pub enum Force {
+    // Hacia un punto; negativa, lo aleja.
+    Attract(at: geometry.Vec2, radius: float, strength: float)
+    Vortex(at: geometry.Vec2, radius: float, strength: float)
+    // Se agitan al azar; `size` es qué tan grandes son las vueltas.
+    Swirl(size: float, strength: float)
 }
 
 pub struct Emitter {
@@ -36,8 +78,32 @@ pub struct Emitter {
     size: float = 6
     end_size: float = 0
     colors: color.Gradient = color.Gradient(colors: [window.WHITE])
+    // A cada una le toca un color del degradado y lo conserva: papel picado.
+    one_color: bool = false
     // Como cuadrados, que son más rápidos de dibujar.
     square: bool = false
+    // Un dibujo para cada una, en vez de un círculo.
+    sheet: Sheet? = none
+    source: Source = Source.Area
+    // Vueltas por segundo, y si miran hacia donde van.
+    spin: float = 0
+    faces_way: bool = false
+    // Las rápidas se estiran.
+    stretch: float = 0
+    // El tamaño y la velocidad según la vida, de 0 a 1: multiplican a los de siempre.
+    size_curve: tween.Curve? = none
+    speed_curve: tween.Curve? = none
+    forces: list[Force] = []
+    // Suma su luz: fuego, magia.
+    additive: bool = false
+    // Cuántos puntos tiene la cola que dejan.
+    trail: int = 0
+    // Otras partículas que salen cuando estas mueren: fuegos artificiales. Cuántas por cada
+    // una.
+    on_end: list[Emitter] = []
+    end_count: int = 12
+    // Cada partícula ilumina, con este alcance. Ver `lights`.
+    light: float = 0
     most: int = 2000
     specks: list[Speck] = []
     pending: float = 0
@@ -49,15 +115,28 @@ pub struct Emitter {
     fn burst(var self, count: int) {
         for _ in 0..count {
             if len(self.specks) >= self.most { return }
-            let way = geometry.from_angle(self.angle + (self.dice.float() - 0.5) * self.spread)
+            var way = geometry.from_angle(self.angle + (self.dice.float() - 0.5) * self.spread)
+            var place = self.at
+            match self.source {
+                Area: place += geometry.vec2((self.dice.float() - 0.5) * self.area.x, (self.dice.float() - 0.5) * self.area.y)
+                Disc(r): place += self.dice.in_circle(r)
+                Ring(r): {
+                    way = geometry.from_angle(self.dice.float() * math.TAU)
+                    place += way * r
+                }
+                Line(from, to): place += from.lerp(to, self.dice.float())
+                Shape(points): if len(points) > 1 {
+                    let i = self.dice.int(0, len(points) - 1)
+                    place += points[i].lerp(points[(i + 1) % len(points)], self.dice.float())
+                }
+            }
             self.specks.push(Speck(
-                at: self.at + geometry.Vec2(
-                    x: (self.dice.float() - 0.5) * self.area.x,
-                    y: (self.dice.float() - 0.5) * self.area.y,
-                ),
+                at: place,
                 velocity: way * (self.speed * self.change()),
                 age: 0,
                 life: max(self.life * self.change(), 0.01),
+                turn: if self.spin != 0 { self.dice.float() * math.TAU } else { 0 },
+                frame: if let s = self.sheet { self.dice.int(0, len(s.parts) - 1) } else { 0 },
             ))
         }
     }
@@ -68,10 +147,25 @@ pub struct Emitter {
         var alive: list[Speck] = []
         let slow = 1.0 / (1.0 + self.drag * dt)
         for s in self.specks {
-            if s.age + dt >= s.life { continue }
-            let velocity = (s.velocity + self.gravity * dt) * slow
-            alive.push(Speck(at: s.at + velocity * dt, velocity: velocity, age: s.age + dt, life: s.life))
+            if s.age + dt >= s.life {
+                for i in 0..len(self.on_end) {
+                    self.on_end[i].at = s.at
+                    self.on_end[i].burst(self.end_count)
+                }
+                continue
+            }
+            var p = s
+            var push = self.gravity
+            for f in self.forces { push += force_at(f, s.at, s.age) }
+            p.velocity = (s.velocity + push * dt) * slow
+            let k = if let c = self.speed_curve { c.at(s.age / s.life) } else { 1 }
+            if self.trail > 0 { p.past = ([s.at] + s.past).take(self.trail) }
+            p.at += p.velocity * (dt * k)
+            p.age += dt
+            p.turn += self.spin * math.TAU * dt
+            alive.push(p)
         }
+        for i in 0..len(self.on_end) { self.on_end[i].update(dt) }
         self.specks = alive
         self.pending += self.rate * dt
         let now = min(math.floor(self.pending), self.most)
@@ -83,16 +177,91 @@ pub struct Emitter {
 
     // Con una cámara: `offset` es dónde queda el origen del mundo en pantalla.
     fn draw_from(self, w: window.Window, offset: geometry.Vec2, zoom: float) {
+        for e in self.on_end { e.draw_from(w, offset, zoom) }
+        if self.additive { w.set_blend(window.Blend.Add) }
+        var stamps: list[window.Stamp] = []
         for s in self.specks {
             let t = s.age / s.life
-            let size = math.lerp(self.size, self.end_size, t) * zoom
+            let size = self.size_at(t) * zoom
             let at = s.at * zoom + offset
-            let shade = self.colors.at(t)
-            if self.square or size < 5.0 {
+            let shade = self.colors.at(if self.one_color { math.wrap(s.life * 7.31, 0, 1) } else { t })
+            if self.trail > 0 and len(s.past) > 0 {
+                var widths: list[float] = []
+                for i in 0..=len(s.past) { widths.push(max(size * (1 - float(i) / float(len(s.past) + 1)), 0.5)) }
+                w.tapered([at] + s.past.map((p) => p * zoom + offset), widths, shade)
+            }
+            let fast = 1 + self.stretch * s.velocity.length() * 0.01
+            let angle = if self.faces_way or self.stretch > 0 { s.velocity.angle() } else { s.turn }
+            if let sheet = self.sheet {
+                let part = sheet.parts[if sheet.plays { min(math.floor(t * float(len(sheet.parts))), len(sheet.parts) - 1) } else { s.frame % len(sheet.parts) }]
+                let k = size / max(part.height, 1)
+                let look = geometry.vec2(k * fast, k)
+                stamps.push(window.Stamp(part: part, at: at, scale: look, angle: angle, color: shade))
+            } elif self.stretch > 0 {
+                let half = geometry.from_angle(angle) * (size * fast / 2)
+                w.polyline([at - half, at + half], size, shade, window.Cap.Round)
+            } elif self.spin != 0 or (self.faces_way and self.square) {
+                let x = geometry.from_angle(angle) * (size / 2)
+                let y = geometry.vec2(-x.y, x.x)
+                w.polygon([at - x - y, at + x - y, at + x + y, at - x + y], shade)
+            } elif self.square or size < 5.0 {
                 w.rect(at.x - size / 2, at.y - size / 2, size, size, shade)
             } else {
                 w.circle(at, size / 2, shade)
             }
+        }
+        if let sheet = self.sheet {
+            if self.additive { sheet.image.set_blend(window.Blend.Add) }
+            w.draw_many(sheet.image, stamps)
+            if self.additive { sheet.image.set_blend(window.Blend.Over) }
+        }
+        if self.additive { w.set_blend(window.Blend.Over) }
+    }
+
+    private fn size_at(self, t: float) -> float {
+        let k = if let c = self.size_curve { c.at(t) } else { 1 }
+        return math.lerp(self.size, self.end_size, t) * k
+    }
+
+    // Las luces que dan, para sumarlas a `lighting2d`. Con muchas partículas se juntan de a
+    // varias en `most` luces.
+    fn lights(self, most: int = 12) -> list[lighting2d.Light] {
+        var out: list[lighting2d.Light] = []
+        if self.light <= 0 or len(self.specks) == 0 { return out }
+        let each = max((len(self.specks) + most - 1) / most, 1)
+        for all in self.specks.chunks(each) {
+            var at = geometry.Vec2()
+            var fade = 0.0
+            for s in all {
+                at += s.at
+                fade += 1 - s.age / s.life
+            }
+            let n = float(len(all))
+            out.push(lighting2d.Light(at: at / n, radius: self.light, color: self.colors.at(1 - fade / n).fade(255), power: fade / n, shadows: false))
+        }
+        for e in self.on_end { out += e.lights(most) }
+        return out
+    }
+}
+
+fn force_at(f: Force, p: geometry.Vec2, time: float) -> geometry.Vec2 {
+    match f {
+        Attract(at, radius, strength): {
+            let gap = at - p
+            let far = gap.length()
+            if far > radius or far < 0.001 { return geometry.Vec2() }
+            return gap / far * (strength * (1 - far / radius))
+        }
+        Vortex(at, radius, strength): {
+            let gap = p - at
+            let far = gap.length()
+            if far > radius or far < 0.001 { return geometry.Vec2() }
+            return geometry.vec2(-gap.y, gap.x) / far * (strength * (1 - far / radius))
+        }
+        Swirl(size, strength): {
+            let x = p.x / max(size, 0.001)
+            let y = p.y / max(size, 0.001)
+            return geometry.vec2(math.sin(y * 2.1 + time * 1.7) + math.sin(y * 4.3 - x), math.cos(x * 1.9 - time * 1.3) + math.cos(x * 3.7 + y)) * (strength / 2)
         }
     }
 }
@@ -157,4 +326,38 @@ pub fn rain(width: float) -> Emitter {
         square: true,
         colors: color.Gradient(colors: [tint(150, 180, 230, 150), tint(150, 180, 230, 90)]),
     )
+}
+
+// Se apaga despacio al caer: nieve.
+pub fn snow(width: float) -> Emitter {
+    return Emitter(rate: 40, life: 6, speed: 60, variety: 0.5, angle: 1.57, spread: 0.4, area: geometry.vec2(width, 10), size: 5, end_size: 4, forces: [Force.Swirl(140, 40)], colors: color.Gradient(colors: [tint(255, 255, 255, 230), tint(240, 245, 255, 200)]))
+}
+// Una explosión: `boom.burst(60)`.
+pub fn explosion() -> Emitter {
+    return Emitter(life: 0.6, speed: 320, variety: 0.7, drag: 5, size: 46, end_size: 8, additive: true, light: 180, colors: color.Gradient(colors: [tint(255, 250, 220, 255), tint(255, 180, 60, 220), tint(200, 60, 20, 120), tint(40, 30, 30, 0)]))
+}
+// Un cohete que sube y revienta: `burst(1)`.
+pub fn firework(inner: window.Color) -> Emitter {
+    let sparks = Emitter(life: 1.3, speed: 230, variety: 0.25, drag: 1.4, gravity: geometry.vec2(0, 130), size: 4, end_size: 1, trail: 6, additive: true, light: 60, colors: color.Gradient(colors: [window.WHITE, inner, inner.fade(0)]))
+    return Emitter(life: 1.1, speed: 520, variety: 0.12, angle: UP, spread: 0.3, gravity: geometry.vec2(0, 300), size: 5, end_size: 3, trail: 8, on_end: [sparks], end_count: 70, colors: color.Gradient(colors: [tint(255, 230, 170, 255), tint(255, 200, 120, 255)]))
+}
+// Polvo al correr o caer.
+pub fn dust() -> Emitter {
+    return Emitter(life: 0.5, speed: 60, variety: 0.6, angle: UP, spread: 2.6, drag: 3, size: 8, end_size: 16, colors: color.Gradient(colors: [tint(210, 200, 180, 150), tint(210, 200, 180, 0)]))
+}
+// Magia que gira alrededor de un punto.
+pub fn magic(center: geometry.Vec2, inner: window.Color) -> Emitter {
+    return Emitter(at: center, rate: 50, life: 1.4, speed: 20, source: Source.Ring(46), forces: [Force.Vortex(center, 160, 420), Force.Attract(center, 160, 90)], size: 6, end_size: 1, trail: 5, additive: true, light: 70, colors: color.Gradient(colors: [inner.fade(0), inner, window.WHITE.fade(0)]))
+}
+pub fn blood(way: float) -> Emitter {
+    return Emitter(life: 0.6, speed: 260, variety: 0.7, angle: way, spread: 0.9, gravity: geometry.vec2(0, 700), size: 6, end_size: 3, stretch: 0.8, colors: color.Gradient(colors: [tint(190, 20, 30, 255), tint(120, 10, 20, 255)]))
+}
+pub fn bubbles() -> Emitter {
+    return Emitter(rate: 12, life: 2.5, speed: 60, variety: 0.5, angle: UP, spread: 0.4, forces: [Force.Swirl(60, 60)], size: 6, end_size: 11, colors: color.Gradient(colors: [tint(190, 230, 255, 60), tint(220, 245, 255, 150), tint(220, 245, 255, 0)]))
+}
+pub fn leaves(width: float) -> Emitter {
+    return Emitter(rate: 5, life: 7, speed: 45, variety: 0.5, angle: 1.3, spread: 0.6, area: geometry.vec2(width, 10), spin: 0.4, square: true, size: 9, end_size: 9, forces: [Force.Swirl(90, 80)], colors: color.Gradient(colors: [tint(220, 140, 50, 255), tint(190, 90, 40, 255)]))
+}
+pub fn confetti() -> Emitter {
+    return Emitter(life: 2.8, speed: 480, variety: 0.6, angle: UP, spread: 1.2, drag: 1.6, gravity: geometry.vec2(0, 420), spin: 1.5, square: true, one_color: true, size: 9, end_size: 9, colors: color.Gradient(colors: [tint(255, 90, 120, 255), tint(90, 200, 255, 255), tint(255, 220, 80, 255)]))
 }

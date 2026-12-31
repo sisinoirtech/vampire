@@ -1,0 +1,73 @@
+---
+import geometry, render3d, shader, window
+---
+
+// Dibujos planos con relieve: la luz les pega según hacia dónde mira cada parte. La ventana
+// se abre con `render3d.open`. Además del dibujo hace falta su imagen de relieve:
+// `image.relief` la hace a partir del mismo dibujo.
+//
+//   var lights = try normal_lighting2d.new(w)
+//   lights.lights = [normal_lighting2d.Light(at: mouse, height: 60, radius: 300)]
+//   lights.begin_color(w)     // se dibujan los colores
+//   lights.begin_relief(w)    // y lo mismo, con las imágenes de relieve
+//   try lights.finish(w)
+
+pub struct Light {
+    at: geometry.Vec2
+    // A qué altura está sobre el dibujo: baja, marca más el relieve.
+    height: float = 60
+    radius: float = 260
+    color: window.Color = window.WHITE
+    power: float = 1.4
+}
+
+let CODE = """
+    uniform vec4 ambient, place0, place1, place2, place3, place4, place5, place6, place7, dye0, dye1, dye2, dye3, dye4, dye5, dye6, dye7; uniform float shine;
+    vec3 lamp(vec4 p, vec4 c, vec2 at, vec3 n, inout vec3 spark) \{ if (c.a <= 0.0) return vec3(0.0); vec3 d = vec3(p.xy - at, p.z); float l = length(d.xy), k = clamp(1.0 - l / p.w, 0.0, 1.0); d = normalize(d); spark += c.rgb * c.a * k * k * pow(max(dot(n, normalize(d + vec3(0.0, 0.0, 1.0))), 0.0), 24.0) * shine; return c.rgb * c.a * k * k * max(dot(n, d), 0.0); \}
+    vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at), b = texture2D(other, at); vec3 n = b.a > 0.1 ? normalize(vec3(b.r * 2.0 - 1.0, 1.0 - b.g * 2.0, max(b.b * 2.0 - 1.0, 0.05))) : vec3(0.0, 0.0, 1.0); vec2 p = at * size; vec3 s = ambient.rgb, h = vec3(0.0);
+    s += lamp(place0, dye0, p, n, h) + lamp(place1, dye1, p, n, h) + lamp(place2, dye2, p, n, h) + lamp(place3, dye3, p, n, h) + lamp(place4, dye4, p, n, h) + lamp(place5, dye5, p, n, h) + lamp(place6, dye6, p, n, h) + lamp(place7, dye7, p, n, h); return vec4(c.rgb * s + h * c.a, 1.0); \}
+"""
+
+pub struct Lighting {
+    ambient: window.Color = window.rgb(50, 50, 70)
+    // Hasta ocho a la vez.
+    lights: list[Light] = []
+    // Cuánto brilla lo mojado o lo metálico, de 0 a 1.
+    shine: float = 0.25
+    private colors: window.Image
+    private relief: window.Image
+    private out: render3d.View
+    private effect: shader.Shader
+
+    // Lo que se dibuje después son los colores.
+    fn begin_color(self, w: window.Window, back: window.Color = window.BLACK) {
+        w.draw_on(self.colors)
+        w.clear(back)
+    }
+    // Y lo que se dibuje después de esto, el relieve, en los mismos lugares.
+    fn begin_relief(self, w: window.Window) {
+        w.draw_on(self.relief)
+        w.clear_with(window.BLACK.fade(0))
+    }
+    // Las mezcla y las muestra.
+    fn finish(self, w: window.Window) -> none or Error {
+        w.draw_on_window()
+        let c = (x: window.Color, k: float) => [float(x.r) / 255, float(x.g) / 255, float(x.b) / 255, k]
+        var values: dict[text, list[float]] = ["ambient": c(self.ambient, 1), "shine": [self.shine]]
+        for i in 0..8 {
+            if i < len(self.lights) {
+                let l = self.lights[i]
+                values["place{i}"] = [l.at.x, l.at.y, l.height, l.radius]
+                values["dye{i}"] = c(l.color, l.power)
+            } else {
+                values["place{i}"] = [0, 0, 1, 1]
+                values["dye{i}"] = [0, 0, 0, 0]
+            }
+        }
+        try self.effect.mix(self.colors, self.relief, self.out, values)
+        w.image(self.out.image(), geometry.Vec2())
+    }
+}
+pub fn new(w: window.Window) -> Lighting or Error {
+    return Lighting(colors: try w.canvas(w.width, w.height), relief: try w.canvas(w.width, w.height), out: try render3d.view(w.width, w.height), effect: try shader.compile(CODE))
+}

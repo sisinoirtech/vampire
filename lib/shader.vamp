@@ -14,6 +14,8 @@ import geometry, render3d, window
 extern "render3d.c", "window.c" {
     fn r3_problem() -> text
     fn r3_effect(code: text) -> int
+    fn r3_sprite_effect(code: text) -> int
+    fn r3_sprite(id: int, from: int, second: int, corners: list[float], width: float, height: float, names: text, values: list[float], add: bool) -> bool
     fn r3_apply(id: int, from: int, second: int, to: int, names: text, values: list[float], scene: int) -> bool
 }
 
@@ -178,4 +180,146 @@ pub fn crossfade() -> Shader or Error {
         "uniform float amount;",
         "vec4 effect(vec2 at) \{ return mix(texture2D(image, at), texture2D(other, at), amount); \}",
     ].join(" "))
+}
+
+// Mezcla los colores como si fueran calor, un dibujo viejo o visión nocturna. `mode` 0 es
+// gris, 1 sepia, 2 negativo, 3 noche y 4 calor. `amount` de 0 a 1.
+pub fn tones() -> Shader or Error {
+    return compile("""
+        uniform float mode, amount;
+        vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at); float g = dot(c.rgb, vec3(0.299, 0.587, 0.114)); vec3 o = vec3(g);
+        if (mode > 0.5) o = vec3(g) * vec3(1.15, 0.95, 0.72); if (mode > 1.5) o = 1.0 - c.rgb; if (mode > 2.5) o = vec3(0.1, 1.0, 0.25) * pow(g, 0.7) * (0.8 + 0.2 * sin(at.y * size.y * 1.5));
+        if (mode > 3.5) o = g < 0.33 ? mix(vec3(0.0, 0.0, 0.3), vec3(0.7, 0.0, 0.6), g * 3.0) : g < 0.66 ? mix(vec3(0.7, 0.0, 0.6), vec3(1.0, 0.5, 0.0), g * 3.0 - 1.0) : mix(vec3(1.0, 0.5, 0.0), vec3(1.0, 1.0, 0.8), g * 3.0 - 2.0);
+        return vec4(mix(c.rgb, o, amount), c.a); \}
+    """)
+}
+// Pocos colores, con puntitos como en las consolas viejas. `colors`: cuántos por cada uno.
+pub fn dither() -> Shader or Error {
+    return compile("""
+        uniform float colors;
+        vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at); vec2 p = mod(floor(at * size), 4.0); float m = mod(p.x * 2.0 + p.y * 3.0 + p.x * p.y, 4.0) * 0.25 + mod(p.x + p.y * 2.0, 4.0) * 0.0625; float n = max(colors - 1.0, 1.0); return vec4(floor(c.rgb * n + m) / n, c.a); \}
+    """)
+}
+// Señal rota: franjas corridas y colores separados. `time` en segundos.
+pub fn glitch() -> Shader or Error {
+    return compile("""
+        uniform float amount, time; float h(float n) \{ return fract(sin(n * 78.233) * 43758.5453); \}
+        vec4 effect(vec2 at) \{ float t = floor(time * 12.0), row = floor(at.y * 24.0 + t * 3.0), on = step(1.0 - amount * 0.5, h(row + t)); vec2 p = at + vec2((h(row * 3.1 + t) - 0.5) * 0.15 * on * amount, 0.0); float s = amount * 0.012 * (on + 0.2); return vec4(texture2D(image, p + vec2(s, 0.0)).r, texture2D(image, p).g, texture2D(image, p - vec2(s, 0.0)).b, texture2D(image, p).a); \}
+    """)
+}
+// El aire que tiembla con el calor. `other` puede ser un molde blanco donde hay calor.
+pub fn heat() -> Shader or Error {
+    return compile("uniform float amount, time; vec4 effect(vec2 at) \{ float k = texture2D(other, at).r; vec2 p = vec2(sin(at.y * 60.0 - time * 7.0) + sin(at.y * 37.0 - time * 5.0), cos(at.x * 50.0 + time * 4.0)) * amount * k / size; return texture2D(image, at + p); \}")
+}
+// Una onda que se abre desde un punto y dobla la imagen. `center` de 0 a 1, `radius` en
+// puntos, y `width` el grosor.
+pub fn shockwave() -> Shader or Error {
+    return compile("uniform vec2 center; uniform float radius, width, amount; vec4 effect(vec2 at) \{ vec2 d = (at - center) * size; float l = length(d), k = 1.0 - clamp(abs(l - radius) / width, 0.0, 1.0); k = k * k * (3.0 - 2.0 * k); vec2 way = l > 0.001 ? d / l : vec2(0.0); vec4 c = texture2D(image, at - way * k * amount / size); return vec4(c.rgb * (1.0 + k * 0.15), c.a); \}")
+}
+// Rayos de luz que salen de un punto, para 2D. `center` de 0 a 1.
+pub fn rays() -> Shader or Error {
+    return compile("uniform vec2 center; uniform float amount, level; vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at); vec3 s = vec3(0.0); vec2 p = at, d = (at - center) / 40.0; float w = 1.0; for (int i = 0; i < 40; i++) \{ p -= d; vec3 k = texture2D(image, p).rgb; s += k * smoothstep(level, 1.0, max(k.r, max(k.g, k.b))) * w; w *= 0.95; \} return vec4(c.rgb + s / 14.0 * amount, c.a); \}")
+}
+// Un remolino. `amount` en radianes, `center` y `radius` de 0 a 1.
+pub fn twirl() -> Shader or Error {
+    return compile("uniform vec2 center; uniform float amount, radius; vec4 effect(vec2 at) \{ vec2 d = at - center; float k = 1.0 - clamp(length(d) / radius, 0.0, 1.0), a = amount * k * k; return texture2D(image, center + vec2(d.x * cos(a) - d.y * sin(a), d.x * sin(a) + d.y * cos(a))); \}")
+}
+// Cambia una imagen por otra a manchas. `amount` de 0 a 1.
+pub fn noise_fade() -> Shader or Error {
+    return compile("uniform float amount; float h(vec2 p) \{ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); \} float n(vec2 p) \{ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1.0, 0.0)), f.x), mix(h(i + vec2(0.0, 1.0)), h(i + vec2(1.0, 1.0)), f.x), f.y); \} vec4 effect(vec2 at) \{ float k = n(at * 9.0) * 0.6 + n(at * 23.0) * 0.4; return mix(texture2D(image, at), texture2D(other, at), smoothstep(0.0, 0.08, amount * 1.08 - k)); \}")
+}
+
+// ---- Efectos en un solo dibujo ----
+
+// Un efecto que se usa al dibujar en la ventana, en vez de `image_part`. El código es como el
+// de `compile`, con `uv` dentro de la imagen; además recibe `tint`, el color, y `spot`, el
+// lugar dentro del dibujo de 0 a 1.
+//
+//   let glow = try shader.sprite("vec4 effect(vec2 at) \{ return texture2D(image, at) * 1.5; \}")
+//   try glow.draw(w, hero, part, at, window.Look(), [])
+pub struct SpriteShader {
+    id: int
+    // Suma su luz, en vez de tapar.
+    additive: bool = false
+
+    fn draw(self, w: window.Window, image: window.Image, part: window.Part, at: geometry.Vec2, look: window.Look = window.Look(), values: dict[text, list[float]] = [], other: window.Image? = none) -> none or Error {
+        let size = geometry.vec2(part.width, part.height) * look.scale
+        let pivot = look.pivot.scaled(size)
+        var corners: list[float] = []
+        let iw = float(image.width)
+        let ih = float(image.height)
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let p = at + pivot + (geometry.vec2(size.x * x, size.y * y) - pivot).rotated(look.angle)
+            let u = if look.flip { 1 - x } else { x }
+            corners += [p.x, p.y, (part.x + part.width * u) / iw, (part.y + part.height * y) / ih]
+        }
+        let c = look.color
+        var all: dict[text, list[float]] = values
+        all["tint"] = [float(c.r) / 255, float(c.g) / 255, float(c.b) / 255, float(c.a) / 255]
+        all["area"] = [part.x / iw, part.y / ih, part.width / iw, part.height / ih]
+        var numbers: list[float] = []
+        for _, v in all { for k in 0..4 { numbers.push(if k < len(v) { v[k] } else { 0 }) } }
+        unsafe { if not r3_sprite(self.id, image.id, other?.id ?? 0, corners, float(w.width), float(w.height), all.keys().join(" "), numbers, self.additive) { return Error(r3_problem()) } }
+    }
+}
+let SPRITE_START = "#version 120\nvarying vec2 uv;\nuniform sampler2D image, other;\nuniform vec2 size;\nuniform vec4 tint, area;\nuniform float time;\nvec2 spot;\nvec4 inside(vec2 p) \{ vec2 q = (p - area.xy) / area.zw; return q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0 ? vec4(0.0) : texture2D(image, p); \}\n"
+pub fn sprite(code: text, additive: bool = false) -> SpriteShader or Error {
+    unsafe {
+        let id = r3_sprite_effect(SPRITE_START + code + "\nvoid main() \{ spot = (uv - area.xy) / area.zw; gl_FragColor = effect(uv) * tint; \}\n")
+        if id == 0 { return Error("el efecto no se pudo usar: {r3_problem()}") }
+        return SpriteShader(id: id, additive: additive)
+    }
+}
+// Se pone de un color: el destello al recibir un golpe. `color` y `amount` de 0 a 1.
+pub fn sprite_flash() -> SpriteShader or Error { return sprite("uniform vec4 color; uniform float amount; vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at); return vec4(mix(c.rgb, color.rgb, amount), c.a); \}") }
+// Un borde de `amount` puntos.
+pub fn sprite_outline() -> SpriteShader or Error { return sprite("uniform vec4 color; uniform float amount; vec4 effect(vec2 at) \{ vec4 c = inside(at); float k = 0.0; for (int i = 0; i < 12; i++) \{ float a = float(i) * 0.5236; k = max(k, inside(at + vec2(cos(a), sin(a)) * amount / size).a); \} return mix(vec4(color.rgb, color.a * k), vec4(c.rgb, 1.0), c.a); \}") }
+// Se quema de a poco: `amount` de 0 a 1, con el borde de `color`.
+pub fn sprite_burn() -> SpriteShader or Error { return sprite("uniform vec4 color; uniform float amount; float h(vec2 p) \{ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); \} float n(vec2 p) \{ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1.0, 0.0)), f.x), mix(h(i + vec2(0.0, 1.0)), h(i + vec2(1.0, 1.0)), f.x), f.y); \} vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at); float k = n(spot * 6.0) * 0.65 + n(spot * 17.0) * 0.35 - amount * 1.1 + 0.05; if (k < 0.0) return vec4(0.0); return vec4(mix(color.rgb, c.rgb, smoothstep(0.0, 0.1, k)), c.a); \}") }
+// Un holograma con líneas que tiemblan. `time` en segundos.
+pub fn sprite_hologram() -> SpriteShader or Error { return sprite("uniform vec4 color; vec4 effect(vec2 at) \{ float s = sin(spot.y * 40.0 - time * 6.0); vec4 c = inside(at + vec2(step(0.97, sin(time * 13.0 + spot.y * 9.0)) * 0.03 * area.z, 0.0)); float g = dot(c.rgb, vec3(0.3, 0.6, 0.1)); return vec4(color.rgb * (0.5 + g), c.a * (0.55 + 0.25 * s)); \}") }
+// Un brillo que lo cruza. `amount` de 0 a 1 es por dónde va.
+pub fn sprite_shine() -> SpriteShader or Error { return sprite("uniform vec4 color; uniform float amount; vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at); float d = spot.x + spot.y * 0.4 - amount * 1.8 + 0.2; return vec4(c.rgb + color.rgb * smoothstep(0.12, 0.0, abs(d)) * color.a, c.a); \}") }
+// Se mece con el viento, más arriba que abajo: pasto y banderas.
+pub fn sprite_wind() -> SpriteShader or Error { return sprite("uniform float amount; vec4 effect(vec2 at) \{ float k = (1.0 - spot.y); return inside(at + vec2(sin(time * 2.0 + spot.y * 3.0) * amount * k * k / size.x, 0.0)); \}") }
+// La vida, un poder o la espera como un círculo que se llena, con el mismo dibujo.
+pub fn sprite_radial() -> SpriteShader or Error { return sprite("uniform float amount; vec4 effect(vec2 at) \{ vec4 c = texture2D(image, at); vec2 d = spot - 0.5; float a = atan(d.x, -d.y) / 6.2831853; if (a < 0.0) a += 1.0; return a < amount ? c : vec4(vec3(dot(c.rgb, vec3(0.33))) * 0.35, c.a); \}") }
+
+// ---- Cambiar el código sin cerrar el juego ----
+
+// Un efecto en un archivo aparte, que se vuelve a leer cuando cambia: se retoca mirando el
+// juego. `read` entrega el código, y `stamp`, cuándo cambió:
+//
+//   var fx = try shader.live(() => files.read("agua.glsl"), () => files.modified("agua.glsl") ?? 0)
+//   fx.update()          // en cada cuadro; si el código está malo sigue el anterior
+//   try fx.shader.apply(...)
+pub struct Live {
+    shader: Shader
+    // Qué tiene malo el código nuevo, o "".
+    problem: text = ""
+    private read: fn() -> text or Error
+    private stamp: fn() -> float
+    private seen: float
+
+    // `true` si cambió.
+    fn update(var self) -> bool {
+        let stamp = self.stamp
+        let now = stamp()
+        if now == self.seen { return false }
+        self.seen = now
+        let read = self.read
+        if let code = read() {
+            let made = compile(code)
+            if let s = made {
+                self.shader = s
+                self.problem = ""
+                return true
+            }
+            self.problem = made.error()?.message ?? ""
+        }
+        return false
+    }
+}
+pub fn live(read: fn() -> text or Error, stamp: fn() -> float) -> Live or Error {
+    return Live(shader: try compile(try read()), read: read, stamp: stamp, seen: stamp())
 }
