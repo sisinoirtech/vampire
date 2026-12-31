@@ -202,7 +202,10 @@ fn meet_round(a: Outline, b: Outline) -> list[Touch] {
         let inside = len(b.points) > 2 and geometry.point_in_polygon(p, b.points)
         let gap = near - p
         let far = gap.length()
-        if inside {
+        if far < 0.000000001 and len(b.points) > 2 {
+            // Justo sobre el borde: manda la cara.
+            out.push(Touch(point: p, normal: normal_at(b, p, geometry.Vec2()).negated(), depth: reach))
+        } elif inside {
             if far > 0.0 { out.push(Touch(point: p, normal: gap / -far, depth: far + reach)) }
         } elif far < reach {
             var normal = geometry.vec2(0, 1)

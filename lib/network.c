@@ -63,6 +63,12 @@ const char *sock_problem(void) { return problem; }
 const char *sock_from(void) { return from; }
 int64_t sock_at(int64_t i) { return i >= 0 && i < data_len ? data[i] : 0; }
 
+/* Los puertos viajan con el byte mayor primero. */
+static int port_of(uint16_t n) {
+    const uint8_t *b = (const uint8_t *)&n;
+    return b[0] << 8 | b[1];
+}
+
 static int64_t fail(const char *why) { return snprintf(problem, sizeof problem, "%s", why), -1; }
 
 static bool ready(void) {
@@ -173,7 +179,7 @@ int64_t sock_port(int64_t id) {
     struct sockaddr_storage a;
     socklen_t size = sizeof a;
     if (getsockname((SOCKET)id, (void *)&a, &size)) return 0;
-    return ntohs(a.ss_family == AF_INET6 ? ((struct sockaddr_in6 *)&a)->sin6_port : ((struct sockaddr_in *)&a)->sin_port);
+    return port_of(a.ss_family == AF_INET6 ? ((struct sockaddr_in6 *)&a)->sin6_port : ((struct sockaddr_in *)&a)->sin_port);
 }
 
 static void name_of(const struct sockaddr_storage *a, socklen_t size) {

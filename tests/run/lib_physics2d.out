@@ -11,6 +11,6 @@ torcida 85 true; triángulo true; palo acostado 95
 cadena true true
 resorte 60 barra 100 motor 6.0 riel 380,0
 [0, 1, 2] [] 1
-0 100.0 0,-1
+0 95.0 0,-1
 piso true muro true trepó true x 172
 sobre la plataforma true 37
