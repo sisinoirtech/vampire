@@ -1,0 +1,214 @@
+---
+import math, random
+---
+
+// Redes neuronales chicas: personajes que aprenden a manejar, a esquivar o a copiar cómo juegas.
+//
+//   var net = neural.new([4, 12, 2], seed: 1)            // 4 cosas que ve, 2 que decide
+//   var out = net.think([distance, speed, left, right])
+//
+// Hay dos formas de enseñarle: con ejemplos (`Trainer`), o dejando que compitan muchas y se
+// queden las mejores (`Breeder`). Una red se guarda con `serialize` o `savegame.save_value`.
+
+pub enum Shape {
+    // La respuesta va de -1 a 1, de 0 a 1, o no tiene límites.
+    Tanh
+    Sigmoid
+    Line
+    // Las respuestas suman 1: la posibilidad de cada opción.
+    Choice
+}
+struct Layer {
+    size: int
+    inputs: int
+    // Fila por neurona: sus pesos, y al final su base.
+    weights: list[float]
+
+    fn apply(self, x: list[float], last: bool, how: Shape) -> list[float] {
+        if len(x) != self.inputs { panic("la red espera {self.inputs} números y llegaron {len(x)}") }
+        var out: list[float] = []
+        for n in 0..self.size {
+            let row = n * (self.inputs + 1)
+            var sum = self.weights[row + self.inputs]
+            for k in 0..self.inputs { sum += self.weights[row + k] * x[k] }
+            out.push(sum)
+        }
+        if not last { return out.map(tanh) }
+        match how {
+            Tanh: return out.map(tanh)
+            Sigmoid: return out.map((v) => 1.0 / (1.0 + math.exp(math.clamp(-v, -60.0, 60.0))))
+            Line: return out
+            Choice: {
+                let top = out.max_by((v) => v) ?? 0
+                let e = out.map((v) => math.exp(v - top))
+                let whole = e.sum()
+                return e.map((v) => v / whole)
+            }
+        }
+    }
+}
+fn tanh(x: float) -> float {
+    if abs(x) > 20.0 { return math.sign(x) }
+    let e = math.exp(2.0 * x)
+    return (e - 1.0) / (e + 1.0)
+}
+pub struct Net {
+    layers: list[Layer]
+    out: Shape = Shape.Tanh
+
+    fn think(self, inputs: list[float]) -> list[float] {
+        var now = inputs
+        for i, l in self.layers { now = l.apply(now, i == len(self.layers) - 1, self.out) }
+        return now
+    }
+    // La opción con más fuerza.
+    fn choose(self, inputs: list[float]) -> int {
+        let o = self.think(inputs)
+        var best = 0
+        for i, v in o { if v > o[best] { best = i } }
+        return best
+    }
+    fn count(self) -> int { return self.layers.map((l) => len(l.weights)).sum() }
+}
+pub fn new(sizes: list[int], seed: int = 1, out: Shape = Shape.Tanh) -> Net {
+    if len(sizes) < 2 { panic("una red necesita al menos entradas y salidas: [4, 2]") }
+    var dice = random.from_seed(seed)
+    var layers: list[Layer] = []
+    for i in 1..len(sizes) {
+        var w: list[float] = []
+        let spread = math.sqrt(2.0 / float(sizes[i - 1] + sizes[i]))
+        for _ in 0..sizes[i] {
+            for _ in 0..sizes[i - 1] { w.push(dice.around(0, spread)) }
+            w.push(0)
+        }
+        layers.push(Layer(size: sizes[i], inputs: sizes[i - 1], weights: w))
+    }
+    return Net(layers: layers, out: out)
+}
+
+// ---- Con ejemplos ----
+
+pub struct Trainer {
+    net: Net
+    // Qué tan grande es cada corrección. Si el error salta, bájalo.
+    speed: float = 0.01
+    private first: list[list[float]] = []
+    private second: list[list[float]] = []
+    private turns: int = 0
+
+    // Aprende de un grupo de ejemplos: lo que ve y lo que debería contestar. Entrega el error de
+    // antes de corregir: tiene que ir bajando.
+    fn learn(var self, inputs: list[list[float]], answers: list[list[float]]) -> float {
+        if len(inputs) != len(answers) or len(inputs) == 0 { panic("cada ejemplo necesita su respuesta: hay {len(inputs)} y {len(answers)}") }
+        var slopes = self.net.layers.map((l) => [0.0; len(l.weights)])
+        var wrong = 0.0
+        for e in 0..len(inputs) {
+            // Ida, guardando lo que contestó cada capa.
+            var seen = [inputs[e]]
+            for i, l in self.net.layers { seen.push(l.apply(seen[i], i == len(self.net.layers) - 1, self.net.out)) }
+            let out = seen[len(seen) - 1]
+            var push: list[float] = []
+            for k, v in out {
+                let gap = v - answers[e][k]
+                match self.net.out {
+                    Tanh: {
+                        wrong += gap * gap
+                        push.push(gap * (1.0 - v * v))
+                    }
+                    Line: {
+                        wrong += gap * gap
+                        push.push(gap)
+                    }
+                    Sigmoid, Choice: {
+                        wrong -= answers[e][k] * math.log(max(v, 0.0000001))
+                        push.push(gap)
+                    }
+                }
+            }
+            // Vuelta: cuánto tuvo que ver cada peso.
+            var i = len(self.net.layers) - 1
+            while i >= 0 {
+                let l = self.net.layers[i]
+                var back = [0.0; l.inputs]
+                for n in 0..l.size {
+                    let row = n * (l.inputs + 1)
+                    for k in 0..l.inputs {
+                        slopes[i][row + k] += push[n] * seen[i][k]
+                        back[k] += push[n] * l.weights[row + k]
+                    }
+                    slopes[i][row + l.inputs] += push[n]
+                }
+                for k in 0..l.inputs { back[k] *= 1.0 - seen[i][k] * seen[i][k] }
+                push = back
+                i -= 1
+            }
+        }
+        // Cada peso avanza según cómo se ha movido antes (Adam).
+        if len(self.first) == 0 {
+            self.first = slopes.map((s) => [0.0; len(s)])
+            self.second = self.first
+        }
+        self.turns += 1
+        let a = 1.0 - math.pow(0.9, float(self.turns))
+        let b = 1.0 - math.pow(0.999, float(self.turns))
+        for i in 0..len(slopes) {
+            for k in 0..len(slopes[i]) {
+                let g = slopes[i][k] / float(len(inputs))
+                self.first[i][k] = self.first[i][k] * 0.9 + g * 0.1
+                self.second[i][k] = self.second[i][k] * 0.999 + g * g * 0.001
+                self.net.layers[i].weights[k] -= self.speed * (self.first[i][k] / a) / (math.sqrt(self.second[i][k] / b) + 0.00000001)
+            }
+        }
+        return wrong / float(len(inputs))
+    }
+}
+
+// ---- Compitiendo ----
+
+// Una camada: todas juegan, se le dice a cada una qué tan bien le fue, y nacen las siguientes.
+pub struct Breeder {
+    nets: list[Net]
+    // Cuánto cambian los hijos, y qué parte de sus pesos.
+    change: float = 0.25
+    part: float = 0.15
+    // Cuántas de las mejores pasan sin cambios.
+    keep: int = 2
+    generation: int = 0
+    best: float = 0
+    private dice: random.Random
+
+    fn next(var self, scores: list[float]) {
+        if len(scores) != len(self.nets) { panic("falta un puntaje por cada red: hay {len(self.nets)} y llegaron {len(scores)}") }
+        var order: list[int] = []
+        for i in 0..len(scores) { order.push(i) }
+        order = order.sorted_by((i) => -scores[i])
+        self.best = scores[order[0]]
+        var out: list[Net] = []
+        for i in order.take(self.keep) { out.push(self.nets[i]) }
+        while len(out) < len(self.nets) {
+            let a = self.nets[self.parent(order)]
+            let b = self.nets[self.parent(order)]
+            var child = a
+            for l in 0..len(child.layers) {
+                for k in 0..len(child.layers[l].weights) {
+                    if self.dice.chance(0.5) { child.layers[l].weights[k] = b.layers[l].weights[k] }
+                    if self.dice.chance(self.part) { child.layers[l].weights[k] += self.dice.around(0, self.change) }
+                }
+            }
+            out.push(child)
+        }
+        self.nets = out
+        self.generation += 1
+    }
+    // La mejor de tres al azar: las buenas ganan más, sin que se pierda la variedad.
+    private fn parent(var self, order: list[int]) -> int {
+        var best = len(order) - 1
+        for _ in 0..3 { best = min(best, self.dice.int(0, len(order) - 1)) }
+        return order[best]
+    }
+}
+pub fn breeder(count: int, sizes: list[int], seed: int = 1, out: Shape = Shape.Tanh) -> Breeder {
+    var nets: list[Net] = []
+    for i in 0..count { nets.push(new(sizes, seed * 1000 + i, out)) }
+    return Breeder(nets: nets, dice: random.from_seed(seed))
+}

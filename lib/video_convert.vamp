@@ -1,0 +1,39 @@
+---
+use files, programs
+import process, video
+---
+
+// Videos en MP4, WebM, MOV y lo que sea. Vampire muestra MPEG, que no pide licencias ni piezas
+// extra; esto los pasa una vez con `ffmpeg` mientras haces el juego, y guarda el resultado al
+// lado. Quien juega no necesita nada.
+//
+//   let intro = try video_convert.load("intro.mp4")      // crea intro.mpg la primera vez
+
+pub fn has_ffmpeg() -> bool {
+    if let r = process.run("ffmpeg", ["-version"]) { return r.code == 0 }
+    return false
+}
+// Pasa un video a otro formato, según la terminación de `to`. `width` 0 deja el mismo tamaño.
+pub fn convert(from: text, to: text, width: int = 0) -> none or Error {
+    if not files.exists(from) { return Error("no existe `{from}`") }
+    if not has_ffmpeg() { return Error("para usar `{from}` instala ffmpeg (ffmpeg.org) en el equipo donde haces el juego") }
+    var args = ["-v", "error", "-y", "-i", from]
+    let size = if width > 0 { "scale={width / 2 * 2}:-2" } else { "scale=trunc(iw/2)*2:trunc(ih/2)*2" }
+    args += ["-vf", size]
+    if to.lower().ends_with(".mpg") { args += ["-c:v", "mpeg1video", "-q:v", "4", "-r", "30", "-c:a", "mp2", "-ar", "44100", "-ac", "2", "-b:a", "192k", "-f", "mpeg"] }
+    let r = try process.run("ffmpeg", args + [to])
+    if r.code != 0 {
+        // Uno a medias no sirve.
+        files.delete(to).error()
+        return Error("no se pudo convertir `{from}`: {r.output.trim()}")
+    }
+}
+// Abre cualquier video. Si no es MPEG usa el `.mpg` que está al lado, y lo hace si falta o si el
+// original cambió.
+pub fn load(path: text, width: int = 0) -> video.Video or Error {
+    let end = path.split(".").last() ?? ""
+    if ["mpg", "mpeg"].contains(end.lower()) { return video.load(path) }
+    let made = path.slice(0, len(path) - len(end)) + "mpg"
+    if files.exists(path) and (files.modified(made) ?? 0) < (files.modified(path) ?? 0) { try convert(path, made, width) }
+    return video.load(made)
+}

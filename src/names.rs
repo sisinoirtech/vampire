@@ -91,6 +91,10 @@ pub const GROUPS: &[Group] = &[
             ("gpu_particles", "gpuparticles3d vfxgraph", "cientos de miles de partículas en la tarjeta de video"),
             ("shader_graph", "shadergraph visualshader", "efectos armados con piezas, sin escribir código"),
             ("compute", "computeshader gpgpu", "cuentas enormes en la tarjeta de video"),
+            ("lightmap", "lightmapping baked gi", "la luz calculada de antemano, en una imagen"),
+            ("raytracer", "path tracing raytracing render", "luz rayo por rayo, para portadas"),
+            ("gltf_export", "glb gltfdocument exporter", "guardar modelos en glTF"),
+            ("fbx", "autodesk maya mixamo ufbx", "abrir modelos FBX"),
         ],
     ),
     (
@@ -154,6 +158,7 @@ pub const GROUPS: &[Group] = &[
             ("tactics", "influence cover", "coberturas y mapas de peligro"),
             ("schedule", "routine", "rutinas del día"),
             ("navigation3d", "navmesh navigationagent3d", "caminos en 3D"),
+            ("neural", "neural network ml-agents machine learning", "redes que aprenden"),
         ],
     ),
     (
@@ -340,6 +345,19 @@ pub const GROUPS: &[Group] = &[
             ("image_compare", "screenshot golden test", "probar que la pantalla se ve igual"),
             ("playtest", "bot monkey heatmap balance", "jugar solo miles de veces"),
             ("job_graph", "jobs dependencies tasks", "tareas en varios núcleos que se esperan"),
+        ],
+    ),
+    (
+        "Medios",
+        &[
+            ("recorder", "video capture gif mp4 moviewriter", "grabar el juego en un video o GIF"),
+            ("video_convert", "ffmpeg webm mov", "usar videos en cualquier formato"),
+        ],
+    ),
+    (
+        "Números",
+        &[
+            ("simd", "vector intrinsics burst mathf", "muchas cuentas a la vez"),
         ],
     ),
 ];

@@ -1,0 +1,103 @@
+// Muchas cuentas iguales a la vez: cien mil partículas, una ola, el sonido. Los números van de a
+// cuatro por el procesador, así que rinde varias veces más que recorrer una lista.
+//
+//   let x = simd.from_list(xs)
+//   let vx = simd.from_list(speeds)
+//   x.add_scaled(vx, dt)          // x += vx * dt, para todos
+//   x.free()
+//
+// Son números de 32 bits (unas siete cifras), y cada operación cambia el propio `Buffer`.
+
+extern "simd.c" {
+    fn smd_new(len: int) -> pointer?
+    fn smd_free(p: pointer)
+    fn smd_fill(p: pointer, x: list[float])
+    fn smd_get(p: pointer, i: int) -> float
+    fn smd_set(p: pointer, i: int, x: float)
+    fn smd_pair(what: int, a: pointer, b: pointer, k: float)
+    fn smd_one(what: int, a: pointer, k: float, j: float)
+    fn smd_all(what: int, a: pointer, b: pointer) -> float
+    fn smd_copy(a: pointer, b: pointer)
+    fn smd_near(x: pointer, y: pointer, cx: float, cy: float, radius: float, from: int) -> int
+}
+
+pub struct Buffer {
+    count: int
+    private data: pointer
+
+    fn get(self, i: int) -> float {
+        self.check(i)
+        unsafe { return smd_get(self.data, i) }
+    }
+    fn set(self, i: int, x: float) {
+        self.check(i)
+        unsafe { smd_set(self.data, i, x) }
+    }
+    private fn check(self, i: int) { if i < 0 or i >= self.count { panic("la posición {i} no existe en un `Buffer` de largo {self.count}") } }
+    fn to_list(self) -> list[float] {
+        var out: list[float] = []
+        unsafe { for i in 0..self.count { out.push(smd_get(self.data, i)) } }
+        return out
+    }
+    fn copy(self) -> Buffer {
+        let b = new(self.count)
+        unsafe { smd_copy(b.data, self.data) }
+        return b
+    }
+    fn free(self) { unsafe { smd_free(self.data) } }
+
+    private fn pair(self, what: int, o: Buffer, k: float) {
+        if o.count != self.count { panic("los dos `Buffer` tienen que medir lo mismo: {self.count} y {o.count}") }
+        unsafe { smd_pair(what, self.data, o.data, k) }
+    }
+    fn add(self, o: Buffer) { self.pair(0, o, 0) }
+    fn subtract(self, o: Buffer) { self.pair(1, o, 0) }
+    fn multiply(self, o: Buffer) { self.pair(2, o, 0) }
+    fn divide(self, o: Buffer) { self.pair(3, o, 0) }
+    // Suma `o` por `k`: mover según la velocidad.
+    fn add_scaled(self, o: Buffer, k: float) { self.pair(4, o, k) }
+    // Se acerca a `o`: con 0 no cambia y con 1 queda igual.
+    fn lerp(self, o: Buffer, t: float) { self.pair(5, o, t) }
+    // El menor, o el mayor, de cada pareja.
+    fn lowest(self, o: Buffer) { self.pair(6, o, 0) }
+    fn highest(self, o: Buffer) { self.pair(7, o, 0) }
+
+    fn fill(self, x: float) { unsafe { smd_one(0, self.data, x, 0) } }
+    fn shift(self, x: float) { unsafe { smd_one(1, self.data, x, 0) } }
+    fn scale(self, k: float) { unsafe { smd_one(2, self.data, k, 0) } }
+    fn clamp(self, low: float, high: float) { unsafe { smd_one(3, self.data, low, high) } }
+    fn sqrt(self) { unsafe { smd_one(4, self.data, 0, 0) } }
+    fn abs(self) { unsafe { smd_one(5, self.data, 0, 0) } }
+
+    fn sum(self) -> float { unsafe { return smd_all(0, self.data, self.data) } }
+    fn min(self) -> float { unsafe { return smd_all(2, self.data, self.data) } }
+    fn max(self) -> float { unsafe { return smd_all(3, self.data, self.data) } }
+    fn dot(self, o: Buffer) -> float {
+        if o.count != self.count { panic("los dos `Buffer` tienen que medir lo mismo: {self.count} y {o.count}") }
+        unsafe { return smd_all(1, self.data, o.data) }
+    }
+}
+pub fn new(count: int) -> Buffer {
+    unsafe {
+        if let d = smd_new(count) { return Buffer(count: count, data: d) }
+        panic("no queda memoria para {count} números")
+    }
+}
+pub fn from_list(xs: list[float]) -> Buffer {
+    let b = new(len(xs))
+    unsafe { smd_fill(b.data, xs) }
+    return b
+}
+// Los puntos a menos de `radius` de un lugar. `x` y `y` son sus coordenadas.
+pub fn near(x: Buffer, y: Buffer, cx: float, cy: float, radius: float) -> list[int] {
+    if x.count != y.count { panic("los dos `Buffer` tienen que medir lo mismo: {x.count} y {y.count}") }
+    var out: list[int] = []
+    unsafe {
+        var i = smd_near(x.data, y.data, cx, cy, radius, 0)
+        while i >= 0 {
+            out.push(i)
+            i = smd_near(x.data, y.data, cx, cy, radius, i + 1)
+        }
+    }
+    return out
+}

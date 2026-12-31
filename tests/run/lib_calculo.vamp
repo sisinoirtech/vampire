@@ -1,0 +1,57 @@
+---
+use files
+import neural, simd, serialize, recorder, image, window, encoding, math
+---
+molly {
+    // O exclusivo: imposible sin una capa del medio.
+    let ve = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]]
+    let dice = [[-1.0], [1.0], [1.0], [-1.0]]
+    var t = neural.Trainer(net: neural.new([2, 6, 1], 4), speed: 0.05)
+    let antes = t.learn(ve, dice)
+    var error = 0.0
+    for _ in 0..400 { error = t.learn(ve, dice) }
+    print("{antes > 0.5} {error < 0.01} {ve.map((v) => t.net.think(v)[0] > 0)} {t.net.count()}")
+    let copia: neural.Net = try serialize.from_text(serialize.to_text(t.net))
+    print(copia == t.net)
+    // Elegir entre tres.
+    var c = neural.Trainer(net: neural.new([2, 8, 3], 2, neural.Shape.Choice), speed: 0.03)
+    for i in 0..300 { c.learn([[1, 0], [0, 1], [-1, -1]], [[1, 0, 0], [0, 1, 0], [0, 0, 1]]) }
+    print("{c.net.choose([1, 0])} {c.net.choose([0, 1])} {c.net.choose([-1, -1])} {math.is_near(c.net.think([0.3, 0.2]).sum(), 1)}")
+    // Compitiendo: aprender a decir el doble.
+    var b = neural.breeder(40, [1, 4, 1], 5, neural.Shape.Line)
+    let nota = (n: neural.Net) => -[-1.0, -0.3, 0.2, 0.9].map((x) => abs(n.think([x])[0] - x * 2)).sum()
+    b.next(b.nets.map(nota))
+    let primera = b.best
+    for _ in 0..60 { b.next(b.nets.map(nota)) }
+    print("{b.best > primera} {b.best > -0.4} {b.generation}")
+
+    let x = simd.from_list([1, 2, 3, 4, 5, -6, 7])
+    let v = simd.from_list([10, 10, 10, 10, 10, 10, 10])
+    x.add_scaled(v, 0.5)
+    print("{x.to_list()} {x.sum()} {x.min()} {x.max()} {x.dot(v)}")
+    let y = x.copy()
+    y.clamp(7, 9)
+    y.scale(2)
+    x.lerp(v, 0.5)
+    print("{y.to_list()} {x.get(6)} {y.count}")
+    x.highest(v)
+    y.subtract(v)
+    y.shift(-6)
+    y.abs()
+    y.sqrt()
+    print("{x.to_list()} {y.to_list().map((n) => math.snap(n, 0.001))}")
+    print("{simd.near(simd.from_list([0, 1, 5, 2, 9, 0.5]), simd.from_list([0, 1, 5, 0, 9, 0]), 0, 0, 2)}")
+    for q in [x, y, v] { q.free() }
+
+    // Un GIF de tres cuadros y un MP4.
+    for nombre in ["prueba_video.gif", "prueba_video.mp4"] {
+        var f = try recorder.start(nombre, 10)
+        for i in 0..3 { f.add_picture(image.build(32, 32, (px, py) => window.rgb(px * 8, py * 8, i * 100))) }
+        try f.finish()
+        let d = try files.read_bytes(nombre)
+        print("{d.slice(0, 6) == "GIF89a".bytes()} {d.slice(4, 8) == "ftyp".bytes()} {len(d) > 300} {f.seconds()} {f.finish().error() != none}")
+        if nombre.ends_with("gif") { print((try image.from_bytes(d)).get(0, 0)) }
+        try files.delete(nombre)
+    }
+    print(recorder.start("x.avi").error()?.message)
+}

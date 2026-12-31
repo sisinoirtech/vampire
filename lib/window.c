@@ -1056,6 +1056,7 @@ int64_t vw_shot(void) {
     sdl.DestroySurface(t);
     return shot ? (int64_t)shot_w << 16 | shot_h : 0;
 }
+const uint8_t *vw_shot_data(int *w, int *h) { return *w = shot_w, *h = shot_h, shot; }
 int64_t vw_shot_at(int64_t i) {
     if (!shot || i < 0 || i >= (int64_t)shot_w * shot_h) return 0;
     const uint8_t *p = shot + i * 4;

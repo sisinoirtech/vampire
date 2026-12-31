@@ -1,0 +1,75 @@
+---
+use files
+import image, window
+---
+
+// Graba el juego en un video, o en un GIF corto para compartir.
+//
+//   var film = try recorder.start("partida.mp4")
+//   while w.next_frame() {
+//       ...
+//       film.add(w.dt)            // después de dibujar
+//   }
+//   try film.finish()
+//
+// Un `.mp4` lleva H.264 y se ve en cualquier teléfono; un `.gif` conviene chico y de pocos
+// segundos. Se graba la imagen, no el sonido.
+
+extern "recorder.c" {
+    fn rec_problem() -> text
+    fn rec_open(path: text, gif: bool, rate: float, most: int, quality: int) -> pointer?
+    fn rec_shot(r: pointer) -> bool
+    fn rec_picture(r: pointer, colors: list[int], width: int, height: int) -> bool
+    fn rec_close(r: pointer) -> bool
+}
+
+extern "window.c" { fn vw_is_open() -> bool }
+
+pub struct Film {
+    // Cuadros por segundo del video.
+    rate: float
+    frames: int = 0
+    private data: pointer
+    private time: float = 0
+    private open: bool = true
+
+    // Agrega lo que se ve ahora. El video va a su propio ritmo: si el juego va más rápido se
+    // salta cuadros, y si va más lento los repite.
+    fn add(var self, dt: float) {
+        if not self.open { return }
+        self.time += dt
+        var turns = 0
+        while self.time * self.rate >= float(self.frames) and turns < 10 {
+            unsafe { if vw_is_open() { rec_shot(self.data) } }
+            self.frames += 1
+            turns += 1
+        }
+        // Tras una pausa larga no intenta ponerse al día.
+        if turns == 10 { self.time = float(self.frames) / self.rate }
+    }
+    // Un cuadro hecho por el programa.
+    fn add_picture(var self, b: image.Bitmap) -> bool {
+        if not self.open { return false }
+        self.frames += 1
+        unsafe { return rec_picture(self.data, b.pixels, b.width, b.height) }
+    }
+    fn seconds(self) -> float { return float(self.frames) / self.rate }
+    // Termina el archivo. Sin esto no se puede abrir.
+    fn finish(var self) -> none or Error {
+        if not self.open { return Error("el video ya estaba terminado") }
+        self.open = false
+        unsafe { if not rec_close(self.data) { return Error(rec_problem()) } }
+    }
+}
+
+// Según la terminación: `.mp4` o `.gif`. `most` es el ancho máximo; 0 lo deja como la ventana.
+// `quality` va de 1 a 100.
+pub fn start(path: text, rate: float = 0, most: int = 0, quality: int = 65) -> Film or Error {
+    let gif = path.lower().ends_with(".gif")
+    if not gif and not path.lower().ends_with(".mp4") { return Error("se graba en `.mp4` o en `.gif`, y `{path}` no es ninguno") }
+    let r = if rate > 0.0 { min(rate, 120.0) } elif gif { 20.0 } else { 60.0 }
+    unsafe {
+        if let d = rec_open(path, gif, r, if most > 0 { most } elif gif { 480 } else { 0 }, min(max(quality, 1), 100)) { return Film(rate: r, data: d) }
+        return Error(rec_problem())
+    }
+}
