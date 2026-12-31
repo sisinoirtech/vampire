@@ -1,0 +1,155 @@
+---
+import geometry, render3d, window
+---
+
+// Realidad virtual: Quest (con cable o Air Link), Index, Vive y cualquiera que use OpenXR.
+//
+//   var w = try render3d.open("Mi juego", 960, 540)
+//   var set = try vr.open("Mi juego")
+//   while w.next_frame() and set.next_frame() {
+//       player.walk(set.right.stick)
+//       if set.right.trigger > 0.8 { shoot(set.right.aim) }
+//       set.draw(frame)                  // los dos ojos
+//       set.show(w)                      // lo mismo en el monitor, para quien mira
+//   }
+//
+// Las medidas van en metros de verdad, y el 0 de la altura es el piso. `origin` mueve al jugador
+// por el mundo.
+
+extern "vr.c", "render3d.c", "window.c" {
+    fn vr_problem() -> text
+    fn vr_open(game: text) -> bool
+    fn vr_close()
+    fn vr_begin() -> int
+    fn vr_show(eye: int, view: int) -> bool
+    fn vr_end()
+    fn vr_info(what: int) -> int
+    fn vr_step() -> float
+    fn vr_name() -> text
+    fn vr_eye(eye: int, k: int) -> float
+    fn vr_hand(hand: int, what: int, k: int) -> float
+    fn vr_button(hand: int, what: int, axis: int) -> float
+    fn vr_buzz(hand: int, strength: float, seconds: float)
+}
+
+pub struct Hand {
+    // `false` si está apagado o la cámara no lo ve.
+    seen: bool = false
+    // Dónde está el puño, y hacia dónde apunta el dedo.
+    grip: geometry.Transform3D = geometry.Transform3D()
+    aim: geometry.Transform3D = geometry.Transform3D()
+    // De 0 a 1.
+    trigger: float = 0
+    squeeze: float = 0
+    stick: geometry.Vec2 = geometry.Vec2()
+    // Los botones, apretados ahora: A o X, B o Y, la palanca y el menú.
+    main: bool = false
+    other: bool = false
+    click: bool = false
+    menu: bool = false
+    private side: int = 0
+
+    // El rayo que sale de la mano: para apuntar y para los menús.
+    fn ray(self) -> geometry.Ray { return geometry.Ray(origin: self.aim.position, direction: self.aim.rotation.rotate(geometry.vec3(0, 0, -1))) }
+    // Tiembla: fuerza de 0 a 1.
+    fn buzz(self, strength: float = 0.5, seconds: float = 0.05) { unsafe { vr_buzz(self.side, strength, seconds) } }
+}
+
+pub struct Headset {
+    // Qué visor es.
+    name: text
+    left: Hand = Hand(side: 0)
+    right: Hand = Hand(side: 1)
+    // La cabeza.
+    head: geometry.Transform3D = geometry.Transform3D()
+    // Segundos de cada cuadro del visor.
+    dt: float = 0.0111
+    // `false` si no se sabe dónde está el piso: las alturas parten en la cabeza.
+    has_floor: bool = true
+    // Dónde está parado el jugador en el mundo, y hacia dónde.
+    origin: geometry.Transform3D = geometry.Transform3D()
+    private eyes: list[render3d.View]
+    private cameras: list[render3d.Camera] = []
+    private drawing: bool = false
+    private open: bool = true
+
+    // Espera el momento justo y lee la cabeza y las manos. `false` cuando el jugador salió.
+    fn next_frame(var self) -> bool {
+        if not self.open { return false }
+        unsafe {
+            if self.drawing { vr_end() }
+            let state = vr_begin()
+            self.drawing = state >= 0
+            if state < 0 { return false }
+            self.dt = max(vr_step(), 0.001)
+            self.cameras = []
+            if state == 1 {
+                for e in 0..2 {
+                    let at = self.placed((k) => vr_eye(e, k))
+                    self.cameras.push(render3d.Camera(at: at.position, target: at.position + at.rotation.rotate(geometry.vec3(0, 0, -1)), up: at.rotation.rotate(geometry.vec3(0, 1, 0)), near: 0.05, lens: [vr_eye(e, 7), vr_eye(e, 8), vr_eye(e, 9), vr_eye(e, 10)]))
+                    if e == 0 { self.head = at } else { self.head = self.head.lerp(at, 0.5) }
+                }
+            }
+            self.left = self.hand(0)
+            self.right = self.hand(1)
+        }
+        return true
+    }
+    private fn placed(self, k: fn(int) -> float) -> geometry.Transform3D {
+        let p = geometry.vec3(k(0), k(1), k(2))
+        let r = geometry.Quaternion(x: k(3), y: k(4), z: k(5), w: k(6))
+        return geometry.Transform3D(position: self.origin.position + self.origin.rotation.rotate(p), rotation: self.origin.rotation * r)
+    }
+    private fn hand(self, side: int) -> Hand {
+        unsafe {
+            var h = Hand(side: side, trigger: vr_button(side, 0, 0), squeeze: vr_button(side, 1, 0), stick: geometry.vec2(vr_button(side, 2, 0), vr_button(side, 2, 1)), main: vr_button(side, 3, 0) > 0, other: vr_button(side, 4, 0) > 0, click: vr_button(side, 5, 0) > 0, menu: vr_button(side, 6, 0) > 0)
+            if vr_hand(side, 0, -1) > 0 {
+                h.seen = true
+                h.grip = self.placed((k) => vr_hand(side, 0, k))
+            }
+            if vr_hand(side, 1, -1) > 0 { h.aim = self.placed((k) => vr_hand(side, 1, k)) }
+            return h
+        }
+    }
+    // `false` si el visor pide no dibujar: el jugador se lo quitó o abrió el menú.
+    fn is_visible(self) -> bool { return len(self.cameras) == 2 }
+
+    // Dibuja la escena para los dos ojos. La cámara de `f` se cambia por la de cada ojo.
+    fn draw(self, f: render3d.Frame) {
+        for i, c in self.cameras {
+            var one = f
+            one.camera = c
+            one.camera.near = f.camera.near
+            one.camera.far = f.camera.far
+            self.eyes[i].render(one)
+            unsafe { vr_show(i, self.eyes[i].id) }
+        }
+    }
+    // Lo que ve el ojo izquierdo, en la ventana del monitor.
+    fn show(self, w: window.Window) {
+        let i = self.eyes[0].image()
+        let s = w.size()
+        let k = max(s.x / float(i.width), s.y / float(i.height))
+        w.image_part(i, window.Part(x: 0, y: 0, width: float(i.width), height: float(i.height)), geometry.vec2((s.x - float(i.width) * k) / 2, (s.y - float(i.height) * k) / 2), window.Look(scale: k))
+    }
+    fn close(var self) {
+        if not self.open { return }
+        self.open = false
+        unsafe {
+            if self.drawing { vr_end() }
+            vr_close()
+        }
+        for e in self.eyes { e.free() }
+    }
+}
+
+// Abre el visor. Va después de `render3d.open`. `samples` suaviza los bordes, y `scale` cambia
+// la nitidez: 0.8 si el equipo no da abasto.
+pub fn open(game: text = "", samples: int = 4, scale: float = 1) -> Headset or Error {
+    unsafe {
+        if not vr_open(game) { return Error(vr_problem()) }
+        var eyes: list[render3d.View] = []
+        for _ in 0..2 { eyes.push(try render3d.view(int(float(vr_info(0)) * scale) ?? 1024, int(float(vr_info(1)) * scale) ?? 1024, samples)) }
+        return Headset(name: vr_name(), eyes: eyes, has_floor: vr_info(3) != 0)
+    }
+}

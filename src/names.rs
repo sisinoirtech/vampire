@@ -95,6 +95,8 @@ pub const GROUPS: &[Group] = &[
             ("raytracer", "path tracing raytracing render", "luz rayo por rayo, para portadas"),
             ("gltf_export", "glb gltfdocument exporter", "guardar modelos en glTF"),
             ("fbx", "autodesk maya mixamo ufbx", "abrir modelos FBX"),
+            ("vr", "xr openxr virtual reality headset quest", "realidad virtual con visores"),
+            ("augmented", "ar foundation aruco marker", "cosas en 3D sobre una hoja impresa"),
         ],
     ),
     (
@@ -230,6 +232,7 @@ pub const GROUPS: &[Group] = &[
             ("touch_controls", "joystick gestures mobile", "palancas y botones en pantalla, y gestos"),
             ("gyro", "gyroscope motion", "apuntar moviendo el mando"),
             ("local_players", "splitscreen couch", "varios jugadores en la misma pantalla"),
+            ("midi_input", "midi keyboard piano", "teclados y perillas MIDI"),
         ],
     ),
     (

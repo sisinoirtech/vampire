@@ -68,6 +68,9 @@ extern "window.c" {
     fn vw_stroke(points: list[float], loop: bool, cap: int, join: int, soft: float, r: int, g: int, b: int, a: int)
     fn vw_batch(id: int, data: list[float], width: float, height: float)
     fn vw_limit(frames: float)
+    fn vw_drivers() -> int
+    fn vw_driver(i: int) -> text
+    fn vw_use_driver(name: text)
     fn vw_vsync(how: int)
     fn vw_fit(width: int, height: int, how: int)
     fn vw_stat(what: int) -> int
@@ -683,6 +686,18 @@ pub struct Window {
     }
 }
 
+// Con qué puede dibujar este equipo: "vulkan", "metal", "direct3d12", "direct3d11", "opengl"...
+// La ventana elige sola la mejor; el 3D de `render3d` va siempre con "opengl".
+pub fn drivers() -> list[text] {
+    var out: list[text] = []
+    unsafe { for i in 0..vw_drivers() { out.push(vw_driver(i)) } }
+    return out
+}
+// Obliga a usar una. Va antes de `open`; con "" vuelve a elegir sola.
+pub fn use_driver(name: text) -> none or Error {
+    if name != "" and not drivers().contains(name) { return Error("este equipo no puede dibujar con `{name}`; tiene: {drivers().join(", ")}") }
+    unsafe { vw_use_driver(name) }
+}
 pub fn open(title: text, width: int, height: int) -> Window or Error {
     if width < 1 or height < 1 or width > 16384 or height > 16384 {
         return Error("una ventana no puede medir {width} por {height}")

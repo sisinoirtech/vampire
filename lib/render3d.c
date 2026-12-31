@@ -495,6 +495,23 @@ static View *view_at(int64_t id) {
     int i = (int)(id & 0xFFFFFFFF) - 1;
     return ready && id >> 32 == generation && i >= 0 && i < VIEWS && views[i].used ? &views[i] : NULL;
 }
+/* Copia una vista a una pintura de otro: la pantalla de un visor. */
+bool r3_copy_view(int64_t id, uint32_t texture, int width, int height) {
+    static U to;
+    View *v = view_at(id);
+    int before;
+    if (!v || !blit) return false;
+    gl.GetIntegerv(0x8CA6, &before);
+    if (!to) gl.GenFramebuffers(1, &to);
+    gl.BindFramebuffer(0x8CA9, to), gl.FramebufferTexture2D(0x8CA9, COLOR0, TEX2D, texture, 0);
+    gl.BindFramebuffer(0x8CA8, v->frame);
+    gl.Disable(SCISSOR);
+    /* Las vistas se guardan de arriba hacia abajo. */
+    blit(0, 0, v->width, v->height, 0, height, width, 0, 0x4000, LINEAR_);
+    gl.FramebufferTexture2D(0x8CA9, COLOR0, TEX2D, 0, 0);
+    gl.BindFramebuffer(FRAMEBUFFER, (U)before);
+    return !gl.GetError();
+}
 int64_t r3_view_image(int64_t id) { return view_at(id) ? view_at(id)->image : 0; }
 
 /* La devuelve. La imagen de SDL queda, pero vacía. */

@@ -64,7 +64,7 @@ enum {
     F(void *, CreateWindow, (const char *, int, int, uint64_t)) \
     F(void, DestroyWindow, (void *)) \
     F(uint32_t, GetWindowID, (void *)) \
-    F(void *, CreateRenderer, (void *, const char *)) \
+    F(void *, CreateRenderer, (void *, const char *)) F(int, GetNumRenderDrivers, (void)) F(const char *, GetRenderDriver, (int)) \
     F(void, DestroyRenderer, (void *)) \
     F(bool, SetRenderVSync, (void *, int)) \
     F(bool, SetRenderLogicalPresentation, (void *, int, int, int)) \
@@ -204,6 +204,13 @@ void vw_close(void) {
 /* Con qué dibujar; NULL deja que elija SDL. El 3D necesita OpenGL. */
 static const char *driver;
 void vw_use_opengl(void) { driver = "opengl"; }
+/* Las formas de dibujar que hay en este equipo: vulkan, metal, direct3d12... */
+int64_t vw_drivers(void) { return sdl_load() ? sdl.GetNumRenderDrivers() : 0; }
+const char *vw_driver(int64_t i) { return sdl.GetRenderDriver((int)i); }
+void vw_use_driver(const char *name) {
+    static char kept[40];
+    snprintf(kept, sizeof kept, "%s", name), driver = *kept ? kept : NULL;
+}
 
 /* Entrega NULL si se abrió, o el motivo por el que no. */
 const char *vw_open(const char *title, int64_t width, int64_t height) {

@@ -1,0 +1,9 @@
+Event.Down(60, 1.0, 0)
+Event.Up(64, 0)
+Event.Knob(64, 1.0, 1)
+Event.Bend(0.0, 0)
+Event.Bend(1.0, 0)
+Event.Program(5, 2)
+Event.Up(60, 0)
+C4 A4 G9
+true true

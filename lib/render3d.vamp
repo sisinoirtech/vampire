@@ -59,6 +59,9 @@ pub struct Camera {
     far: float = 500
     // Mayor que 0: sin perspectiva, y es el alto de lo que se ve.
     flat: float = 0
+    // Un lente que no es parejo, como los de los visores: las pendientes de sus bordes izquierdo,
+    // derecho, de abajo y de arriba.
+    lens: list[float] = []
     // Ve la escena dada vuelta, como en un espejo o el agua. Ver `mirrored`.
     mirror: geometry.Plane? = none
     // Solo se ve lo que está delante de este plano: para espejos y portales.
@@ -96,6 +99,13 @@ pub struct Camera {
     }
     fn projection(self, aspect: float) -> geometry.Matrix {
         var p = if self.flat > 0.0 { geometry.orthographic(self.flat * aspect, self.flat, self.near, self.far) } else { geometry.perspective(self.angle, aspect, self.near, self.far) }
+        if len(self.lens) == 4 {
+            let l = self.lens
+            p.cells[0] = 2.0 / (l[1] - l[0])
+            p.cells[2] = (l[1] + l[0]) / (l[1] - l[0])
+            p.cells[5] = 2.0 / (l[3] - l[2])
+            p.cells[6] = (l[3] + l[2]) / (l[3] - l[2])
+        }
         if let c = self.clip {
             // El plano más cercano de lo que se ve se inclina hasta calzar con el corte.
             let back = (self.view().inverse() ?? geometry.identity()).transposed().cells

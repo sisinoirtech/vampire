@@ -1,0 +1,117 @@
+---
+import math
+---
+
+// Teclados, baterías electrónicas y perillas MIDI: para juegos de música, instrumentos y mesas
+// de luces.
+//
+//   print(midi_input.devices())
+//   var keys = try midi_input.open(0)
+//   for e in keys.update() {                 // en cada cuadro
+//       match e {
+//           Down(note, force, channel): piano.play(note, force)
+//           Up(note, channel): piano.stop(note)
+//           else: {}
+//       }
+//   }
+
+extern "midi_input.c" {
+    fn mi_problem() -> text
+    fn mi_count() -> int
+    fn mi_name(i: int) -> text
+    fn mi_open(i: int) -> int
+    fn mi_next(k: int) -> int
+    fn mi_close(k: int)
+    fn mi_fake() -> int
+    fn mi_feed(k: int, b: int) -> int
+}
+
+pub enum Event {
+    // `note` va de 0 a 127 (60 es el do del medio) y `force` de 0 a 1.
+    Down(note: int, force: float, channel: int)
+    Up(note: int, channel: int)
+    // Una perilla o un pedal: cuál (64 es el pedal largo), y de 0 a 1.
+    Knob(number: int, value: float, channel: int)
+    // La rueda que dobla la nota, de -1 a 1.
+    Bend(value: float, channel: int)
+    // Eligió otro instrumento.
+    Program(number: int, channel: int)
+    Lost
+}
+pub struct Keyboard {
+    name: text = ""
+    // Las teclas apretadas ahora, con su fuerza.
+    held: dict[int, float] = []
+    private port: int
+    private open: bool = true
+
+    fn update(var self) -> list[Event] {
+        var out: list[Event] = []
+        while self.open {
+            var n = -1
+            unsafe { n = mi_next(self.port) }
+            if n == -1 { break }
+            if n == -2 {
+                self.close()
+                out.push(Event.Lost)
+                break
+            }
+            if let e = event_of(n) {
+                match e {
+                    Down(note, force, _): self.held[note] = force
+                    Up(note, _): self.held.remove(note)
+                    else: {}
+                }
+                out.push(e)
+            }
+        }
+        return out
+    }
+    fn is_open(self) -> bool { return self.open }
+    fn close(var self) {
+        if self.open { unsafe { mi_close(self.port) } }
+        self.open = false
+        self.held = []
+    }
+}
+fn event_of(n: int) -> Event? {
+    let kind = n >> 20 & 15
+    let channel = n >> 16 & 15
+    let a = n >> 8 & 127
+    let b = n & 127
+    match kind {
+        8: return Event.Up(a, channel)
+        // Muchos teclados sueltan la nota apretándola con fuerza cero.
+        9: return if b == 0 { Event.Up(a, channel) } else { Event.Down(a, float(b) / 127, channel) }
+        11: return Event.Knob(a, float(b) / 127, channel)
+        12: return Event.Program(a, channel)
+        14: return Event.Bend(math.clamp(float((b << 7 | a) - 8192) / 8191, -1.0, 1.0), channel)
+        else: return none
+    }
+}
+// Los que están enchufados.
+pub fn devices() -> list[text] {
+    var out: list[text] = []
+    unsafe { for i in 0..mi_count() { out.push(mi_name(i)) } }
+    return out
+}
+pub fn open(number: int) -> Keyboard or Error {
+    let all = devices()
+    if number < 0 or number >= len(all) { return Error(if len(all) == 0 { "no hay ningún teclado MIDI enchufado" } else { "hay {len(all)} teclados MIDI, y se pidió el {number}" }) }
+    unsafe {
+        let p = mi_open(number)
+        if p < 0 { return Error(mi_problem()) }
+        return Keyboard(name: all[number], port: p)
+    }
+}
+// Lee mensajes guardados, byte a byte.
+pub fn read(bytes: list[int]) -> list[Event] {
+    var out: list[Event] = []
+    unsafe {
+        let k = mi_fake()
+        for b in bytes { if let e = event_of(mi_feed(k, b)) { out.push(e) } }
+    }
+    return out
+}
+// "C4", "F#5": el nombre de una nota.
+pub fn note_name(note: int) -> text { return "{["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][note % 12]}{note / 12 - 1}" }

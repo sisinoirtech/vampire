@@ -15,6 +15,14 @@
 #undef bs_t
 #undef nal_put_esc
 
+#ifdef _WIN32
+#include <malloc.h>
+#define aligned_alloc(by, size) _aligned_malloc(size, by)
+#define aligned_free _aligned_free
+#else
+#define aligned_free free
+#endif
+
 int64_t vw_shot(void);
 const uint8_t *vw_shot_data(int *w, int *h);
 
@@ -284,6 +292,6 @@ bool rec_close(void *recorder) {
     if (r->box) ok &= !MP4E_close(r->box), mp4_h26x_write_close(&r->writer);
     ok &= !ferror(r->file), ok &= !fclose(r->file);
     if (!ok && !*problem) snprintf(problem, sizeof problem, r->frames ? "no se pudo escribir el video: ¿queda espacio en el disco?" : "no se grabó ningún cuadro");
-    free(r->small), free(r->encoder), free(r->scratch), free(r->yuv), free(r->before), free(r->picked), free(r);
+    free(r->small), aligned_free(r->encoder), aligned_free(r->scratch), free(r->yuv), free(r->before), free(r->picked), free(r);
     return ok;
 }

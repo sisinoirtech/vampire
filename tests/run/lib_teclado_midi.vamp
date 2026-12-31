@@ -1,0 +1,9 @@
+---
+import midi_input
+---
+molly {
+    // Notas, un reloj en medio, el primer byte sin repetir, un mensaje de fábrica y una perilla.
+    for e in midi_input.read([0x90, 60, 127, 0xF8, 64, 0, 0xF0, 1, 2, 3, 0xF7, 0xB1, 64, 0xFE, 127, 0xE0, 0, 64, 0xE0, 127, 127, 0xC2, 5, 0x80, 60, 10]) { print(e) }
+    print("{midi_input.note_name(60)} {midi_input.note_name(69)} {midi_input.note_name(127)}")
+    print("{len(midi_input.devices()) >= 0} {midi_input.open(99).error() != none}")
+}
