@@ -1,0 +1,184 @@
+---
+import grid, geometry
+---
+
+// Construir sobre casillas con piezas que encajan, y cultivos que crecen.
+//
+//   let barn = building.Plan(name: "granero", width: 3, height: 2, cost: ["wood": 20])
+//   if town.fits(barn, cell, 0) { town.build(barn, cell, 0) }
+
+pub struct Plan {
+    name: text
+    width: int = 1
+    height: int = 1
+    cost: dict[text, int] = []
+    // Casillas vacías de una forma que no es un rectángulo.
+    holes: list[grid.Cell] = []
+    // Sobre qué suelos se puede poner. Vacío: en cualquiera.
+    ground: list[text] = []
+    // A qué se tiene que pegar, como un camino. Vacío: a nada.
+    next_to: list[text] = []
+    // Segundos que demora.
+    time: float = 0
+}
+
+pub struct Building {
+    id: int
+    plan: Plan
+    at: grid.Cell
+    // Cuartos de vuelta.
+    turns: int = 0
+    progress: float = 0
+
+    fn is_ready(self) -> bool { return self.progress >= self.plan.time }
+}
+
+// Las casillas que ocupa un plano, ya girado.
+pub fn footprint(p: Plan, at: grid.Cell, turns: int) -> list[grid.Cell] {
+    var out: list[grid.Cell] = []
+    for y in 0..p.height {
+        for x in 0..p.width {
+            if p.holes.contains(grid.Cell(x: x, y: y)) { continue }
+            out.push(at + match turns % 4 {
+                0: grid.Cell(x: x, y: y)
+                1: grid.Cell(x: p.height - 1 - y, y: x)
+                2: grid.Cell(x: p.width - 1 - x, y: p.height - 1 - y)
+                else: grid.Cell(x: y, y: p.width - 1 - x)
+            })
+        }
+    }
+    return out
+}
+
+pub struct Town {
+    width: int
+    height: int
+    // Qué hay en cada suelo. Lo que no está es "".
+    ground: dict[grid.Cell, text] = []
+    buildings: dict[int, Building] = []
+    private taken: dict[grid.Cell, int] = []
+    private made: int = 0
+
+    // Por qué no se puede poner ahí, o `none` si se puede.
+    fn problem(self, p: Plan, at: grid.Cell, turns: int = 0) -> text? {
+        let cells = footprint(p, at, turns)
+        for c in cells {
+            if c.x < 0 or c.y < 0 or c.x >= self.width or c.y >= self.height { return "queda fuera" }
+            if self.taken.contains(c) { return "ya hay algo" }
+            if len(p.ground) > 0 and not p.ground.contains(self.ground[c] ?? "") { return "el suelo no sirve" }
+        }
+        if len(p.next_to) > 0 and not cells.any((c) => self.touches(c, p.next_to)) { return "tiene que ir junto a {p.next_to.join(" o ")}" }
+        return none
+    }
+    fn fits(self, p: Plan, at: grid.Cell, turns: int = 0) -> bool { return self.problem(p, at, turns) == none }
+
+    private fn touches(self, c: grid.Cell, names: list[text]) -> bool {
+        return c.neighbors().any((n) => names.contains(self.at(n)?.plan.name ?? ""))
+    }
+
+    fn build(var self, p: Plan, at: grid.Cell, turns: int = 0) -> int? {
+        if not self.fits(p, at, turns) { return none }
+        self.made += 1
+        self.buildings[self.made] = Building(id: self.made, plan: p, at: at, turns: turns)
+        for c in footprint(p, at, turns) { self.taken[c] = self.made }
+        return self.made
+    }
+
+    fn at(self, c: grid.Cell) -> Building? {
+        if let id = self.taken[c] { return self.buildings[id] }
+        return none
+    }
+    fn demolish(var self, id: int) -> Building? {
+        let b = self.buildings.remove(id)
+        if let old = b { for c in footprint(old.plan, old.at, old.turns) { self.taken.remove(c) } }
+        return b
+    }
+    // Entrega los que se terminaron en este paso.
+    fn update(var self, dt: float) -> list[int] {
+        var done: list[int] = []
+        for id in self.buildings.keys() {
+            if let b = self.buildings[id] {
+                if b.is_ready() { continue }
+                self.buildings[id].progress += dt
+                if b.progress + dt >= b.plan.time { done.push(id) }
+            }
+        }
+        return done
+    }
+    fn count(self, name: text) -> int { return self.buildings.values().count((b) => b.plan.name == name) }
+}
+
+// ---- Piezas que encajan en 3D ----
+
+// Un lugar de una pieza donde se puede unir otra.
+pub struct Socket {
+    kind: text
+    position: geometry.Vec3
+    // Hacia dónde mira.
+    forward: geometry.Vec3
+}
+
+// Dónde queda una pieza para que su enganche `own` coincida con `target`, que ya está
+// en el mundo.
+pub fn snap(own: Socket, target: Socket) -> geometry.Transform3D {
+    let turn = geometry.rotation_between(own.forward, -target.forward)
+    return geometry.Transform3D(position: target.position - turn.rotate(own.position), rotation: turn)
+}
+// El enganche libre más cercano a `p`, de esa clase.
+pub fn nearest_socket(sockets: list[Socket], kind: text, p: geometry.Vec3, reach: float) -> Socket? {
+    return sockets.filter((s) => s.kind == kind and s.position.distance(p) <= reach).min_by((s) => s.position.distance(p))
+}
+
+// ---- Cultivos ----
+
+pub struct Crop {
+    name: text
+    // Días que pasa en cada etapa.
+    stages: list[float]
+    // En qué estaciones crece. Vacío: en todas.
+    seasons: list[text] = []
+    // Si después de cosechar vuelve a dar, a los cuántos días. Con 0 se saca.
+    regrows: float = 0
+    harvest: int = 1
+}
+
+pub struct Plant {
+    crop: Crop
+    age: float = 0
+    water: float = 0
+    // Días sin agua que aguanta.
+    thirst: float = 0
+    dead: bool = false
+
+    fn stage(self) -> int {
+        var left = self.age
+        for i, s in self.crop.stages {
+            if left < s { return i }
+            left -= s
+        }
+        return len(self.crop.stages)
+    }
+    fn is_ripe(self) -> bool { return not self.dead and self.stage() == len(self.crop.stages) }
+
+    // Pasa el tiempo. Sin agua no crece, y a los tres días se seca.
+    fn grow(var self, days: float, season: text = "") {
+        if self.dead { return }
+        if len(self.crop.seasons) > 0 and not self.crop.seasons.contains(season) {
+            self.dead = true
+            return
+        }
+        let wet = min(self.water, days)
+        self.age += wet
+        self.water -= wet
+        self.thirst = if wet > 0 { 0.0 } else { self.thirst + days }
+        if self.thirst >= 3 { self.dead = true }
+    }
+
+    // Cuánto entrega. Falta ver si la planta queda o hay que sacarla con `is_done`.
+    fn pick(var self) -> int {
+        if not self.is_ripe() { return 0 }
+        self.age = if self.crop.regrows > 0 { self.crop.stages.sum() - self.crop.regrows } else { 0 }
+        self.dead = self.crop.regrows == 0
+        return self.crop.harvest
+    }
+}

@@ -1,0 +1,117 @@
+---
+import random
+---
+
+// Mazos, manos y descarte, para cualquier juego de cartas. `T` es tu carta.
+//
+//   var deck = cards.new(cards.french(), 7)
+//   deck.shuffle()
+//   deck.draw(5)
+//   deck.hand
+
+pub struct Deck[T] {
+    // La última es la de arriba.
+    pile: list[T]
+    hand: list[T] = []
+    discarded: list[T] = []
+    gone: list[T] = []
+    // Al acabarse el mazo, baraja el descarte.
+    recycle: bool = true
+    most_in_hand: int = 1000
+    private dice: random.Random
+
+    fn shuffle(var self) { self.pile = self.dice.shuffled(self.pile) }
+
+    // Saca cartas a la mano. Entrega las que salieron.
+    fn draw(var self, count: int = 1) -> list[T] {
+        var out: list[T] = []
+        for _ in 0..count {
+            if len(self.hand) >= self.most_in_hand { break }
+            if len(self.pile) == 0 and self.recycle {
+                self.pile = self.dice.shuffled(self.discarded)
+                self.discarded = []
+            }
+            if let c = self.pile.pop() {
+                self.hand.push(c)
+                out.push(c)
+            } else { break }
+        }
+        return out
+    }
+
+    // Juega la carta de ese lugar de la mano: va al descarte.
+    fn play(var self, i: int) -> T {
+        let c = self.hand.remove(i)
+        self.discarded.push(c)
+        return c
+    }
+    // Sale del juego y no vuelve.
+    fn exile(var self, i: int) -> T {
+        let c = self.hand.remove(i)
+        self.gone.push(c)
+        return c
+    }
+    fn discard_hand(var self) {
+        self.discarded += self.hand
+        self.hand = []
+    }
+    fn put_on_top(var self, c: T) { self.pile.push(c) }
+    fn put_at_bottom(var self, c: T) { self.pile.insert(0, c) }
+    // Mira las de arriba sin sacarlas.
+    fn peek(self, count: int) -> list[T] { return self.pile.reversed().take(count) }
+    fn left(self) -> int { return len(self.pile) }
+}
+
+pub fn new[T](pile: list[T], seed: int) -> Deck[T] { return Deck(pile: pile, dice: random.from_seed(seed)) }
+
+// ---- La baraja de siempre ----
+
+pub struct Card {
+    // De 1 (as) a 13 (rey).
+    rank: int
+    // "♠", "♥", "♦" o "♣".
+    suit: text
+
+    fn name(self) -> text {
+        let r = match self.rank {
+            1: "A"
+            11: "J"
+            12: "Q"
+            13: "K"
+            else: "{self.rank}"
+        }
+        return r + self.suit
+    }
+}
+
+pub fn french() -> list[Card] {
+    var out: list[Card] = []
+    for s in ["♠", "♥", "♦", "♣"] { for r in 1..=13 { out.push(Card(rank: r, suit: s)) } }
+    return out
+}
+
+// Qué mano de póker es, y un número que la compara con otra: más alto gana.
+pub fn poker(hand: list[Card]) -> (text, int) {
+    let high = (r: int) => if r == 1 { 14 } else { r }
+    var counts: dict[int, int] = []
+    for c in hand { counts[high(c.rank)] = (counts[high(c.rank)] ?? 0) + 1 }
+    // Primero las que más se repiten, y entre iguales la más alta.
+    let ranks = counts.keys().sorted_by((r) => -((counts[r] ?? 0) * 100 + r))
+    let repeats = ranks.map((r) => counts[r] ?? 0)
+    let flush = len(hand) == 5 and hand.all((c) => c.suit == hand[0].suit)
+    let sorted = ranks.sorted()
+    let low = sorted == [2, 3, 4, 5, 14]
+    let straight = len(sorted) == 5 and (sorted[4] - sorted[0] == 4 or low)
+    let (name, level) = if straight and flush { ("escalera de color", 8) }
+        elif repeats[0] == 4 { ("póker", 7) }
+        elif repeats == [3, 2] { ("full", 6) }
+        elif flush { ("color", 5) }
+        elif straight { ("escalera", 4) }
+        elif repeats[0] == 3 { ("trío", 3) }
+        elif len(repeats) > 1 and repeats[1] == 2 { ("doble par", 2) }
+        elif repeats[0] == 2 { ("par", 1) }
+        else { ("carta alta", 0) }
+    var score = level
+    for i in 0..5 { score = score * 15 + if low and straight { [5, 4, 3, 2, 1][i] } elif i < len(ranks) { ranks[i] } else { 0 } }
+    return (name, score)
+}

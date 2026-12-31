@@ -1,0 +1,188 @@
+---
+use files
+import scene, scene3d, scene_file, blueprint, scene_manager, entities, signals, object_pool, game_loop, undo, coroutine, streaming
+import geometry, json, math, random, noise
+---
+
+struct Cosa {
+    vida: int
+    tipo: text
+}
+
+fn escribe(c: Cosa) -> json.Json { return json.from_fields(["vida": json.from_int(c.vida), "tipo": json.from_text(c.tipo)]) }
+fn lee(j: json.Json) -> Cosa or Error {
+    if let tipo = j.get("tipo")?.text() { return Cosa(vida: j.get("vida")?.int() ?? 1, tipo: tipo) }
+    return Error("falta el tipo")
+}
+
+enum Pantalla { Menu, Juego, Pausa }
+
+struct Lugar { x: float }
+struct Paso { x: float }
+
+fn puerta(nombre: text) -> fn() -> coroutine.Step[text]? {
+    yield coroutine.Step.Say("abre {nombre}")
+    yield coroutine.Step.Wait(1)
+    yield coroutine.Step.Say("cruza")
+    yield coroutine.Step.Until("llave")
+    yield coroutine.Step.Say("cierra")
+}
+
+molly {
+    // Guardar una escena y volver a abrirla.
+    var mundo: scene.Scene[Cosa] = scene.Scene()
+    let barco = mundo.add("barco", Cosa(vida: 9, tipo: "barco"), scene.ROOT)
+    let vela = mundo.add("vela", Cosa(vida: 2, tipo: "tela"), barco)
+    mundo.place(barco, geometry.Transform2D(position: geometry.vec2(3, 4), rotation: 0.5))
+    mundo.show(vela, false)
+    mundo.join(vela, "frágil")
+    let nombre = "prueba-escena-vampire.json"
+    try scene_file.save(nombre, mundo, scene.ROOT, escribe)
+    let vacia: scene.Scene[Cosa] = scene.Scene()
+    let (otro, primero) = try scene_file.load(nombre, vacia, scene.ROOT, lee)
+    try files.delete(nombre)
+    print("{otro.size()} {primero} {otro.local(primero)} {otro.path_of(2)} {otro.node(2).visible} {otro.group("frágil")}")
+    let molde = scene_file.pack(mundo, barco, escribe)
+    let (doble, _) = try scene_file.unpack(mundo, molde, scene.ROOT, lee)
+    print("{doble.size()} {doble.children(scene.ROOT)}")
+    if let e = scene_file.unpack(mundo, try json.parse("\{\"data\": \{\}\}"), scene.ROOT, lee).error() { print(e.message) }
+
+    var m3: scene3d.Scene3D[Cosa] = scene3d.Scene3D()
+    let padre = m3.add("padre", Cosa(vida: 1, tipo: "a"), scene3d.ROOT)
+    let hijo = m3.add("hijo", Cosa(vida: 1, tipo: "b"), padre)
+    m3.place(padre, geometry.Transform3D(position: geometry.vec3(1, 0, 0), rotation: geometry.from_axis(geometry.vec3(0, 1, 0), math.PI / 2)))
+    m3.place(hijo, geometry.Transform3D(position: geometry.vec3(0, 0, -2)))
+    let lugar = m3.global(hijo).position
+    print(lugar.is_near(geometry.vec3(-1, 0, 0)))
+    m3.move_to(hijo, scene3d.ROOT, true)
+    print(m3.global(hijo).position.is_near(lugar))
+    let (m4, _) = try scene_file.unpack3d(m3, scene_file.pack3d(m3, padre, escribe), scene3d.ROOT, lee)
+    print(m4.size())
+
+    // Fichas en un archivo.
+    let libro = try blueprint.parse("\{\"lobo\": \{\"vida\": 30, \"paso\": 4, \"ruidos\": [\"auuu\"]\}, \"alfa\": \{\"like\": \"lobo\", \"vida\": 90\}\}")
+    print("{libro.int("alfa", "vida", 1)} {libro.float("alfa", "paso", 1)} {libro.list("alfa", "ruidos")} {libro.is_a("alfa", "lobo")} {libro.is_a("lobo", "alfa")}")
+    print(libro.all("alfa").write())
+    print(blueprint.parse("\{\"a\": \{\"like\": \"b\"\}\}").error())
+
+    // Pantallas.
+    var pantallas = scene_manager.new(Pantalla.Menu)
+    print("{pantallas.just_entered()} {pantallas.just_entered()}")
+    pantallas.go(Pantalla.Juego, 1)
+    for i in 0..5 {
+        print("{pantallas.current()} {pantallas.cover()} {pantallas.is_changing()}")
+        pantallas.update(0.25)
+    }
+    pantallas.push(Pantalla.Pausa)
+    print("{pantallas.current()} {pantallas.below()} {pantallas.pop()} {pantallas.current()}")
+
+    // Piezas.
+    var seres = entities.World()
+    var lugares: entities.Store[Lugar] = entities.Store()
+    var pasos: entities.Store[Paso] = entities.Store()
+    var todos: list[entities.Entity] = []
+    for i in 0..5 {
+        let e = seres.create()
+        todos.push(e)
+        lugares.set(e, Lugar(x: float(i)))
+        if i % 2 == 0 { pasos.set(e, Paso(x: 10)) }
+    }
+    for e in pasos.with(lugares) { lugares.items[lugares.at(e)].x += pasos.items[pasos.at(e)].x }
+    print(todos.map((e) => lugares.get(e)?.x ?? 0))
+    seres.destroy(todos[1])
+    lugares.clean(seres)
+    let nuevo = seres.create()
+    print("{nuevo.index} {nuevo.age} {lugares.has(nuevo)} {lugares.has(todos[1])} {lugares.count()} {seres.count()}")
+    print(entities.join(lugares, pasos).map((t) => t.1.x).sorted())
+    print(len(lugares.without(pasos)))
+
+    // Avisos.
+    var golpe: signals.Signal[int] = signals.Signal()
+    golpe.listen("vida")
+    golpe.call("eco", (n) => print("eco {n}"))
+    golpe.send(3)
+    golpe.send(4)
+    print("{golpe.take("vida")} {golpe.take("vida")} {golpe.last}")
+    var monedas = signals.watched(1)
+    monedas.set(1)
+    print(monedas.take_change())
+    monedas.set(2)
+    print("{monedas.take_change()} {monedas.take_change()} {monedas.now()}")
+
+    // Reusar.
+    var balas = object_pool.new(2, Lugar(x: 0))
+    print("{balas.take()} {balas.take()} {balas.take()}")
+    balas.give_back(0)
+    balas.give_back(0)
+    print("{balas.in_use()} {balas.active()} {balas.take()}")
+
+    // Tiempo.
+    var reloj = game_loop.Clock(rate: 10)
+    var pasos_dados = 0
+    for _ in 0..10 {
+        reloj.frame(0.05)
+        while reloj.step() { pasos_dados += 1 }
+    }
+    print("{pasos_dados} {reloj.fps()}")
+    reloj.hit_stop(0.1)
+    reloj.frame(0.05)
+    print("{reloj.dt} {reloj.is_frozen()}")
+    reloj.frame(0.05)
+    reloj.slow_motion(0.5, 1, 0)
+    reloj.frame(0.1)
+    print(reloj.dt)
+    reloj.frame(3)
+    var de_golpe = 0
+    while reloj.step() { de_golpe += 1 }
+    print(de_golpe)
+
+    // Deshacer.
+    var pasado = undo.new("a", 3)
+    pasado.save("ab", "escribir")
+    pasado.save_joined("abc", "escribir")
+    pasado.save("x", "borrar")
+    print("{pasado.undo_name()} {pasado.undo()} {pasado.redo_name()} {pasado.undo()} {pasado.undo()} {pasado.redo()}")
+    pasado.save("z", "otra")
+    print("{pasado.can_redo()} {pasado.names()}")
+
+    // Funciones que se pausan.
+    var obra: coroutine.Stage[text] = coroutine.Stage()
+    obra.start("puerta", puerta("reja"))
+    obra.start("reloj", coroutine.every(0.5, "tic", 3))
+    for i in 0..8 {
+        if i == 6 { obra.signal("llave") }
+        print("{i} {obra.update(0.25)}")
+    }
+    print(obra.count())
+
+    // Un mundo por partes.
+    var mapa = streaming.chunks(10, 1, 100)
+    mapa.look_from(geometry.vec2(5, 5))
+    var cargadas = 0
+    while let c = mapa.next_to_load() { cargadas += 1 }
+    print("{cargadas} {mapa.is_loaded(streaming.Chunk(x: -1, y: 0))}")
+    mapa.look_from(geometry.vec2(35, 5))
+    var soltadas = 0
+    while let c = mapa.next_to_drop() { soltadas += 1 }
+    print("{soltadas} {mapa.pending()} {streaming.Chunk(x: 2, y: 3).seed(1) == streaming.Chunk(x: 2, y: 3).seed(1)}")
+
+    // Lugares al azar y ruido.
+    var dado = random.from_seed(5)
+    var bien = true
+    for _ in 0..200 {
+        bien = bien and dado.in_circle(2).length() <= 2 and dado.in_sphere(3).length() <= 3.0001
+        bien = bien and abs(dado.on_sphere(1).length() - 1) < 0.0001
+        bien = bien and dado.in_cone(geometry.vec3(1, 0, 0), 0.2).angle_to(geometry.vec3(1, 0, 0)) < 0.2001
+    }
+    let arboles = random.scattered(4, geometry.Rect(width: 50, height: 50), 4)
+    var juntos = false
+    for i, a in arboles { for b in arboles.skip(i + 1) { juntos = juntos or a.distance(b) < 4 } }
+    print("{bien} {len(arboles) > 90} {juntos}")
+    let ruido = noise.from_seed(2)
+    var limites = true
+    for i in 0..500 {
+        let x = float(i) * 0.37
+        limites = limites and abs(ruido.at3(x, x * 0.7, 3.1)) <= 1 and ruido.cells(x, x * 0.3) >= 0 and ruido.cells(x, 2) <= 1 and ruido.cracks(x, 1) >= 0
+    }
+    print("{limites} {abs(ruido.at3(1.5, 2.5, 3.5) - ruido.at3(1.501, 2.5, 3.5)) < 0.01}")
+}

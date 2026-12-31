@@ -1,0 +1,176 @@
+---
+import platformer, topdown, first_person, camera3d, physics2d, physics3d, mesh, curves
+import behavior3d, tactics, schedule, behavior_tree, state_machine, crowd, navigation3d, geometry, math
+---
+
+fn estado(que: text) -> behavior_tree.Status {
+    return if que == "falla" { behavior_tree.Status.Failure } elif que.starts_with("va") { behavior_tree.Status.Running } else { behavior_tree.Status.Success }
+}
+
+fn libre(a: geometry.Vec3, b: geometry.Vec3) -> bool {
+    return geometry.Ray(origin: a, direction: (b - a).normalized()).hit_box(geometry.Box3(low: geometry.vec3(-1, 0, -1), high: geometry.vec3(1, 3, 1))) == none
+}
+
+molly {
+    // Plataformas: cae, camina, salta y salta tarde.
+    var mundo = physics2d.World()
+    mundo.add(physics2d.wall(geometry.vec2(0, 100), 400, 20))
+    let cuerpo = mundo.add(physics2d.Body(position: geometry.vec2(0, 40), shape: physics2d.box(20, 40), mass: 0))
+    var heroe = platformer.Hero(extra_jumps: 1)
+    var aterrizo = 0
+    var alto = 1000.0
+    for i in 0..240 {
+        let b = platformer.Buttons(move: if i > 60 and i < 90 { 1 } else { 0 }, jump: i >= 120 and i < 160)
+        (mundo, heroe) = platformer.step(mundo, cuerpo, heroe, b, 1.0 / 60)
+        if heroe.landed { aterrizo += 1 }
+        if i > 120 { alto = min(alto, mundo.bodies[cuerpo].position.y) }
+    }
+    print("{aterrizo} {heroe.on_floor} {abs(70 - alto - heroe.jump_height) < 5} {mundo.bodies[cuerpo].position.x > 60}")
+    heroe.on_floor = false
+    print("{heroe.plan(platformer.Buttons(jump: true), 0.016).y < 0} {heroe.jumped}")
+
+    var rueda = topdown.Hero()
+    for _ in 0..30 { rueda.update(geometry.vec2(1, 1), false, 0.016) }
+    print("{math.round(rueda.velocity.length())} {rueda.direction(8)}")
+    rueda.update(geometry.vec2(0, -1), true, 0.016)
+    print("{rueda.is_rolling()} {rueda.is_safe()} {math.round(rueda.velocity.y)}")
+    var auto = topdown.Car()
+    for _ in 0..60 { auto.update(1, 0.5, 0.016) }
+    print("{auto.position.x > 50} {auto.heading > 0.1} {auto.sliding() > 0}")
+
+    // Primera persona: camina contra un escalón y lo sube.
+    var sala = physics3d.World()
+    sala.add(physics3d.wall(geometry.vec3(0, -0.5, 0), geometry.vec3(40, 1, 40)))
+    sala.add(physics3d.wall(geometry.vec3(0, 0.15, -5), geometry.vec3(4, 0.3, 4)))
+    let yo = sala.add(physics3d.Body(position: geometry.vec3(0, 1, 0), shape: physics3d.capsule(0.3, 1.8), mass: 0, fixed_rotation: true))
+    var andar = first_person.Walker()
+    var camara = first_person.Chase()
+    var pasos = 0
+    for i in 0..90 {
+        (sala, andar) = first_person.step(sala, yo, andar, first_person.Buttons(move: geometry.vec2(0, 1)), 1.0 / 60)
+        camara.update(sala, yo, andar, 1.0 / 60)
+        if andar.stepped { pasos += 1 }
+    }
+    let aqui = sala.bodies[yo].position
+    print("{andar.on_floor} {aqui.z < -4} {aqui.y > 1.1} {pasos > 2}")
+    let (ojo, foco) = camara.update(sala, yo, andar, 1.0 / 60)
+    print("{abs(ojo.distance(foco) - 4) < 0.1} {ojo.z > foco.z}")
+    andar.look(geometry.vec2(0, 99))
+    print(andar.pitch)
+
+    // Cámaras.
+    var sigue = camera3d.Follow()
+    var vista = sigue.update(geometry.Transform3D(), 0.016)
+    for _ in 0..200 { vista = sigue.update(geometry.Transform3D(position: geometry.vec3(10, 0, 0)), 0.016) }
+    print(vista.eye.distance(geometry.vec3(10, 3, 6)) < 0.01)
+    var golpe = camera3d.Shake()
+    golpe.hit(1)
+    let movida = golpe.apply(vista, 0.016)
+    for _ in 0..100 { golpe.apply(vista, 0.016) }
+    print("{movida.eye != vista.eye} {golpe.apply(vista, 0.016) == vista}")
+    var mezcla = camera3d.Blend()
+    mezcla.cut()
+    let a = camera3d.View()
+    let b = camera3d.View(eye: geometry.vec3(4, 0, 0))
+    mezcla.update(a, 0.1)
+    mezcla.start(1)
+    print("{mezcla.update(b, 0.5).eye} {mezcla.update(b, 0.6) == b}")
+    var riel = camera3d.Rail(curve: curves.through([geometry.vec3(0, 0, 0), geometry.vec3(10, 0, 0)]), speed: 5)
+    print("{riel.ride(none, 1).eye.x > 4.5} {riel.is_done()}")
+    let lente = camera3d.Lens()
+    let (cerca, lejos) = lente.sharp()
+    print("{cerca < 5} {lejos > 5} {lente.blur(5)} {lente.blur(50) > 0.2}")
+
+    // Peces y sentidos.
+    var pez = behavior3d.Mover3D()
+    for _ in 0..300 { pez.push(pez.arrive(geometry.vec3(3, 2, 1), 2), 0.016) }
+    print(pez.at.distance(geometry.vec3(3, 2, 1)) < 0.2)
+    let ojos = behavior3d.Senses3D()
+    let adelante = geometry.vec3(0, 0, -1)
+    print("{ojos.sees(geometry.vec3(0, 1, 5), adelante, geometry.vec3(0, 1, -5), libre)} {ojos.sees(geometry.vec3(5, 1, 5), adelante, geometry.vec3(5, 1, -5), libre)} {ojos.sees(geometry.vec3(5, 1, 5), adelante, geometry.vec3(5, 1, 9), libre)}")
+
+    // Memoria y grupos.
+    var mente = tactics.Awareness(notice: 0.5, search: 1)
+    mente.update(true, geometry.vec3(1, 0, 0), 0.2)
+    let uno = mente.state()
+    mente.update(true, geometry.vec3(2, 0, 0), 0.4)
+    let dos = mente.state()
+    mente.update(false, geometry.Vec3(), 0.5)
+    print("{uno} {dos} {mente.state()} {mente.last_seen.x} {mente.guess().x > 2}")
+    mente.update(false, geometry.Vec3(), 0.6)
+    print(mente.state())
+    let lugares = tactics.surround(geometry.Vec3(), [geometry.vec3(5, 0, 0), geometry.vec3(-5, 0, 0)], 2)
+    print("{lugares[0].x > 1.9} {lugares[1].x < -1.9} {len(tactics.formation(geometry.Vec3(), adelante, 4, "wedge"))}")
+    let cubierto = tactics.find_cover(geometry.vec3(4, 0, 0), geometry.vec3(-8, 0, 0), [geometry.vec3(2, 0, 0), geometry.vec3(2, 0, 8)], libre)
+    print("{len(cubierto)} {cubierto[0].position.x} {len(tactics.cover_spots([geometry.Box3(high: geometry.vec3(2, 1, 1))]))}")
+
+    // Horarios.
+    var reloj = schedule.Clock(hour: 23.5, speed: 3600)
+    reloj.update(1)
+    print("{reloj.day} {reloj.show()} {reloj.season()} {reloj.is_night()} {reloj.new_hour()} {reloj.new_hour()}")
+    let panadero = schedule.Day(plan: [
+        schedule.Slot(from: 5, what: "hornear"), schedule.Slot(from: 21, what: "dormir"), schedule.Slot(from: 5, what: "misa", days: [6]), schedule.Slot(from: 5, what: "descansar", when: "llueve"),
+    ])
+    print("{panadero.now(2)?.what} {panadero.now(8)?.what} {panadero.now(8, 0, ["llueve"])?.what} {panadero.until_next(20)}")
+
+    // Árboles que recuerdan.
+    let arbol = behavior_tree.first([
+        behavior_tree.sequence([behavior_tree.check("ve"), behavior_tree.wait(0.2), behavior_tree.action("va a atacar")]),
+        behavior_tree.action("va a patrullar"),
+    ])
+    var plan = behavior_tree.new(arbol)
+    var hizo: list[text] = []
+    for i in 0..6 {
+        plan.tick(0.1, (q) => i >= 2, estado)
+        hizo += plan.doing
+    }
+    print(hizo)
+    var repite = behavior_tree.new(behavior_tree.repeat(behavior_tree.action("ya"), 3))
+    print("{repite.tick(0.1, (q) => true, estado)} {repite.tick(0.1, (q) => true, estado)} {repite.tick(0.1, (q) => true, estado)}")
+    var espera = behavior_tree.new(behavior_tree.cooldown(behavior_tree.action("ya"), 1))
+    print("{espera.tick(0.5, (q) => true, estado)} {espera.tick(0.5, (q) => true, estado)} {espera.tick(0.6, (q) => true, estado)}")
+    var ambos = behavior_tree.new(behavior_tree.together([behavior_tree.action("ya"), behavior_tree.negate(behavior_tree.action("falla")), behavior_tree.action("va lejos")], 2))
+    print("{ambos.tick(0.1, (q) => true, estado)} {ambos.doing}")
+    var estados = state_machine.nested("tierra/quieto", ["tierra": ["salta": "aire/sube"], "aire": ["piso": "tierra/quieto"], "aire/sube": ["cae": "aire/baja"]])
+    estados.update(0.1, (q) => q == "salta")
+    estados.update(0.1, (q) => q == "cae")
+    print("{estados.state} {estados.is_in("aire")} {estados.is_in("tierra")} {estados.update(0.1, (q) => q == "piso")} {estados.state} {estados.reason}")
+
+    // Dos filas que se cruzan sin atropellarse.
+    var gente: list[crowd.Agent] = []
+    for i in 0..6 {
+        let y = float(i) * 1.2
+        var ida = crowd.Agent(at: geometry.vec2(0, y))
+        ida.follow([geometry.vec2(12, y)])
+        var vuelta = crowd.Agent(at: geometry.vec2(12, y + 0.1), heading: math.PI)
+        vuelta.follow([geometry.vec2(0, y + 0.1)])
+        gente += [ida, vuelta]
+    }
+    var encima = 0
+    for _ in 0..600 {
+        gente = crowd.step(gente, 1.0 / 60)
+        for i, p in gente { for q in gente.skip(i + 1) { if p.at.distance(q.at) < 0.7 { encima += 1 } } }
+    }
+    print("{gente.count((g) => g.has_arrived())} {encima}")
+    var ronda = crowd.Patrol(points: [geometry.vec2(0, 0), geometry.vec2(1, 0), geometry.vec2(2, 0)], wait: 0, loop: crowd.Loop.BackAndForth)
+    var orden: list[int] = []
+    for _ in 0..5 {
+        ronda.update(true, 0.1)
+        orden.push(ronda.index)
+    }
+    print(orden)
+
+    // Un piso con un muro, una rampa y un segundo piso.
+    let nivel = mesh.join([mesh.box(geometry.vec3(10, 0.2, 10)), mesh.box(geometry.vec3(0.4, 2, 7)).moved(geometry.vec3(0, 1, -1.5))])
+    let red = navigation3d.build(nivel.points, nivel.order, navigation3d.Walker())
+    let ruta = red.path(geometry.vec3(-3, 0, -3), geometry.vec3(3, 0, -3)) ?? []
+    var largo = 0.0
+    for p in ruta.windows(2) { largo += p[0].distance(p[1]) }
+    print("{red.size() > 500} {len(ruta) > 2} {largo > 11 and largo < 16}")
+    print(ruta.all((p) => p.z > -5 and (abs(p.x) > 0.5 or p.z > 2.2)))
+    var cerrada = red
+    cerrada.block(1, geometry.Box3(low: geometry.vec3(-1, -1, 1), high: geometry.vec3(1, 3, 6)))
+    print("{cerrada.is_reachable(geometry.vec3(-3, 0, -3), geometry.vec3(3, 0, -3))}")
+    cerrada.add_jump(geometry.vec3(-1, 0, 0), geometry.vec3(1, 0, 0))
+    print("{cerrada.is_reachable(geometry.vec3(-3, 0, -3), geometry.vec3(3, 0, -3))} {cerrada.is_reachable(geometry.vec3(3, 0, -3), geometry.vec3(-3, 0, -3))}")
+}

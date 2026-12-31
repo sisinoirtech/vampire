@@ -1,0 +1,254 @@
+---
+import random
+---
+
+// Objetos, equipo, recetas, premios y tiendas.
+//
+//   let book: dict[text, inventory.Item] = [
+//       "potion": inventory.Item(name: "Poción", stack: 10, price: 5),
+//   ]
+//   var bag = inventory.new(book, 20)
+//   bag.add("potion", 3)
+
+pub struct Item {
+    name: text
+    // Cuántos caben en un lugar.
+    stack: int = 1
+    weight: float = 0
+    price: int = 0
+    // Dónde se equipa: "head", "hand"... Vacío si no se equipa.
+    slot: text = ""
+    kind: text = ""
+    // Lo que da al equiparlo, para usar con `stats`.
+    stats: dict[text, float] = []
+}
+
+pub struct Pile {
+    id: text
+    count: int
+}
+
+pub struct Inventory {
+    book: dict[text, Item]
+    slots: list[Pile?]
+    // Con 0 no hay límite de peso.
+    most_weight: float = 0
+    // Lo que lleva puesto en cada parte.
+    worn: dict[text, text] = []
+
+    fn item(self, id: text) -> Item { return self.book[id] ?? Item(name: id) }
+
+    fn count(self, id: text) -> int {
+        var n = 0
+        for s in self.slots { if let p = s { if p.id == id { n += p.count } } }
+        return n
+    }
+    fn has(self, id: text, count: int = 1) -> bool { return self.count(id) >= count }
+
+    fn weight(self) -> float {
+        var w = 0.0
+        for s in self.slots { if let p = s { w += self.item(p.id).weight * float(p.count) } }
+        for _, id in self.worn { w += self.item(id).weight }
+        return w
+    }
+
+    // Entrega cuántos no cupieron.
+    fn add(var self, id: text, count: int = 1) -> int {
+        let item = self.item(id)
+        var left = count
+        if self.most_weight > 0 and item.weight > 0 {
+            let fits = int((self.most_weight - self.weight()) / item.weight + 0.000001) ?? 0
+            left = min(left, max(fits, 0))
+        }
+        let refused = count - left
+        // Primero completa las pilas que ya hay.
+        for i, s in self.slots {
+            if let p = s {
+                if p.id != id or p.count >= item.stack { continue }
+                let n = min(left, item.stack - p.count)
+                self.slots[i] = Pile(id: id, count: p.count + n)
+                left -= n
+            }
+        }
+        for i, s in self.slots {
+            if left == 0 { break }
+            if s != none { continue }
+            let n = min(left, item.stack)
+            self.slots[i] = Pile(id: id, count: n)
+            left -= n
+        }
+        return left + refused
+    }
+
+    // Quita justo esa cantidad, o nada si no alcanza.
+    fn remove(var self, id: text, count: int = 1) -> bool {
+        if not self.has(id, count) { return false }
+        var left = count
+        for i in len(self.slots) - 1..=0 step -1 {
+            if let p = self.slots[i] {
+                if p.id != id { continue }
+                let n = min(left, p.count)
+                left -= n
+                self.slots[i] = none
+                if p.count > n { self.slots[i] = Pile(id: id, count: p.count - n) }
+            }
+        }
+        return true
+    }
+
+    // Mueve de un lugar a otro: junta si son iguales, y si no los cambia.
+    fn move(var self, from: int, to: int, count: int = 0) {
+        if from == to { return }
+        if let a = self.slots[from] {
+            let n = if count == 0 { a.count } else { min(count, a.count) }
+            if let b = self.slots[to] {
+                if b.id != a.id {
+                    if n < a.count { return }
+                    self.slots[from] = b
+                    self.slots[to] = a
+                    return
+                }
+                let fits = min(n, self.item(a.id).stack - b.count)
+                self.slots[to] = Pile(id: a.id, count: b.count + fits)
+                self.slots[from] = none
+                if a.count > fits { self.slots[from] = Pile(id: a.id, count: a.count - fits) }
+                return
+            }
+            self.slots[to] = Pile(id: a.id, count: n)
+            self.slots[from] = none
+            if a.count > n { self.slots[from] = Pile(id: a.id, count: a.count - n) }
+        }
+    }
+
+    // Ordena por tipo y nombre, y junta las pilas.
+    fn sort(var self) {
+        var all: dict[text, int] = []
+        for s in self.slots { if let p = s { all[p.id] = (all[p.id] ?? 0) + p.count } }
+        self.slots = self.slots.map((s) => nothing())
+        for id in all.keys().sorted_by((id) => self.item(id).kind + "\t" + self.item(id).name) { self.add(id, all[id] ?? 0) }
+    }
+
+    // Se pone algo de la bolsa. Lo que llevaba vuelve a la bolsa.
+    fn equip(var self, id: text) -> bool {
+        let slot = self.item(id).slot
+        if slot == "" or not self.remove(id) { return false }
+        if let old = self.worn[slot] {
+            self.worn.remove(slot)
+            self.add(old)
+        }
+        self.worn[slot] = id
+        return true
+    }
+    fn unequip(var self, slot: text) -> bool {
+        if let id = self.worn[slot] {
+            if self.add(id) > 0 { return false }
+            self.worn.remove(slot)
+            return true
+        }
+        return false
+    }
+    // Lo que suma todo lo puesto.
+    fn worn_stats(self) -> dict[text, float] {
+        var out: dict[text, float] = []
+        for _, id in self.worn { for k, v in self.item(id).stats { out[k] = (out[k] ?? 0.0) + v } }
+        return out
+    }
+
+    fn is_full(self) -> bool { return self.slots.all((s) => s != none) }
+}
+
+fn nothing() -> Pile? { return none }
+
+pub fn new(book: dict[text, Item], slots: int) -> Inventory { return Inventory(book: book, slots: [nothing(); slots]) }
+
+// ---- Recetas ----
+
+pub struct Recipe {
+    name: text
+    needs: dict[text, int]
+    gives: dict[text, int]
+    // Dónde se hace: "forge". Vacío: en cualquier parte.
+    station: text = ""
+    time: float = 0
+}
+
+pub fn can_craft(bag: Inventory, r: Recipe, station: text = "") -> bool {
+    if r.station != "" and r.station != station { return false }
+    for id, n in r.needs { if not bag.has(id, n) { return false } }
+    return true
+}
+
+// La bolsa después de hacer la receta, o `none` si falta algo o no cabe.
+pub fn craft(bag: Inventory, r: Recipe, station: text = "") -> Inventory? {
+    if not can_craft(bag, r, station) { return none }
+    var out = bag
+    for id, n in r.needs { out.remove(id, n) }
+    for id, n in r.gives { if out.add(id, n) > 0 { return none } }
+    return out
+}
+
+// ---- Premios al azar ----
+
+pub struct Drop {
+    id: text
+    // Cuánto pesa frente a los demás: uno de 10 sale diez veces más que uno de 1.
+    weight: float = 1
+    low: int = 1
+    high: int = 1
+}
+
+pub struct Loot {
+    drops: list[Drop]
+    // Cuántas veces se sortea, y qué parte de las veces no sale nada.
+    rolls: int = 1
+    nothing: float = 0
+    // Los que salen siempre.
+    always: list[Drop] = []
+
+    fn roll(self, seed: int, luck: float = 0) -> dict[text, int] {
+        var dice = random.from_seed(seed)
+        var out: dict[text, int] = []
+        for d in self.always { out[d.id] = (out[d.id] ?? 0) + dice.int(d.low, d.high) }
+        for _ in 0..self.rolls {
+            if dice.chance(self.nothing * (1 - luck)) or len(self.drops) == 0 { continue }
+            // La suerte acerca a los raros a los comunes.
+            let most = self.drops.max_by((d) => d.weight)?.weight ?? 1
+            let d = self.drops[dice.weighted(self.drops.map((d) => d.weight + (most - d.weight) * luck))]
+            out[d.id] = (out[d.id] ?? 0) + dice.int(d.low, d.high)
+        }
+        return out
+    }
+}
+
+// ---- Tiendas ----
+
+pub struct Shop {
+    // Qué vende y cuántos le quedan. Con -1 no se acaba.
+    stock: dict[text, int]
+    // Por cuánto multiplica el precio al vender y al comprar.
+    sells_at: float = 1
+    buys_at: float = 0.5
+
+    fn price(self, item: Item) -> int { return int(float(item.price) * self.sells_at + 0.5) ?? 0 }
+    fn offer(self, item: Item) -> int { return int(float(item.price) * self.buys_at + 0.5) ?? 0 }
+
+    // Entrega la bolsa y las monedas que quedan, o por qué no se pudo.
+    fn buy(var self, bag: Inventory, coins: int, id: text, count: int = 1) -> (Inventory, int) or Error {
+        let left = self.stock[id] ?? 0
+        if left >= 0 and left < count { return Error("no quedan") }
+        let cost = self.price(bag.item(id)) * count
+        if cost > coins { return Error("faltan monedas") }
+        var out = bag
+        if out.add(id, count) > 0 { return Error("no cabe") }
+        if left > 0 { self.stock[id] = left - count }
+        return (out, coins - cost)
+    }
+
+    fn sell(var self, bag: Inventory, coins: int, id: text, count: int = 1) -> (Inventory, int) or Error {
+        var out = bag
+        if not out.remove(id, count) { return Error("no lo tienes") }
+        let left = self.stock[id] ?? 0
+        if left >= 0 { self.stock[id] = left + count }
+        return (out, coins + self.offer(bag.item(id)) * count)
+    }
+}

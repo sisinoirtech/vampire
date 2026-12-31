@@ -1,0 +1,211 @@
+---
+import health, combat, stats, ability, inventory, quest, spawner, turns, cards, board, rhythm, building, racing, dialogue
+import geometry, grid, math
+---
+
+molly {
+    // Vida.
+    var h = health.Health(life: 100, most: 100, most_shield: 20, shield: 20, armor: ["fuego": 0.5, "hielo": -1], mercy: 0.5, shield_wait: 1)
+    print("{h.hurt(30, "fuego")} {h.shield} {h.life} {h.hurt(10)}")
+    h.update(0.6)
+    print("{h.hurt(20, "hielo")} {h.life} {h.heal(500)}")
+    h.update(2)
+    print("{h.shield} {h.part()}")
+    h.update(1)
+    print("{h.hurt(1000)} {h.is_dead()} {h.heal(5)}")
+
+    // Golpes.
+    let caja = combat.Shape.Box(geometry.Rect(width: 2, height: 2))
+    let bola = combat.Shape.Circle(geometry.vec2(3, 1), 1)
+    let espada = combat.Shape.Cone(geometry.vec2(-1, 1), 0, 1.5, 3)
+    print("{caja.touches(bola)} {bola.touches(caja)} {espada.touches(caja)} {caja.touches(espada)} {espada.touches(combat.Shape.Circle(geometry.vec2(-3, 1), 1))}")
+    var tajo = combat.Strike(shape: espada, damage: 5, team: "luz")
+    print("{tajo.hits(1, "luz", caja)} {tajo.hits(2, "sombra", caja)} {tajo.hits(2, "sombra", caja)}")
+    var flecha = combat.Projectile(position: geometry.vec3(0, 0, 0), speed: geometry.vec3(10, 0, 0), homing: 3, pierce: 1)
+    for _ in 0..100 { flecha.update(0.02, geometry.vec3(5, 0, 5)) }
+    print("{flecha.speed.length() > 9.9} {flecha.hit()} {flecha.hit()}")
+    let lanza = combat.aim_arc(geometry.vec3(0, 0, 0), geometry.vec3(10, 1, 0), 12, 9.8) ?? geometry.Vec3()
+    let t = 10 / lanza.x
+    print("{math.is_near(lanza.y * t - 4.9 * t * t, 1)} {combat.aim_arc(geometry.vec3(0, 0, 0), geometry.vec3(100, 0, 0), 12, 9.8)}")
+    let punto = combat.lead(geometry.vec3(0, 0, 0), geometry.vec3(10, 0, 0), geometry.vec3(0, 0, 3), 5)
+    print(math.is_near(punto.length() / 5, punto.z / 3))
+    var arma = combat.Weapon(rate: 10, ammo: 3, clip: 3, stock: 4, reload_time: 0.5)
+    var tiros = 0
+    for _ in 0..200 { tiros += arma.update(0.01, true) }
+    print("{tiros} {arma.ammo} {arma.stock}")
+    var pistola = combat.Weapon(automatic: false, rate: 100, burst: 3)
+    tiros = 0
+    for i in 0..60 { tiros += pistola.update(0.02, i % 20 < 10) }
+    print(tiros)
+    var serie = combat.Combo(moves: [
+        combat.Move(name: "uno", button: "a", next: ["dos"]),
+        combat.Move(name: "dos", button: "a", next: ["fin"]),
+        combat.Move(name: "fin", button: "b", damage: 50),
+    ])
+    var hechos: list[text] = []
+    for i in 0..100 {
+        if i == 0 or i == 15 { serie.press("a") }
+        if i == 45 { serie.press("b") }
+        if serie.update(0.01) { hechos.push(serie.move()?.name ?? "") }
+    }
+    print(hechos)
+
+    // Números y niveles.
+    var s = stats.new(["fuerza": 10])
+    s.add(stats.Change(stat: "fuerza", plus: 5, source: "espada"))
+    s.add(stats.Change(stat: "fuerza", times: 0.2, time: 1))
+    print(s.value("fuerza"))
+    s.update(1)
+    print(s.value("fuerza"))
+    s.remove("espada")
+    print(s.value("fuerza"))
+    var nivel = stats.Level(first: 100, growth: 2)
+    print("{nivel.gain(350)} {nivel.level} {nivel.points} {nivel.needed()}")
+
+    // Habilidades y efectos.
+    var libro = ability.Book(energy: 30, regen: 10)
+    libro.add(ability.Ability(name: "bola", cost: 20, wait: 1, cast: 0.5))
+    print("{libro.use_it("bola")} {libro.use_it("bola")} {libro.use_it("nada")}")
+    print("{libro.update(0.25)} {libro.update(0.25)} {libro.use_it("bola")} {libro.waiting("bola")}")
+    libro.update(0.5)
+    print("{libro.use_it("bola")} {libro.energy}")
+    var males = ability.Effects(immune: ["hielo"])
+    males.add(ability.Effect(name: "veneno", time: 1, every: 0.5, amount: 2, most: 3))
+    males.add(ability.Effect(name: "veneno", time: 1, stacks: 1))
+    print("{males.add(ability.Effect(name: "hielo", time: 1))} {males.stacks("veneno")}")
+    for _ in 0..3 { print(males.update(0.5)) }
+
+    // Bolsa, recetas, premios y tiendas.
+    let cosas: dict[text, inventory.Item] = [
+        "pocion": inventory.Item(name: "Poción", stack: 5, price: 10, weight: 1),
+        "casco": inventory.Item(name: "Casco", slot: "cabeza", stats: ["defensa": 3], weight: 4),
+        "yelmo": inventory.Item(name: "Yelmo", slot: "cabeza", stats: ["defensa": 5]),
+    ]
+    var bolsa = inventory.new(cosas, 3)
+    print("{bolsa.add("pocion", 7)} {bolsa.count("pocion")} {bolsa.add("casco")} {bolsa.add("yelmo")}")
+    bolsa.remove("pocion", 3)
+    print("{bolsa.add("yelmo")} {bolsa.equip("casco")} {bolsa.equip("yelmo")} {bolsa.worn_stats()} {bolsa.count("casco")}")
+    bolsa.sort()
+    print(bolsa.slots)
+    bolsa.move(0, 2, 1)
+    print("{bolsa.slots[2]} {bolsa.weight()}")
+    let receta = inventory.Recipe(name: "yelmo", needs: ["pocion": 4], gives: ["yelmo": 1], station: "fragua")
+    print("{inventory.can_craft(bolsa, receta)} {inventory.craft(bolsa, receta, "fragua")?.count("yelmo")}")
+    let cofre = inventory.Loot(drops: [inventory.Drop(id: "oro", weight: 9), inventory.Drop(id: "gema", weight: 1)], rolls: 1000, always: [inventory.Drop(id: "llave")])
+    let premio = cofre.roll(3)
+    let suerte = cofre.roll(3, 1)
+    print("{premio["llave"]} {(premio["gema"] ?? 0) < 150} {(suerte["gema"] ?? 0) > 400}")
+    var tienda = inventory.Shop(stock: ["pocion": 2])
+    let (llena, quedan) = try tienda.buy(bolsa, 25, "pocion", 2)
+    print("{llena.count("pocion")} {quedan} {tienda.buy(llena, quedan, "pocion").error()}")
+
+    // Misiones y logros.
+    var diario = quest.Log()
+    diario.add(quest.Quest(id: "lobos", steps: [quest.Step(event: "lobo", count: 2), quest.Step(event: "volver")]))
+    diario.add(quest.Quest(id: "luna", steps: [quest.Step(event: "llegar")], after: ["lobos"], time: 5))
+    print("{diario.start("luna")} {diario.start("lobos")} {diario.happened("volver")} {diario.happened("lobo")} {diario.happened("lobo")}")
+    print("{diario.quests["lobos"]?.part()} {diario.happened("volver")} {diario.start("luna")} {diario.update(6)} {diario.state("luna")}")
+    var logros = quest.Achievements(all: [quest.Achievement(id: "cazador", name: "Cazador", counter: "lobos", goal: 2)])
+    print("{logros.count("lobos")} {logros.count("lobos").map((l) => l.name)} {logros.count("lobos")}")
+    var ayuda = quest.Tutorial(hints: [quest.Hint(text: "Salta", until: "saltar", wait: 2), quest.Hint(text: "Corre", until: "correr")])
+    print("{ayuda.current()} {ayuda.did("saltar")} {ayuda.current()?.text} {ayuda.did("correr")} {ayuda.is_done()}")
+
+    // Oleadas.
+    var olas = spawner.Waves(list: [spawner.Wave(units: ["a": 3], every: 0.5, rest: 1), spawner.Wave(units: ["b": 2], every: 1, rest: 1)])
+    var salieron = ""
+    for i in 0..20 { for k in olas.update(0.5, if i == 6 { 1 } else { 0 }) { salieron += "{i}{k} " } }
+    print("{salieron}{olas.is_done()}")
+    var jefe = spawner.Director(most: 1, gap: 0)
+    print("{jefe.ask(1, 1)} {jefe.ask(2, 1)}")
+    jefe.update(1)
+    print(jefe.ask(2, 1))
+
+    // Turnos, cartas y tableros.
+    var orden = turns.by_speed(["lento": 1, "rapido": 2])
+    print("{orden.current()} {orden.coming(5)}")
+    print("{orden.spend(2)} {orden.spend(1)}")
+    let dado = try turns.roll("2d6+3", 1)
+    print("{dado >= 5 and dado <= 15} {turns.roll("2x", 1).error()}")
+    var mazo = cards.new(cards.french(), 4)
+    mazo.shuffle()
+    print("{len(mazo.draw(60))} {mazo.left()}")
+    let c = (r: int, p: text) => cards.Card(rank: r, suit: p)
+    let full = cards.poker([c(3, "♠"), c(3, "♥"), c(3, "♦"), c(9, "♠"), c(9, "♥")])
+    let baja = cards.poker([c(1, "♠"), c(2, "♥"), c(3, "♦"), c(4, "♠"), c(5, "♥")])
+    print("{full.0} {baja.0} {full.1 > baja.1} {c(12, "♥").name()}")
+    var damero: board.Board[text] = board.new(8, 8)
+    damero.put(grid.Cell(x: 0, y: 0), "torre")
+    damero.put(grid.Cell(x: 0, y: 3), "mia")
+    damero.put(grid.Cell(x: 2, y: 0), "rival")
+    print(len(damero.slides(grid.Cell(x: 0, y: 0), board.ROOK, (p) => p == "mia")))
+    print(len(damero.jumps(grid.Cell(x: 0, y: 0), board.KNIGHT, (p) => p == "mia")))
+    var gemas = board.match_three(6, 6, 5, 9)
+    print("{len(gemas.matches())} {gemas.hint() != none}")
+    if let (a, b) = gemas.hint() {
+        print("{gemas.swap(a, b)} {gemas.clear() >= 3} {len(gemas.drop()) >= 3} {gemas.cells.all((k) => k >= 0)}")
+    }
+
+    // Ritmo.
+    var tema = rhythm.Song(notes: rhythm.chart(60, ["x-x=", "-x--"]))
+    print(tema.notes.map((n) => (n.time, n.lane, n.length)))
+    print("{tema.press(0, 0.02)?.grade} {tema.press(1, 0.6)?.grade} {tema.press(0, 0.7)} {len(tema.update(2))} {tema.combo} {tema.score}")
+
+    // Construir, sembrar y correr.
+    var pueblo = building.Town(width: 5, height: 5)
+    let casa = building.Plan(name: "casa", width: 2, height: 1, time: 1)
+    let pozo = building.Plan(name: "pozo", next_to: ["casa"])
+    print("{pueblo.problem(pozo, grid.Cell(x: 0, y: 0))} {pueblo.build(casa, grid.Cell(x: 1, y: 1), 1)} {pueblo.fits(pozo, grid.Cell(x: 0, y: 2))}")
+    print("{pueblo.problem(casa, grid.Cell(x: 1, y: 2))} {pueblo.update(0.5)} {pueblo.update(0.5)} {pueblo.at(grid.Cell(x: 1, y: 2))?.plan.name}")
+    var trigo = building.Plant(crop: building.Crop(name: "trigo", stages: [1, 2], regrows: 1, harvest: 3), water: 3)
+    trigo.grow(1)
+    print("{trigo.stage()} {trigo.pick()}")
+    trigo.grow(2)
+    print("{trigo.is_ripe()} {trigo.pick()} {trigo.stage()}")
+    trigo.grow(4)
+    print(trigo.dead)
+    let puerta = (x: float, y: float) => racing.Gate(a: geometry.vec2(x, y - 5), b: geometry.vec2(x, y + 5))
+    var carrera = racing.new([puerta(0, 0), puerta(10, 0), puerta(10, 20)], 1, ["Ana", "Leo"])
+    var ana = geometry.vec2(-1, 0)
+    var leo = geometry.vec2(-3, 0)
+    let pista = [geometry.vec2(12, 0), geometry.vec2(12, 20), geometry.vec2(-1, 20), geometry.vec2(-1, 0), geometry.vec2(2, 0)]
+    var ka = 0
+    var kl = 0
+    for i in 0..1000 {
+        ana = ana.toward(pista[min(ka, 4)], 0.2)
+        leo = leo.toward(pista[min(kl, 4)], 0.15)
+        if ana.distance(pista[min(ka, 4)]) < 0.01 { ka += 1 }
+        if leo.distance(pista[min(kl, 4)]) < 0.01 { kl += 1 }
+        carrera.update(0.1, ["Ana": ana, "Leo": leo])
+        if i == 60 { print(carrera.standings()) }
+    }
+    print("{carrera.is_over()} {carrera.standings()} {carrera.place("Leo")} {len(carrera.racers["Ana"]?.laps ?? [])}")
+
+    // Conversaciones.
+    var charla = try dialogue.read("""
+        :inicio
+        Luna (triste): Hola, \{nombre\}.
+        * [monedas >= 10] Pagar -> pago
+        * Irse -> fin
+
+        :pago
+        = monedas - = 10
+        ! sonar_caja
+        Gracias: te quedan \{monedas\}.
+        [monedas > 5] Luna: Eres rico.
+        """, "inicio")
+    charla.set("nombre", "Ana")
+    charla.set("monedas", "12")
+    print(charla.next())
+    let opciones = charla.next()
+    print(opciones)
+    if let ops = lista(opciones) { charla.choose(ops[0]) }
+    for _ in 0..4 { print(charla.next()) }
+    print(dialogue.read(":a\n-> b", "a").error())
+}
+
+fn lista(m: dialogue.Moment) -> list[dialogue.Option]? {
+    match m {
+        Choose(o): return o
+        else: return none
+    }
+}

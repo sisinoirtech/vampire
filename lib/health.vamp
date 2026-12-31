@@ -1,0 +1,71 @@
+// Vida, escudos, defensas y curación.
+//
+//   var h = health.Health(life: 100, most: 100, armor: ["fire": 0.5])
+//   h.hurt(30, "fire")        // quita 15
+//   if h.is_dead() { ... }
+
+pub struct Health {
+    life: float = 100
+    most: float = 100
+    // Se gasta antes que la vida, y vuelve solo si nadie golpea por un rato.
+    shield: float = 0
+    most_shield: float = 0
+    shield_wait: float = 3
+    shield_speed: float = 20
+    // Qué parte del daño de cada tipo no llega: 0.5 quita la mitad, 1 todo, y -1 hace
+    // que duela el doble. `""` vale para todos los tipos.
+    armor: dict[text, float] = []
+    // Vida que vuelve por segundo.
+    regen: float = 0
+    // Segundos en que no se puede volver a golpear, después de un golpe.
+    mercy: float = 0
+    // Con esto encendido no recibe daño.
+    immune: bool = false
+    private safe: float = 0
+    private quiet: float = 0
+
+    // Entrega cuánto daño llegó de verdad.
+    fn hurt(var self, amount: float, kind: text = "") -> float {
+        if self.immune or self.safe > 0 or self.is_dead() or amount <= 0 { return 0 }
+        var n = amount * (1 - (self.armor[""] ?? 0.0))
+        if kind != "" { n *= 1 - (self.armor[kind] ?? 0.0) }
+        n = max(n, 0.0)
+        if n == 0 { return 0 }
+        self.quiet = 0
+        self.safe = self.mercy
+        let blocked = min(self.shield, n)
+        self.shield -= blocked
+        self.life = max(self.life - (n - blocked), 0.0)
+        return n
+    }
+
+    // Entrega cuánto curó.
+    fn heal(var self, amount: float) -> float {
+        if self.is_dead() { return 0 }
+        let n = min(amount, self.most - self.life)
+        self.life += n
+        return n
+    }
+
+    fn revive(var self, part: float = 1) {
+        self.life = self.most * part
+        self.shield = self.most_shield
+        self.safe = 0
+    }
+
+    fn update(var self, dt: float) {
+        self.safe = max(self.safe - dt, 0.0)
+        if self.is_dead() { return }
+        self.quiet += dt
+        if self.quiet >= self.shield_wait { self.shield = min(self.shield + self.shield_speed * dt, self.most_shield) }
+        self.life = min(self.life + self.regen * dt, self.most)
+    }
+
+    fn is_dead(self) -> bool { return self.life <= 0 }
+    fn is_safe(self) -> bool { return self.immune or self.safe > 0 }
+    // De 0 a 1, para una barra.
+    fn part(self) -> float { return self.life / max(self.most, 0.0001) }
+    fn shield_part(self) -> float { return self.shield / max(self.most_shield, 0.0001) }
+}
+
+pub fn new(life: float) -> Health { return Health(life: life, most: life) }

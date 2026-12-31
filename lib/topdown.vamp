@@ -1,0 +1,89 @@
+---
+import geometry, math
+---
+
+// Un personaje visto desde arriba: camina en todas direcciones, rueda y apunta.
+//
+//   var hero = topdown.Hero()
+//   let velocity = hero.update(keys, w.was_pressed("space"), dt)
+//   world.move_and_slide(body, velocity, geometry.vec2(0, 0), dt)
+
+pub struct Hero {
+    speed: float = 180
+    acceleration: float = 1500
+    braking: float = 2000
+    // Rodar: rapidez, duración, espera, y qué parte del tiempo no lo golpean.
+    roll_speed: float = 420
+    roll_time: float = 0.3
+    roll_wait: float = 0.6
+    safe_part: float = 0.7
+    velocity: geometry.Vec2 = geometry.Vec2()
+    // Hacia dónde mira, siempre de largo 1.
+    facing: geometry.Vec2 = geometry.Vec2(x: 0, y: 1)
+    private roll_left: float = 0
+    private ready: float = 0
+    private roll_way: geometry.Vec2 = geometry.Vec2()
+
+    fn update(var self, move: geometry.Vec2, roll: bool, dt: float) -> geometry.Vec2 {
+        self.ready -= dt
+        // En diagonal no va más rápido.
+        let way = move.limit(1)
+        if roll and self.ready <= 0 and self.roll_left <= 0 {
+            self.roll_left = self.roll_time
+            self.ready = self.roll_wait + self.roll_time
+            self.roll_way = if way.length() > 0.1 { way.normalized() } else { self.facing }
+        }
+        if self.roll_left > 0 {
+            self.roll_left -= dt
+            self.velocity = self.roll_way * self.roll_speed
+            return self.velocity
+        }
+        if way.length() > 0.1 { self.facing = way.normalized() }
+        let goal = way * self.speed
+        let rate = if goal.length() < self.velocity.length() { self.braking } else { self.acceleration }
+        self.velocity = self.velocity.toward(goal, rate * dt)
+        return self.velocity
+    }
+
+    fn is_rolling(self) -> bool { return self.roll_left > 0 }
+    fn is_safe(self) -> bool { return self.roll_left > self.roll_time * (1 - self.safe_part) }
+    fn look_at(var self, from: geometry.Vec2, target: geometry.Vec2) {
+        if from.distance(target) > 0.001 { self.facing = (target - from).normalized() }
+    }
+
+    // Cuál de `count` direcciones mira, para elegir la fila de la lámina: 0 es la
+    // derecha, y sigue como las agujas del reloj.
+    fn direction(self, count: int = 4) -> int {
+        let part = math.TAU / float(count)
+        return math.floor(math.wrap(self.facing.angle() + part / 2, 0, math.TAU) / part) % count
+    }
+}
+
+// Un auto visto desde arriba, que derrapa.
+pub struct Car {
+    position: geometry.Vec2 = geometry.Vec2()
+    heading: float = 0
+    velocity: geometry.Vec2 = geometry.Vec2()
+    power: float = 500
+    brake: float = 700
+    top_speed: float = 450
+    turn: float = 3
+    // 1 no derrapa nada; con 0.1 va como en hielo.
+    grip: float = 0.85
+
+    fn update(var self, gas: float, wheel: float, dt: float) {
+        let forward = geometry.from_angle(self.heading)
+        let along = self.velocity.dot(forward)
+        self.heading += wheel * self.turn * dt * math.clamp(along / 120, -1, 1)
+        let front = geometry.from_angle(self.heading)
+        self.velocity += front * (gas * dt * if gas * along < 0 { self.brake } else { self.power })
+        let now = front * self.velocity.dot(front)
+        // Lo que va de lado se frena según el agarre.
+        let side = (self.velocity - now) * math.pow(1 - self.grip, dt * 10)
+        self.velocity = (now + side).limit(self.top_speed) * math.pow(0.6, dt)
+        self.position += self.velocity * dt
+    }
+
+    // Cuánto va de lado, para las marcas y el humo.
+    fn sliding(self) -> float { return abs(self.velocity.dot(geometry.from_angle(self.heading).side())) }
+}

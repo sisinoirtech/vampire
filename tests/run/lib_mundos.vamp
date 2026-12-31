@@ -1,0 +1,83 @@
+---
+import grid, regions, hexgrid, worldgen, geometry, random
+---
+
+fn conectado(m: grid.Grid[text]) -> bool {
+    let primero = m.where((c) => c != "#")
+    return len(m.region(primero[0], (a, b) => (a == "#") == (b == "#"))) == len(primero)
+}
+
+molly {
+    let mapa = try grid.from_text(["..~..", ".#~#.", "..~..", ".....", "#####"])
+    let costo = (c: text) => match c {
+        "#": 0.0
+        "~": 5.0
+        else: 1.0
+    }
+    let camino = mapa.cheapest(grid.Cell(x: 0, y: 0), grid.Cell(x: 4, y: 0), costo) ?? []
+    print("{len(camino)} {camino.any((c) => mapa.get(c) == "~")}")
+    print(len(mapa.cheapest(grid.Cell(x: 0, y: 0), grid.Cell(x: 4, y: 3), costo, true) ?? []))
+    print("{mapa.cheapest(grid.Cell(x: 0, y: 0), grid.Cell(x: 0, y: 4), costo)} {len(mapa.region(grid.Cell(x: 2, y: 0), (a, b) => a == b))}")
+
+    // Lo que se ve desde el centro de una sala con columnas.
+    let sala = try grid.from_text([".......", "..#....", ".......", "...@...", ".......", "....#..", "......."])
+    let ve = sala.visible_from(grid.Cell(x: 3, y: 3), 5, (c) => c == "#")
+    for y in 0..7 {
+        var fila = ""
+        for x in 0..7 { fila += if ve.contains(grid.Cell(x: x, y: y)) { sala.get(grid.Cell(x: x, y: y)) ?? "" } else { " " } }
+        print("|{fila}|")
+    }
+    var parejo = true
+    for a in ve { if sala.get(a) != "#" { parejo = parejo and sala.visible_from(a, 9, (c) => c == "#").contains(grid.Cell(x: 3, y: 3)) } }
+    var niebla = grid.fog(7, 7)
+    niebla.reveal(ve)
+    niebla.begin()
+    print("{parejo} {niebla.at(grid.Cell(x: 3, y: 3))} {niebla.explored() > 0.7}")
+
+    // El camino por bloques llega siempre que hay uno, y no es mucho más largo.
+    let cueva = worldgen.cave(70, 50, 5)
+    let libres = cueva.where((c) => c == ".")
+    print("{conectado(cueva)} {len(libres) > 700}")
+    let zonas = regions.build(cueva, (c) => c == ".", 10)
+    var dado = random.from_seed(2)
+    var largo = 0
+    var corto = 0
+    var bien = true
+    for _ in 0..12 {
+        let a = dado.pick(libres) ?? libres[0]
+        let b = dado.pick(libres) ?? libres[0]
+        let p = zonas.path(a, b) ?? []
+        bien = bien and len(p) > 0 and p[0] == a and p[len(p) - 1] == b and p.windows(2).all((w) => w[0].distance(w[1]) == 1) and p.all((c) => cueva.get(c) == ".")
+        largo += len(p)
+        corto += len(cueva.path(a, b, (c) => c == ".") ?? [])
+    }
+    print("{bien} {largo >= corto} {float(largo) < float(corto) * 1.25}")
+
+    // Calabozo, laberinto, y un mapa que se parece a otro.
+    let d = worldgen.dungeon(60, 40, 10, 7)
+    print("{len(d.rooms)} {conectado(d.map)} {len(d.links) >= 9} {d.last().depth > 1} {d.map == worldgen.dungeon(60, 40, 10, 7).map}")
+    let l = worldgen.maze(21, 15, 3)
+    print("{conectado(l)} {len(l.where((c) => c == ".")) == 10 * 7 * 2 - 1}")
+    let igual = worldgen.like(["~~~~~~", "~....~", "~.TT.~", "~.TT.~", "~....~", "~~~~~~"], 14, 10, 4) ?? []
+    print("{len(igual)} {igual.all((f) => len(f) == 14)} {not igual.join("|").contains("~T") and not igual.join("|").contains("T~")}")
+    let c = worldgen.city(geometry.Rect(width: 400, height: 300), 5)
+    print("{len(c.streets) > 10} {len(c.lots) > 100} {c.lots.max_by((t) => float(t.floors))?.kind}")
+    let clima = worldgen.climate(3)
+    var zonas2: list[text] = []
+    for y in 0..40 { for x in 0..40 { zonas2.push(clima.at(float(x) * 40, float(y) * 40)) } }
+    print(len(zonas2.distinct()) >= 5)
+    let nombres = worldgen.learn_names(["valentina", "catalina", "martina", "carolina", "josefina", "marcelina"])
+    print("{nombres.invent(1) == nombres.invent(1)} {len(nombres.invent(5)) >= 4}")
+
+    // Hexágonos.
+    let h = hexgrid.Hex(q: 2, r: -1)
+    print("{h.distance(hexgrid.Hex())} {len(h.ring(2))} {len(h.within(2))} {len(h.line(hexgrid.Hex(q: -2, r: 2)))} {h.turned(hexgrid.Hex(), 6) == h} {h.turned(hexgrid.Hex(), 3)}")
+    var ida_y_vuelta = true
+    for punta in [true, false] {
+        let forma = hexgrid.Layout(size: 20, origin: geometry.vec2(100, 50), pointy: punta, squash: 0.7)
+        for x in h.within(4) { ida_y_vuelta = ida_y_vuelta and forma.at(forma.center(x) + geometry.vec2(3, 4)) == x }
+    }
+    var tablero = hexgrid.hexagon(3, 1.0)
+    for x in hexgrid.Hex().ring(1).take(5) { tablero.put(x, 0.0) }
+    print("{ida_y_vuelta} {len(tablero.path(hexgrid.Hex(), hexgrid.Hex(q: 0, r: 3), (x) => x) ?? [])} {len(tablero.reach(hexgrid.Hex(), 2, (x) => x))}")
+}

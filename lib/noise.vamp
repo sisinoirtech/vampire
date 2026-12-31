@@ -52,6 +52,87 @@ pub struct Noise {
         return float(self.pick(a) * 256 + self.pick(a + self.pick(y + 97))) / 65536
     }
 
+    // Celdas: a qué distancia está el punto más cercano, de 0 a 1. Sirve para piedras,
+    // escamas y agua con luz.
+    fn cells(self, x: float, y: float) -> float { return self.near(x, y).0 }
+    // Las rayas entre celdas, como barro seco.
+    fn cracks(self, x: float, y: float) -> float {
+        let (a, b) = self.near(x, y)
+        return b - a
+    }
+
+    private fn near(self, x: float, y: float) -> (float, float) {
+        let i = math.floor(x)
+        let j = math.floor(y)
+        var first = 2.0
+        var second = 2.0
+        for cy in j - 1..=j + 1 {
+            for cx in i - 1..=i + 1 {
+                let dx = float(cx) + self.cell(cx, cy) - x
+                let dy = float(cy) + self.cell(cx + 71, cy - 37) - y
+                let d = math.sqrt(dx * dx + dy * dy)
+                if d < first {
+                    second = first
+                    first = d
+                } elif d < second { second = d }
+            }
+        }
+        return (min(first, 1.0), min(second, 1.0))
+    }
+
+    // En 3D, para cuevas y nubes. De -1 a 1.
+    fn at3(self, x: float, y: float, z: float) -> float {
+        let i = math.floor(x)
+        let j = math.floor(y)
+        let k = math.floor(z)
+        let fx = x - float(i)
+        let fy = y - float(j)
+        let fz = z - float(k)
+        let u = fade(fx)
+        let v = fade(fy)
+        let edge = (b: int, c: int) => math.lerp(self.slope3(i, j + b, k + c, fx, fy - float(b), fz - float(c)),
+            self.slope3(i + 1, j + b, k + c, fx - 1, fy - float(b), fz - float(c)), u)
+        let low = math.lerp(edge(0, 0), edge(1, 0), v)
+        let high = math.lerp(edge(0, 1), edge(1, 1), v)
+        return math.clamp(math.lerp(low, high, fade(fz)), -1.0, 1.0)
+    }
+
+    fn layers3(self, x: float, y: float, z: float, count: int) -> float {
+        var total = 0.0
+        var size = 0.5
+        var k = 1.0
+        for _ in 0..count {
+            total += self.at3(x * k, y * k, z * k) * size
+            size /= 2
+            k *= 2
+        }
+        return total
+    }
+
+    // Se tuerce a sí mismo: mármol, humo y madera.
+    fn warped(self, x: float, y: float, count: int, amount: float) -> float {
+        let a = self.layers(x + 5.2, y + 1.3, count)
+        let b = self.layers(x + 1.7, y + 9.2, count)
+        return self.layers(x + a * amount, y + b * amount, count)
+    }
+
+    private fn slope3(self, i: int, j: int, k: int, x: float, y: float, z: float) -> float {
+        return match self.pick(self.pick(self.pick(i) + j) + k) % 12 {
+            0: x + y
+            1: y - x
+            2: x - y
+            3: -x - y
+            4: x + z
+            5: z - x
+            6: x - z
+            7: -x - z
+            8: y + z
+            9: z - y
+            10: y - z
+            else: -y - z
+        }
+    }
+
     fn pick(self, i: int) -> int {
         let n = i % 256
         if n < 0 { return self.table[n + 256] }

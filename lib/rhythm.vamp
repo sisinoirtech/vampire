@@ -1,0 +1,123 @@
+---
+import math
+---
+
+// Juegos de ritmo: notas que hay que tocar a tiempo.
+//
+//   var song = rhythm.Song(notes: rhythm.chart(120, ["x-x-", "--xx"]))
+//   if let hit = song.press(1, audio_time) { ... hit.grade ... }
+//   song.update(audio_time)
+
+pub struct Note {
+    // Cuándo, en segundos, y en qué carril.
+    time: float
+    lane: int
+    // Cuánto hay que mantenerla. Con 0 basta con tocarla.
+    length: float = 0
+}
+
+pub enum Grade { Perfect, Great, Good, Miss }
+
+pub struct Hit {
+    note: Note
+    grade: Grade
+    // Cuánto se adelantó (negativo) o atrasó.
+    off: float
+}
+
+pub struct Song {
+    notes: list[Note]
+    // Hasta cuántos segundos vale cada nota.
+    perfect: float = 0.045
+    great: float = 0.09
+    good: float = 0.135
+    // Lo que tarda el sonido en salir; se mide con el jugador.
+    delay: float = 0
+    score: int = 0
+    combo: int = 0
+    best_combo: int = 0
+    counts: dict[text, int] = []
+    private done: dict[int, bool] = []
+    private first: int = 0
+
+    fn grade(self, off: float) -> Grade {
+        let d = abs(off)
+        return if d <= self.perfect { Grade.Perfect } elif d <= self.great { Grade.Great } elif d <= self.good { Grade.Good } else { Grade.Miss }
+    }
+
+    private fn mark(var self, i: int, off: float) -> Hit {
+        let g = self.grade(off)
+        self.done[i] = true
+        self.counts["{g}".after(".")] = (self.counts["{g}".after(".")] ?? 0) + 1
+        if g == Grade.Miss { self.combo = 0 } else {
+            self.combo += 1
+            self.best_combo = max(self.best_combo, self.combo)
+            let points = match g {
+                Perfect: 300
+                Great: 200
+                else: 100
+            }
+            self.score += points * (1 + min(self.combo / 10, 4))
+        }
+        return Hit(note: self.notes[i], grade: g, off: off)
+    }
+
+    // Al tocar un carril. `none` si no había ninguna nota cerca.
+    fn press(var self, lane: int, time: float) -> Hit? {
+        let now = time - self.delay
+        for i in self.first..len(self.notes) {
+            let n = self.notes[i]
+            if n.time > now + self.good { break }
+            if n.lane == lane and not self.done.contains(i) and abs(now - n.time) <= self.good { return self.mark(i, now - n.time) }
+        }
+        return none
+    }
+
+    // Entrega las que se pasaron sin tocar.
+    fn update(var self, time: float) -> list[Hit] {
+        let now = time - self.delay
+        var missed: list[Hit] = []
+        while self.first < len(self.notes) and self.notes[self.first].time < now - self.good {
+            if not self.done.contains(self.first) { missed.push(self.mark(self.first, now - self.notes[self.first].time + 1000)) }
+            self.first += 1
+        }
+        return missed
+    }
+
+    // Las que hay que dibujar: qué nota, y cuánto falta de 1 a 0.
+    fn visible(self, time: float, ahead: float) -> list[(Note, float)] {
+        var out: list[(Note, float)] = []
+        for i in self.first..len(self.notes) {
+            let n = self.notes[i]
+            if n.time > time + ahead { break }
+            if not self.done.contains(i) { out.push((n, (n.time - time) / ahead)) }
+        }
+        return out
+    }
+
+    // De 0 a 1.
+    fn accuracy(self) -> float {
+        let n = self.counts.values().sum()
+        if n == 0 { return 1 }
+        let c = (g: text) => float(self.counts[g] ?? 0)
+        return (c("Perfect") + c("Great") * 0.66 + c("Good") * 0.33) / float(n)
+    }
+    fn is_done(self) -> bool { return self.first >= len(self.notes) }
+}
+
+// Notas escritas con dibujos: un texto por carril, y cada letra es medio tiempo. `x`
+// es una nota y `=` la mantiene.
+pub fn chart(tempo: float, lanes: list[text], start: float = 0) -> list[Note] {
+    let step = 30 / tempo
+    var out: list[Note] = []
+    for lane, row in lanes {
+        let cs = row.chars().filter((c) => c != " " and c != "|")
+        for i, c in cs {
+            if c != "x" { continue }
+            var n = i + 1
+            while n < len(cs) and cs[n] == "=" { n += 1 }
+            out.push(Note(time: start + float(i) * step, lane: lane, length: if n > i + 1 { float(n - i) * step } else { 0 }))
+        }
+    }
+    return out.sorted_by((n) => n.time)
+}

@@ -1,0 +1,236 @@
+---
+import geometry
+---
+
+// Un árbol de objetos en 3D: cada uno tiene un padre, y se mueve con él. Es igual
+// a `scene`, con lugares en 3D.
+//
+//   var world: scene3d.Scene3D[Thing] = scene3d.Scene3D()
+//   let ship = world.add("ship", Thing.Ship, scene3d.ROOT)
+//   let gun = world.add("gun", Thing.Gun, ship)
+//   world.place(gun, geometry.Transform3D(position: geometry.vec3(0, 1, -2)))
+//   world.global(gun).position
+
+pub let ROOT = 0
+
+pub struct Node3D[T] {
+    id: int
+    name: text
+    data: T
+    parent: int
+    children: list[int] = []
+    // Respecto de su padre.
+    transform: geometry.Transform3D = geometry.Transform3D()
+    // Si se dibuja, y si se actualiza. Los hijos siguen a su padre.
+    visible: bool = true
+    active: bool = true
+    // Los de número mayor se dibujan encima.
+    order: int = 0
+    groups: list[text] = []
+}
+
+pub struct Scene3D[T] {
+    nodes: dict[int, Node3D[T]] = []
+    top: list[int] = []
+    made: int = 0
+
+    // Agrega un objeto dentro de otro, y entrega su número. `ROOT` es el mundo.
+    fn add(var self, name: text, data: T, parent: int) -> int {
+        self.made += 1
+        self.nodes[self.made] = Node3D(id: self.made, name: name, data: data, parent: parent)
+        self.attach(self.made, parent)
+        return self.made
+    }
+
+    fn attach(var self, id: int, parent: int) {
+        if parent != ROOT and self.nodes.contains(parent) {
+            self.nodes[parent].children.push(id)
+            self.nodes[id].parent = parent
+        } else {
+            self.top.push(id)
+            self.nodes[id].parent = ROOT
+        }
+    }
+
+    fn detach(var self, id: int) {
+        let parent = self.parent(id)
+        if parent == ROOT {
+            self.top = self.top.filter((x) => x != id)
+        } else {
+            self.nodes[parent].children = self.node(parent).children.filter((x) => x != id)
+        }
+    }
+
+    fn has(self, id: int) -> bool { return self.nodes.contains(id) }
+    fn size(self) -> int { return len(self.nodes) }
+
+    fn node(self, id: int) -> Node3D[T] {
+        if let n = self.nodes[id] { return n }
+        panic("el objeto {id} no existe, o ya se quitó")
+    }
+
+    fn data(self, id: int) -> T { return self.node(id).data }
+    fn set(var self, id: int, data: T) { if self.has(id) { self.nodes[id].data = data } }
+
+    fn parent(self, id: int) -> int { return self.node(id).parent }
+    fn children(self, id: int) -> list[int] {
+        if id == ROOT { return self.top }
+        return self.node(id).children
+    }
+
+    // Cambia de padre. Con `keep_place` queda donde estaba en el mundo.
+    fn move_to(var self, id: int, parent: int, keep_place: bool) {
+        if parent == id or self.is_inside(parent, id) { panic("un objeto no puede ir dentro de sí mismo") }
+        let place = self.global(id)
+        self.detach(id)
+        self.attach(id, parent)
+        if keep_place { self.place_global(id, place) }
+    }
+
+    // Si está dentro de otro, a cualquier profundidad.
+    fn is_inside(self, id: int, other: int) -> bool {
+        var here = id
+        while here != ROOT and self.has(here) {
+            here = self.parent(here)
+            if here == other { return true }
+        }
+        return false
+    }
+
+    // Lo quita, con todo lo que tiene dentro. Entrega lo que guardaban.
+    fn remove(var self, id: int) -> list[T] {
+        if not self.has(id) { return [] }
+        let all = [id] + self.descendants(id)
+        self.detach(id)
+        var out: list[T] = []
+        for i in all { if let n = self.nodes.remove(i) { out.push(n.data) } }
+        return out
+    }
+
+    // Copia un objeto con todo lo que tiene dentro.
+    fn duplicate(var self, id: int, parent: int) -> int {
+        let n = self.node(id)
+        let copy = self.add(n.name, n.data, parent)
+        self.nodes[copy].transform = n.transform
+        self.nodes[copy].visible = n.visible
+        self.nodes[copy].active = n.active
+        self.nodes[copy].order = n.order
+        self.nodes[copy].groups = n.groups
+        for c in n.children { self.duplicate(c, copy) }
+        return copy
+    }
+
+    // ---- Dónde está ----
+
+    fn place(var self, id: int, t: geometry.Transform3D) { if self.has(id) { self.nodes[id].transform = t } }
+    fn local(self, id: int) -> geometry.Transform3D { return self.node(id).transform }
+
+    // En el mundo, contando a todos sus padres.
+    fn global(self, id: int) -> geometry.Transform3D {
+        let n = self.node(id)
+        if n.parent == ROOT { return n.transform }
+        return self.global(n.parent) * n.transform
+    }
+
+    fn place_global(var self, id: int, t: geometry.Transform3D) {
+        let parent = self.parent(id)
+        if parent == ROOT {
+            self.place(id, t)
+            return
+        }
+        let p = self.global(parent)
+        self.place(id, geometry.Transform3D(
+            position: p.local(t.position),
+            rotation: p.rotation.inverse() * t.rotation,
+            scale: geometry.vec3(t.scale.x / p.scale.x, t.scale.y / p.scale.y, t.scale.z / p.scale.z),
+        ))
+    }
+
+    fn translate(var self, id: int, by: geometry.Vec3) { if self.has(id) { self.nodes[id].transform.position += by } }
+    fn rotate(var self, id: int, axis: geometry.Vec3, angle: float) {
+        if self.has(id) { self.nodes[id].transform = self.node(id).transform.turned(axis, angle) }
+    }
+
+    // ---- Buscar ----
+
+    // Todo lo que tiene dentro, de afuera hacia adentro.
+    fn descendants(self, id: int) -> list[int] {
+        var out: list[int] = []
+        for c in self.children(id) { out += [c] + self.descendants(c) }
+        return out
+    }
+
+    fn all(self) -> list[int] { return self.descendants(ROOT) }
+
+    fn find(self, name: text) -> int? { return self.all().find((i) => self.node(i).name == name) }
+
+    // Por su ruta: "ship/gun/tip".
+    fn at_path(self, path: text) -> int? {
+        var here = ROOT
+        for name in path.split("/") {
+            if let next = self.children(here).find((i) => self.node(i).name == name) { here = next } else { return none }
+        }
+        return here
+    }
+
+    fn path_of(self, id: int) -> text {
+        let n = self.node(id)
+        if n.parent == ROOT { return n.name }
+        return self.path_of(n.parent) + "/" + n.name
+    }
+
+    fn where(self, f: fn(T) -> bool) -> list[int] { return self.all().filter((i) => f(self.node(i).data)) }
+
+    // Grupos: "enemies", "savable"... Un objeto puede estar en varios.
+    fn join(var self, id: int, group: text) {
+        if self.has(id) and not self.node(id).groups.contains(group) { self.nodes[id].groups.push(group) }
+    }
+    fn leave(var self, id: int, group: text) { if self.has(id) { self.nodes[id].groups = self.node(id).groups.filter((g) => g != group) } }
+    fn group(self, name: text) -> list[int] { return self.all().filter((i) => self.node(i).groups.contains(name)) }
+
+    // ---- Recorrer ----
+
+    fn show(var self, id: int, on: bool) { if self.has(id) { self.nodes[id].visible = on } }
+    fn enable(var self, id: int, on: bool) { if self.has(id) { self.nodes[id].active = on } }
+    fn set_order(var self, id: int, order: int) { if self.has(id) { self.nodes[id].order = order } }
+
+    // Los que hay que actualizar, de afuera hacia adentro.
+    fn active(self) -> list[int] {
+        var out: list[int] = []
+        var todo = self.top.reversed()
+        while len(todo) > 0 {
+            if let i = todo.pop() {
+                let n = self.node(i)
+                if not n.active { continue }
+                out.push(i)
+                for c in n.children.reversed() { todo.push(c) }
+            }
+        }
+        return out
+    }
+
+    // Los que hay que dibujar, en orden, con su lugar en el mundo.
+    fn drawn(self) -> list[Placed3D] {
+        var out: list[Placed3D] = []
+        out = self.collect(ROOT, geometry.Transform3D(), 0)
+        return out.sorted_by((p) => p.order)
+    }
+
+    fn collect(self, id: int, base: geometry.Transform3D, order: int) -> list[Placed3D] {
+        var out: list[Placed3D] = []
+        for c in self.children(id) {
+            let n = self.node(c)
+            if not n.visible { continue }
+            let t = base * n.transform
+            out.push(Placed3D(id: c, transform: t, order: order + n.order))
+            out += self.collect(c, t, order + n.order)
+        }
+        return out
+    }
+}
+
+pub struct Placed3D {
+    id: int
+    transform: geometry.Transform3D
+    order: int
+}

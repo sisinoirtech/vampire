@@ -1,0 +1,193 @@
+---
+import random
+---
+
+// Árboles de decisiones que recuerdan por dónde van: esperar, repetir, y hacer dos
+// cosas a la vez. Para reglas simples está `behavior`.
+//
+//   let tree = sequence([
+//       check("ve al jugador"),
+//       action("acercarse"),
+//       wait(0.5),
+//       action("atacar"),
+//   ])
+//   var mind = behavior_tree.new(behavior_tree.first([tree, action("patrullar")]))
+//   mind.tick(dt, (what) => facts(what), (what) => status_of(what))
+//   mind.doing          // lo que hay que hacer ahora
+
+pub enum Status { Success, Failure, Running }
+
+pub enum Kind {
+    // Una pregunta, y una acción que puede demorar.
+    Check(what: text)
+    Action(what: text)
+    // Uno tras otro, hasta que uno falle.
+    Sequence(parts: list[Node])
+    // El primero que resulte. Se vuelve a mirar desde el comienzo cada vez.
+    First(parts: list[Node])
+    // Todos a la vez. Termina cuando resultan `need`.
+    Together(parts: list[Node], need: int)
+    // Uno al azar.
+    Random(parts: list[Node])
+    Wait(seconds: float)
+    // Con 0, para siempre.
+    Repeat(part: Node, times: int)
+    Not(part: Node)
+    // Resulta aunque la parte falle.
+    Always(part: Node)
+    // Corta si demora demasiado, y no se repite antes de `seconds`.
+    Limit(part: Node, seconds: float)
+    Cooldown(part: Node, seconds: float)
+}
+
+pub struct Node { kind: Kind }
+
+pub fn check(what: text) -> Node { return Node(kind: Kind.Check(what)) }
+pub fn action(what: text) -> Node { return Node(kind: Kind.Action(what)) }
+pub fn sequence(parts: list[Node]) -> Node { return Node(kind: Kind.Sequence(parts)) }
+pub fn first(parts: list[Node]) -> Node { return Node(kind: Kind.First(parts)) }
+pub fn together(parts: list[Node], need: int = 0) -> Node { return Node(kind: Kind.Together(parts, if need == 0 { len(parts) } else { need })) }
+pub fn any_of(parts: list[Node]) -> Node { return Node(kind: Kind.Random(parts)) }
+pub fn wait(seconds: float) -> Node { return Node(kind: Kind.Wait(seconds)) }
+pub fn repeat(part: Node, times: int = 0) -> Node { return Node(kind: Kind.Repeat(part, times)) }
+pub fn negate(part: Node) -> Node { return Node(kind: Kind.Not(part)) }
+pub fn always(part: Node) -> Node { return Node(kind: Kind.Always(part)) }
+pub fn limit(part: Node, seconds: float) -> Node { return Node(kind: Kind.Limit(part, seconds)) }
+pub fn cooldown(part: Node, seconds: float) -> Node { return Node(kind: Kind.Cooldown(part, seconds)) }
+
+// Lo que recuerda cada parte del árbol, según su lugar: "0.2.1".
+struct Memory {
+    at: int = 0
+    time: float = 0
+    count: int = 0
+}
+
+pub struct Mind {
+    root: Node
+    // Lo que está haciendo en este momento.
+    doing: list[text] = []
+    time: float = 0
+    private memory: dict[text, Memory] = []
+    private dice: random.Random
+
+    // `is_true` contesta las preguntas, y `run` dice cómo va cada acción.
+    fn tick(var self, dt: float, is_true: fn(text) -> bool, run: fn(text) -> Status) -> Status {
+        self.time += dt
+        self.doing = []
+        let s = self.step(self.root, "0", dt, is_true, run)
+        if s != Status.Running { self.forget("0") }
+        return s
+    }
+
+    private fn note(self, key: text) -> Memory { return self.memory[key] ?? Memory() }
+    // Olvida una parte y lo que tiene adentro, salvo las esperas entre usos.
+    private fn forget(var self, key: text) {
+        for k in self.memory.keys() { if (k == key or k.starts_with(key + ".")) and not k.ends_with("!") { self.memory.remove(k) } }
+    }
+
+    private fn step(var self, n: Node, key: text, dt: float, is_true: fn(text) -> bool, run: fn(text) -> Status) -> Status {
+        match n.kind {
+            Check(what): return if is_true(what) { Status.Success } else { Status.Failure }
+            Action(what): {
+                let s = run(what)
+                if s == Status.Running { self.doing.push(what) }
+                return s
+            }
+            Sequence(parts): {
+                var i = self.note(key).at
+                while i < len(parts) {
+                    let s = self.step(parts[i], "{key}.{i}", dt, is_true, run)
+                    if s == Status.Failure { self.forget(key) }
+                    if s != Status.Success {
+                        if s == Status.Running { self.memory[key] = Memory(at: i) }
+                        return s
+                    }
+                    i += 1
+                }
+                self.forget(key)
+                return Status.Success
+            }
+            First(parts): {
+                let before = self.note(key).at
+                for i, p in parts {
+                    let s = self.step(p, "{key}.{i}", dt, is_true, run)
+                    if s == Status.Failure { continue }
+                    // Algo más importante interrumpe lo que se hacía.
+                    if i != before { self.forget("{key}.{before}") }
+                    self.memory[key] = Memory(at: i)
+                    return s
+                }
+                return Status.Failure
+            }
+            Together(parts, need): {
+                var good = 0
+                var bad = 0
+                for i, p in parts {
+                    match self.step(p, "{key}.{i}", dt, is_true, run) {
+                        Success: good += 1
+                        Failure: bad += 1
+                        Running: continue
+                    }
+                }
+                if good >= need { return Status.Success }
+                return if bad > len(parts) - need { Status.Failure } else { Status.Running }
+            }
+            Random(parts): {
+                if len(parts) == 0 { return Status.Failure }
+                var m = self.note(key)
+                if m.count == 0 {
+                    m.at = self.dice.int(0, len(parts) - 1)
+                    m.count = 1
+                    self.memory[key] = m
+                }
+                let s = self.step(parts[m.at], "{key}.{m.at}", dt, is_true, run)
+                if s != Status.Running { self.forget(key) }
+                return s
+            }
+            Wait(seconds): {
+                var m = self.note(key)
+                m.time += dt
+                self.memory[key] = m
+                if m.time < seconds { return Status.Running }
+                self.forget(key)
+                return Status.Success
+            }
+            Repeat(part, times): {
+                let s = self.step(part, key + ".0", dt, is_true, run)
+                if s != Status.Success { return s }
+                var m = self.note(key)
+                m.count += 1
+                self.memory[key] = m
+                if times == 0 or m.count < times { return Status.Running }
+                self.forget(key)
+                return Status.Success
+            }
+            Not(part): return match self.step(part, key + ".0", dt, is_true, run) {
+                Success: Status.Failure
+                Failure: Status.Success
+                Running: Status.Running
+            }
+            Always(part): {
+                let s = self.step(part, key + ".0", dt, is_true, run)
+                return if s == Status.Failure { Status.Success } else { s }
+            }
+            Limit(part, seconds): {
+                var m = self.note(key)
+                m.time += dt
+                self.memory[key] = m
+                let s = if m.time > seconds { Status.Failure } else { self.step(part, key + ".0", dt, is_true, run) }
+                if s != Status.Running { self.forget(key) }
+                return s
+            }
+            Cooldown(part, seconds): {
+                let mark = key + "!"
+                if let m = self.memory[mark] { if self.time < m.time { return Status.Failure } }
+                let s = self.step(part, key + ".0", dt, is_true, run)
+                if s == Status.Success { self.memory[mark] = Memory(time: self.time + seconds) }
+                return s
+            }
+        }
+    }
+}
+
+pub fn new(root: Node, seed: int = 1) -> Mind { return Mind(root: root, dice: random.from_seed(seed)) }

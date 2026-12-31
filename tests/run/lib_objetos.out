@@ -1,0 +1,46 @@
+2 1 Transform2D(position: Vec2(x: 3.0, y: 4.0), rotation: 0.5, scale: Vec2(x: 1.0, y: 1.0)) barco/vela false [2]
+4 [1, 3]
+falta el tipo
+true
+true
+3
+90 4.0 ["auuu"] true false
+{"vida":90,"paso":4,"ruidos":["auuu"]}
+Error("la ficha `a` se parece a `b`, que no existe")
+true false
+Pantalla.Menu 0.0 true
+Pantalla.Menu 0.5 true
+Pantalla.Juego 1.0 true
+Pantalla.Juego 0.5 true
+Pantalla.Juego 0.0 false
+Pantalla.Pausa [Pantalla.Juego] Pantalla.Pausa Pantalla.Juego
+[10.0, 1.0, 12.0, 3.0, 14.0]
+1 1 false false 4 5
+[10.0, 12.0, 14.0]
+1
+eco 3
+eco 4
+[3, 4] [] 4
+false
+true false 2
+0 1 none
+1 [1] 0
+5 20.0
+0.0 true
+0.05
+5
+borrar "abc" borrar "a" none "abc"
+false ["", "escribir", "otra"]
+0 ["abre reja"]
+1 ["tic"]
+2 []
+3 ["cruza", "tic"]
+4 []
+5 ["tic"]
+6 ["cierra"]
+7 []
+0
+9 true
+6 9 true
+true true false
+true true

@@ -1,0 +1,185 @@
+// Habilidades con costo y espera, y efectos que duran: veneno, fuego, lentitud.
+//
+//   var book = ability.Book(energy: 50)
+//   book.add(ability.Ability(name: "fireball", cost: 20, wait: 3, cast: 0.5))
+//   if book.use_it("fireball") == ability.Result.Started { ... }
+//   for name in book.update(dt) { ... }      // las que terminan de lanzarse
+
+pub struct Ability {
+    name: text
+    cost: float = 0
+    // Segundos hasta poder usarla de nuevo, y segundos que demora en salir.
+    wait: float = 0
+    cast: float = 0
+    // Cuántas veces se puede usar seguida antes de esperar.
+    charges: int = 1
+    range: float = 0
+    tags: list[text] = []
+}
+
+pub enum Result {
+    Started
+    Unknown
+    // Falta energía, tiempo, o está ocupado con otra.
+    NoEnergy
+    Waiting
+    Busy
+    // Algo la impide, como estar silenciado.
+    Blocked
+}
+
+struct Slot {
+    ability: Ability
+    charges: int
+    left: float = 0
+}
+
+pub struct Book {
+    energy: float = 100
+    most_energy: float = 100
+    regen: float = 0
+    private slots: dict[text, Slot] = []
+    private casting: text = ""
+    private cast_left: float = 0
+    // Tipos que no se pueden usar ahora: ["magic"].
+    blocked: list[text] = []
+
+    fn add(var self, a: Ability) { self.slots[a.name] = Slot(ability: a, charges: a.charges) }
+    fn remove(var self, name: text) { self.slots.remove(name) }
+    fn has(self, name: text) -> bool { return self.slots.contains(name) }
+    fn names(self) -> list[text] { return self.slots.keys() }
+
+    // Qué pasaría si se usa.
+    fn check(self, name: text) -> Result {
+        if let s = self.slots[name] {
+            if s.ability.tags.any((t) => self.blocked.contains(t)) { return Result.Blocked }
+            if self.casting != "" { return Result.Busy }
+            if s.charges == 0 { return Result.Waiting }
+            if self.energy < s.ability.cost { return Result.NoEnergy }
+            return Result.Started
+        }
+        return Result.Unknown
+    }
+
+    fn use_it(var self, name: text) -> Result {
+        let r = self.check(name)
+        if r != Result.Started { return r }
+        if let s = self.slots[name] {
+            self.energy -= s.ability.cost
+            if s.charges == s.ability.charges { self.slots[name].left = s.ability.wait }
+            self.slots[name].charges -= 1
+            self.casting = name
+            self.cast_left = s.ability.cast
+        }
+        return r
+    }
+
+    // Corta la que se está lanzando. La energía no vuelve.
+    fn interrupt(var self) -> bool {
+        let was = self.casting != ""
+        self.casting = ""
+        return was
+    }
+
+    // Entrega las que salen en este paso.
+    fn update(var self, dt: float) -> list[text] {
+        self.energy = min(self.energy + self.regen * dt, self.most_energy)
+        for name in self.slots.keys() {
+            if let s = self.slots[name] {
+                if s.charges >= s.ability.charges { continue }
+                var left = s.left - dt
+                var charges = s.charges
+                if left <= 0 {
+                    charges += 1
+                    left = if charges < s.ability.charges { left + s.ability.wait } else { 0.0 }
+                }
+                self.slots[name].left = left
+                self.slots[name].charges = charges
+            }
+        }
+        if self.casting == "" { return [] }
+        self.cast_left -= dt
+        if self.cast_left > 0 { return [] }
+        let done = self.casting
+        self.casting = ""
+        return [done]
+    }
+
+    fn casting_now(self) -> text { return self.casting }
+    // Lo que falta para volver a usarla, de 0 (lista) a 1.
+    fn waiting(self, name: text) -> float {
+        if let s = self.slots[name] {
+            return if s.charges > 0 or s.ability.wait == 0 { 0.0 } else { s.left / s.ability.wait }
+        }
+        return 0
+    }
+}
+
+// ---- Efectos que duran ----
+
+pub struct Effect {
+    name: text
+    time: float
+    // Cada cuánto actúa, y cuánto: 5 de daño por segundo.
+    every: float = 0
+    amount: float = 0
+    // Cuántas veces se puede acumular.
+    most: int = 1
+    stacks: int = 1
+    private next: float = 0
+}
+
+pub struct Tick {
+    name: text
+    amount: float
+    // Es la última vez.
+    ended: bool = false
+}
+
+pub struct Effects {
+    active: list[Effect] = []
+    // A cuáles es inmune.
+    immune: list[text] = []
+
+    // Si ya lo tenía, vuelve a empezar y se acumula hasta su máximo.
+    fn add(var self, e: Effect) -> bool {
+        if self.immune.contains(e.name) { return false }
+        for i, old in self.active {
+            if old.name == e.name {
+                self.active[i].time = max(old.time, e.time)
+                self.active[i].stacks = min(old.stacks + e.stacks, old.most)
+                return true
+            }
+        }
+        var fresh = e
+        fresh.next = e.every
+        self.active.push(fresh)
+        return true
+    }
+
+    fn remove(var self, name: text) { self.active = self.active.filter((e) => e.name != name) }
+    fn has(self, name: text) -> bool { return self.active.any((e) => e.name == name) }
+    fn stacks(self, name: text) -> int { return self.active.find((e) => e.name == name)?.stacks ?? 0 }
+
+    // Lo que hace cada efecto en este paso.
+    fn update(var self, dt: float) -> list[Tick] {
+        var out: list[Tick] = []
+        var left: list[Effect] = []
+        for old in self.active {
+            var e = old
+            // Lo que dura de este paso.
+            let part = min(dt, e.time)
+            e.time -= dt
+            if e.every > 0 {
+                e.next -= part
+                while e.next <= 0.0000001 {
+                    out.push(Tick(name: e.name, amount: e.amount * float(e.stacks)))
+                    e.next += e.every
+                }
+            }
+            if e.time > 0.0000001 { left.push(e) } else { out.push(Tick(name: e.name, amount: 0, ended: true)) }
+        }
+        self.active = left
+        return out
+    }
+}

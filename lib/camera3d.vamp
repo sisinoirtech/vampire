@@ -1,0 +1,189 @@
+---
+import curves, geometry, math, noise
+---
+
+// Cámaras en 3D: que siguen suave, tiemblan, van por un riel o pasan de una a otra.
+//
+//   var follow = camera3d.Follow()
+//   var view = follow.update(player, dt)
+//   view = shake.apply(view, dt)
+//   camera.eye = view.eye
+//   camera.target = view.target
+
+pub struct View {
+    eye: geometry.Vec3 = geometry.Vec3(z: 5)
+    target: geometry.Vec3 = geometry.Vec3()
+    up: geometry.Vec3 = geometry.Vec3(y: 1)
+    // Cuánto abarca, en radianes.
+    angle: float = 1
+
+    fn lerp(self, o: View, t: float) -> View {
+        // Gira por el camino corto, en vez de atravesar lo que mira.
+        let a = geometry.look_rotation(self.target - self.eye, self.up)
+        let b = geometry.look_rotation(o.target - o.eye, o.up)
+        let q = a.slerp(b, t)
+        let far = math.lerp((self.target - self.eye).length(), (o.target - o.eye).length(), t)
+        let eye = self.eye.lerp(o.eye, t)
+        return View(eye: eye, target: eye + q.forward() * far, up: q.up(), angle: math.lerp(self.angle, o.angle, t))
+    }
+}
+
+pub struct Follow {
+    // Dónde va respecto de lo que sigue.
+    offset: geometry.Vec3 = geometry.Vec3(y: 3, z: 6)
+    // Hacia qué parte mira, y cuánto se adelanta a su movimiento, en segundos.
+    look: geometry.Vec3 = geometry.Vec3(y: 1)
+    ahead: float = 0
+    smooth: float = 0.2
+    // Si se mueve menos que esto, la cámara no se mueve.
+    dead_zone: float = 0
+    // Gira junto con lo que sigue.
+    turns: bool = false
+    private at: geometry.Vec3 = geometry.Vec3()
+    private speed: geometry.Vec3 = geometry.Vec3()
+    private turn: geometry.Quaternion = geometry.Quaternion()
+    private last: geometry.Vec3 = geometry.Vec3()
+    private lead: geometry.Vec3 = geometry.Vec3()
+    private ready: bool = false
+
+    fn update(var self, target: geometry.Transform3D, dt: float) -> View {
+        let p = target.position
+        if not self.ready {
+            self.at = p
+            self.last = p
+            self.turn = target.rotation
+            self.ready = true
+        }
+        if self.ahead > 0 and dt > 0 {
+            self.lead = self.lead.lerp((p - self.last) / dt * self.ahead, 1 - math.exp(-4 * dt))
+        }
+        self.last = p
+        var goal = p + self.lead
+        let gap = goal - self.at
+        if gap.length() <= self.dead_zone { goal = self.at } else { goal = goal - gap.normalized() * self.dead_zone }
+        (self.at, self.speed) = geometry.smooth_damp3(self.at, goal, self.speed, self.smooth, dt)
+        if self.turns { self.turn = self.turn.slerp(target.rotation, 1 - math.exp(-dt / max(self.smooth, 0.001))) }
+        let side = if self.turns { self.turn.rotate(self.offset) } else { self.offset }
+        return View(eye: self.at + side, target: self.at + self.look)
+    }
+
+    // Salta a su lugar, sin recorrer el camino.
+    fn reset(var self) { self.ready = false }
+}
+
+// Un temblor: golpes, explosiones y terremotos.
+pub struct Shake {
+    // Cuánto se corre y cuánto gira como máximo.
+    distance: float = 0.3
+    turn: float = 0.05
+    fast: float = 18
+    // Cuánto se calma por segundo.
+    calm: float = 1.5
+    private force: float = 0
+    private time: float = 0
+    private waves: noise.Noise = noise.from_seed(7)
+
+    // De 0 a 1. Varios golpes se suman.
+    fn hit(var self, force: float) { self.force = min(self.force + force, 1.0) }
+
+    fn apply(var self, v: View, dt: float) -> View {
+        self.force = max(self.force - self.calm * dt, 0.0)
+        if self.force == 0 { return v }
+        self.time += dt * self.fast
+        // Al cuadrado: un golpe chico casi no se nota y uno grande mucho.
+        let k = self.force * self.force
+        let n = (row: float) => self.waves.at(self.time, row * 10.7) * k
+        let move = geometry.vec3(n(1), n(2), n(3)) * self.distance
+        let front = (v.target - v.eye).normalized()
+        let up = geometry.from_axis(front, n(4) * self.turn).rotate(v.up)
+        return View(eye: v.eye + move, target: v.target + move + geometry.vec3(n(5), n(6), 0) * self.turn, up: up, angle: v.angle)
+    }
+}
+
+// Pasa de una cámara a otra. Todas siguen vivas, y manda la que se elige.
+pub struct Blend {
+    private from: View = View()
+    private time: float = 1
+    private length: float = 1
+    private last: View = View()
+
+    fn cut(var self) { self.time = self.length }
+    // La próxima cámara entra de a poco desde lo que se ve ahora.
+    fn start(var self, seconds: float) {
+        self.from = self.last
+        self.length = max(seconds, 0.0001)
+        self.time = 0
+    }
+    fn update(var self, now: View, dt: float) -> View {
+        self.time = min(self.time + dt, self.length)
+        self.last = if self.time >= self.length { now } else { self.from.lerp(now, math.smooth(0, 1, self.time / self.length)) }
+        return self.last
+    }
+    fn is_done(self) -> bool { return self.time >= self.length }
+}
+
+// Una cámara que corre por un riel.
+pub struct Rail {
+    curve: curves.Curve3D
+    // Metros por segundo, si avanza sola.
+    speed: float = 0
+    distance: float = 0
+    smooth: float = 0.3
+    private rate: float = 0
+
+    // Avanza sola, mirando a `target` o hacia adelante.
+    fn ride(var self, target: geometry.Vec3?, dt: float) -> View {
+        self.distance += self.speed * dt
+        return self.view(target)
+    }
+    // Va al lugar del riel más cercano a `target`, para seguirlo.
+    fn follow(var self, target: geometry.Vec3, dt: float) -> View {
+        (self.distance, self.rate) = math.smooth_damp(self.distance, self.curve.closest(target), self.rate, self.smooth, dt)
+        return self.view(target)
+    }
+    fn view(self, target: geometry.Vec3?) -> View {
+        let f = self.curve.frame(self.distance)
+        return View(eye: f.position, target: target ?? f.position + f.forward, up: f.up)
+    }
+    fn is_done(self) -> bool { return not self.curve.closed and self.distance >= self.curve.length() }
+}
+
+// Una que encuadra varias cosas a la vez, desde una dirección fija.
+pub fn frame_all(points: list[geometry.Vec3], direction: geometry.Vec3, angle: float, margin: float = 1.2) -> View {
+    if len(points) == 0 { return View() }
+    var low = points[0]
+    var high = points[0]
+    for p in points {
+        low = low.min(p)
+        high = high.max(p)
+    }
+    let center = (low + high) / 2
+    let radius = max((high - low).length() / 2, 0.5) * margin
+    return View(eye: center - direction.normalized() * (radius / math.sin(angle / 2)), target: center, angle: angle)
+}
+
+// Una cámara como las de verdad: lente y sensor en milímetros, foco en metros.
+pub struct Lens {
+    // 24 abarca mucho, 50 es como el ojo y 200 acerca.
+    length: float = 50
+    sensor: float = 24
+    // Mientras más chico el número, más borroso el fondo.
+    aperture: float = 2.8
+    focus: float = 5
+
+    fn angle(self) -> float { return 2 * math.atan(self.sensor / (2 * self.length)) }
+    // Desde dónde y hasta dónde se ve nítido.
+    fn sharp(self) -> (float, float) {
+        let f = self.length / 1000
+        let h = f * f / (self.aperture * 0.00003) + f
+        let near = self.focus * (h - f) / (h + self.focus - 2 * f)
+        let far = if self.focus >= h { 1000000000.0 } else { self.focus * (h - f) / (h - self.focus) }
+        return (near, far)
+    }
+    // Cuánto se desenfoca algo a esa distancia, de 0 a 1, para `effects3d`.
+    fn blur(self, distance: float) -> float {
+        let f = self.length / 1000
+        let c = abs(distance - self.focus) / max(distance, 0.001) * f * f / (self.aperture * max(self.focus - f, 0.001))
+        return math.clamp(c / 0.002, 0, 1)
+    }
+}

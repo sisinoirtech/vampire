@@ -1,0 +1,321 @@
+---
+import geometry, math
+---
+
+// Cuentas con polígonos: unir, restar, engordar, partir en trozos y en triángulos.
+//
+//   let hole = polygon.subtract(ground, blast)      // un cráter en el suelo
+//   let cells = polygon.voronoi(points, area)       // un vidrio que se rompe
+
+let FAR = 1000000000000.0
+
+// ---- Unir y restar ----
+
+struct Mark {
+    p: geometry.Vec2
+    // Cuánto se avanzó en su lado, para ordenarlos.
+    t: float = 0
+    crossing: bool = false
+    // Dónde está el mismo cruce en el otro polígono.
+    twin: int = -1
+    enters: bool = false
+    used: bool = false
+}
+
+enum Join { Union, Subtract, Common }
+
+// Lo que cubren los dos juntos. Entrega varios si no se tocan. Un hueco sale como
+// un polígono que gira al revés.
+pub fn union(a: list[geometry.Vec2], b: list[geometry.Vec2]) -> list[list[geometry.Vec2]] { return join(a, b, Join.Union) }
+// `a` sin lo que cubre `b`.
+pub fn subtract(a: list[geometry.Vec2], b: list[geometry.Vec2]) -> list[list[geometry.Vec2]] { return join(a, b, Join.Subtract) }
+// Lo que cubren los dos a la vez.
+pub fn common(a: list[geometry.Vec2], b: list[geometry.Vec2]) -> list[list[geometry.Vec2]] { return join(a, b, Join.Common) }
+
+fn join(first: list[geometry.Vec2], second: list[geometry.Vec2], how: Join) -> list[list[geometry.Vec2]] {
+    if len(first) < 3 { return if how == Join.Union and len(second) > 2 { [second] } else { [] } }
+    if len(second) < 3 { return if how == Join.Common { [] } else { [first] } }
+    let a = turning(first, true)
+    // Un movimiento que no se nota evita que dos lados queden justo uno sobre otro.
+    let b = turning(second, true).map((p) => p + geometry.vec2(0.0000137, 0.0000091))
+    var one = a.map((p) => Mark(p: p))
+    var two = b.map((p) => Mark(p: p))
+    var cuts_a: list[(int, float, int)] = []
+    var cuts_b: list[(int, float, int)] = []
+    var points: list[geometry.Vec2] = []
+    for i in 0..len(a) {
+        for j in 0..len(b) {
+            let a2 = a[(i + 1) % len(a)]
+            let b2 = b[(j + 1) % len(b)]
+            if let (p, t, u) = crossing(a[i], a2, b[j], b2) {
+                cuts_a.push((i, t, len(points)))
+                cuts_b.push((j, u, len(points)))
+                points.push(p)
+            }
+        }
+    }
+    if len(points) == 0 {
+        let a_in_b = geometry.point_in_polygon(a[0], b)
+        let b_in_a = geometry.point_in_polygon(b[0], a)
+        return match how {
+            Union: if a_in_b { [b] } elif b_in_a { [a] } else { [a, b] }
+            Subtract: if a_in_b { [] } elif b_in_a { [a, b.reversed()] } else { [a] }
+            Common: if a_in_b { [a] } elif b_in_a { [b] } else { [] }
+        }
+    }
+    one = with_cuts(a, cuts_a, points)
+    two = with_cuts(b, cuts_b, points)
+    var place: dict[int, int] = []
+    for i, m in two { if m.crossing { place[m.twin] = i } }
+    for i, m in one {
+        if not m.crossing { continue }
+        let j = place[m.twin] ?? 0
+        one[i].twin = j
+        two[j].twin = i
+    }
+    let enter_a = mark_entries(one, b, how != Join.Common)
+    let enter_b = mark_entries(two, a, how == Join.Union)
+    for i, e in enter_a { one[i].enters = e }
+    for i, e in enter_b { two[i].enters = e }
+
+    var out: list[list[geometry.Vec2]] = []
+    for start in 0..len(one) {
+        if not one[start].crossing or one[start].used { continue }
+        var path: list[geometry.Vec2] = []
+        var i = start
+        var in_one = true
+        // Se camina por un borde hasta un cruce, y ahí se sigue por el otro.
+        for _ in 0..(len(one) + len(two)) * 2 {
+            let here = if in_one { one[i] } else { two[i] }
+            if here.used { break }
+            if in_one { one[i].used = true } else { two[i].used = true }
+            if in_one { two[here.twin].used = true } else { one[here.twin].used = true }
+            let step = if here.enters { 1 } else { -1 }
+            let n = if in_one { len(one) } else { len(two) }
+            path.push(here.p)
+            while true {
+                i = (i + step + n) % n
+                let m = if in_one { one[i] } else { two[i] }
+                if m.crossing {
+                    i = m.twin
+                    in_one = not in_one
+                    break
+                }
+                path.push(m.p)
+            }
+        }
+        if len(path) > 2 { out.push(path) }
+    }
+    return out
+}
+
+fn turning(points: list[geometry.Vec2], left: bool) -> list[geometry.Vec2] {
+    return if (geometry.polygon_area(points) > 0) == left { points } else { points.reversed() }
+}
+
+// Dónde se cruzan dos lados, y a qué parte de cada uno.
+fn crossing(a: geometry.Vec2, b: geometry.Vec2, c: geometry.Vec2, d: geometry.Vec2) -> (geometry.Vec2, float, float)? {
+    let r = b - a
+    let s = d - c
+    let k = r.cross(s)
+    if abs(k) < 0.000000000001 { return none }
+    let t = (c - a).cross(s) / k
+    let u = (c - a).cross(r) / k
+    if t < 0 or t >= 1 or u < 0 or u >= 1 { return none }
+    return (a + r * t, t, u)
+}
+
+fn with_cuts(points: list[geometry.Vec2], cuts: list[(int, float, int)], at: list[geometry.Vec2]) -> list[Mark] {
+    var out: list[Mark] = []
+    for i, p in points {
+        out.push(Mark(p: p))
+        for (_, t, n) in cuts.filter((c) => c.0 == i).sorted_by((c) => c.1) {
+            out.push(Mark(p: at[n], t: t, crossing: true, twin: n))
+        }
+    }
+    return out
+}
+
+// En qué cruces hay que seguir hacia adelante.
+fn mark_entries(marks: list[Mark], other: list[geometry.Vec2], flip: bool) -> list[bool] {
+    var inside = geometry.point_in_polygon(marks[0].p, other)
+    var out: list[bool] = []
+    for m in marks {
+        if not m.crossing {
+            out.push(false)
+            continue
+        }
+        inside = not inside
+        out.push(inside != flip)
+    }
+    return out
+}
+
+// ---- Engordar ----
+
+// Mueve cada lado hacia afuera, o hacia adentro si `by` es negativo. Las puntas muy
+// filosas se recortan.
+pub fn offset(points: list[geometry.Vec2], by: float) -> list[geometry.Vec2] {
+    if len(points) < 3 { return points }
+    let ps = turning(points, true)
+    var out: list[geometry.Vec2] = []
+    let n = len(ps)
+    for i, p in ps {
+        let before = (p - ps[(i + n - 1) % n]).normalized().side() * -by
+        let after = (ps[(i + 1) % n] - p).normalized().side() * -by
+        let middle = (before + after) / 2
+        let size = middle.length_squared()
+        // Hasta dos veces el grosor, la punta se deja; más allá se corta.
+        if size * 4 > by * by {
+            out.push(p + middle * (by * by / size))
+        } else {
+            out.push(p + before)
+            out.push(p + after)
+        }
+    }
+    return out
+}
+
+// Una línea con grosor, como un polígono.
+pub fn stroke(points: list[geometry.Vec2], width: float) -> list[geometry.Vec2] {
+    if len(points) < 2 { return [] }
+    var left: list[geometry.Vec2] = []
+    var right: list[geometry.Vec2] = []
+    for i, p in points {
+        let before = if i > 0 { (p - points[i - 1]).normalized() } else { (points[1] - p).normalized() }
+        let after = if i + 1 < len(points) { (points[i + 1] - p).normalized() } else { before }
+        let along = (before + after).normalized()
+        let k = max(along.dot(before), 0.35)
+        let side = along.side() * (width / 2 / k)
+        left.push(p + side)
+        right.push(p - side)
+    }
+    return left + right.reversed()
+}
+
+// ---- Triángulos y celdas ----
+
+// Une los puntos en los triángulos más parejos posibles. Entrega de a tres
+// posiciones en `points`.
+pub fn delaunay(points: list[geometry.Vec2]) -> list[int] {
+    let n = len(points)
+    if n < 3 { return [] }
+    let box = geometry.rect_from_points(points)
+    let size = max(box.width, box.height) * 1000 + 1.0
+    let middle = box.center()
+    // Un triángulo enorme que los contiene a todos; al final se quita.
+    var ps = points + [middle + geometry.vec2(-size, -size), middle + geometry.vec2(size, -size), middle + geometry.vec2(0, size)]
+    var faces: list[(int, int, int)] = [(n, n + 1, n + 2)]
+    for i in 0..n {
+        var edges: dict[(int, int), int] = []
+        var kept: list[(int, int, int)] = []
+        for f in faces {
+            if not in_circle(ps[i], ps[f.0], ps[f.1], ps[f.2]) {
+                kept.push(f)
+                continue
+            }
+            for (a, b) in [(f.0, f.1), (f.1, f.2), (f.2, f.0)] {
+                let key = (min(a, b), max(a, b))
+                edges[key] = (edges[key] ?? 0) + 1
+            }
+        }
+        // Los bordes que no se comparten rodean el hueco.
+        for key, count in edges {
+            if count > 1 { continue }
+            let (a, b) = key
+            let turn = (ps[b] - ps[a]).cross(ps[i] - ps[a])
+            if abs(turn) < 0.000000000001 { continue }
+            kept.push(if turn > 0 { (a, b, i) } else { (b, a, i) })
+        }
+        faces = kept
+    }
+    var out: list[int] = []
+    for (a, b, c) in faces { if a < n and b < n and c < n { out += [a, b, c] } }
+    return out
+}
+
+fn in_circle(p: geometry.Vec2, a: geometry.Vec2, b: geometry.Vec2, c: geometry.Vec2) -> bool {
+    let x = a - p
+    let y = b - p
+    let z = c - p
+    let d = x.length_squared() * y.cross(z) + y.length_squared() * z.cross(x) + z.length_squared() * x.cross(y)
+    return if (b - a).cross(c - a) > 0 { d > 0 } else { d < 0 }
+}
+
+// La parte de `area` que está más cerca de cada punto. Cada una es convexa.
+pub fn voronoi(points: list[geometry.Vec2], area: geometry.Rect) -> list[list[geometry.Vec2]] {
+    return points.map((p) => cell_of(p, points, area.corners()))
+}
+
+// Parte un polígono convexo en un trozo por cada punto: vidrios, rocas y hielo.
+pub fn shatter(convex: list[geometry.Vec2], points: list[geometry.Vec2]) -> list[list[geometry.Vec2]] {
+    return points.map((p) => cell_of(p, points, convex)).filter((c) => len(c) > 2)
+}
+
+fn cell_of(p: geometry.Vec2, points: list[geometry.Vec2], area: list[geometry.Vec2]) -> list[geometry.Vec2] {
+    var cell = area
+    for q in points {
+        if q == p { continue }
+        // Se queda con lo que está del lado de `p`.
+        cell = half(cell, p.lerp(q, 0.5), p - q)
+        if len(cell) < 3 { return [] }
+    }
+    return cell
+}
+
+// La parte de un polígono convexo hacia donde apunta `normal`.
+pub fn half(points: list[geometry.Vec2], at: geometry.Vec2, normal: geometry.Vec2) -> list[geometry.Vec2] {
+    var out: list[geometry.Vec2] = []
+    for i, a in points {
+        let b = points[(i + 1) % len(points)]
+        let da = (a - at).dot(normal)
+        let db = (b - at).dot(normal)
+        if da >= 0 { out.push(a) }
+        if (da > 0 and db < 0) or (da < 0 and db > 0) { out.push(a.lerp(b, da / (da - db))) }
+    }
+    return out
+}
+
+// Divide cualquier polígono en partes convexas, que es lo que usa la física.
+pub fn convex_parts(points: list[geometry.Vec2]) -> list[list[geometry.Vec2]] {
+    if len(points) < 3 { return [] }
+    if geometry.is_convex(points) { return [points] }
+    let ps = turning(points, true)
+    let faces = geometry.triangulate(ps)
+    var parts: list[list[int]] = faces.chunks(3).map((f) => if turn_of(ps, f) > 0 { f } else { f.reversed() })
+    // Se unen de a dos mientras lo que resulte siga siendo convexo.
+    var changed = true
+    while changed {
+        changed = false
+        buscar: for i in 0..len(parts) {
+            for j in i + 1..len(parts) {
+                if let both = glued(ps, parts[i], parts[j]) {
+                    parts[i] = both
+                    parts.remove(j)
+                    changed = true
+                    break buscar
+                }
+            }
+        }
+    }
+    return parts.map((f) => f.map((i) => ps[i]))
+}
+
+fn turn_of(ps: list[geometry.Vec2], f: list[int]) -> float { return (ps[f[1]] - ps[f[0]]).cross(ps[f[2]] - ps[f[0]]) }
+
+fn glued(ps: list[geometry.Vec2], a: list[int], b: list[int]) -> list[int]? {
+    for i in 0..len(a) {
+        for j in 0..len(b) {
+            // El borde compartido va al revés en el otro.
+            if a[i] != b[(j + 1) % len(b)] or a[(i + 1) % len(a)] != b[j] { continue }
+            var out: list[int] = []
+            for k in 1..=len(a) { out.push(a[(i + k) % len(a)]) }
+            for k in 2..len(b) { out.push(b[(j + k) % len(b)]) }
+            for k in 0..len(out) {
+                if turn_of(ps, [out[k], out[(k + 1) % len(out)], out[(k + 2) % len(out)]]) < -0.000000001 { return none }
+            }
+            return out
+        }
+    }
+    return none
+}

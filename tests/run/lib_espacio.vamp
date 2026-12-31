@@ -1,0 +1,101 @@
+---
+import spatial, polygon, curves, statistics, geometry, math, random
+---
+
+fn area(ps: list[list[geometry.Vec2]]) -> float { return ps.map((p) => abs(geometry.polygon_area(p))).sum() }
+fn cerca(a: float, b: float) -> bool { return abs(a - b) < 0.01 }
+
+molly {
+    // Buscar en casillas y en árboles da lo mismo que mirar todo.
+    var azar = random.from_seed(3)
+    var casas = spatial.hash2d(20)
+    var casas3 = spatial.hash3d(20)
+    var arbol = spatial.quadtree(geometry.Rect(width: 200, height: 200))
+    var arbol3 = spatial.octree(geometry.Box3(high: geometry.vec3(200, 200, 200)))
+    var todos: list[geometry.Vec3] = []
+    for i in 0..400 {
+        let p = geometry.vec3(azar.between(0, 200), azar.between(0, 200), azar.between(0, 200))
+        todos.push(p)
+        casas.add(i, geometry.vec2(p.x, p.y))
+        arbol.add_point(i, geometry.vec2(p.x, p.y))
+        casas3.add(i, p)
+        arbol3.add_point(i, p)
+    }
+    for i in 0..100 {
+        casas.remove(i)
+        arbol.remove(i)
+        casas3.remove(i)
+        arbol3.remove(i)
+    }
+    let centro = geometry.vec2(90, 110)
+    let en2 = (i: int) => geometry.vec2(todos[i].x, todos[i].y)
+    var bien: list[int] = []
+    for i in 100..400 { if en2(i).distance(centro) <= 35 { bien.push(i) } }
+    print(casas.around(centro, 35).sorted() == bien)
+    print(arbol.around(centro, 35).sorted() == bien)
+    print(casas.nearest(centro, 50) == arbol.nearest(centro))
+    let c3 = geometry.vec3(90, 110, 100)
+    var bien3: list[int] = []
+    for i in 100..400 { if todos[i].distance(c3) <= 60 { bien3.push(i) } }
+    print(casas3.around(c3, 60).sorted() == bien3)
+    print(arbol3.around(c3, 60).sorted() == bien3)
+    casas.add(100, centro)
+    print(casas.nearest(centro, 5))
+    print("{casas.count()} {arbol.count()} {len(casas.pairs(3))}")
+    let vista = spatial.frustum(geometry.vec3(0, 0, 0), geometry.vec3(0, 0, -1), 1.0, 1.5, 0.1, 100)
+    print(vista.contains(geometry.vec3(0, 0, -10)))
+    print(vista.contains(geometry.vec3(0, 0, 10)))
+    print(vista.sees_box(geometry.Box3(low: geometry.vec3(-200, -1, -11), high: geometry.vec3(200, 1, -10))))
+    print(vista.sees_sphere(spatial.Sphere(center: geometry.vec3(100, 0, -10), radius: 5)))
+
+    let a = spatial.OrientedBox(rotation: geometry.from_axis(geometry.vec3(0, 1, 0), math.PI / 4))
+    let b = spatial.OrientedBox(center: geometry.vec3(1.15, 0, 0))
+    print("{a.touches(b)} {spatial.OrientedBox().touches(spatial.OrientedBox(center: geometry.vec3(1.15, 0, 0)))}")
+    print(a.contains(geometry.vec3(0.69, 0, 0)))
+    let bola = spatial.sphere_around([geometry.vec3(-1, 0, 0), geometry.vec3(3, 0, 0), geometry.vec3(1, 1, 0)])
+    print("{bola.center} {bola.radius}")
+
+    // Polígonos.
+    let cuadro = geometry.Rect(width: 10, height: 10).corners()
+    let otro = geometry.Rect(x: 5, y: 5, width: 10, height: 10).corners()
+    let adentro = geometry.Rect(x: 2, y: 2, width: 2, height: 2).corners()
+    print("{cerca(area(polygon.union(cuadro, otro)), 175)} {cerca(area(polygon.common(cuadro, otro)), 25)} {cerca(area(polygon.subtract(cuadro, otro)), 75)}")
+    let hueco = polygon.subtract(cuadro, adentro)
+    print("{len(hueco)} {cerca(hueco.map((p) => geometry.polygon_area(p)).sum(), 96)}")
+    let franja = geometry.Rect(x: 4, y: -5, width: 2, height: 20).corners()
+    print("{len(polygon.subtract(cuadro, franja))} {cerca(area(polygon.subtract(cuadro, franja)), 80)}")
+    print(cerca(area([polygon.offset(cuadro, 1)]), 144))
+    print(cerca(area([polygon.offset(cuadro, -1)]), 64))
+    print(len(polygon.stroke([geometry.vec2(0, 0), geometry.vec2(5, 0), geometry.vec2(5, 5)], 1)))
+    var puntos: list[geometry.Vec2] = []
+    for _ in 0..60 { puntos.push(geometry.vec2(azar.between(0, 100), azar.between(0, 100))) }
+    let celdas = polygon.voronoi(puntos, geometry.Rect(width: 100, height: 100))
+    print("{len(celdas)} {cerca(area(celdas), 10000)}")
+    let caras = polygon.delaunay(puntos)
+    let casco = geometry.convex_hull(puntos)
+    print("{len(caras) / 3 == 2 * 60 - 2 - len(casco)} {cerca(area(caras.chunks(3).map((f) => f.map((i) => puntos[i]))), abs(geometry.polygon_area(casco)))}")
+    let ele = [(0, 0), (4, 0), (4, 1), (1, 1), (1, 4), (0, 4)].map((p) => geometry.vec2(float(p.0), float(p.1)))
+    let partes = polygon.convex_parts(ele)
+    print("{len(partes)} {partes.all((p) => geometry.is_convex(p))} {cerca(area(partes), 7)}")
+
+    // Curvas.
+    let riel = curves.through([geometry.vec3(0, 0, 0), geometry.vec3(10, 0, 0), geometry.vec3(20, 0, 0)], tilts: [0.0, 1.0, 0.0])
+    print("{cerca(riel.length(), 20)} {riel.at_distance(5).distance(geometry.vec3(5, 0, 0)) < 0.05} {cerca(riel.closest(geometry.vec3(7, 3, 0)), 7)}")
+    print("{riel.frame(5).forward} {cerca(riel.tilt(10), 1)} {len(riel.sampled(2))}")
+    let vuelta = curves.through([geometry.vec3(1, 0, 0), geometry.vec3(0, 0, 1), geometry.vec3(-1, 0, 0), geometry.vec3(0, 0, -1)], closed: true)
+    print(vuelta.at_distance(vuelta.length()).distance(geometry.vec3(1, 0, 0)) < 0.01)
+    let curva = curves.Bezier(a: geometry.vec3(0, 0, 0), b: geometry.vec3(0, 5, 0), c: geometry.vec3(10, 5, 0), d: geometry.vec3(10, 0, 0))
+    let (izq, der) = curva.split(0.3)
+    print("{curva.at(0.5)} {abs(izq.length() + der.length() - curva.length()) < 0.01}")
+    print(curves.hanging(geometry.vec3(0, 5, 0), geometry.vec3(10, 5, 0), 0.1)[6].y < 4)
+
+    // Cuentas.
+    let xs = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0]
+    print("{statistics.mean(xs)} {statistics.deviation(xs)} {statistics.median(xs)} {statistics.percentile(xs, 1)}")
+    print("{statistics.trend([0.0, 1.0, 2.0], [1.0, 3.0, 5.0])} {cerca(statistics.correlation([0.0, 1.0, 2.0], [1.0, 3.0, 5.0]), 1)} {statistics.histogram(xs, 2)}")
+    var x = 0.0
+    var v = 0.0
+    for _ in 0..200 { (x, v) = math.smooth_damp(x, 10, v, 0.3, 0.016) }
+    print(cerca(x, 10))
+    print(geometry.vec4(1, 2, 3, 4).dot(geometry.vec4(1, 1, 1, 1)))
+}

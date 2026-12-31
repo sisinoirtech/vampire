@@ -1,0 +1,60 @@
+// Deshacer y rehacer, para editores, puzles y juegos por turnos.
+//
+//   var history = undo.new(board)
+//   history.save(board, "mover torre")
+//   if let old = history.undo() { board = old }
+
+struct Step[T] {
+    value: T
+    name: text
+}
+
+pub struct History[T] {
+    private steps: list[Step[T]]
+    private at: int = 0
+    // Cuántos pasos se recuerdan.
+    limit: int = 100
+
+    fn now(self) -> T { return self.steps[self.at].value }
+    fn can_undo(self) -> bool { return self.at > 0 }
+    fn can_redo(self) -> bool { return self.at < len(self.steps) - 1 }
+    // Qué se desharía o se reharía, para mostrarlo en el menú.
+    fn undo_name(self) -> text { return if self.can_undo() { self.steps[self.at].name } else { "" } }
+    fn redo_name(self) -> text { return if self.can_redo() { self.steps[self.at + 1].name } else { "" } }
+
+    // Guarda cómo quedó todo después de un cambio. Lo que se había deshecho se
+    // pierde.
+    fn save(var self, value: T, name: text) {
+        self.steps = self.steps.slice(0, self.at + 1)
+        self.steps.push(Step(value: value, name: name))
+        if len(self.steps) > self.limit + 1 { self.steps.remove(0) }
+        self.at = len(self.steps) - 1
+    }
+
+    // Junta con el cambio anterior si se llama igual: arrastrar algo es un solo paso.
+    fn save_joined(var self, value: T, name: text) {
+        if self.at > 0 and self.at == len(self.steps) - 1 and self.steps[self.at].name == name {
+            self.steps[self.at].value = value
+        } else {
+            self.save(value, name)
+        }
+    }
+
+    fn undo(var self) -> T? {
+        if not self.can_undo() { return none }
+        self.at -= 1
+        return self.now()
+    }
+
+    fn redo(var self) -> T? {
+        if not self.can_redo() { return none }
+        self.at += 1
+        return self.now()
+    }
+
+    fn names(self) -> list[text] { return self.steps.map((s) => s.name) }
+}
+
+pub fn new[T](value: T, limit: int = 100) -> History[T] {
+    return History(steps: [Step(value: value, name: "")], limit: limit)
+}

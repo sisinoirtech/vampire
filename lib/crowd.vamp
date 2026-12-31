@@ -1,0 +1,174 @@
+---
+import geometry, math, spatial
+---
+
+// Muchos personajes que caminan sin atropellarse, y uno solo que sigue un camino.
+//
+//   var walker = crowd.Agent(at: start)
+//   walker.follow(path)
+//   ...
+//   agents = crowd.step(agents, dt)      // todos a la vez, esquivándose
+
+pub struct Agent {
+    at: geometry.Vec2
+    velocity: geometry.Vec2 = geometry.Vec2()
+    radius: float = 0.4
+    speed: float = 3
+    acceleration: float = 12
+    // Cuánto puede girar por segundo. El que mira y el que camina pueden ser distintos.
+    turning: float = 8
+    heading: float = 0
+    // A esta distancia del final empieza a frenar, y a esta ya llegó.
+    slow: float = 1
+    near: float = 0.15
+    // Los de número mayor pasan primero.
+    priority: int = 0
+    path: list[geometry.Vec2] = []
+    private index: int = 0
+    // Segundos sin avanzar: si crece, conviene buscar otro camino.
+    stuck: float = 0
+
+    fn follow(var self, path: list[geometry.Vec2]) {
+        self.path = path
+        self.index = 0
+        self.stuck = 0
+    }
+    fn stop(var self) { self.path = [] }
+    fn has_arrived(self) -> bool { return self.index >= len(self.path) }
+    fn left(self) -> float {
+        var out = 0.0
+        var last = self.at
+        for p in self.path.skip(self.index) {
+            out += last.distance(p)
+            last = p
+        }
+        return out
+    }
+
+    // La velocidad que querría si no hubiera nadie más.
+    fn wanted(var self) -> geometry.Vec2 {
+        while self.index < len(self.path) {
+            let last = self.index == len(self.path) - 1
+            if self.at.distance(self.path[self.index]) > (if last { self.near } else { self.radius + self.near }) { break }
+            self.index += 1
+        }
+        if self.has_arrived() { return geometry.Vec2() }
+        let gap = self.path[self.index] - self.at
+        let left = self.left()
+        return gap.normalized() * (self.speed * if left < self.slow { max(left / self.slow, 0.1) } else { 1 })
+    }
+
+    fn move(var self, want: geometry.Vec2, dt: float) {
+        self.velocity = self.velocity.toward(want, self.acceleration * dt)
+        self.at += self.velocity * dt
+        if self.velocity.length() > 0.1 * self.speed {
+            let gap = math.angle_between(self.heading, self.velocity.angle())
+            self.heading += math.clamp(gap, -self.turning * dt, self.turning * dt)
+        }
+        self.stuck = if self.has_arrived() or self.velocity.length() > 0.15 * self.speed { 0 } else { self.stuck + dt }
+    }
+
+    // La mejor velocidad cerca de la que quiere, mirando con quién chocaría.
+    fn dodge(self, want: geometry.Vec2, others: list[Agent], ahead: float = 2) -> geometry.Vec2 {
+        if len(others) == 0 { return want }
+        var best = want
+        var least = 1000000000.0
+        let base = if want.length() > 0.01 { want.angle() } else { self.heading }
+        // Prueba varias direcciones y rapideces, y se queda con la que menos molesta.
+        for a in 0..=8 {
+            let turn = float((a + 1) / 2) * 0.35 * if a % 2 == 0 { 1.0 } else { -1.0 }
+            for k in [1.0, 0.6, 0.25] {
+                let v = geometry.from_angle(base + turn) * (max(want.length(), if want.length() > 0.01 { 0.0 } else { self.speed * 0.4 }) * k)
+                var cost = v.distance(want)
+                // Pasar por la derecha evita que dos se esquiven hacia el mismo lado.
+                if turn < 0 { cost += 0.02 * self.speed }
+                for o in others {
+                    let share = if o.priority > self.priority or o.has_arrived() { 1.0 } elif o.priority < self.priority { 0.15 } else { 0.6 }
+                    let t = meets(o.at - self.at, v - o.velocity * (if o.priority >= self.priority { 1 } else { 0.5 }), self.radius + o.radius + 0.05)
+                    if t < ahead { cost += (ahead - t) / ahead * self.speed * 2.5 * share }
+                }
+                if cost < least {
+                    least = cost
+                    best = v
+                }
+            }
+        }
+        return best
+    }
+}
+
+// En cuántos segundos se tocan dos círculos, o muchísimo si no se tocan.
+fn meets(gap: geometry.Vec2, speed: geometry.Vec2, radius: float) -> float {
+    let c = gap.length_squared() - radius * radius
+    // Ya encimados: importa solo si se siguen acercando.
+    if c < 0 { return if speed.dot(gap) > 0 { 0 } else { 1000 } }
+    let a = speed.length_squared()
+    let b = speed.dot(gap)
+    let d = b * b - a * c
+    if b <= 0 or d < 0 or a < 0.000001 { return 1000 }
+    return (b - math.sqrt(d)) / a
+}
+
+// Mueve a todos un paso.
+pub fn step(agents: list[Agent], dt: float, sight: float = 4) -> list[Agent] {
+    var out = agents
+    var near = spatial.hash2d(sight)
+    for i, a in agents { near.add(i, a.at) }
+    for i in 0..len(out) {
+        let want = out[i].wanted()
+        let others = near.around(agents[i].at, sight).filter((j) => j != i).map((j) => agents[j])
+        let v = agents[i].dodge(want, others)
+        out[i].move(v, dt)
+    }
+    // Si dos quedaron encimados, los separa.
+    for (i, j) in near.pairs(2) {
+        let gap = out[j].at - out[i].at
+        let d = gap.length()
+        let need = out[i].radius + out[j].radius
+        if d >= need { continue }
+        let way = if d > 0.0001 { gap / d } else { geometry.vec2(1, 0) }
+        let one = if out[i].priority > out[j].priority { 0.0 } elif out[i].priority < out[j].priority { 1.0 } else { 0.5 }
+        out[i].at -= way * ((need - d) * one)
+        out[j].at += way * ((need - d) * (1 - one))
+    }
+    return out
+}
+
+// ---- Rondas ----
+
+pub enum Loop { Circle, BackAndForth, Once }
+
+pub struct Patrol {
+    points: list[geometry.Vec2]
+    // Segundos que se queda en cada lugar.
+    wait: float = 1
+    loop: Loop = Loop.Circle
+    index: int = 0
+    private way: int = 1
+    private left: float = -1
+
+    fn target(self) -> geometry.Vec2 { return self.points[self.index] }
+
+    // Se llama en cada paso, diciendo si ya llegó. Verdadero cuando cambia de lugar.
+    fn update(var self, arrived: bool, dt: float) -> bool {
+        if not arrived or len(self.points) < 2 { return false }
+        if self.left < 0 { self.left = self.wait }
+        self.left -= dt
+        if self.left > 0 { return false }
+        self.left = -1
+        let last = len(self.points) - 1
+        match self.loop {
+            Circle: self.index = (self.index + 1) % (last + 1)
+            BackAndForth: {
+                if self.index + self.way < 0 or self.index + self.way > last { self.way = -self.way }
+                self.index += self.way
+            }
+            Once: {
+                if self.index == last { return false }
+                self.index += 1
+            }
+        }
+        return true
+    }
+    fn is_waiting(self) -> bool { return self.left > 0 }
+}

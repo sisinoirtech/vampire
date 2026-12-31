@@ -1,0 +1,117 @@
+---
+import math, random
+---
+
+// Oleadas de enemigos, y dificultad que se ajusta sola.
+//
+//   var waves = spawner.Waves(list: [
+//       spawner.Wave(units: ["bat": 5], every: 0.5),
+//       spawner.Wave(units: ["bat": 8, "wolf": 2], every: 0.4, rest: 5),
+//   ])
+//   for kind in waves.update(dt, len(enemies)) { ... }      // los que hay que crear
+
+pub struct Wave {
+    units: dict[text, int]
+    // Segundos entre uno y otro.
+    every: float = 0.5
+    // Cuánto esperar antes de que empiece.
+    rest: float = 3
+    // Si hay que vencer a todos para que siga la próxima.
+    clear: bool = true
+}
+
+pub struct Waves {
+    list: list[Wave]
+    // Al terminar la lista sigue creando, cada vez más fuertes.
+    endless: bool = false
+    growth: float = 1.25
+    seed: int = 1
+    // La oleada en curso, desde 0.
+    current: int = -1
+    private left: list[text] = []
+    private time: float = 0
+    private started: bool = false
+
+    private fn wave(self, i: int) -> Wave {
+        let w = self.list[min(i, len(self.list) - 1)]
+        if i < len(self.list) { return w }
+        let k = math.pow(self.growth, float(i - len(self.list) + 1))
+        var more: dict[text, int] = []
+        for kind, n in w.units { more[kind] = math.round(float(n) * k) }
+        return Wave(units: more, every: w.every, rest: w.rest, clear: w.clear)
+    }
+
+    // `alive` es cuántos quedan vivos.
+    fn update(var self, dt: float, alive: int) -> list[text] {
+        if len(self.list) == 0 { return [] }
+        if len(self.left) == 0 {
+            if self.is_done() { return [] }
+            let next = self.wave(self.current + 1)
+            if self.started and self.wave(self.current).clear and alive > 0 { return [] }
+            self.time += dt
+            if self.time < next.rest { return [] }
+            self.current += 1
+            self.started = true
+            self.time = next.every
+            for kind, n in next.units { for _ in 0..n { self.left.push(kind) } }
+            var dice = random.from_seed(self.seed + self.current)
+            self.left = dice.shuffled(self.left)
+        } else { self.time += dt }
+        var out: list[text] = []
+        let every = max(self.wave(self.current).every, 0.0001)
+        while self.time >= every and len(self.left) > 0 {
+            self.time -= every
+            if let kind = self.left.pop() { out.push(kind) }
+        }
+        if len(self.left) == 0 { self.time = 0 }
+        return out
+    }
+
+    fn is_done(self) -> bool { return not self.endless and self.current >= len(self.list) - 1 and len(self.left) == 0 }
+    fn is_resting(self) -> bool { return len(self.left) == 0 }
+    fn left_to_come(self) -> int { return len(self.left) }
+}
+
+// Sube si le va bien al jugador y baja si le va mal, de a poco.
+pub struct Difficulty {
+    // 1 es lo normal.
+    level: float = 1
+    low: float = 0.5
+    high: float = 2
+    // Cuánto cambia con cada cosa que pasa.
+    step: float = 0.05
+
+    fn won(var self, weight: float = 1) { self.level = math.clamp(self.level + self.step * weight, self.low, self.high) }
+    // Perder pesa más: nadie quiere quedarse atascado.
+    fn lost(var self, weight: float = 1) { self.level = math.clamp(self.level - self.step * 2 * weight, self.low, self.high) }
+
+    // Valores que suben con la dificultad (vida de los enemigos) y que bajan (ayudas).
+    fn harder(self, usual: float, amount: float = 1) -> float { return usual * (1 + (self.level - 1) * amount) }
+    fn easier(self, usual: float, amount: float = 1) -> float { return usual / (1 + (self.level - 1) * amount) }
+}
+
+// Reparte los ataques: solo unos pocos a la vez, y los demás esperan su turno.
+pub struct Director {
+    // Cuántos pueden atacar juntos, y cuánto hay que esperar entre ataques.
+    most: int = 2
+    gap: float = 0.6
+    private holders: dict[int, float] = []
+    private wait: float = 0
+
+    // Pide permiso para atacar por `seconds`.
+    fn ask(var self, id: int, seconds: float) -> bool {
+        if self.holders.contains(id) { return true }
+        if len(self.holders) >= self.most or self.wait > 0 { return false }
+        self.holders[id] = seconds
+        self.wait = self.gap
+        return true
+    }
+    fn finish(var self, id: int) { self.holders.remove(id) }
+    fn update(var self, dt: float) {
+        self.wait -= dt
+        for id in self.holders.keys() {
+            self.holders[id] -= dt
+            if (self.holders[id] ?? 0.0) <= 0 { self.holders.remove(id) }
+        }
+    }
+}

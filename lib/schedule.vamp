@@ -1,0 +1,81 @@
+---
+import math
+---
+
+// Qué hace cada habitante a cada hora, y el reloj del mundo.
+//
+//   var clock = schedule.Clock(hour: 8, speed: 60)      // un minuto por segundo
+//   let baker = schedule.Day(plan: [
+//       schedule.Slot(from: 5, what: "hornear", place: "panadería"),
+//       schedule.Slot(from: 13, what: "almorzar", place: "taberna"),
+//       schedule.Slot(from: 21, what: "dormir", place: "casa"),
+//   ])
+//   baker.now(clock.hour, clock.weekday())?.what
+
+pub struct Clock {
+    // De 0 a 24, y los días que pasaron.
+    hour: float = 8
+    day: int = 0
+    // Cuántas veces más rápido que en la vida real.
+    speed: float = 60
+    season_days: int = 28
+    private rang: int = -1
+
+    fn update(var self, dt: float) {
+        self.hour += dt * self.speed / 3600
+        while self.hour >= 24 {
+            self.hour -= 24
+            self.day += 1
+        }
+    }
+    fn weekday(self) -> int { return self.day % 7 }
+    fn season(self) -> text { return ["primavera", "verano", "otoño", "invierno"][self.day / self.season_days % 4] }
+    fn is_night(self) -> bool { return self.hour < 6 or self.hour >= 20 }
+    // Verdadero una vez, al empezar cada hora.
+    fn new_hour(var self) -> bool {
+        let now = self.day * 24 + math.floor(self.hour)
+        let fresh = now != self.rang
+        self.rang = now
+        return fresh
+    }
+    fn show(self) -> text {
+        let h = math.floor(self.hour)
+        let m = math.floor((self.hour - float(h)) * 60)
+        return "{h}".pad_left(2, "0") + ":" + "{m}".pad_left(2, "0")
+    }
+    // Avanza hasta esa hora: dormir.
+    fn skip_to(var self, hour: float) {
+        if hour <= self.hour { self.day += 1 }
+        self.hour = hour
+    }
+}
+
+pub struct Slot {
+    from: float
+    what: text
+    place: text = ""
+    // Días de la semana en que vale, de 0 a 6. Vacío: todos.
+    days: list[int] = []
+    // Solo si se cumple esto: "llueve".
+    when: text = ""
+}
+
+pub struct Day {
+    plan: list[Slot]
+
+    // Lo que toca a esa hora. Antes de lo primero del día sigue lo último de ayer.
+    fn now(self, hour: float, weekday: int = 0, facts: list[text] = []) -> Slot? {
+        let fits = (d: int) => self.plan.filter((s) => (len(s.days) == 0 or s.days.contains(d)) and (s.when == "" or facts.contains(s.when)))
+        let today = fits(weekday).filter((s) => s.from <= hour)
+        // Entre dos que empiezan a la vez, gana el que tiene condición.
+        let rank = (s: Slot) => s.from + if s.when != "" { 0.001 } else { 0 }
+        return today.max_by(rank) ?? late(fits((weekday + 6) % 7).max_by(rank))
+    }
+
+    // Cuántas horas faltan para lo próximo.
+    fn until_next(self, hour: float, weekday: int = 0) -> float {
+        let now = self.plan.filter((s) => len(s.days) == 0 or s.days.contains(weekday)).map((s) => s.from).filter((h) => h > hour)
+        return (now.min_by((h) => h) ?? 24 + (self.plan.map((s) => s.from).min_by((h) => h) ?? 0)) - hour
+    }
+}
+fn late(s: Slot?) -> Slot { return s ?? Slot(from: 0, what: "") }

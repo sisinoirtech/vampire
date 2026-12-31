@@ -1,0 +1,183 @@
+---
+import geometry, math, priority_queue
+---
+
+// Mapas de hexágonos. Cada uno se nombra con dos números, `q` y `r`.
+//
+//   let layout = hexgrid.Layout(size: 32)
+//   let hex = layout.at(w.mouse())
+//   w.polygon(layout.corners(hex), color)
+
+pub struct Hex {
+    q: int = 0
+    r: int = 0
+
+    fn add(self, o: Hex) -> Hex { return Hex(q: self.q + o.q, r: self.r + o.r) }
+    fn sub(self, o: Hex) -> Hex { return Hex(q: self.q - o.q, r: self.r - o.r) }
+    fn times(self, k: int) -> Hex { return Hex(q: self.q * k, r: self.r * k) }
+
+    fn distance(self, o: Hex) -> int {
+        let d = self - o
+        return (abs(d.q) + abs(d.r) + abs(d.q + d.r)) / 2
+    }
+    fn neighbors(self) -> list[Hex] { return WAYS.map((w) => self + w) }
+    // El de al lado hacia una de las seis direcciones.
+    fn step(self, way: int) -> Hex { return self + WAYS[(way % 6 + 6) % 6] }
+
+    // Sextos de vuelta alrededor de otro.
+    fn turned(self, around: Hex, sixths: int) -> Hex {
+        var d = self - around
+        for _ in 0..(sixths % 6 + 6) % 6 { d = Hex(q: -d.r, r: d.q + d.r) }
+        return around + d
+    }
+
+    // Los que están justo a esa distancia, y los que están hasta esa distancia.
+    fn ring(self, radius: int) -> list[Hex] {
+        if radius == 0 { return [self] }
+        var out: list[Hex] = []
+        var h = self + WAYS[4].times(radius)
+        for way in 0..6 {
+            for _ in 0..radius {
+                out.push(h)
+                h = h.step(way)
+            }
+        }
+        return out
+    }
+    fn within(self, radius: int) -> list[Hex] {
+        var out: list[Hex] = []
+        for q in -radius..=radius {
+            for r in max(-radius, -q - radius)..=min(radius, -q + radius) { out.push(self + Hex(q: q, r: r)) }
+        }
+        return out
+    }
+
+    // Los hexágonos que cruza una línea recta.
+    fn line(self, to: Hex) -> list[Hex] {
+        let n = self.distance(to)
+        if n == 0 { return [self] }
+        var out: list[Hex] = []
+        for i in 0..=n {
+            let t = float(i) / float(n)
+            out.push(rounded(math.lerp(float(self.q) + 0.000001, float(to.q), t), math.lerp(float(self.r) + 0.000002, float(to.r), t)))
+        }
+        return out
+    }
+}
+
+let WAYS = [Hex(q: 1, r: 0), Hex(q: 0, r: 1), Hex(q: -1, r: 1), Hex(q: -1, r: 0), Hex(q: 0, r: -1), Hex(q: 1, r: -1)]
+
+fn rounded(q: float, r: float) -> Hex {
+    let s = -q - r
+    var a = math.round(q)
+    var b = math.round(r)
+    let c = math.round(s)
+    let da = abs(float(a) - q)
+    let db = abs(float(b) - r)
+    let dc = abs(float(c) - s)
+    if da > db and da > dc { a = -b - c } elif db > dc { b = -a - c }
+    return Hex(q: a, r: b)
+}
+
+pub struct Layout {
+    // Del centro a una punta.
+    size: float = 32
+    origin: geometry.Vec2 = geometry.Vec2()
+    // Con la punta hacia arriba, o con un lado plano arriba.
+    pointy: bool = true
+    // Aplastados, para que se vean inclinados.
+    squash: float = 1
+
+    fn center(self, h: Hex) -> geometry.Vec2 {
+        let q = float(h.q)
+        let r = float(h.r)
+        let k = math.sqrt(3)
+        let p = if self.pointy { geometry.vec2(k * q + k / 2 * r, 1.5 * r) } else { geometry.vec2(1.5 * q, k / 2 * q + k * r) }
+        return self.origin + geometry.vec2(p.x * self.size, p.y * self.size * self.squash)
+    }
+
+    // El hexágono que está en ese punto de la pantalla.
+    fn at(self, point: geometry.Vec2) -> Hex {
+        let x = (point.x - self.origin.x) / self.size
+        let y = (point.y - self.origin.y) / self.size / self.squash
+        let k = math.sqrt(3)
+        return if self.pointy { rounded(k / 3 * x - y / 3, 2 * y / 3) } else { rounded(2 * x / 3, k / 3 * y - x / 3) }
+    }
+
+    fn corners(self, h: Hex) -> list[geometry.Vec2] {
+        let c = self.center(h)
+        var out: list[geometry.Vec2] = []
+        for i in 0..6 {
+            let a = math.TAU * (float(i) + if self.pointy { 0.5 } else { 0 }) / 6
+            out.push(c + geometry.vec2(math.cos(a) * self.size, math.sin(a) * self.size * self.squash))
+        }
+        return out
+    }
+}
+
+// Un mapa rectangular o hexagonal, con lo que sea en cada casilla.
+pub struct HexMap[T] {
+    cells: dict[Hex, T] = []
+
+    fn at(self, h: Hex) -> T? { return self.cells[h] }
+    fn put(var self, h: Hex, value: T) { self.cells[h] = value }
+
+    // `cost` entrega 0 donde no se puede pasar.
+    fn path(self, start: Hex, goal: Hex, cost: fn(T) -> float) -> list[Hex]? {
+        var price: dict[Hex, float] = [start: 0.0]
+        var back: dict[Hex, Hex] = []
+        var open: priority_queue.Queue[Hex] = priority_queue.Queue()
+        open.push(start, 0)
+        while let h = open.pop() {
+            if h == goal { break }
+            for n in h.neighbors() {
+                if let x = self.cells[n] {
+                    let c = cost(x)
+                    if c <= 0 { continue }
+                    let total = (price[h] ?? 0.0) + c
+                    if total < (price[n] ?? 1000000000.0) {
+                        price[n] = total
+                        back[n] = h
+                        open.push(n, math.round((total + float(n.distance(goal)) * 0.999) * 1000))
+                    }
+                }
+            }
+        }
+        if not price.contains(goal) { return none }
+        var out = [goal]
+        while let b = back[out[len(out) - 1]] { out.push(b) }
+        return out.reversed()
+    }
+
+    // Hasta dónde se llega con esos puntos de movimiento, y cuánto cuesta.
+    fn reach(self, start: Hex, points: float, cost: fn(T) -> float) -> dict[Hex, float] {
+        var out: dict[Hex, float] = [start: 0.0]
+        var todo = [start]
+        var i = 0
+        while i < len(todo) {
+            for n in todo[i].neighbors() {
+                if let x = self.cells[n] {
+                    let c = cost(x)
+                    let total = (out[todo[i]] ?? 0.0) + c
+                    if c > 0 and total <= points and total < (out[n] ?? 1000000000.0) {
+                        out[n] = total
+                        todo.push(n)
+                    }
+                }
+            }
+            i += 1
+        }
+        return out
+    }
+}
+
+pub fn hexagon[T](radius: int, value: T) -> HexMap[T] {
+    var out: HexMap[T] = HexMap()
+    for h in Hex().within(radius) { out.put(h, value) }
+    return out
+}
+pub fn rectangle[T](width: int, height: int, value: T) -> HexMap[T] {
+    var out: HexMap[T] = HexMap()
+    for r in 0..height { for q in 0..width { out.put(Hex(q: q - r / 2, r: r), value) } }
+    return out
+}

@@ -108,3 +108,21 @@ pub fn snap(x: float, step: float) -> float {
 
 // Si son iguales, salvo por el redondeo.
 pub fn is_near(a: float, b: float) -> bool { return abs(a - b) <= 0.000001 * max(1.0, max(abs(a), abs(b))) }
+
+// Se acerca a `target` sin golpes, como una cámara. Entrega el valor y la velocidad
+// nuevos, que se guardan para la próxima vez. `time` es cuánto demora más o menos.
+pub fn smooth_damp(x: float, target: float, speed: float, time: float, dt: float) -> (float, float) {
+    let w = 2 / max(time, 0.0001)
+    let k = w * dt
+    let fade = 1 / (1 + k + 0.48 * k * k + 0.235 * k * k * k)
+    let gap = x - target
+    let push = (speed + gap * w) * dt
+    let next = target + (gap + push) * fade
+    // No se pasa de largo.
+    if (target - x > 0) == (next > target) { return (target, 0.0) }
+    return (next, (speed - push * w) * fade)
+}
+
+// Se acerca siempre igual, sin importar cuántos cuadros por segundo haya. `rate` es
+// qué tan rápido: 5 es suave y 20 casi inmediato.
+pub fn damp(x: float, target: float, rate: float, dt: float) -> float { return lerp(target, x, exp(-rate * dt)) }

@@ -1,0 +1,103 @@
+---
+import geometry, math
+---
+
+// Movimiento y sentidos en 3D: peces, pájaros, naves y fantasmas.
+//
+//   var fish = behavior3d.Mover3D(at: geometry.vec3(0, 2, 0))
+//   fish.push(fish.flock(others, 3) + fish.seek(food) * 0.5, dt)
+
+pub struct Mover3D {
+    at: geometry.Vec3 = geometry.Vec3()
+    velocity: geometry.Vec3 = geometry.Vec3()
+    speed: float = 4
+    // Qué tan rápido puede cambiar de rumbo.
+    force: float = 10
+    private drift: geometry.Vec3 = geometry.Vec3(z: -1)
+
+    fn push(var self, way: geometry.Vec3, dt: float) {
+        self.velocity = (self.velocity + way.limit(1) * (self.force * dt)).limit(self.speed)
+        self.at += self.velocity * dt
+    }
+
+    fn seek(self, target: geometry.Vec3) -> geometry.Vec3 { return self.toward((target - self.at).normalized() * self.speed) }
+    fn flee(self, danger: geometry.Vec3) -> geometry.Vec3 { return self.toward((self.at - danger).normalized() * self.speed) }
+    // Frena al llegar.
+    fn arrive(self, target: geometry.Vec3, radius: float) -> geometry.Vec3 {
+        let gap = target - self.at
+        return self.toward(gap.normalized() * (self.speed * min(gap.length() / max(radius, 0.001), 1.0)))
+    }
+    private fn toward(self, want: geometry.Vec3) -> geometry.Vec3 { return (want - self.velocity) / max(self.force * 0.1, 0.001) }
+
+    // Va adonde estará, y no adonde está.
+    fn chase(self, target: geometry.Vec3, velocity: geometry.Vec3) -> geometry.Vec3 {
+        return self.seek(target + velocity * (self.at.distance(target) / max(self.speed, 0.001)))
+    }
+    fn escape(self, danger: geometry.Vec3, velocity: geometry.Vec3) -> geometry.Vec3 {
+        return self.flee(danger + velocity * (self.at.distance(danger) / max(self.speed, 0.001)))
+    }
+
+    // `dice` son tres números de -1 a 1, al azar.
+    fn wander(var self, dice: geometry.Vec3, dt: float) -> geometry.Vec3 {
+        self.drift = (self.drift + dice * (dt * 6)).normalized()
+        return (self.velocity.normalized() * 1.5 + self.drift).normalized()
+    }
+
+    // Se aparta de las esferas que tiene por delante.
+    fn avoid(self, obstacles: list[(geometry.Vec3, float)], ahead: float) -> geometry.Vec3 {
+        let way = self.velocity.normalized()
+        var out = geometry.Vec3()
+        var near = ahead
+        for (center, radius) in obstacles {
+            let gap = center - self.at
+            let along = gap.dot(way)
+            if along <= 0 or along - radius > near { continue }
+            let side = way * along - gap
+            if side.length() > radius + 0.5 { continue }
+            near = along - radius
+            let turn = if side.length() > 0.01 { side.normalized() } else { geometry.vec3(-way.z, 0.3, way.x).normalized() }
+            out = turn * (1 + (ahead - along) / ahead)
+        }
+        return out
+    }
+
+    // Cardumen: se separa, va hacia el mismo lado y se mantiene junto.
+    fn flock(self, others: list[Mover3D], sight: float) -> geometry.Vec3 {
+        var apart = geometry.Vec3()
+        var way = geometry.Vec3()
+        var center = geometry.Vec3()
+        var n = 0.0
+        for o in others {
+            let d = o.at.distance(self.at)
+            if d > sight or d < 0.0001 { continue }
+            apart += (self.at - o.at) / (d * d)
+            way += o.velocity
+            center += o.at
+            n += 1
+        }
+        if n == 0 { return geometry.Vec3() }
+        let together = (center / n - self.at).normalized()
+        return apart * (sight * 0.3) + (way / n - self.velocity) / max(self.speed, 0.001) + together * 0.5
+    }
+
+    fn rotation(self) -> geometry.Quaternion { return geometry.look_rotation(self.velocity, geometry.vec3(0, 1, 0)) }
+}
+
+pub struct Senses3D {
+    // Hasta dónde ve, y cuánto abarca su vista, en radianes.
+    sight: float = 20
+    angle: float = 2
+    // A esta distancia nota algo aunque esté a su espalda.
+    feel: float = 1.5
+    hearing: float = 12
+
+    // `is_free` dice si no hay nada entre medio: un rayo de la física.
+    fn sees(self, eye: geometry.Vec3, forward: geometry.Vec3, target: geometry.Vec3, is_free: fn(geometry.Vec3, geometry.Vec3) -> bool) -> bool {
+        let gap = target - eye
+        let d = gap.length()
+        if d > self.sight { return false }
+        if d > self.feel and forward.angle_to(gap) > self.angle / 2 { return false }
+        return is_free(eye, target)
+    }
+    fn hears(self, ear: geometry.Vec3, noise: geometry.Vec3, volume: float) -> bool { return ear.distance(noise) <= self.hearing * volume }
+}

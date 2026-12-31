@@ -1,0 +1,238 @@
+---
+import math
+---
+
+// Conversaciones con opciones, condiciones y consecuencias, escritas como un guion.
+//
+//   :inicio
+//   Luna: Hola, {name}. ¿Vienes por la llave?
+//   * Sí, la necesito -> llave
+//   * [coins >= 10] Te pago por ella -> pago
+//   * Solo paseaba -> fin
+//
+//   :llave
+//   Luna: Entonces tráeme una rosa.
+//   = quest = 1
+//   -> fin
+//
+//   var talk = try dialogue.read(files.read("luna.txt"), "inicio")
+//   talk.next(facts)       // lo que se dice, o las opciones
+
+pub struct Line {
+    who: text
+    text: text
+    // Dibujo o voz: `Luna (triste): ...` da "triste".
+    mood: text = ""
+}
+
+pub struct Option {
+    text: text
+    // Qué lugar de la lista ocupa: es lo que se le pasa a `choose`.
+    index: int
+}
+
+enum Kind {
+    Say(line: Line)
+    Choice(text: text, to: text)
+    Jump(to: text)
+    Set(name: text, op: text, value: text)
+    Event(name: text)
+}
+
+struct Entry {
+    kind: Kind
+    condition: text = ""
+}
+
+pub enum Moment {
+    // Alguien dice algo. Hay que llamar a `next` para seguir.
+    Say(line: Line)
+    // Hay que elegir, con `choose`.
+    Choose(options: list[Option])
+    // Algo que hace el juego: `! abrir_puerta`.
+    Event(name: text)
+    End
+}
+
+pub struct Talk {
+    private parts: dict[text, list[Entry]]
+    private part: text
+    private at: int = 0
+    // Lo que se recuerda: monedas, misiones, si ya se conocen.
+    facts: dict[text, text] = []
+
+    fn fact(self, name: text) -> text { return self.facts[name] ?? "" }
+    fn set(var self, name: text, value: text) { self.facts[name] = value }
+    fn number(self, name: text) -> float { return float(self.fact(name)) ?? 0.0 }
+
+    private fn entries(self) -> list[Entry] { return self.parts[self.part] ?? [] }
+
+    // Reemplaza `{nombre}` por lo que se recuerda.
+    private fn fill(self, t: text) -> text {
+        var out = t
+        for k, v in self.facts { out = out.replace("\{" + k + "\}", v) }
+        return out
+    }
+
+    // Avanza hasta lo próximo que haya que mostrar.
+    fn next(var self) -> Moment {
+        for _ in 0..10000 {
+            let all = self.entries()
+            if self.at >= len(all) { return Moment.End }
+            let e = all[self.at]
+            if not self.holds(e.condition) {
+                self.at += 1
+                continue
+            }
+            match e.kind {
+                Say(line): {
+                    self.at += 1
+                    return Moment.Say(Line(who: line.who, text: self.fill(line.text), mood: line.mood))
+                }
+                Choice(_, _): {
+                    let options = self.options()
+                    if len(options) > 0 { return Moment.Choose(options) }
+                    return Moment.End
+                }
+                Jump(to): self.go(to)
+                Set(name, op, value): {
+                    self.at += 1
+                    self.facts[name] = self.result(name, op, value)
+                }
+                Event(name): {
+                    self.at += 1
+                    return Moment.Event(self.fill(name))
+                }
+            }
+        }
+        return Moment.End
+    }
+
+    private fn options(self) -> list[Option] {
+        var out: list[Option] = []
+        let all = self.entries()
+        for i in self.at..len(all) {
+            match all[i].kind {
+                Choice(t, _): if self.holds(all[i].condition) { out.push(Option(text: self.fill(t), index: i)) }
+                else: break
+            }
+        }
+        return out
+    }
+
+    fn choose(var self, o: Option) {
+        let all = self.entries()
+        if o.index >= len(all) { return }
+        match all[o.index].kind {
+            Choice(_, to): self.go(to)
+            else: return
+        }
+    }
+
+    fn go(var self, part: text) {
+        self.part = part
+        self.at = 0
+    }
+
+    private fn value(self, t: text) -> text {
+        if t.starts_with("\"") { return t.replace("\"", "") }
+        return if float(t) != none { t } else { self.fact(t) }
+    }
+
+    private fn result(self, name: text, op: text, value: text) -> text {
+        let v = self.value(value)
+        if op == "" { return if self.facts.contains(value) or v != "" { v } else { value } }
+        let n = self.number(name)
+        let k = float(v) ?? 0.0
+        return short(if op == "+" { n + k } else { n - k })
+    }
+
+    // `coins >= 10 and not met`
+    private fn holds(self, condition: text) -> bool {
+        if condition == "" { return true }
+        return condition.split(" or ").any((group) => group.split(" and ").all((c) => self.is_true(c.trim())))
+    }
+
+    private fn is_true(self, c: text) -> bool {
+        for op in [">=", "<=", "!=", "==", ">", "<"] {
+            if not c.contains(op) { continue }
+            let a = self.value(c.before(op).trim())
+            let b = self.value(c.after(op).trim())
+            let x = float(a) ?? 0.0
+            let y = float(b) ?? 0.0
+            return match op {
+                ">=": x >= y
+                "<=": x <= y
+                "!=": a != b
+                "==": a == b
+                ">": x > y
+                else: x < y
+            }
+        }
+        if c.starts_with("not ") { return not self.is_set(c.slice(4, len(c)).trim()) }
+        return self.is_set(c)
+    }
+    private fn is_set(self, name: text) -> bool {
+        let v = self.fact(name)
+        return v != "" and v != "0" and v != "false"
+    }
+}
+
+fn short(n: float) -> text { return if n == float(math.round(n)) { "{math.round(n)}" } else { "{n}" } }
+
+pub fn read(content: text, start: text) -> Talk or Error {
+    var parts: dict[text, list[Entry]] = []
+    var part = start
+    for i, raw in content.lines() {
+        var l = raw.trim()
+        if l == "" or l.starts_with("//") { continue }
+        if l.starts_with(":") {
+            part = l.slice(1, len(l)).trim()
+            if parts.contains(part) { return Error("línea {i + 1}: la parte `{part}` está repetida") }
+            parts[part] = []
+            continue
+        }
+        if not parts.contains(part) { parts[part] = [] }
+        var condition = ""
+        let is_choice = l.starts_with("*")
+        if is_choice { l = l.slice(1, len(l)).trim() }
+        if l.starts_with("[") {
+            if not l.contains("]") { return Error("línea {i + 1}: falta cerrar la condición con `]`") }
+            condition = l.slice(1, len(l)).before("]")
+            l = l.after("]").trim()
+        }
+        let kind = if is_choice {
+            Kind.Choice(l.before("->").trim(), if l.contains("->") { l.after("->").trim() } else { "end" })
+        } elif l.starts_with("->") {
+            Kind.Jump(l.slice(2, len(l)).trim())
+        } elif l.starts_with("!") {
+            Kind.Event(l.slice(1, len(l)).trim())
+        } elif l.starts_with("=") {
+            let rest = l.slice(1, len(l))
+            if not rest.contains("=") { return Error("línea {i + 1}: escribe `= nombre = valor`") }
+            let name = rest.before("=").trim()
+            let op = if name.ends_with("+") { "+" } elif name.ends_with("-") { "-" } else { "" }
+            Kind.Set(if op == "" { name } else { name.slice(0, len(name) - 1).trim() }, op, rest.after("=").trim())
+        } else {
+            let has_name = l.contains(": ")
+            let who = if has_name { l.before(": ") } else { "" }
+            Kind.Say(Line(
+                who: if who.contains("(") { who.before("(").trim() } else { who },
+                mood: if who.contains("(") { who.after("(").before(")") } else { "" },
+                text: if has_name { l.after(": ") } else { l },
+            ))
+        }
+        parts[part].push(Entry(kind: kind, condition: condition))
+    }
+    for name, entries in parts {
+        for e in entries {
+            let to = match e.kind {
+                Choice(_, to): to
+                Jump(to): to
+                else: "end"
+            }
+            if to != "end" and to != "fin" and not parts.contains(to) { return Error("la parte `{name}` va a `{to}`, que no existe") }
+        }
+    }
+    return Talk(parts: parts, part: start)
+}

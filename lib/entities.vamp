@@ -1,0 +1,126 @@
+// Armar objetos con piezas: cada pieza es un `struct` tuyo, guardado junto a los
+// demás de su tipo. Recorrer miles es muy rápido.
+//
+//   var world = entities.World()
+//   var places: entities.Store[Place] = entities.Store()
+//   var speeds: entities.Store[Speed] = entities.Store()
+//
+//   let wolf = world.create()
+//   places.set(wolf, Place(x: 1, y: 2))
+//   speeds.set(wolf, Speed(x: 5, y: 0))
+//
+//   for id in speeds.with(places) {
+//       places.items[places.at(id)].x += speeds.items[speeds.at(id)].x * dt
+//   }
+
+// Un objeto. Si se borra y otro ocupa su lugar, el número viejo deja de servir.
+pub struct Entity {
+    index: int
+    age: int
+}
+
+pub struct World {
+    private ages: list[int] = []
+    private free: list[int] = []
+    private alive: int = 0
+
+    fn create(var self) -> Entity {
+        self.alive += 1
+        if let i = self.free.pop() { return Entity(index: i, age: self.ages[i]) }
+        self.ages.push(0)
+        return Entity(index: len(self.ages) - 1, age: 0)
+    }
+
+    fn has(self, e: Entity) -> bool { return e.index < len(self.ages) and self.ages[e.index] == e.age }
+    fn count(self) -> int { return self.alive }
+
+    // Hay que quitarlo también de cada `Store`, con `.remove` o con `.clean`.
+    fn destroy(var self, e: Entity) -> bool {
+        if not self.has(e) { return false }
+        self.ages[e.index] += 1
+        self.free.push(e.index)
+        self.alive -= 1
+        return true
+    }
+}
+
+pub struct Store[T] {
+    // Las piezas, una al lado de la otra, y de quién es cada una.
+    items: list[T] = []
+    owners: list[Entity] = []
+    // En qué lugar está la pieza de cada objeto, o -1.
+    private places: list[int] = []
+
+    // El lugar en `items`, o -1 si no tiene esta pieza.
+    fn at(self, e: Entity) -> int {
+        if e.index >= len(self.places) { return -1 }
+        let i = self.places[e.index]
+        return if i >= 0 and self.owners[i] == e { i } else { -1 }
+    }
+
+    fn has(self, e: Entity) -> bool { return self.at(e) >= 0 }
+    fn count(self) -> int { return len(self.items) }
+
+    fn get(self, e: Entity) -> T? {
+        let i = self.at(e)
+        return if i < 0 { none } else { self.items[i] }
+    }
+
+    fn set(var self, e: Entity, value: T) {
+        let i = self.at(e)
+        if i >= 0 {
+            self.items[i] = value
+            return
+        }
+        while len(self.places) <= e.index { self.places.push(-1) }
+        // El lugar puede ser de uno ya borrado.
+        let old = self.places[e.index]
+        if old >= 0 { self.take_out(old) }
+        self.places[e.index] = len(self.items)
+        self.items.push(value)
+        self.owners.push(e)
+    }
+
+    // El último pasa a ocupar el hueco, así no hay que correr a los demás.
+    private fn take_out(var self, i: int) {
+        let last = len(self.items) - 1
+        self.places[self.owners[i].index] = -1
+        if i != last {
+            self.items[i] = self.items[last]
+            self.owners[i] = self.owners[last]
+            self.places[self.owners[i].index] = i
+        }
+        self.items.pop()
+        self.owners.pop()
+    }
+
+    fn remove(var self, e: Entity) -> bool {
+        let i = self.at(e)
+        if i < 0 { return false }
+        self.take_out(i)
+        return true
+    }
+
+    // Quita las piezas de los objetos que ya no existen.
+    fn clean(var self, world: World) {
+        for i in len(self.owners) - 1..=0 step -1 { if not world.has(self.owners[i]) { self.take_out(i) } }
+    }
+
+    // Los que tienen esta pieza y también la otra.
+    fn with[U](self, other: Store[U]) -> list[Entity] {
+        if other.count() < self.count() { return other.owners.filter((e) => self.has(e)) }
+        return self.owners.filter((e) => other.has(e))
+    }
+    fn without[U](self, other: Store[U]) -> list[Entity] { return self.owners.filter((e) => not other.has(e)) }
+
+    fn each(self, f: fn(Entity, T)) { for i, e in self.owners { f(e, self.items[i]) } }
+    // Cambia todas las piezas de una vez.
+    fn update(var self, f: fn(T) -> T) { for i in 0..len(self.items) { self.items[i] = f(self.items[i]) } }
+}
+
+// Junta dos piezas de cada objeto que tiene las dos.
+pub fn join[A, B](a: Store[A], b: Store[B]) -> list[(Entity, A, B)] {
+    var out: list[(Entity, A, B)] = []
+    for i, e in a.owners { if let y = b.get(e) { out.push((e, a.items[i], y)) } }
+    return out
+}

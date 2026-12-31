@@ -1,0 +1,91 @@
+---
+import geometry, math
+---
+
+// Cargar y soltar partes de un mundo enorme al caminar, o crearlo a medida que se
+// avanza.
+//
+//   var map = streaming.chunks(32, 3)
+//   map.look_from(geometry.vec2(player.x, player.y))
+//   while let c = map.next_to_load() { world[c] = make(c) }
+//   while let c = map.next_to_drop() { world.remove(c) }
+
+pub struct Chunk {
+    x: int
+    y: int
+
+    // Dónde empieza en el mundo.
+    fn origin(self, size: float) -> geometry.Vec2 { return geometry.vec2(float(self.x) * size, float(self.y) * size) }
+    // Un número propio, para usarlo como semilla: el mismo lugar sale siempre igual.
+    fn seed(self, world: int) -> int { return (self.x * 73856093) ^ (self.y * 19349663) ^ (world * 83492791) & 0xffffffffffff }
+}
+
+pub struct Chunks {
+    size: float
+    // Cuántas partes se ven alrededor.
+    reach: int
+    // Cuántas se cargan por cuadro, para que no se trabe.
+    per_frame: int = 1
+    private center: Chunk = Chunk(x: 0, y: 0)
+    private loaded: dict[Chunk, bool] = []
+    private missing: list[Chunk] = []
+    private extra: list[Chunk] = []
+    private given: int = 0
+    private started: bool = false
+
+    fn chunk_at(self, p: geometry.Vec2) -> Chunk { return Chunk(x: math.floor(p.x / self.size), y: math.floor(p.y / self.size)) }
+    fn is_loaded(self, c: Chunk) -> bool { return self.loaded.contains(c) }
+    fn all(self) -> list[Chunk] { return self.loaded.keys() }
+    // Cuánto falta por cargar.
+    fn pending(self) -> int { return len(self.missing) }
+
+    private fn far(self, c: Chunk) -> float {
+        return geometry.vec2(float(c.x - self.center.x), float(c.y - self.center.y)).length()
+    }
+
+    // Se llama una vez por cuadro.
+    fn look_from(var self, p: geometry.Vec2) {
+        self.given = 0
+        let here = self.chunk_at(p)
+        if self.started and here == self.center { return }
+        self.started = true
+        self.center = here
+        self.missing = []
+        let edge = float(self.reach) + 0.5
+        for y in here.y - self.reach..=here.y + self.reach {
+            for x in here.x - self.reach..=here.x + self.reach {
+                let c = Chunk(x: x, y: y)
+                if self.far(c) <= edge and not self.is_loaded(c) { self.missing.push(c) }
+            }
+        }
+        // Lo más cercano queda al final, y sale primero.
+        self.missing = self.missing.sorted_by((c) => -self.far(c))
+        // Se suelta recién una parte más allá, para no ir y venir en el borde.
+        self.extra = self.loaded.keys().filter((c) => self.far(c) > edge + 1)
+    }
+
+    fn next_to_load(var self) -> Chunk? {
+        if self.given >= self.per_frame { return none }
+        let c = self.missing.pop()
+        if let c2 = c {
+            self.given += 1
+            self.loaded[c2] = true
+        }
+        return c
+    }
+
+    fn next_to_drop(var self) -> Chunk? {
+        let c = self.extra.pop()
+        if let c2 = c { self.loaded.remove(c2) }
+        return c
+    }
+
+    // Olvida todo, para volver a cargar.
+    fn reset(var self) {
+        self.loaded = []
+        self.started = false
+    }
+}
+
+// Partes de `size` de lado. `reach` es cuántas se ven hacia cada lado.
+pub fn chunks(size: float, reach: int, per_frame: int = 1) -> Chunks { return Chunks(size: size, reach: reach, per_frame: per_frame) }

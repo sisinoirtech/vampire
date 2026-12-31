@@ -1,0 +1,121 @@
+---
+import random
+---
+
+// Juegos por turnos: por orden fijo o por velocidad, con puntos de acción.
+//
+//   var t = turns.by_speed(["Ana": 12, "Lobo": 8])
+//   t.current()       // "Ana"
+//   t.spend(1)
+//   t.next()
+
+pub struct Turns {
+    // Los que juegan, y su velocidad. El doble de rápido juega el doble de veces.
+    speeds: dict[text, float]
+    order: list[text]
+    // Puntos para cada turno: mover, atacar.
+    points: int = 2
+    left: int = 2
+    // Cuántas vueltas y turnos van.
+    round: int = 1
+    count: int = 1
+    private at: int = 0
+    private by_speed: bool = false
+    private clock: dict[text, float] = []
+
+    fn current(self) -> text { return self.order[self.at] }
+
+    // Falso si no alcanzan los puntos.
+    fn spend(var self, points: int) -> bool {
+        if points > self.left { return false }
+        self.left -= points
+        return true
+    }
+
+    fn next(var self) -> text {
+        if len(self.order) == 0 { return "" }
+        self.count += 1
+        self.left = self.points
+        if self.by_speed {
+            let done = self.current()
+            self.clock[done] = (self.clock[done] ?? 0.0) + 1 / max(self.speeds[done] ?? 1.0, 0.001)
+            self.at = self.order.index_of(self.soonest()) ?? 0
+        } else {
+            self.at += 1
+            if self.at >= len(self.order) {
+                self.at = 0
+                self.round += 1
+            }
+        }
+        return self.current()
+    }
+
+    private fn soonest(self) -> text { return self.order.min_by((n) => self.clock[n] ?? 0.0) ?? "" }
+
+    // Quiénes juegan después, para mostrarlo en la pantalla.
+    fn coming(self, count: int) -> list[text] {
+        var copy = self
+        var out: list[text] = []
+        for _ in 0..count { out.push(copy.next()) }
+        return out
+    }
+
+    fn remove(var self, name: text) {
+        if let i = self.order.index_of(name) {
+            self.order.remove(i)
+            self.clock.remove(name)
+            if i < self.at { self.at -= 1 }
+            if self.at >= len(self.order) { self.at = 0 }
+            if self.by_speed and len(self.order) > 0 { self.at = self.order.index_of(self.soonest()) ?? 0 }
+        }
+    }
+
+    fn add(var self, name: text, speed: float = 1) {
+        self.speeds[name] = speed
+        self.order.push(name)
+        if self.by_speed { self.clock[name] = (self.clock[self.current()] ?? 0.0) + 1 / max(speed, 0.001) }
+    }
+    // Pierde un turno.
+    fn delay(var self, name: text) { self.clock[name] = (self.clock[name] ?? 0.0) + 1 / max(self.speeds[name] ?? 1.0, 0.001) }
+}
+
+pub fn in_order(names: list[text], points: int = 2) -> Turns {
+    var speeds: dict[text, float] = []
+    for n in names { speeds[n] = 1.0 }
+    return Turns(speeds: speeds, order: names, points: points, left: points)
+}
+
+pub fn by_speed(speeds: dict[text, float], points: int = 2) -> Turns {
+    var out = Turns(speeds: speeds, order: speeds.keys(), points: points, left: points, by_speed: true)
+    for n, s in speeds { out.clock[n] = 1 / max(s, 0.001) }
+    out.at = out.order.index_of(out.soonest()) ?? 0
+    return out
+}
+
+// Tira dados como "2d6+3".
+pub fn roll(dice: text, seed: int) -> int or Error {
+    var source = random.from_seed(seed)
+    var total = 0
+    for part in dice.replace("-", "+-").replace(" ", "").split("+") {
+        if part == "" { continue }
+        let sign = if part.starts_with("-") { -1 } else { 1 }
+        let t = part.replace("-", "")
+        if t.contains("d") {
+            let sides = t.after("d")
+            let many = t.before("d")
+            if let (n, s) = pair(int(if many == "" { "1" } else { many }), int(sides)) {
+                if s < 1 or n > 1000 { return Error("dados que no existen: `{part}`") }
+                for _ in 0..n { total += source.int(1, s) * sign }
+                continue
+            }
+            return Error("no se entiende `{part}`")
+        }
+        if let n = int(t) { total += n * sign } else { return Error("no se entiende `{part}`") }
+    }
+    return total
+}
+
+fn pair(a: int?, b: int?) -> (int, int)? {
+    if let x = a { if let y = b { return (x, y) } }
+    return none
+}

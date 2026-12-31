@@ -14,6 +14,9 @@ struct Parser {
     depth: usize,
     needs: [bool; 2],
     tuples: bool,
+    /// Lo primero que hace el próximo bloque: separar lo que se guardó con
+    /// `if let (a, b) = ...`.
+    prefix: Option<Stmt>,
     /// La función que se está leyendo usa `yield`. `None` donde no se puede.
     yields: Option<bool>,
 }
@@ -77,7 +80,7 @@ pub const TEXT_FUNCTIONS: &[&str] = &[
 ];
 
 pub fn parse(toks: Vec<Token>) -> Res<Module> {
-    Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, yields: None }.module(false)
+    Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, prefix: None, yields: None }.module(false)
 }
 
 fn describe(t: &Tok) -> String {
@@ -717,7 +720,7 @@ fn clear(var self) {{\n{}\n}} }}",
         );
         let mut toks = crate::lexer::lex(code.leak(), of.span.file as usize)?;
         toks.iter_mut().for_each(|t| t.span = of.span);
-        let mut p = Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, yields: None };
+        let mut p = Parser { toks, pos: 0, depth: 0, needs: [false; 2], tuples: false, prefix: None, yields: None };
         let empty = |span| Expr { kind: ExprKind::List(vec![]), span };
         let fields: Vec<Param> = from
             .fields
@@ -896,7 +899,7 @@ fn clear(var self) {{\n{}\n}} }}",
                 return Err(p.unexpected("`{`").help("los bloques van entre llaves `{ }`"));
             }
             p.expect("{")?;
-            let mut out = vec![];
+            let mut out: Block = p.prefix.take().into_iter().collect();
             loop {
                 p.skip_lines();
                 if p.eat("}") {
@@ -1100,6 +1103,19 @@ fn clear(var self) {{\n{}\n}} }}",
 
     fn cond(&mut self) -> Res<Cond> {
         if self.eat("let") {
+            for (open, close) in [("(", ")"), ("{", "}")] {
+                let span = self.span();
+                if !self.eat(open) {
+                    continue;
+                }
+                let names = self.name_list(close)?;
+                self.expect("=")?;
+                let from = self.expr()?;
+                let value = Expr { kind: ExprKind::Var("?parts"), span };
+                let kind = StmtKind::Unpack { names, by_field: open == "{", mutable: false, value };
+                self.prefix = Some(Stmt { kind, span });
+                return Ok(Cond::Let(Name { text: "?parts", span }, from));
+            }
             let name = self.name("nombre de variable")?;
             self.expect("=")?;
             return Ok(Cond::Let(name, self.expr()?));
@@ -1472,6 +1488,7 @@ fn clear(var self) {{\n{}\n}} }}",
                                 depth: self.depth + 1,
                                 needs: [false; 2],
                                 tuples: false,
+                                prefix: None,
                                 yields: None,
                             };
                             let e = p.expr()?;

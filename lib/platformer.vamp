@@ -1,0 +1,171 @@
+---
+import geometry, math, physics2d
+---
+
+// Un personaje de plataformas que se siente bien: saltos que perdonan, muros,
+// impulsos y doble salto.
+//
+//   var hero = platformer.Hero()
+//   (world, hero) = platformer.step(world, body, hero, platformer.Buttons(move: 1, jump: w.is_down("space")), dt)
+//
+// El cuerpo lleva `mass: 0`. En la ventana, `y` crece hacia abajo.
+
+pub struct Buttons {
+    // De -1 (izquierda) a 1 (derecha).
+    move: float = 0
+    // Si está apretado ahora; el momento de apretar lo reconoce solo.
+    jump: bool = false
+    dash: bool = false
+    // Para bajar de una plataforma de un solo lado.
+    down: bool = false
+}
+
+pub struct Hero {
+    // Puntos por segundo, y qué tan rápido llega a ellos y frena.
+    speed: float = 220
+    acceleration: float = 1800
+    braking: float = 2400
+    // En el aire manda menos.
+    air_control: float = 0.6
+    // Cuántos puntos sube un salto, y cuánto demora en llegar arriba.
+    jump_height: float = 90
+    jump_time: float = 0.38
+    // Cae más rápido de lo que sube, y si suelta el botón corta el salto.
+    fall_faster: float = 1.6
+    cut: float = 0.45
+    most_fall: float = 700
+    // Todavía puede saltar un instante después de caer, o si apretó antes de tocar
+    // el suelo.
+    late: float = 0.1
+    early: float = 0.12
+    // Saltos en el aire.
+    extra_jumps: int = 0
+    // Resbala por los muros y salta desde ellos. Con 0 no puede.
+    wall_slide: float = 0
+    wall_push: float = 260
+    // Impulso: velocidad, duración y espera. Con 0 no tiene.
+    dash_speed: float = 0
+    dash_time: float = 0.15
+    dash_wait: float = 0.5
+
+    velocity: geometry.Vec2 = geometry.Vec2()
+    // 1 mira a la derecha y -1 a la izquierda.
+    facing: int = 1
+    on_floor: bool = false
+    // -1 o 1 si toca un muro de ese lado.
+    wall: int = 0
+    is_dashing: bool = false
+    // Lo que pasó en este paso, para sonidos y animaciones.
+    jumped: bool = false
+    landed: bool = false
+    private since_floor: float = 1
+    private since_wall: float = 1
+    private last_wall: int = 0
+    private wanted: float = 1
+    private held: bool = false
+    private dash_held: bool = false
+    private rising: bool = false
+    private jumps_left: int = 0
+    private dash_left: float = 0
+    private dash_ready: float = 0
+    private locked: float = 0
+
+    fn gravity(self) -> float { return 2 * self.jump_height / (self.jump_time * self.jump_time) }
+    fn jump_speed(self) -> float { return 2 * self.jump_height / self.jump_time }
+
+    // Calcula la velocidad de este paso, sin mover nada.
+    fn plan(var self, b: Buttons, dt: float) -> geometry.Vec2 {
+        self.jumped = false
+        self.since_floor = if self.on_floor { 0 } else { self.since_floor + dt }
+        self.since_wall = if self.wall != 0 { 0 } else { self.since_wall + dt }
+        if self.wall != 0 { self.last_wall = self.wall }
+        self.wanted = if b.jump and not self.held { 0 } else { self.wanted + dt }
+        self.dash_ready -= dt
+        self.locked -= dt
+        if self.on_floor { self.jumps_left = self.extra_jumps }
+
+        if b.dash and not self.dash_held and self.dash_speed > 0 and self.dash_ready <= 0 {
+            self.dash_left = self.dash_time
+            self.dash_ready = self.dash_wait
+        }
+        self.dash_held = b.dash
+        self.is_dashing = self.dash_left > 0
+        if self.is_dashing {
+            self.dash_left -= dt
+            self.held = b.jump
+            self.velocity = geometry.vec2(self.dash_speed * float(self.facing), 0)
+            return self.velocity
+        }
+
+        // De lado.
+        if abs(b.move) > 0.1 and self.locked <= 0 { self.facing = if b.move > 0 { 1 } else { -1 } }
+        let goal = b.move * self.speed
+        let slows = abs(goal) < abs(self.velocity.x) or goal * self.velocity.x < 0
+        var rate = if slows { self.braking } else { self.acceleration }
+        if not self.on_floor { rate *= self.air_control }
+        if self.locked <= 0 { self.velocity.x = math.approach(self.velocity.x, goal, rate * dt) }
+
+        // Hacia abajo.
+        var pull = self.gravity()
+        if self.velocity.y > 0 { pull *= self.fall_faster }
+        let slides = self.wall_slide > 0 and self.wall != 0 and self.velocity.y > 0 and b.move * float(self.wall) > 0.1
+        self.velocity.y = min(self.velocity.y + pull * dt, if slides { self.wall_slide } else { self.most_fall })
+        if self.rising and not b.jump and self.velocity.y < 0 { self.velocity.y *= self.cut }
+        if not b.jump or self.velocity.y >= 0 { self.rising = false }
+
+        // Saltar.
+        if self.wanted <= self.early {
+            if self.since_floor <= self.late { self.jump() }
+            elif self.wall_slide > 0 and self.since_wall <= self.late {
+                self.jump()
+                self.velocity.x = -float(self.last_wall) * self.wall_push
+                self.facing = -self.last_wall
+                // Un momento sin mando, para que se aleje del muro.
+                self.locked = 0.15
+            } elif self.jumps_left > 0 {
+                self.jumps_left -= 1
+                self.jump()
+            }
+        }
+        self.held = b.jump
+        return self.velocity
+    }
+
+    private fn jump(var self) {
+        self.velocity.y = -self.jump_speed()
+        self.wanted = 1
+        self.since_floor = 1
+        self.since_wall = 1
+        self.rising = true
+        self.jumped = true
+        self.on_floor = false
+    }
+
+    // Un empujón: resortes, golpes y ventiladores.
+    fn launch(var self, v: geometry.Vec2, lock: float = 0.1) {
+        self.velocity = v
+        self.rising = false
+        self.locked = lock
+        self.on_floor = false
+    }
+
+    // Anota con qué chocó.
+    fn settle(var self, s: physics2d.Slide) {
+        self.velocity = s.velocity
+        self.landed = s.on_floor and not self.on_floor and not self.jumped
+        self.on_floor = s.on_floor and not self.jumped
+        self.wall = if s.on_wall { if s.normal.x > 0 { -1 } else { 1 } } else { 0 }
+        // Pegado al suelo, para bajar rampas sin saltitos.
+        if self.on_floor and self.velocity.y > 0 { self.velocity.y = 0 }
+    }
+}
+
+// Mueve al personaje y a su cuerpo un paso.
+pub fn step(world: physics2d.World, body: int, hero: Hero, b: Buttons, dt: float) -> (physics2d.World, Hero) {
+    var w = world
+    var h = hero
+    let v = h.plan(b, dt)
+    if b.down and h.on_floor { w.bodies[body].position.y += 7 }
+    h.settle(w.move_and_slide(body, v, geometry.vec2(0, -1), dt))
+    return (w, h)
+}

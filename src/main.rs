@@ -232,14 +232,32 @@ type Pending = (PathBuf, Option<diag::Span>);
 
 type Parsed = (Source, Result<ast::Module, Diag>);
 
+/// Con `VAMPIRE_LIB`, las bibliotecas se leen de esa carpeta. Sirve para trabajar
+/// en ellas sin volver a compilar Vampire.
+fn on_disk(name: &Path) -> Option<Vec<u8>> {
+    std::fs::read(PathBuf::from(std::env::var_os("VAMPIRE_LIB")?).join(name)).ok()
+}
+
+fn is_library(name: &str) -> bool {
+    LIBRARY.iter().any(|l| l.0 == name)
+        || std::env::var_os("VAMPIRE_LIB")
+            .is_some_and(|d| PathBuf::from(d).join(format!("{name}.vamp")).is_file())
+}
+
 /// Lee un archivo y lo convierte en un módulo. Con `trust`, de lo que viene con
 /// Vampire solo interesan los nombres y los tipos.
 fn read(id: usize, file: &Pending, trust: bool) -> Parsed {
     if let Ok(name) = file.0.strip_prefix(LIBRARY_DIR) {
         let name = name.with_extension("");
-        let found = LIBRARY.iter().chain(&AUTO).find(|l| name.as_os_str() == l.0);
-        let (_, code, short) = found.unwrap();
-        let (source, module) = parse(id, file, Ok(if trust { *short } else { *code }.into()));
+        let text = match on_disk(&name.with_extension("vamp")) {
+            Some(code) => code,
+            None => {
+                let found = LIBRARY.iter().chain(&AUTO).find(|l| name.as_os_str() == l.0);
+                let (_, code, short) = found.unwrap();
+                if trust { *short } else { *code }.into()
+            }
+        };
+        let (source, module) = parse(id, file, Ok(text));
         return (source, module.map(|m| ast::Module { bundled: true, ..m }));
     }
     let text = std::fs::read(&file.0).map_err(|e| match e.kind() {
@@ -346,7 +364,7 @@ fn analyze_with(
                 for import in &mut module.imports {
                     let mut path = dir.join(format!("{}.vamp", import.path.text));
                     // Un archivo del proyecto tiene prioridad sobre la biblioteca.
-                    if LIBRARY.iter().any(|l| l.0 == import.path.text) && !path.is_file() {
+                    if is_library(import.path.text) && !path.is_file() {
                         path = Path::new(LIBRARY_DIR).join(format!("{}.vamp", import.path.text));
                     }
                     import.module = *known.entry(real(&path)).or_insert_with(|| {
@@ -657,8 +675,9 @@ impl Build {
                     libraries.push(format!("-l{name}").into());
                 }
             } else if from.starts_with(LIBRARY_DIR) {
-                let code = LIBRARY_C.iter().find(|l| l.0 == name).unwrap().1;
-                objects.push(self.object(code.as_bytes(), None));
+                let code = on_disk(Path::new(name));
+                let code = code.unwrap_or_else(|| LIBRARY_C.iter().find(|l| l.0 == name).unwrap().1.into());
+                objects.push(self.object(&code, None));
             } else {
                 let path = Path::new(from).parent().unwrap_or(Path::new("")).join(name);
                 let code = std::fs::read(&path)

@@ -1,0 +1,410 @@
+---
+import grid, random, geometry, noise, math
+---
+
+// Mundos hechos por código: calabozos, cuevas, laberintos, ciudades y nombres.
+//
+//   let d = worldgen.dungeon(60, 40, 12, 7)
+//   d.map          // "#" es muro, "." suelo y "+" puerta
+//   d.rooms        // las salas, para repartir enemigos y cofres
+
+pub struct Room {
+    x: int
+    y: int
+    width: int
+    height: int
+    // Con cuántas salas se conecta, y a cuántas está de la entrada.
+    doors: int = 0
+    depth: int = 0
+
+    fn center(self) -> grid.Cell { return grid.Cell(x: self.x + self.width / 2, y: self.y + self.height / 2) }
+    fn touches(self, o: Room, gap: int) -> bool {
+        return self.x - gap < o.x + o.width and o.x - gap < self.x + self.width and self.y - gap < o.y + o.height and o.y - gap < self.y + self.height
+    }
+}
+
+pub struct Dungeon {
+    map: grid.Grid[text]
+    rooms: list[Room]
+    // Qué salas se unen.
+    links: list[(int, int)]
+
+    // La más lejana a la entrada, para el jefe o la salida.
+    fn last(self) -> Room { return self.rooms.max_by((r) => r.depth) ?? self.rooms[0] }
+}
+
+// Salas unidas por pasillos. Siempre se puede llegar a todas. `loops` es qué parte de
+// los pasillos sobra, para que haya más de un camino.
+pub fn dungeon(width: int, height: int, count: int, seed: int, smallest: int = 4, largest: int = 9, loops: float = 0.15) -> Dungeon {
+    var dice = random.from_seed(seed)
+    var map = grid.filled(width, height, "#")
+    var rooms: list[Room] = []
+    for _ in 0..count * 40 {
+        if len(rooms) >= count { break }
+        let w = dice.int(smallest, min(largest, width - 2))
+        let h = dice.int(smallest, min(largest, height - 2))
+        let r = Room(x: dice.int(1, max(width - w - 1, 1)), y: dice.int(1, max(height - h - 1, 1)), width: w, height: h)
+        if rooms.any((o) => o.touches(r, 1)) { continue }
+        rooms.push(r)
+    }
+    if len(rooms) == 0 { rooms.push(Room(x: 1, y: 1, width: max(width - 2, 1), height: max(height - 2, 1))) }
+    for r in rooms { for y in r.y..r.y + r.height { for x in r.x..r.x + r.width { map.set(grid.Cell(x: x, y: y), ".") } } }
+
+    // Une cada sala con la más cercana de las ya unidas.
+    var links: list[(int, int)] = []
+    var joined = [0]
+    while len(joined) < len(rooms) {
+        var best = (0, 0)
+        var least = 1000000
+        for a in joined {
+            for b in 0..len(rooms) {
+                if joined.contains(b) { continue }
+                let d = rooms[a].center().distance(rooms[b].center())
+                if d < least {
+                    least = d
+                    best = (a, b)
+                }
+            }
+        }
+        links.push(best)
+        joined.push(best.1)
+        rooms[best.1].depth = rooms[best.0].depth + 1
+    }
+    for a in 0..len(rooms) {
+        for b in a + 1..len(rooms) {
+            let near = rooms[a].center().distance(rooms[b].center()) < (width + height) / 4
+            if near and not links.contains((a, b)) and not links.contains((b, a)) and dice.chance(loops) { links.push((a, b)) }
+        }
+    }
+    for (a, b) in links {
+        rooms[a].doors += 1
+        rooms[b].doors += 1
+        var at = rooms[a].center()
+        let to = rooms[b].center()
+        let sideways = dice.chance(0.5)
+        for turn in 0..2 {
+            while if (turn == 0) == sideways { at.x != to.x } else { at.y != to.y } {
+                if (turn == 0) == sideways { at.x += if to.x > at.x { 1 } else { -1 } } else { at.y += if to.y > at.y { 1 } else { -1 } }
+                if map.get(at) == "#" { map.set(at, ",") }
+            }
+        }
+    }
+    // Una puerta donde el pasillo entra a una sala por un hueco de una casilla.
+    for i, x in map.items {
+        if x != "," { continue }
+        let c = grid.Cell(x: i % width, y: i / width)
+        let g = (dx: int, dy: int) => map.get(c + grid.Cell(x: dx, y: dy)) ?? "#"
+        let upright = g(0, -1) == "#" and g(0, 1) == "#" and (g(-1, 0) == "." or g(1, 0) == ".")
+        let flat = g(-1, 0) == "#" and g(1, 0) == "#" and (g(0, -1) == "." or g(0, 1) == ".")
+        if upright or flat { map.set(c, "+") }
+    }
+    map.items = map.items.map((x) => if x == "," { "." } else { x })
+    return Dungeon(map: map, rooms: rooms, links: links)
+}
+
+// Cuevas: ruido que se suaviza solo. Quedan todas conectadas.
+pub fn cave(width: int, height: int, seed: int, filled: float = 0.45, rounds: int = 5) -> grid.Grid[text] {
+    var dice = random.from_seed(seed)
+    var map = grid.filled(width, height, "#")
+    let edge = (i: int) => i % width == 0 or i % width == width - 1 or i / width == 0 or i / width == height - 1
+    for i in 0..len(map.items) { if not edge(i) and not dice.chance(filled) { map.items[i] = "." } }
+    for _ in 0..rounds {
+        let old = map.items
+        for i in 0..len(old) {
+            if edge(i) { continue }
+            var walls = 0
+            for dy in -1..=1 { for dx in -1..=1 { if old[i + dy * width + dx] == "#" { walls += 1 } } }
+            map.items[i] = if walls >= 5 { "#" } else { "." }
+        }
+    }
+    // Se queda con la más grande, y une las demás o las tapa si son muy chicas.
+    var seen: dict[grid.Cell, bool] = []
+    var parts: list[list[grid.Cell]] = []
+    for i in 0..len(map.items) {
+        let c = grid.Cell(x: i % width, y: i / width)
+        if map.items[i] == "#" or seen.contains(c) { continue }
+        let part = map.region(c, (a, b) => a == b)
+        for p in part { seen[p] = true }
+        parts.push(part)
+    }
+    parts = parts.sorted_by((p) => -len(p))
+    for i, part in parts {
+        if i == 0 { continue }
+        if len(part) < 12 {
+            for c in part { map.set(c, "#") }
+            continue
+        }
+        var at = part[dice.int(0, len(part) - 1)]
+        let to = parts[0][dice.int(0, len(parts[0]) - 1)]
+        while at != to {
+            if at.x != to.x and (at.y == to.y or dice.chance(0.5)) { at.x += if to.x > at.x { 1 } else { -1 } } else { at.y += if to.y > at.y { 1 } else { -1 } }
+            map.set(at, ".")
+        }
+    }
+    return map
+}
+
+// Un laberinto donde hay un solo camino entre dos puntos. Con `loops` se abren atajos.
+// Los tamaños conviene que sean impares.
+pub fn maze(width: int, height: int, seed: int, loops: float = 0) -> grid.Grid[text] {
+    var dice = random.from_seed(seed)
+    var map = grid.filled(width, height, "#")
+    var path = [grid.Cell(x: 1, y: 1)]
+    map.set(path[0], ".")
+    while len(path) > 0 {
+        let c = path[len(path) - 1]
+        var ways: list[grid.Cell] = []
+        for (dx, dy) in [(2, 0), (-2, 0), (0, 2), (0, -2)] {
+            let n = c + grid.Cell(x: dx, y: dy)
+            if n.x > 0 and n.y > 0 and n.x < width - 1 and n.y < height - 1 and map.get(n) == "#" { ways.push(n) }
+        }
+        if let n = dice.pick(ways) {
+            map.set(grid.Cell(x: (c.x + n.x) / 2, y: (c.y + n.y) / 2), ".")
+            map.set(n, ".")
+            path.push(n)
+        } else { path.pop() }
+    }
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let c = grid.Cell(x: x, y: y)
+            let g = (dx: int, dy: int) => map.get(c + grid.Cell(x: dx, y: dy)) == "."
+            let between = (g(-1, 0) and g(1, 0) and not g(0, -1) and not g(0, 1)) or (g(0, -1) and g(0, 1) and not g(-1, 0) and not g(1, 0))
+            if map.get(c) == "#" and between and dice.chance(loops) { map.set(c, ".") }
+        }
+    }
+    return map
+}
+
+// ---- Mapas que se parecen a un ejemplo ----
+
+// Mira qué hay al lado de qué en `sample`, y arma un mapa nuevo con las mismas
+// reglas. `none` si no lo logra: conviene probar otra semilla.
+pub fn like(sample: list[text], width: int, height: int, seed: int) -> list[text]? {
+    // Las piezas son cuadrados de dos por dos del ejemplo.
+    let rows = sample.map((r) => r.chars())
+    var tiles: list[(text, text, text, text)] = []
+    var weights: list[float] = []
+    for y in 0..len(rows) - 1 {
+        for x in 0..min(len(rows[y]), len(rows[y + 1])) - 1 {
+            let t = (rows[y][x], rows[y][x + 1], rows[y + 1][x], rows[y + 1][x + 1])
+            if let i = tiles.index_of(t) { weights[i] += 1 } else {
+                tiles.push(t)
+                weights.push(1)
+            }
+        }
+    }
+    let n = len(tiles)
+    if n == 0 { return none }
+    // Qué piezas pueden ir a la derecha, a la izquierda, abajo y arriba.
+    var fits: list[list[list[bool]]] = []
+    for a in tiles {
+        fits.push([
+            tiles.map((b) => a.1 == b.0 and a.3 == b.2),
+            tiles.map((b) => a.0 == b.1 and a.2 == b.3),
+            tiles.map((b) => a.2 == b.0 and a.3 == b.1),
+            tiles.map((b) => a.0 == b.2 and a.1 == b.3),
+        ])
+    }
+    let w = width - 1
+    let h = height - 1
+    intentos: for attempt in 0..12 {
+        var dice = random.from_seed(seed * 31 + attempt)
+        var options = [[true; n]; w * h]
+        var left = [n; w * h]
+        while true {
+            // La casilla con menos opciones es la que se decide primero.
+            var at = -1
+            var least = 1000000.0
+            for i, k in left {
+                if k < 2 { continue }
+                let e = float(k) + dice.float() * 0.5
+                if e < least {
+                    least = e
+                    at = i
+                }
+            }
+            if at < 0 { break }
+            let pick = dice.weighted(weights.map((x) => x).zip_with(options[at], (x, ok) => if ok { x } else { 0 }))
+            options[at] = [false; n]
+            options[at][pick] = true
+            left[at] = 1
+            var todo = [at]
+            while let i = todo.pop() {
+                for side, step in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let x = i % w + step.0
+                    let y = i / w + step.1
+                    if x < 0 or y < 0 or x >= w or y >= h { continue }
+                    let j = y * w + x
+                    var changed = false
+                    for b in 0..n {
+                        if not options[j][b] { continue }
+                        var ok = false
+                        for a in 0..n {
+                            if options[i][a] and fits[a][side][b] {
+                                ok = true
+                                break
+                            }
+                        }
+                        if not ok {
+                            options[j][b] = false
+                            left[j] -= 1
+                            changed = true
+                        }
+                    }
+                    if left[j] == 0 { continue intentos }
+                    if changed { todo.push(j) }
+                }
+            }
+        }
+        let tile = (x: int, y: int) => tiles[options[min(y, h - 1) * w + min(x, w - 1)].index_of(true) ?? 0]
+        var out: list[text] = []
+        for y in 0..height {
+            var row = ""
+            for x in 0..width {
+                let t = tile(x, y)
+                row += if y < h { if x < w { t.0 } else { t.1 } } elif x < w { t.2 } else { t.3 }
+            }
+            out.push(row)
+        }
+        return out
+    }
+    return none
+}
+
+// ---- Ciudades ----
+
+pub struct Lot {
+    area: geometry.Rect
+    // Pisos: más altos hacia el centro.
+    floors: int
+    kind: text
+}
+
+pub struct City {
+    // El centro de cada calle, y su ancho.
+    streets: list[(geometry.Vec2, geometry.Vec2, float)]
+    lots: list[Lot]
+}
+
+pub fn city(area: geometry.Rect, seed: int, block: float = 60, street: float = 8) -> City {
+    var dice = random.from_seed(seed)
+    var streets: list[(geometry.Vec2, geometry.Vec2, float)] = []
+    var lots: list[Lot] = []
+    var todo = [(area, street * 1.5)]
+    let center = area.center()
+    while let (r, wide) = todo.pop() {
+        let long = max(r.width, r.height)
+        if long > block {
+            // Parte la zona en dos con una calle, no siempre por la mitad.
+            let at = dice.between(0.35, 0.65)
+            let next = max(wide * 0.8, street * 0.5)
+            if r.width >= r.height {
+                let x = r.x + r.width * at
+                streets.push((geometry.vec2(x, r.y), geometry.vec2(x, r.y + r.height), wide))
+                todo.push((geometry.Rect(x: r.x, y: r.y, width: x - r.x - wide / 2, height: r.height), next))
+                todo.push((geometry.Rect(x: x + wide / 2, y: r.y, width: r.x + r.width - x - wide / 2, height: r.height), next))
+            } else {
+                let y = r.y + r.height * at
+                streets.push((geometry.vec2(r.x, y), geometry.vec2(r.x + r.width, y), wide))
+                todo.push((geometry.Rect(x: r.x, y: r.y, width: r.width, height: y - r.y - wide / 2), next))
+                todo.push((geometry.Rect(x: r.x, y: y + wide / 2, width: r.width, height: r.y + r.height - y - wide / 2), next))
+            }
+            continue
+        }
+        // Cada manzana se reparte en terrenos.
+        let far = r.center().distance(center) / max(area.width, area.height) * 2
+        if dice.chance(0.08) {
+            lots.push(Lot(area: r.grown(-1), floors: 0, kind: "plaza"))
+            continue
+        }
+        let nx = max(math.round(r.width / 16), 1)
+        let ny = max(math.round(r.height / 16), 1)
+        for y in 0..ny {
+            for x in 0..nx {
+                // Los de adentro son patios.
+                if x > 0 and y > 0 and x < nx - 1 and y < ny - 1 { continue }
+                let lot = geometry.Rect(x: r.x + r.width * float(x) / float(nx), y: r.y + r.height * float(y) / float(ny), width: r.width / float(nx), height: r.height / float(ny))
+                let tall = math.pow(max(1 - far, 0.0), 2) * 18 * dice.between(0.4, 1.2) + dice.between(1, 3)
+                lots.push(Lot(area: lot.grown(-dice.between(0.5, 1.5)), floors: max(math.round(tall), 1), kind: if tall > 8 { "torre" } elif far < 0.6 { "local" } else { "casa" }))
+            }
+        }
+    }
+    return City(streets: streets, lots: lots)
+}
+
+// ---- Zonas según altura y humedad ----
+
+pub struct Biome {
+    name: text
+    // Entre qué alturas y humedades aparece, de 0 a 1.
+    height: (float, float)
+    wet: (float, float) = (0.0, 1.0)
+}
+
+pub let BIOMES = [
+    Biome(name: "mar", height: (0.0, 0.35)),
+    Biome(name: "playa", height: (0.35, 0.4)),
+    Biome(name: "desierto", height: (0.4, 0.7), wet: (0.0, 0.3)),
+    Biome(name: "pradera", height: (0.4, 0.7), wet: (0.3, 0.6)),
+    Biome(name: "bosque", height: (0.4, 0.7), wet: (0.6, 0.85)),
+    Biome(name: "pantano", height: (0.4, 0.55), wet: (0.85, 1.0)),
+    Biome(name: "montaña", height: (0.7, 0.88)),
+    Biome(name: "nieve", height: (0.88, 1.01)),
+]
+
+pub struct Climate {
+    ground: noise.Noise
+    rain: noise.Noise
+    // Qué tan grandes son las zonas.
+    size: float = 200
+    biomes: list[Biome] = BIOMES
+
+    fn height(self, x: float, y: float) -> float { return math.clamp(self.ground.layers(x / self.size, y / self.size, 5) * 0.8 + 0.5, 0, 1) }
+    fn wet(self, x: float, y: float) -> float { return math.clamp(self.rain.layers(x / self.size / 1.7, y / self.size / 1.7, 3) * 0.9 + 0.5, 0, 1) }
+    fn at(self, x: float, y: float) -> text {
+        let h = self.height(x, y)
+        let w = self.wet(x, y)
+        return self.biomes.find((b) => h >= b.height.0 and h < b.height.1 and w >= b.wet.0 and w <= b.wet.1)?.name ?? "pradera"
+    }
+}
+
+pub fn climate(seed: int, size: float = 200) -> Climate {
+    return Climate(ground: noise.from_seed(seed), rain: noise.from_seed(seed + 1000), size: size)
+}
+
+// ---- Nombres ----
+
+// Aprende de una lista de nombres e inventa otros parecidos.
+pub struct Names {
+    private next: dict[text, list[text]]
+    private known: list[text]
+
+    fn invent(self, seed: int, shortest: int = 4, longest: int = 10) -> text {
+        var dice = random.from_seed(seed)
+        for _ in 0..200 {
+            var out = "^^"
+            while true {
+                let cs = out.chars()
+                let c = dice.pick(self.next[cs[len(cs) - 2] + cs[len(cs) - 1]] ?? ["$"]) ?? "$"
+                if c == "$" or len(cs) > longest + 2 { break }
+                out += c
+            }
+            let name = out.replace("^", "")
+            if len(name) >= shortest and len(name) <= longest and not self.known.contains(name) { return name.capitalized() }
+        }
+        return (dice.pick(self.known) ?? "").capitalized()
+    }
+}
+
+pub fn learn_names(examples: list[text]) -> Names {
+    var next: dict[text, list[text]] = []
+    for e in examples {
+        let cs = ("^^" + e.lower() + "$").chars()
+        for i in 0..len(cs) - 2 {
+            let key = cs[i] + cs[i + 1]
+            if not next.contains(key) { next[key] = [] }
+            next[key].push(cs[i + 2])
+        }
+    }
+    return Names(next: next, known: examples.map((e) => e.lower()))
+}

@@ -1,0 +1,557 @@
+---
+import geometry, math
+---
+
+// Encontrar rápido lo que está cerca, sin mirar todos los objetos uno por uno.
+//
+//   var near: spatial.Hash2D = spatial.hash2d(64)
+//   near.add(enemy, position)
+//   for id in near.around(player, 100) { ... }
+//
+// `Hash2D` y `Hash3D` sirven para miles de objetos que se mueven. `Quadtree` y
+// `Octree`, para objetos de tamaños muy distintos y mundos enormes.
+
+let FAR = 1000000000000.0
+
+// ---- Casillas ----
+
+pub struct Hash2D {
+    size: float
+    private cells: dict[(int, int), list[int]] = []
+    private places: dict[int, geometry.Vec2] = []
+
+    private fn cell(self, p: geometry.Vec2) -> (int, int) {
+        return (math.floor(p.x / self.size), math.floor(p.y / self.size))
+    }
+
+    fn count(self) -> int { return len(self.places) }
+    fn has(self, id: int) -> bool { return self.places.contains(id) }
+    fn position(self, id: int) -> geometry.Vec2? { return self.places[id] }
+
+    // Agrega un objeto, o lo cambia de lugar si ya estaba.
+    fn add(var self, id: int, at: geometry.Vec2) {
+        let to = self.cell(at)
+        if let old = self.places[id] {
+            self.places[id] = at
+            if self.cell(old) == to { return }
+            self.take_out(id, self.cell(old))
+        }
+        self.places[id] = at
+        if not self.cells.contains(to) { self.cells[to] = [] }
+        self.cells[to].push(id)
+    }
+
+    private fn take_out(var self, id: int, from: (int, int)) {
+        if let i = (self.cells[from] ?? []).index_of(id) {
+            let last = self.cells[from].pop() ?? id
+            if last != id { self.cells[from][i] = last }
+        }
+        if len(self.cells[from] ?? []) == 0 { self.cells.remove(from) }
+    }
+
+    fn remove(var self, id: int) {
+        if let old = self.places.remove(id) { self.take_out(id, self.cell(old)) }
+    }
+
+    fn clear(var self) {
+        self.cells = []
+        self.places = []
+    }
+
+    // Los que están a menos de `radius`, sin ningún orden.
+    fn around(self, center: geometry.Vec2, radius: float) -> list[int] {
+        var out: list[int] = []
+        let (x0, y0) = self.cell(geometry.vec2(center.x - radius, center.y - radius))
+        let (x1, y1) = self.cell(geometry.vec2(center.x + radius, center.y + radius))
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for id in self.cells[(x, y)] ?? [] {
+                    if let p = self.places[id] { if (p - center).length_squared() <= radius * radius { out.push(id) } }
+                }
+            }
+        }
+        return out
+    }
+
+    fn inside(self, area: geometry.Rect) -> list[int] {
+        var out: list[int] = []
+        let (x0, y0) = self.cell(area.corner())
+        let (x1, y1) = self.cell(area.at(1, 1))
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                for id in self.cells[(x, y)] ?? [] {
+                    if let p = self.places[id] { if area.contains(p) { out.push(id) } }
+                }
+            }
+        }
+        return out
+    }
+
+    // El más cercano, sin contar a `skip`. No busca más lejos que `radius`.
+    fn nearest(self, center: geometry.Vec2, radius: float, skip: int = -1) -> int? {
+        var best: int? = none
+        var least = radius * radius
+        for id in self.around(center, radius) {
+            if id == skip { continue }
+            if let p = self.places[id] {
+                let d = (p - center).length_squared()
+                if d <= least {
+                    least = d
+                    best = id
+                }
+            }
+        }
+        return best
+    }
+
+    // Todos los pares que están a menos de `radius`. Cada par sale una vez.
+    fn pairs(self, radius: float) -> list[(int, int)] {
+        var out: list[(int, int)] = []
+        for id, p in self.places {
+            for other in self.around(p, radius) { if other > id { out.push((id, other)) } }
+        }
+        return out
+    }
+}
+
+// Casillas de lado `size`: conviene que sea parecido al radio con que se busca.
+pub fn hash2d(size: float) -> Hash2D { return Hash2D(size: max(size, 0.001)) }
+
+pub struct Hash3D {
+    size: float
+    private cells: dict[(int, int, int), list[int]] = []
+    private places: dict[int, geometry.Vec3] = []
+
+    private fn cell(self, p: geometry.Vec3) -> (int, int, int) {
+        return (math.floor(p.x / self.size), math.floor(p.y / self.size), math.floor(p.z / self.size))
+    }
+
+    fn count(self) -> int { return len(self.places) }
+    fn has(self, id: int) -> bool { return self.places.contains(id) }
+    fn position(self, id: int) -> geometry.Vec3? { return self.places[id] }
+
+    fn add(var self, id: int, at: geometry.Vec3) {
+        let to = self.cell(at)
+        if let old = self.places[id] {
+            self.places[id] = at
+            if self.cell(old) == to { return }
+            self.take_out(id, self.cell(old))
+        }
+        self.places[id] = at
+        if not self.cells.contains(to) { self.cells[to] = [] }
+        self.cells[to].push(id)
+    }
+
+    private fn take_out(var self, id: int, from: (int, int, int)) {
+        if let i = (self.cells[from] ?? []).index_of(id) {
+            let last = self.cells[from].pop() ?? id
+            if last != id { self.cells[from][i] = last }
+        }
+        if len(self.cells[from] ?? []) == 0 { self.cells.remove(from) }
+    }
+
+    fn remove(var self, id: int) {
+        if let old = self.places.remove(id) { self.take_out(id, self.cell(old)) }
+    }
+
+    fn clear(var self) {
+        self.cells = []
+        self.places = []
+    }
+
+    fn around(self, center: geometry.Vec3, radius: float) -> list[int] {
+        var out: list[int] = []
+        let r = geometry.vec3(radius, radius, radius)
+        let (x0, y0, z0) = self.cell(center - r)
+        let (x1, y1, z1) = self.cell(center + r)
+        for z in z0..=z1 {
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    for id in self.cells[(x, y, z)] ?? [] {
+                        if let p = self.places[id] {
+                            let d = p - center
+                            if d.dot(d) <= radius * radius { out.push(id) }
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    fn nearest(self, center: geometry.Vec3, radius: float, skip: int = -1) -> int? {
+        var best: int? = none
+        var least = radius
+        for id in self.around(center, radius) {
+            if id == skip { continue }
+            if let p = self.places[id] {
+                let d = p.distance(center)
+                if d <= least {
+                    least = d
+                    best = id
+                }
+            }
+        }
+        return best
+    }
+}
+
+pub fn hash3d(size: float) -> Hash3D { return Hash3D(size: max(size, 0.001)) }
+
+// ---- Árboles ----
+
+struct Entry {
+    id: int
+    area: geometry.Rect
+}
+
+struct Quad {
+    area: geometry.Rect
+    items: list[Entry] = []
+    // Los cuatro de adentro, o ninguno.
+    parts: list[int] = []
+}
+
+// Divide el espacio en cuatro, y cada parte en cuatro, donde hay muchas cosas.
+pub struct Quadtree {
+    private quads: list[Quad]
+    private where: dict[int, int] = []
+    // Cuántas cosas hay en una parte antes de dividirla, y hasta qué nivel.
+    limit: int = 8
+    depth: int = 10
+
+    fn count(self) -> int { return len(self.where) }
+    fn has(self, id: int) -> bool { return self.where.contains(id) }
+
+    fn add(var self, id: int, area: geometry.Rect) {
+        self.remove(id)
+        self.put(0, Entry(id: id, area: area), 0)
+    }
+    fn add_point(var self, id: int, p: geometry.Vec2) { self.add(id, geometry.Rect(x: p.x, y: p.y)) }
+
+    private fn put(var self, at: int, e: Entry, level: int) {
+        if let next = self.child(at, e.area) {
+            self.put(next, e, level + 1)
+            return
+        }
+        self.quads[at].items.push(e)
+        self.where[e.id] = at
+        if len(self.quads[at].items) > self.limit and level < self.depth and len(self.quads[at].parts) == 0 {
+            self.divide(at, level)
+        }
+    }
+
+    // La parte donde cabe entera, si hay.
+    private fn child(self, at: int, area: geometry.Rect) -> int? {
+        for i in self.quads[at].parts { if self.quads[i].area.encloses(area) { return i } }
+        return none
+    }
+
+    private fn divide(var self, at: int, level: int) {
+        let a = self.quads[at].area
+        let w = a.width / 2
+        let h = a.height / 2
+        for i in 0..4 {
+            let area = geometry.Rect(x: a.x + w * float(i % 2), y: a.y + h * float(i / 2), width: w, height: h)
+            self.quads[at].parts.push(len(self.quads))
+            self.quads.push(Quad(area: area))
+        }
+        let items = self.quads[at].items
+        self.quads[at].items = []
+        for e in items { self.put(at, e, level) }
+    }
+
+    fn remove(var self, id: int) {
+        if let at = self.where.remove(id) { self.quads[at].items = self.quads[at].items.filter((e) => e.id != id) }
+    }
+
+    fn clear(var self) {
+        self.quads = [Quad(area: self.quads[0].area)]
+        self.where = []
+    }
+
+    // Los que tocan esa zona.
+    fn touching(self, area: geometry.Rect) -> list[int] {
+        var out: list[int] = []
+        var todo = [0]
+        while let at = todo.pop() {
+            let q = self.quads[at]
+            for e in q.items { if touches(e.area, area) { out.push(e.id) } }
+            for i in q.parts { if touches(self.quads[i].area, area) { todo.push(i) } }
+        }
+        return out
+    }
+
+    fn around(self, center: geometry.Vec2, radius: float) -> list[int] {
+        let zone = geometry.Rect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        var out: list[int] = []
+        var todo = [0]
+        while let at = todo.pop() {
+            let q = self.quads[at]
+            for e in q.items { if e.area.closest(center).distance(center) <= radius { out.push(e.id) } }
+            for i in q.parts { if touches(self.quads[i].area, zone) { todo.push(i) } }
+        }
+        return out
+    }
+
+    fn nearest(self, center: geometry.Vec2) -> int? {
+        var best: int? = none
+        var least = FAR
+        var todo = [0]
+        while let at = todo.pop() {
+            let q = self.quads[at]
+            if at != 0 and q.area.closest(center).distance(center) > least { continue }
+            for e in q.items {
+                let d = e.area.closest(center).distance(center)
+                if d < least {
+                    least = d
+                    best = e.id
+                }
+            }
+            // La parte más cercana queda al final, que es la primera en salir.
+            for i in q.parts.sorted_by((i) => -self.quads[i].area.closest(center).distance(center)) { todo.push(i) }
+        }
+        return best
+    }
+}
+
+fn touches(a: geometry.Rect, b: geometry.Rect) -> bool {
+    return a.x <= b.x + b.width and b.x <= a.x + a.width and a.y <= b.y + b.height and b.y <= a.y + a.height
+}
+
+// Lo que quede fuera de `area` también se guarda, pero buscarlo es más lento.
+pub fn quadtree(area: geometry.Rect) -> Quadtree { return Quadtree(quads: [Quad(area: area)]) }
+
+struct Entry3 {
+    id: int
+    area: geometry.Box3
+}
+
+struct Oct {
+    area: geometry.Box3
+    items: list[Entry3] = []
+    parts: list[int] = []
+}
+
+// Como `Quadtree`, en 3D: cada parte se divide en ocho.
+pub struct Octree {
+    private octs: list[Oct]
+    private where: dict[int, int] = []
+    limit: int = 8
+    depth: int = 8
+
+    fn count(self) -> int { return len(self.where) }
+    fn has(self, id: int) -> bool { return self.where.contains(id) }
+
+    fn add(var self, id: int, area: geometry.Box3) {
+        self.remove(id)
+        self.put(0, Entry3(id: id, area: area), 0)
+    }
+    fn add_point(var self, id: int, p: geometry.Vec3) { self.add(id, geometry.Box3(low: p, high: p)) }
+
+    private fn put(var self, at: int, e: Entry3, level: int) {
+        for i in self.octs[at].parts {
+            let a = self.octs[i].area
+            if a.contains(e.area.low) and a.contains(e.area.high) {
+                self.put(i, e, level + 1)
+                return
+            }
+        }
+        self.octs[at].items.push(e)
+        self.where[e.id] = at
+        if len(self.octs[at].items) > self.limit and level < self.depth and len(self.octs[at].parts) == 0 {
+            self.divide(at, level)
+        }
+    }
+
+    private fn divide(var self, at: int, level: int) {
+        let a = self.octs[at].area
+        let half = a.size() / 2
+        for i in 0..8 {
+            let low = a.low + geometry.vec3(half.x * float(i % 2), half.y * float(i / 2 % 2), half.z * float(i / 4))
+            self.octs[at].parts.push(len(self.octs))
+            self.octs.push(Oct(area: geometry.Box3(low: low, high: low + half)))
+        }
+        let items = self.octs[at].items
+        self.octs[at].items = []
+        for e in items { self.put(at, e, level) }
+    }
+
+    fn remove(var self, id: int) {
+        if let at = self.where.remove(id) { self.octs[at].items = self.octs[at].items.filter((e) => e.id != id) }
+    }
+
+    fn clear(var self) {
+        self.octs = [Oct(area: self.octs[0].area)]
+        self.where = []
+    }
+
+    // Los que cumplen `f`, que recibe la caja de cada parte y de cada objeto.
+    fn where_area(self, f: fn(geometry.Box3) -> bool) -> list[int] {
+        var out: list[int] = []
+        var todo = [0]
+        while let at = todo.pop() {
+            let o = self.octs[at]
+            for e in o.items { if f(e.area) { out.push(e.id) } }
+            for i in o.parts { if f(self.octs[i].area) { todo.push(i) } }
+        }
+        return out
+    }
+
+    fn touching(self, area: geometry.Box3) -> list[int] { return self.where_area((b) => b.touches(area)) }
+    fn around(self, center: geometry.Vec3, radius: float) -> list[int] {
+        return self.where_area((b) => b.closest(center).distance(center) <= radius)
+    }
+    // Los que ve una cámara.
+    fn seen(self, view: Frustum) -> list[int] { return self.where_area((b) => view.sees_box(b)) }
+    // Los que cruza un rayo antes de llegar a `far`.
+    fn along(self, ray: geometry.Ray, far: float) -> list[int] {
+        return self.where_area((b) => b.contains(ray.origin) or (ray.hit_box(b) ?? FAR) <= far)
+    }
+}
+
+pub fn octree(area: geometry.Box3) -> Octree { return Octree(octs: [Oct(area: area)]) }
+
+// ---- Figuras que envuelven ----
+
+// La esfera más simple que rodea algo.
+pub struct Sphere {
+    center: geometry.Vec3 = geometry.Vec3()
+    radius: float = 0
+
+    fn contains(self, p: geometry.Vec3) -> bool { return p.distance(self.center) <= self.radius }
+    fn touches(self, o: Sphere) -> bool { return o.center.distance(self.center) <= self.radius + o.radius }
+    fn touches_box(self, b: geometry.Box3) -> bool { return self.contains(b.closest(self.center)) }
+
+    fn including(self, p: geometry.Vec3) -> Sphere {
+        let d = p.distance(self.center)
+        if d <= self.radius { return self }
+        let r = (d + self.radius) / 2
+        return Sphere(center: self.center.lerp(p, (r - self.radius) / d), radius: r)
+    }
+
+    fn union(self, o: Sphere) -> Sphere {
+        let d = o.center.distance(self.center)
+        if d + o.radius <= self.radius { return self }
+        if d + self.radius <= o.radius { return o }
+        let r = (d + self.radius + o.radius) / 2
+        return Sphere(center: self.center.lerp(o.center, (r - self.radius) / d), radius: r)
+    }
+}
+
+pub fn sphere_around(points: list[geometry.Vec3]) -> Sphere {
+    if len(points) == 0 { return Sphere() }
+    // Desde los dos puntos más separados que se encuentran en dos vueltas.
+    let a = points.max_by((p) => p.distance(points[0])) ?? points[0]
+    let b = points.max_by((p) => p.distance(a)) ?? a
+    var out = Sphere(center: a.lerp(b, 0.5), radius: a.distance(b) / 2)
+    for p in points { out = out.including(p) }
+    return out
+}
+
+// Una caja girada.
+pub struct OrientedBox {
+    center: geometry.Vec3 = geometry.Vec3()
+    // La mitad de cada lado.
+    half: geometry.Vec3 = geometry.Vec3(x: 0.5, y: 0.5, z: 0.5)
+    rotation: geometry.Quaternion = geometry.Quaternion()
+
+    fn axes(self) -> list[geometry.Vec3] {
+        let r = self.rotation
+        return [r.rotate(geometry.vec3(1, 0, 0)), r.rotate(geometry.vec3(0, 1, 0)), r.rotate(geometry.vec3(0, 0, 1))]
+    }
+
+    fn corners(self) -> list[geometry.Vec3] {
+        var out: list[geometry.Vec3] = []
+        for i in 0..8 {
+            let s = geometry.vec3(float(i % 2 * 2 - 1), float(i / 2 % 2 * 2 - 1), float(i / 4 * 2 - 1))
+            out.push(self.center + self.rotation.rotate(self.half.scaled(s)))
+        }
+        return out
+    }
+
+    fn local(self, p: geometry.Vec3) -> geometry.Vec3 { return self.rotation.inverse().rotate(p - self.center) }
+
+    fn closest(self, p: geometry.Vec3) -> geometry.Vec3 {
+        let q = self.local(p).max(-self.half).min(self.half)
+        return self.center + self.rotation.rotate(q)
+    }
+    fn contains(self, p: geometry.Vec3) -> bool {
+        let q = self.local(p).abs()
+        return q.x <= self.half.x and q.y <= self.half.y and q.z <= self.half.z
+    }
+    fn touches_sphere(self, s: Sphere) -> bool { return s.contains(self.closest(s.center)) }
+
+    // Dos cajas no se tocan si, miradas desde algún lado, hay un espacio entre ellas.
+    fn touches(self, o: OrientedBox) -> bool {
+        let a = self.axes()
+        let b = o.axes()
+        let gap = o.center - self.center
+        var tries = a + b
+        for x in a { for y in b { tries.push(x.cross(y)) } }
+        for axis in tries {
+            if axis.dot(axis) < 0.000001 { continue }
+            let reach = reach_of(self.half, a, axis) + reach_of(o.half, b, axis)
+            if abs(gap.dot(axis)) > reach { return false }
+        }
+        return true
+    }
+
+    fn hit(self, ray: geometry.Ray) -> float? {
+        let turned = geometry.Ray(origin: self.local(ray.origin), direction: self.rotation.inverse().rotate(ray.direction))
+        return turned.hit_box(geometry.Box3(low: -self.half, high: self.half))
+    }
+
+    // La caja sin girar que la rodea.
+    fn bounds(self) -> geometry.Box3 {
+        let c = self.corners()
+        var out = geometry.Box3(low: c[0], high: c[0])
+        for p in c { out = out.including(p) }
+        return out
+    }
+}
+
+fn reach_of(half: geometry.Vec3, axes: list[geometry.Vec3], along: geometry.Vec3) -> float {
+    return half.x * abs(axes[0].dot(along)) + half.y * abs(axes[1].dot(along)) + half.z * abs(axes[2].dot(along))
+}
+
+// Lo que ve una cámara: seis planos que miran hacia adentro.
+pub struct Frustum {
+    planes: list[geometry.Plane]
+
+    fn contains(self, p: geometry.Vec3) -> bool { return self.planes.all((s) => s.distance_to(p) >= 0) }
+    fn sees_sphere(self, s: Sphere) -> bool { return self.planes.all((p) => p.distance_to(s.center) >= -s.radius) }
+
+    // Puede decir que sí de una caja grande que apenas queda fuera, nunca al revés.
+    fn sees_box(self, b: geometry.Box3) -> bool {
+        for p in self.planes {
+            let far = geometry.vec3(
+                if p.normal.x > 0 { b.high.x } else { b.low.x },
+                if p.normal.y > 0 { b.high.y } else { b.low.y },
+                if p.normal.z > 0 { b.high.z } else { b.low.z },
+            )
+            if p.distance_to(far) < 0 { return false }
+        }
+        return true
+    }
+}
+
+// `angle` es cuánto abarca hacia arriba y abajo, y `aspect` el ancho dividido por el alto.
+pub fn frustum(eye: geometry.Vec3, target: geometry.Vec3, angle: float, aspect: float, near: float, far: float) -> Frustum {
+    let front = (target - eye).normalized()
+    var up = geometry.vec3(0, 1, 0)
+    if abs(front.y) > 0.999 { up = geometry.vec3(0, 0, 1) }
+    let right = front.cross(up).normalized()
+    up = right.cross(front)
+    let high = math.tan(angle / 2)
+    let wide = high * aspect
+    let plane = (n: geometry.Vec3, p: geometry.Vec3) => geometry.Plane(normal: n.normalized(), distance: n.normalized().dot(p))
+    return Frustum(planes: [
+        plane(front, eye + front * near),
+        plane(-front, eye + front * far),
+        plane(front * wide + right, eye),
+        plane(front * wide - right, eye),
+        plane(front * high + up, eye),
+        plane(front * high - up, eye),
+    ])
+}

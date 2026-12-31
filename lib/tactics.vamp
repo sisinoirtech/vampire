@@ -1,0 +1,165 @@
+---
+import geometry, math
+---
+
+// Enemigos que recuerdan, se cubren y pelean en grupo.
+//
+//   var mind = tactics.Awareness()
+//   mind.update(sees, player, dt)
+//   match mind.state() { Alert: ... , Searching: ... , Calm: ... }
+
+pub enum Alarm {
+    Calm
+    // Notó algo, pero no está seguro.
+    Suspicious
+    Alert
+    // Lo perdió de vista y va adonde lo vio por última vez.
+    Searching
+}
+
+// Lo que un enemigo sabe del jugador.
+pub struct Awareness {
+    // Segundos viéndolo para darse cuenta, y segundos que lo busca después.
+    notice: float = 0.6
+    search: float = 8
+    // De 0 a 1: para el signo de pregunta que se va llenando.
+    level: float = 0
+    last_seen: geometry.Vec3 = geometry.Vec3()
+    last_velocity: geometry.Vec3 = geometry.Vec3()
+    since: float = 1000000
+    private alert: bool = false
+    private seen: bool = false
+
+    // `clear` es qué tan bien lo ve: de cerca y con luz, 1.
+    fn update(var self, sees: bool, target: geometry.Vec3, dt: float, clear: float = 1) {
+        if sees {
+            self.level = min(self.level + dt / max(self.notice, 0.001) * clear, 1.0)
+            if self.seen and dt > 0 { self.last_velocity = (target - self.last_seen) / dt }
+            self.last_seen = target
+            self.since = 0
+            if self.level >= 1 { self.alert = true }
+        } else {
+            self.since += dt
+            if self.alert and self.since > self.search {
+                self.alert = false
+                self.level = 0.5
+            }
+            if not self.alert { self.level = max(self.level - dt / (self.notice * 4), 0.0) }
+        }
+        self.seen = sees
+    }
+
+    // Un ruido, o un compañero que avisa.
+    fn hear(var self, at: geometry.Vec3, sure: bool = false) {
+        if self.seen { return }
+        self.last_seen = at
+        self.last_velocity = geometry.Vec3()
+        self.level = max(self.level, 0.6)
+        if sure {
+            self.alert = true
+            self.since = 0.01
+        }
+    }
+
+    fn state(self) -> Alarm {
+        if self.alert { return if self.seen { Alarm.Alert } else { Alarm.Searching } }
+        return if self.level > 0.3 { Alarm.Suspicious } else { Alarm.Calm }
+    }
+    // Dónde cree que está ahora.
+    fn guess(self) -> geometry.Vec3 { return self.last_seen + self.last_velocity * min(self.since, 1.5) }
+    fn forget(var self) {
+        self.alert = false
+        self.level = 0
+        self.since = 1000000
+    }
+}
+
+// Lugares para rodear a alguien sin amontonarse: uno para cada compañero, el que le
+// queda más cerca.
+pub fn surround(target: geometry.Vec3, members: list[geometry.Vec3], radius: float, start: float = 0) -> list[geometry.Vec3] {
+    let n = len(members)
+    var spots: list[geometry.Vec3] = []
+    for i in 0..n {
+        let a = start + math.TAU * float(i) / float(max(n, 1))
+        spots.push(target + geometry.vec3(math.cos(a) * radius, 0, math.sin(a) * radius))
+    }
+    return share(members, spots)
+}
+
+// Una formación detrás del que manda. Entrega el lugar de cada uno.
+pub fn formation(leader: geometry.Vec3, forward: geometry.Vec3, count: int, shape: text, gap: float = 1.5) -> list[geometry.Vec3] {
+    let front = geometry.vec3(forward.x, 0, forward.z).normalized()
+    let right = geometry.vec3(-front.z, 0, front.x)
+    var out: list[geometry.Vec3] = []
+    for i in 0..count {
+        let k = float(i / 2 + 1)
+        let side = if i % 2 == 0 { -1.0 } else { 1.0 }
+        out.push(leader + match shape {
+            "line": right * (side * k * gap)
+            "column": front * (-float(i + 1) * gap)
+            "circle": geometry.from_axis(geometry.vec3(0, 1, 0), math.TAU * float(i) / float(count)).rotate(front) * (gap * 2)
+            // "wedge": en punta de flecha.
+            else: right * (side * k * gap) - front * (k * gap)
+        })
+    }
+    return out
+}
+
+// Le da a cada uno el lugar libre más cercano, empezando por el que está más lejos.
+pub fn share(members: list[geometry.Vec3], spots: list[geometry.Vec3]) -> list[geometry.Vec3] {
+    var out = members
+    var free: list[int] = []
+    for i, _ in spots { free.push(i) }
+    let nearest = (p: geometry.Vec3) => spots.map((s) => s.distance(p)).min_by((d) => d) ?? 0
+    var order: list[int] = []
+    for i, _ in members { order.push(i) }
+    for i in order.sorted_by((i) => -nearest(members[i])) {
+        if let best = free.min_by((s) => spots[s].distance(members[i])) {
+            out[i] = spots[best]
+            free = free.filter((s) => s != best)
+        }
+    }
+    return out
+}
+
+pub struct Cover {
+    position: geometry.Vec3
+    // Qué tan bueno es, de mayor a menor.
+    score: float
+}
+
+// Busca dónde protegerse. `is_free` dice si no hay nada entre dos puntos.
+pub fn find_cover(from: geometry.Vec3, enemy: geometry.Vec3, spots: list[geometry.Vec3], is_free: fn(geometry.Vec3, geometry.Vec3) -> bool, reach: float = 20) -> list[Cover] {
+    var out: list[Cover] = []
+    for s in spots {
+        let walk = s.distance(from)
+        if walk > reach { continue }
+        let low = geometry.vec3(0, 0.5, 0)
+        let high = geometry.vec3(0, 1.6, 0)
+        let safe_low = not is_free(s + low, enemy + high)
+        let safe_high = not is_free(s + high, enemy + high)
+        if not safe_low { continue }
+        let far = s.distance(enemy)
+        // Prefiere cubierto entero, cerca, y ni pegado ni lejísimos del enemigo.
+        let score = (if safe_high { 2.0 } else { 1.0 }) - walk / reach + math.clamp(far / 8, 0, 1) - max(far - 20, 0.0) / 20
+        out.push(Cover(position: s, score: score))
+    }
+    return out.sorted_by((c) => -c.score)
+}
+
+// Lugares contra los que protegerse, alrededor de unas cajas.
+pub fn cover_spots(boxes: list[geometry.Box3], gap: float = 0.6) -> list[geometry.Vec3] {
+    var out: list[geometry.Vec3] = []
+    for b in boxes {
+        if b.size().y < 0.8 { continue }
+        for x in 0..max(math.round(b.size().x), 1) {
+            let at = b.low.x + (float(x) + 0.5) * b.size().x / float(max(math.round(b.size().x), 1))
+            out += [geometry.vec3(at, b.low.y, b.low.z - gap), geometry.vec3(at, b.low.y, b.high.z + gap)]
+        }
+        for z in 0..max(math.round(b.size().z), 1) {
+            let at = b.low.z + (float(z) + 0.5) * b.size().z / float(max(math.round(b.size().z), 1))
+            out += [geometry.vec3(b.low.x - gap, b.low.y, at), geometry.vec3(b.high.x + gap, b.low.y, at)]
+        }
+    }
+    return out
+}

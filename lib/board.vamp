@@ -1,0 +1,197 @@
+---
+import grid, random
+---
+
+// Tableros con fichas, y juegos de unir tres.
+//
+//   var b: board.Board[text] = board.new(8, 8)
+//   b.put(grid.Cell(x: 0, y: 1), "peón")
+//   b.slides(cell, board.ROOK, (p) => p == "peón")
+
+pub let ROOK = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+pub let BISHOP = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+pub let QUEEN = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
+pub let KNIGHT = [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)]
+
+pub struct Board[T] {
+    width: int
+    height: int
+    pieces: dict[grid.Cell, T] = []
+
+    fn contains(self, c: grid.Cell) -> bool { return c.x >= 0 and c.y >= 0 and c.x < self.width and c.y < self.height }
+    fn at(self, c: grid.Cell) -> T? { return self.pieces[c] }
+    fn is_free(self, c: grid.Cell) -> bool { return self.contains(c) and not self.pieces.contains(c) }
+    fn put(var self, c: grid.Cell, piece: T) { if self.contains(c) { self.pieces[c] = piece } }
+    fn take(var self, c: grid.Cell) -> T? { return self.pieces.remove(c) }
+
+    // Mueve una ficha. Entrega la que había ahí, si se la comió.
+    fn move(var self, from: grid.Cell, to: grid.Cell) -> T? {
+        let eaten = self.pieces.remove(to)
+        if let p = self.pieces.remove(from) { self.put(to, p) }
+        return eaten
+    }
+
+    // Hasta dónde puede deslizarse, como una torre. `blocks` dice con qué fichas no
+    // puede quedarse en el lugar (las propias). Las otras se pueden comer.
+    fn slides(self, from: grid.Cell, ways: list[(int, int)], blocks: fn(T) -> bool, most: int = 1000) -> list[grid.Cell] {
+        var out: list[grid.Cell] = []
+        for (dx, dy) in ways {
+            var c = from
+            for _ in 0..most {
+                c = c + grid.Cell(x: dx, y: dy)
+                if not self.contains(c) { break }
+                if let p = self.pieces[c] {
+                    if not blocks(p) { out.push(c) }
+                    break
+                }
+                out.push(c)
+            }
+        }
+        return out
+    }
+    // A dónde puede saltar, como un caballo o un rey.
+    fn jumps(self, from: grid.Cell, ways: list[(int, int)], blocks: fn(T) -> bool) -> list[grid.Cell] { return self.slides(from, ways, blocks, 1) }
+
+    // Las filas de al menos `size` fichas iguales según `same`: tres en raya, cuatro
+    // en línea.
+    fn lines(self, size: int, same: fn(T, T) -> bool) -> list[list[grid.Cell]] {
+        var out: list[list[grid.Cell]] = []
+        for (dx, dy) in [(1, 0), (0, 1), (1, 1), (1, -1)] {
+            let step = grid.Cell(x: dx, y: dy)
+            for c, p in self.pieces {
+                // Solo desde donde empieza.
+                if let before = self.pieces[c - step] { if same(before, p) { continue } }
+                var row = [c]
+                while let next = self.pieces[row[len(row) - 1] + step] {
+                    if not same(p, next) { break }
+                    row.push(row[len(row) - 1] + step)
+                }
+                if len(row) >= size { out.push(row) }
+            }
+        }
+        return out
+    }
+}
+
+pub fn new[T](width: int, height: int) -> Board[T] { return Board(width: width, height: height) }
+
+// ---- Unir tres ----
+
+// Una caída, para animarla.
+pub struct Fall {
+    from: grid.Cell
+    to: grid.Cell
+    kind: int
+}
+
+pub struct MatchThree {
+    width: int
+    height: int
+    kinds: int
+    // Por filas. -1 es un hueco.
+    cells: list[int]
+    score: int = 0
+    private dice: random.Random
+
+    fn get(self, x: int, y: int) -> int { return if x < 0 or y < 0 or x >= self.width or y >= self.height { -1 } else { self.cells[y * self.width + x] } }
+    fn set(var self, x: int, y: int, kind: int) { self.cells[y * self.width + x] = kind }
+
+    // Las que forman tres o más seguidas.
+    fn matches(self) -> list[grid.Cell] {
+        var found: dict[grid.Cell, bool] = []
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let k = self[x, y]
+                if k < 0 { continue }
+                for (dx, dy) in [(1, 0), (0, 1)] {
+                    if self[x + dx, y + dy] == k and self[x + dx * 2, y + dy * 2] == k {
+                        for i in 0..3 { found[grid.Cell(x: x + dx * i, y: y + dy * i)] = true }
+                    }
+                }
+            }
+        }
+        return found.keys()
+    }
+
+    // Cambia dos vecinas. Si no forma nada, las deja como estaban.
+    fn swap(var self, a: grid.Cell, b: grid.Cell) -> bool {
+        if abs(a.x - b.x) + abs(a.y - b.y) != 1 { return false }
+        let k = self[a.x, a.y]
+        self[a.x, a.y] = self[b.x, b.y]
+        self[b.x, b.y] = k
+        if len(self.matches()) > 0 { return true }
+        self[b.x, b.y] = self[a.x, a.y]
+        self[a.x, a.y] = k
+        return false
+    }
+
+    // Quita las que se juntaron, y suma puntos. `chain` es cuántas veces seguidas van.
+    fn clear(var self, chain: int = 1) -> int {
+        let all = self.matches()
+        for c in all { self[c.x, c.y] = -1 }
+        self.score += len(all) * 10 * chain
+        return len(all)
+    }
+
+    // Hace caer las de arriba y crea nuevas. Entrega las que se movieron.
+    fn drop(var self) -> list[Fall] {
+        var out: list[Fall] = []
+        for x in 0..self.width {
+            var to = self.height - 1
+            for y in self.height - 1..=0 step -1 {
+                let k = self[x, y]
+                if k < 0 { continue }
+                if y != to {
+                    self[x, to] = k
+                    self[x, y] = -1
+                    out.push(Fall(from: grid.Cell(x: x, y: y), to: grid.Cell(x: x, y: to), kind: k))
+                }
+                to -= 1
+            }
+            let missing = to + 1
+            for y in to..=0 step -1 {
+                let k = self.dice.int(0, self.kinds - 1)
+                self[x, y] = k
+                out.push(Fall(from: grid.Cell(x: x, y: y - missing), to: grid.Cell(x: x, y: y), kind: k))
+            }
+        }
+        return out
+    }
+
+    // Un movimiento que sirve, para dar una pista. `none` si hay que barajar.
+    fn hint(self) -> (grid.Cell, grid.Cell)? {
+        for y in 0..self.height {
+            for x in 0..self.width {
+                for (dx, dy) in [(1, 0), (0, 1)] {
+                    let a = grid.Cell(x: x, y: y)
+                    let b = grid.Cell(x: x + dx, y: y + dy)
+                    if b.x >= self.width or b.y >= self.height { continue }
+                    var copy = self
+                    if copy.swap(a, b) { return (a, b) }
+                }
+            }
+        }
+        return none
+    }
+
+    fn shuffle(var self) {
+        for _ in 0..100 {
+            self.cells = self.dice.shuffled(self.cells)
+            if len(self.matches()) == 0 and self.hint() != none { return }
+        }
+    }
+}
+
+// Empieza sin ningún trío hecho, y con al menos un movimiento posible.
+pub fn match_three(width: int, height: int, kinds: int, seed: int) -> MatchThree {
+    var out = MatchThree(width: width, height: height, kinds: kinds, cells: [-1; width * height], dice: random.from_seed(seed))
+    for y in 0..height {
+        for x in 0..width {
+            var k = out.dice.int(0, kinds - 1)
+            while (out[x - 1, y] == k and out[x - 2, y] == k) or (out[x, y - 1] == k and out[x, y - 2] == k) { k = (k + 1) % kinds }
+            out[x, y] = k
+        }
+    }
+    if out.hint() == none { out.shuffle() }
+    return out
+}

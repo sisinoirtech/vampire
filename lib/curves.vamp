@@ -1,0 +1,199 @@
+---
+import geometry, math
+---
+
+// Caminos curvos en 2D y 3D: rieles, rutas, cables y cámaras.
+//
+//   let rail = curves.through([a, b, c, d], false)
+//   let here = rail.frame(distance)        // lugar, dirección e inclinación
+//
+// `through` pasa por todos los puntos. `Bezier` usa manijas, como los programas de
+// dibujo.
+
+// Una curva con dos manijas, en 2D o 3D.
+pub struct Bezier {
+    a: geometry.Vec3
+    b: geometry.Vec3
+    c: geometry.Vec3
+    d: geometry.Vec3
+
+    fn at(self, t: float) -> geometry.Vec3 {
+        let u = 1.0 - t
+        return self.a * (u * u * u) + self.b * (3 * u * u * t) + self.c * (3 * u * t * t) + self.d * (t * t * t)
+    }
+
+    // Hacia dónde avanza en ese punto.
+    fn direction(self, t: float) -> geometry.Vec3 {
+        let u = 1.0 - t
+        let v = (self.b - self.a) * (u * u) + (self.c - self.b) * (2 * u * t) + (self.d - self.c) * (t * t)
+        return v.normalized()
+    }
+
+    fn length(self) -> float {
+        var out = 0.0
+        var last = self.a
+        for i in 1..=32 {
+            let p = self.at(float(i) / 32)
+            out += p.distance(last)
+            last = p
+        }
+        return out
+    }
+
+    // La corta en dos que juntas hacen la misma curva.
+    fn split(self, t: float) -> (Bezier, Bezier) {
+        let ab = self.a.lerp(self.b, t)
+        let bc = self.b.lerp(self.c, t)
+        let cd = self.c.lerp(self.d, t)
+        let left = ab.lerp(bc, t)
+        let right = bc.lerp(cd, t)
+        let middle = left.lerp(right, t)
+        return (Bezier(a: self.a, b: ab, c: left, d: middle), Bezier(a: middle, b: right, c: cd, d: self.d))
+    }
+}
+
+// Un lugar de la curva y cómo está orientado.
+pub struct Frame {
+    position: geometry.Vec3
+    forward: geometry.Vec3
+    up: geometry.Vec3
+
+    fn right(self) -> geometry.Vec3 { return self.forward.cross(self.up).normalized() }
+    fn transform(self) -> geometry.Transform3D {
+        return geometry.Transform3D(position: self.position, rotation: geometry.look_rotation(self.forward, self.up))
+    }
+}
+
+pub struct Curve3D {
+    points: list[geometry.Vec3]
+    // Cuánto se inclina en cada punto, en radianes, como una pista de carreras.
+    tilts: list[float] = []
+    closed: bool = false
+    // Las distancias ya medidas, para no calcularlas cada vez.
+    private marks: list[float] = []
+    private steps: int = 16
+
+    private fn parts(self) -> int { return if self.closed { len(self.points) } else { max(len(self.points) - 1, 0) } }
+
+    private fn point(self, i: int) -> geometry.Vec3 {
+        let n = len(self.points)
+        return if self.closed { self.points[(i % n + n) % n] } else { self.points[math.clamp(i, 0, n - 1)] }
+    }
+
+    // `t` va de 0 a la cantidad de tramos: `1.5` es la mitad del segundo.
+    fn at(self, t: float) -> geometry.Vec3 {
+        if len(self.points) == 0 { return geometry.Vec3() }
+        let i = math.clamp(math.floor(t), 0, max(self.parts() - 1, 0))
+        let u = t - float(i)
+        let p0 = self.point(i - 1)
+        let p1 = self.point(i)
+        let p2 = self.point(i + 1)
+        let p3 = self.point(i + 2)
+        return p1 + ((p2 - p0) * u + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * (u * u) + ((p1 - p2) * 3 + p3 - p0) * (u * u * u)) * 0.5
+    }
+
+    fn length(self) -> float { return self.marks.last() ?? 0.0 }
+
+    // En qué `t` se llevan recorridos tantos metros.
+    fn t_at(self, distance: float) -> float {
+        let n = len(self.marks)
+        if n < 2 { return 0 }
+        let total = self.length()
+        let d = if self.closed { math.wrap(distance, 0, max(total, 0.000001)) } else { math.clamp(distance, 0, total) }
+        var low = 0
+        var high = n - 1
+        while high - low > 1 {
+            let middle = (low + high) / 2
+            if self.marks[middle] <= d { low = middle } else { high = middle }
+        }
+        return (float(low) + math.part(self.marks[low], self.marks[high], d)) / float(self.steps)
+    }
+
+    fn at_distance(self, distance: float) -> geometry.Vec3 { return self.at(self.t_at(distance)) }
+
+    fn direction(self, distance: float) -> geometry.Vec3 {
+        let t = self.t_at(distance)
+        let most = float(self.parts())
+        let a = if self.closed { t - 0.01 } else { max(t - 0.01, 0.0) }
+        let b = if self.closed { t + 0.01 } else { min(t + 0.01, most) }
+        return (self.at(math.wrap(b, 0, most + 0.001)) - self.at(math.wrap(a, 0, most + 0.001))).normalized()
+    }
+
+    fn tilt(self, distance: float) -> float {
+        if len(self.tilts) == 0 { return 0 }
+        let t = self.t_at(distance)
+        let i = math.floor(t)
+        let n = len(self.tilts)
+        let pick = (k: int) => self.tilts[if self.closed { k % n } else { min(k, n - 1) }]
+        return math.lerp(pick(i), pick(i + 1), math.smooth(0, 1, t - float(i)))
+    }
+
+    // Todo lo que hace falta para poner algo sobre la curva.
+    fn frame(self, distance: float) -> Frame {
+        let forward = self.direction(distance)
+        var up = geometry.vec3(0, 1, 0)
+        if abs(forward.y) > 0.999 { up = geometry.vec3(0, 0, 1) }
+        let right = forward.cross(up).normalized()
+        up = right.cross(forward)
+        let tilted = geometry.from_axis(forward, self.tilt(distance)).rotate(up)
+        return Frame(position: self.at_distance(distance), forward: forward, up: tilted)
+    }
+
+    // Puntos separados siempre por la misma distancia.
+    fn sampled(self, step: float) -> list[geometry.Vec3] {
+        let n = max(math.ceil(self.length() / max(step, 0.0001)), 1)
+        var out: list[geometry.Vec3] = []
+        for i in 0..=n { out.push(self.at_distance(self.length() * float(i) / float(n) * 0.9999999)) }
+        return out
+    }
+
+    // A cuántos metros del comienzo está el lugar más cercano a `p`.
+    fn closest(self, p: geometry.Vec3) -> float {
+        var best = 0
+        for i in 1..len(self.marks) {
+            let t = (n: int) => float(n) / float(self.steps)
+            if self.at(t(i)).distance(p) < self.at(t(best)).distance(p) { best = i }
+        }
+        var low = self.marks[max(best - 1, 0)]
+        var high = self.marks[min(best + 1, len(self.marks) - 1)]
+        for _ in 0..20 {
+            let a = low + (high - low) / 3
+            let b = high - (high - low) / 3
+            if self.at_distance(a).distance(p) < self.at_distance(b).distance(p) { high = b } else { low = a }
+        }
+        return (low + high) / 2
+    }
+
+    // Vuelve a medirla. Hay que llamarla después de mover sus puntos.
+    fn update(var self) {
+        self.marks = [0.0]
+        var last = self.at(0)
+        var total = 0.0
+        for i in 1..=self.parts() * self.steps {
+            let p = self.at(float(i) / float(self.steps))
+            total += p.distance(last)
+            last = p
+            self.marks.push(total)
+        }
+    }
+}
+
+// Una curva suave que pasa por todos los puntos.
+pub fn through(points: list[geometry.Vec3], closed: bool = false, tilts: list[float] = []) -> Curve3D {
+    var out = Curve3D(points: points, closed: closed, tilts: tilts)
+    out.update()
+    return out
+}
+
+// La forma en que cuelga un cable entre dos puntos. `slack` es cuánto le sobra de
+// largo: 0.1 es un diez por ciento más.
+pub fn hanging(a: geometry.Vec3, b: geometry.Vec3, slack: float, count: int = 12) -> list[geometry.Vec3] {
+    let sag = a.distance(b) * math.sqrt(max(slack, 0.0) * 3 / 8)
+    var out: list[geometry.Vec3] = []
+    for i in 0..=count {
+        let t = float(i) / float(count)
+        let p = a.lerp(b, t)
+        out.push(p - geometry.vec3(0, sag * 4 * t * (1 - t), 0))
+    }
+    return out
+}

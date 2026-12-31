@@ -1,3 +1,7 @@
+---
+import geometry, math
+---
+
 // Números al azar. La misma semilla da siempre la misma serie, así que una
 // partida se puede repetir. No sirve para contraseñas ni nada secreto.
 
@@ -75,6 +79,42 @@ pub struct Random {
         }
         return out
     }
+
+    // ---- Lugares al azar ----
+
+    fn on_circle(var self, radius: float) -> geometry.Vec2 { return geometry.from_angle(self.between(0, math.TAU)) * radius }
+    fn in_circle(var self, radius: float) -> geometry.Vec2 { return self.on_circle(math.sqrt(self.float()) * radius) }
+
+    fn on_sphere(var self, radius: float) -> geometry.Vec3 { return self.in_cone(geometry.vec3(0, 1, 0), math.PI) * radius }
+    fn in_sphere(var self, radius: float) -> geometry.Vec3 { return self.on_sphere(math.pow(self.float(), 1.0 / 3) * radius) }
+
+    // Una dirección dentro de un cono: la dispersión de un arma o de un aerosol.
+    fn in_cone(var self, forward: geometry.Vec3, angle: float) -> geometry.Vec3 {
+        let y = self.between(math.cos(angle), 1)
+        let flat = self.on_circle(math.sqrt(max(1 - y * y, 0.0)))
+        return geometry.rotation_between(geometry.vec3(0, 1, 0), forward.normalized()).rotate(geometry.vec3(flat.x, y, flat.y))
+    }
+
+    fn in_rect(var self, area: geometry.Rect) -> geometry.Vec2 { return area.at(self.float(), self.float()) }
+    fn in_box(var self, box: geometry.Box3) -> geometry.Vec3 {
+        return box.low + box.size().scaled(geometry.vec3(self.float(), self.float(), self.float()))
+    }
+
+    fn in_triangle(var self, a: geometry.Vec3, b: geometry.Vec3, c: geometry.Vec3) -> geometry.Vec3 {
+        let u = math.sqrt(self.float())
+        let v = self.float()
+        return a * (1 - u) + b * (u * (1 - v)) + c * (u * v)
+    }
+
+    // Sobre una malla: `faces` va de a tres posiciones en `points`. Los triángulos
+    // grandes reciben más.
+    fn on_mesh(var self, points: list[geometry.Vec3], faces: list[int]) -> geometry.Vec3 {
+        let sizes = faces.chunks(3).map((f) => (points[f[1]] - points[f[0]]).cross(points[f[2]] - points[f[0]]).length())
+        let i = self.weighted(sizes) * 3
+        return self.in_triangle(points[faces[i]], points[faces[i + 1]], points[faces[i + 2]])
+    }
+
+    fn color(var self) -> int { return self.int(0, 0xffffff) }
 }
 
 pub fn from_seed(seed: int) -> Random {
@@ -85,4 +125,40 @@ pub fn from_seed(seed: int) -> Random {
     if r.b == MOD_B { r.b = 1 }
     for _ in 0..8 { r.next() }
     return r
+}
+
+// Llena una zona de puntos que nunca quedan a menos de `gap`: árboles, piedras, pasto.
+pub fn scattered(seed: int, area: geometry.Rect, gap: float) -> list[geometry.Vec2] {
+    var dice = from_seed(seed)
+    let size = gap / math.sqrt(2)
+    let cell = (p: geometry.Vec2) => (math.floor((p.x - area.x) / size), math.floor((p.y - area.y) / size))
+    var taken: dict[(int, int), geometry.Vec2] = []
+    let first = area.at(dice.float(), dice.float())
+    var out = [first]
+    taken[cell(first)] = first
+    var open = [first]
+    while len(open) > 0 {
+        let i = dice.int(0, len(open) - 1)
+        var found = false
+        probar: for _ in 0..20 {
+            let p = open[i] + geometry.from_angle(dice.between(0, math.TAU)) * dice.between(gap, gap * 2)
+            if not area.contains(p) { continue }
+            let (cx, cy) = cell(p)
+            for y in cy - 2..=cy + 2 {
+                for x in cx - 2..=cx + 2 {
+                    if let q = taken[(x, y)] { if q.distance(p) < gap { continue probar } }
+                }
+            }
+            taken[(cx, cy)] = p
+            out.push(p)
+            open.push(p)
+            found = true
+            break
+        }
+        if not found {
+            let last = open.pop() ?? first
+            if i < len(open) { open[i] = last }
+        }
+    }
+    return out
 }

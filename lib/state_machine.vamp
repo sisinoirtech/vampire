@@ -51,3 +51,57 @@ pub struct Machine[S: key] {
 }
 
 pub fn new[S: key](state: S) -> Machine[S] { return Machine(state: state, previous: state) }
+
+// ---- Estados dentro de estados ----
+//
+//   var m = state_machine.nested("ground/idle", [
+//       "ground": ["speed > 0.1": "ground/run", "jump": "air/rise"],
+//       "air": ["on_floor": "ground/idle"],
+//       "air/rise": ["falling": "air/fall"],
+//   ])
+//   m.update(dt, (what) => facts(what))
+//   m.is_in("air")        // también cuando está en "air/fall"
+
+pub struct Nested {
+    state: text
+    previous: text = ""
+    time: float = 0
+    rules: dict[text, dict[text, text]] = []
+    // Por qué cambió la última vez.
+    reason: text = ""
+
+    // Todos los estados que contienen al actual, de adentro hacia afuera.
+    fn path(self) -> list[text] {
+        var out = [self.state]
+        while out[len(out) - 1].contains("/") {
+            let parts = out[len(out) - 1].split("/")
+            out.push(parts.slice(0, len(parts) - 1).join("/"))
+        }
+        return out
+    }
+    fn is_in(self, state: text) -> bool { return self.path().contains(state) }
+
+    fn go(var self, state: text, reason: text = "") {
+        if state == self.state { return }
+        self.previous = self.state
+        self.state = state
+        self.reason = reason
+        self.time = 0
+    }
+
+    // Prueba las reglas del estado y de los que lo contienen. Verdadero si cambió.
+    fn update(var self, dt: float, is_true: fn(text) -> bool) -> bool {
+        self.time += dt
+        for s in self.path() {
+            for condition, next in self.rules[s] ?? [] {
+                if next != self.state and is_true(condition) {
+                    self.go(next, condition)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+}
+
+pub fn nested(first: text, rules: dict[text, dict[text, text]]) -> Nested { return Nested(state: first, rules: rules) }

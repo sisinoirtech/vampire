@@ -1,0 +1,98 @@
+// Manejar muchas funciones que se pausan: escenas, esperas y tutoriales.
+//
+//   fn door() -> fn() -> coroutine.Step[text]? {
+//       yield coroutine.Step.Say("abrir")
+//       yield coroutine.Step.Wait(2)
+//       yield coroutine.Step.Say("cerrar")
+//   }
+//
+//   var stage: coroutine.Stage[text] = coroutine.Stage()
+//   stage.start("puerta", door())
+//   for what in stage.update(dt) { ... }     // "abrir", y dos segundos después "cerrar"
+
+pub enum Step[T] {
+    // Espera esos segundos.
+    Wait(seconds: float)
+    // Espera hasta el próximo cuadro.
+    Next
+    // Espera a que alguien llame a `stage.signal(name)`.
+    Until(name: text)
+    // Avisa algo al juego, y sigue de inmediato.
+    Say(what: T)
+}
+
+struct Running[T] {
+    name: text
+    next: fn() -> Step[T]?
+    wait: float = 0
+    until: text = ""
+}
+
+pub struct Stage[T] {
+    private all: list[Running[T]] = []
+    private signals: list[text] = []
+
+    // Empieza una. Si ya había otra con ese nombre, la reemplaza.
+    fn start(var self, name: text, routine: fn() -> Step[T]?) {
+        self.stop(name)
+        self.all.push(Running(name: name, next: routine))
+    }
+    fn stop(var self, name: text) { self.all = self.all.filter((r) => r.name != name) }
+    fn stop_all(var self) { self.all = [] }
+    fn is_running(self, name: text) -> bool { return self.all.any((r) => r.name == name) }
+    fn count(self) -> int { return len(self.all) }
+    fn signal(var self, name: text) { self.signals.push(name) }
+
+    // Avanza todas. Entrega lo que avisaron en este cuadro, en orden.
+    fn update(var self, dt: float) -> list[T] {
+        var said: list[T] = []
+        var left: list[Running[T]] = []
+        for old in self.all {
+            var r = old
+            r.wait -= dt
+            if r.until != "" and self.signals.contains(r.until) { r.until = "" }
+            var alive = true
+            while r.wait <= 0 and r.until == "" {
+                if let s = (r.next)() {
+                    match s {
+                        // El tiempo que sobró se descuenta, para no atrasarse.
+                        Wait(seconds): r.wait += seconds
+                        Until(name): {
+                            r.wait = 0
+                            if not self.signals.contains(name) { r.until = name }
+                        }
+                        Next: {
+                            r.wait = 0
+                            break
+                        }
+                        Say(what): said.push(what)
+                    }
+                } else {
+                    alive = false
+                    break
+                }
+            }
+            if alive { left.push(r) }
+        }
+        self.all = left
+        self.signals = []
+        return said
+    }
+}
+
+// Espera con el tiempo de verdad, aunque el juego esté en pausa: basta con llamar a
+// `update` con ese tiempo.
+pub fn after[T](seconds: float, what: T) -> fn() -> Step[T]? {
+    yield Step.Wait(seconds)
+    yield Step.Say(what)
+}
+
+// Lo mismo cada tantos segundos, para siempre o `times` veces.
+pub fn every[T](seconds: float, what: T, times: int = 0) -> fn() -> Step[T]? {
+    var i = 0
+    while times == 0 or i < times {
+        yield Step.Wait(seconds)
+        yield Step.Say(what)
+        i += 1
+    }
+}

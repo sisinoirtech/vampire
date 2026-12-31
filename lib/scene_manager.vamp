@@ -1,0 +1,79 @@
+---
+import math
+---
+
+// Cambiar de pantalla con una transición: menú, juego, pausa, final.
+//
+//   var screens = scene_manager.new(Screen.Menu)
+//   screens.go(Screen.Game, 0.6)
+//   ...
+//   screens.update(dt)
+//   if screens.just_entered() { ... }          // preparar la pantalla nueva
+//   match screens.current() { ... }
+//   transition.fade(w, screens.cover(), window.BLACK)
+
+pub struct Manager[S] {
+    private stack: list[S]
+    private next: S? = none
+    private time: float = 0
+    private half: float = 0
+    private covering: bool = false
+    private fresh: bool = true
+
+    fn current(self) -> S { return self.stack[len(self.stack) - 1] }
+    // Cuántas hay abiertas: la pausa va encima del juego.
+    fn depth(self) -> int { return len(self.stack) }
+    fn below(self) -> list[S] { return self.stack.slice(0, len(self.stack) - 1) }
+
+    // Cambia de pantalla. La mitad del tiempo tapa la vieja y la otra mitad muestra
+    // la nueva.
+    fn go(var self, to: S, seconds: float = 0.5) {
+        self.next = to
+        self.half = max(seconds / 2, 0.0)
+        self.time = 0
+        self.covering = true
+        if self.half == 0 { self.swap() }
+    }
+
+    // Pone una encima, sin cerrar la de abajo.
+    fn push(var self, s: S) {
+        self.stack.push(s)
+        self.fresh = true
+    }
+    fn pop(var self) -> S? {
+        if len(self.stack) < 2 { return none }
+        self.fresh = true
+        return self.stack.pop()
+    }
+
+    private fn swap(var self) {
+        if let n = self.next { self.stack = [n] }
+        self.next = none
+        self.covering = false
+        self.time = 0
+        self.fresh = true
+    }
+
+    fn update(var self, dt: float) {
+        self.time += dt
+        if self.covering and self.time >= self.half { self.swap() }
+    }
+
+    // Cuánto tapar la pantalla: 0 nada y 1 todo.
+    fn cover(self) -> float {
+        if self.half == 0 { return 0 }
+        let t = math.clamp(self.time / self.half, 0, 1)
+        return if self.covering { t } else { 1 - t }
+    }
+
+    fn is_changing(self) -> bool { return self.covering or (self.half > 0 and self.time < self.half) }
+
+    // Verdadero una sola vez, al llegar a una pantalla.
+    fn just_entered(var self) -> bool {
+        let f = self.fresh
+        self.fresh = false
+        return f
+    }
+}
+
+pub fn new[S](first: S) -> Manager[S] { return Manager(stack: [first]) }

@@ -1,0 +1,118 @@
+---
+import math, geometry
+---
+
+// El tiempo del juego: pasos iguales, pausa, cámara lenta y golpes que congelan.
+//
+//   var clock = game_loop.Clock()
+//   while w.next_frame() {
+//       clock.frame(w.dt)
+//       while clock.step() { world.update(clock.length()) }     // siempre igual
+//       draw(world, clock.blend())
+//   }
+
+pub struct Clock {
+    // Cuántas veces por segundo se actualiza el juego.
+    rate: float = 60
+    // 1 es normal, 0.5 la mitad de rápido y 0 quieto.
+    speed: float = 1
+    paused: bool = false
+    // Si el equipo es lento, cuántos pasos se dan como máximo por cuadro. El resto
+    // se pierde, para que el juego no se trabe cada vez más.
+    most: int = 5
+    // Segundos de juego, y segundos de verdad.
+    time: float = 0
+    real: float = 0
+    steps: int = 0
+    private left: float = 0
+    private given: int = 0
+    private frozen: float = 0
+    private slow: float = 1
+    private slow_left: float = 0
+    private slow_fade: float = 0
+    // Lo que avanza el juego en este cuadro.
+    dt: float = 0
+    private frames: float = 0
+
+    fn length(self) -> float { return 1 / self.rate }
+
+    // Se llama una vez por cuadro, con lo que demoró de verdad.
+    fn frame(var self, dt: float) {
+        self.real += dt
+        self.frames = if self.frames == 0 { dt } else { math.lerp(self.frames, dt, 0.05) }
+        self.given = 0
+        self.dt = 0
+        if self.paused { return }
+        self.frozen = max(self.frozen - dt, 0.0)
+        if self.frozen > 0 { return }
+        self.slow_left = max(self.slow_left - dt, 0.0)
+        self.dt = dt * self.now_speed()
+        self.left = min(self.left + self.dt, self.length() * float(self.most))
+    }
+
+    fn now_speed(self) -> float {
+        if self.slow_left <= 0 { return self.speed }
+        // Vuelve de a poco a la velocidad normal.
+        let t = if self.slow_fade > 0 { math.clamp(self.slow_left / self.slow_fade, 0, 1) } else { 1.0 }
+        return self.speed * math.lerp(1, self.slow, t)
+    }
+
+    // Verdadero mientras quede un paso por dar.
+    fn step(var self) -> bool {
+        if self.left < self.length() - 0.0000001 or self.given >= self.most { return false }
+        self.left -= self.length()
+        self.given += 1
+        self.steps += 1
+        self.time += self.length()
+        return true
+    }
+
+    // Cuánto falta para el próximo paso, de 0 a 1. Dibujando entre el lugar anterior
+    // y el nuevo, todo se mueve suave aunque la pantalla vaya más rápido.
+    fn blend(self) -> float { return math.clamp(self.left / self.length(), 0, 1) }
+
+    // Congela un instante, para que un golpe se sienta.
+    fn hit_stop(var self, seconds: float) { self.frozen = max(self.frozen, seconds) }
+    // Cámara lenta por un rato. `fade` es cuánto demora en volver.
+    fn slow_motion(var self, speed: float, seconds: float, fade: float = 0.3) {
+        self.slow = speed
+        self.slow_left = seconds + fade
+        self.slow_fade = fade
+    }
+    fn is_frozen(self) -> bool { return self.paused or self.frozen > 0 }
+
+    fn fps(self) -> float { return if self.frames > 0 { 1 / self.frames } else { 0.0 } }
+}
+
+// Un lugar y el anterior, para dibujar entre los dos.
+pub struct Smooth2D {
+    now: geometry.Vec2 = geometry.Vec2()
+    before: geometry.Vec2 = geometry.Vec2()
+
+    // Al final de cada paso.
+    fn move_to(var self, p: geometry.Vec2) {
+        self.before = self.now
+        self.now = p
+    }
+    // Al aparecer en otro lado, sin recorrer el camino.
+    fn jump_to(var self, p: geometry.Vec2) {
+        self.before = p
+        self.now = p
+    }
+    fn at(self, blend: float) -> geometry.Vec2 { return self.before.lerp(self.now, blend) }
+}
+
+pub struct Smooth3D {
+    now: geometry.Transform3D = geometry.Transform3D()
+    before: geometry.Transform3D = geometry.Transform3D()
+
+    fn move_to(var self, t: geometry.Transform3D) {
+        self.before = self.now
+        self.now = t
+    }
+    fn jump_to(var self, t: geometry.Transform3D) {
+        self.before = t
+        self.now = t
+    }
+    fn at(self, blend: float) -> geometry.Transform3D { return self.before.lerp(self.now, blend) }
+}

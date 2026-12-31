@@ -1,0 +1,168 @@
+---
+import geometry, math, physics3d
+---
+
+// Personajes en primera y en tercera persona: miran, caminan, corren, se agachan,
+// saltan y suben escalones.
+//
+//   var me = first_person.Walker()
+//   me.look(w.mouse_motion() * 0.002)
+//   (world, me) = first_person.step(world, body, me, buttons, dt)
+//   camera.eye = me.eye(world.bodies[body].position)
+
+pub struct Buttons {
+    // `x` a los lados e `y` adelante, de -1 a 1.
+    move: geometry.Vec2 = geometry.Vec2()
+    jump: bool = false
+    run: bool = false
+    crouch: bool = false
+}
+
+pub struct Walker {
+    walk: float = 4.5
+    run: float = 7.5
+    crouch: float = 2
+    acceleration: float = 45
+    // En el aire casi no cambia de rumbo.
+    air: float = 8
+    jump_height: float = 1.1
+    gravity: float = 20
+    climb: float = 0.35
+    // Hasta qué inclinación se puede subir, en radianes.
+    steepest: float = 0.8
+    // Altura de los ojos desde el centro del cuerpo, de pie y agachado.
+    eyes: float = 0.7
+    low_eyes: float = 0.1
+    // Cuánto se mueve la vista al caminar. Con 0 no se mueve.
+    bob: float = 0.04
+
+    // Hacia dónde mira: al lado y arriba.
+    yaw: float = 0
+    pitch: float = 0
+    velocity: geometry.Vec3 = geometry.Vec3()
+    on_floor: bool = false
+    is_crouched: bool = false
+    jumped: bool = false
+    landed: bool = false
+    // Verdadero en el momento de cada paso, para el sonido.
+    stepped: bool = false
+    private height: float = 0.7
+    private walked: float = 0
+    private since_floor: float = 1
+    private wanted: float = 1
+    private held: bool = false
+
+    fn look(var self, by: geometry.Vec2) {
+        self.yaw = math.wrap(self.yaw - by.x, -math.PI, math.PI)
+        self.pitch = math.clamp(self.pitch - by.y, -1.5, 1.5)
+    }
+
+    fn forward(self) -> geometry.Vec3 {
+        let flat = math.cos(self.pitch)
+        return geometry.vec3(-math.sin(self.yaw) * flat, math.sin(self.pitch), -math.cos(self.yaw) * flat)
+    }
+    // Adelante y a la derecha, sin contar si mira hacia arriba.
+    fn flat_forward(self) -> geometry.Vec3 { return geometry.vec3(-math.sin(self.yaw), 0, -math.cos(self.yaw)) }
+    fn right(self) -> geometry.Vec3 { return geometry.vec3(math.cos(self.yaw), 0, -math.sin(self.yaw)) }
+
+    // Dónde poner la cámara.
+    fn eye(self, body: geometry.Vec3) -> geometry.Vec3 {
+        let sway = math.sin(self.walked * math.PI) * self.bob
+        let up = abs(math.cos(self.walked * math.PI)) * self.bob
+        return body + geometry.vec3(0, self.height + up - self.bob, 0) + self.right() * (sway * 0.5)
+    }
+
+    fn plan(var self, b: Buttons, dt: float) -> geometry.Vec3 {
+        self.jumped = false
+        self.is_crouched = b.crouch
+        self.height = math.damp(self.height, if b.crouch { self.low_eyes } else { self.eyes }, 12, dt)
+        self.since_floor = if self.on_floor { 0 } else { self.since_floor + dt }
+        self.wanted = if b.jump and not self.held { 0 } else { self.wanted + dt }
+        self.held = b.jump
+        let way = b.move.limit(1)
+        let speed = if b.crouch { self.crouch } elif b.run and way.y > 0.1 { self.run } else { self.walk }
+        let goal = (self.flat_forward() * way.y + self.right() * way.x) * speed
+        let flat = geometry.vec3(self.velocity.x, 0, self.velocity.z).toward(goal, (if self.on_floor { self.acceleration } else { self.air }) * dt)
+        var up = self.velocity.y - self.gravity * dt
+        if self.on_floor and up < 0 { up = -2 }
+        if self.wanted < 0.12 and self.since_floor < 0.1 {
+            up = math.sqrt(2 * self.gravity * self.jump_height)
+            self.wanted = 1
+            self.since_floor = 1
+            self.jumped = true
+        }
+        self.velocity = geometry.vec3(flat.x, up, flat.z)
+        // Dos metros y medio cada par de pasos.
+        let before = math.floor(self.walked)
+        if self.on_floor { self.walked += flat.length() * dt / 1.3 }
+        self.stepped = self.on_floor and math.floor(self.walked) != before
+        return self.velocity
+    }
+
+    fn settle(var self, s: physics3d.Slide) {
+        // Una pendiente muy inclinada no cuenta como suelo, y se resbala.
+        let steep = s.on_floor and s.normal.y > 0 and s.normal.y < math.cos(self.steepest)
+        self.velocity = s.velocity
+        if steep { self.velocity += geometry.vec3(s.normal.x, -s.normal.y, s.normal.z) * 1.5 }
+        let floor = s.on_floor and not steep and not self.jumped
+        self.landed = floor and not self.on_floor
+        self.on_floor = floor
+    }
+
+    // En tercera persona, el cuerpo gira hacia donde camina.
+    fn body_rotation(self, now: geometry.Quaternion, dt: float) -> geometry.Quaternion {
+        let v = geometry.vec3(self.velocity.x, 0, self.velocity.z)
+        if v.length() < 0.2 { return now }
+        return now.toward(geometry.look_rotation(v, geometry.vec3(0, 1, 0)), 10 * dt)
+    }
+}
+
+pub fn step(world: physics3d.World, body: int, walker: Walker, b: Buttons, dt: float) -> (physics3d.World, Walker) {
+    var w = world
+    var me = walker
+    var buttons = b
+    // Si hay un techo bajo, no se puede parar.
+    if me.is_crouched and not b.crouch {
+        let here = w.bodies[body].position
+        if w.ray(here, here + geometry.vec3(0, me.eyes + 0.4, 0), body) != none { buttons.crouch = true }
+    }
+    let v = me.plan(buttons, dt)
+    me.settle(w.move_and_slide(body, v, if me.on_floor { me.climb } else { 0 }, dt))
+    return (w, me)
+}
+
+// ---- La cámara que sigue desde atrás ----
+
+pub struct Chase {
+    // Qué tan lejos, y a qué altura mira.
+    distance: float = 4
+    height: float = 1.4
+    // Un poco al costado, para apuntar por encima del hombro.
+    shoulder: float = 0
+    smooth: float = 0.08
+    // Hasta dónde se acerca si hay un muro.
+    closest: float = 0.6
+    private at: geometry.Vec3 = geometry.Vec3()
+    private speed: geometry.Vec3 = geometry.Vec3()
+    private far: float = 4
+    private ready: bool = false
+
+    // Dónde poner la cámara y hacia dónde mirar.
+    fn update(var self, world: physics3d.World, body: int, walker: Walker, dt: float) -> (geometry.Vec3, geometry.Vec3) {
+        let goal = world.bodies[body].position + geometry.vec3(0, self.height, 0)
+        if not self.ready {
+            self.at = goal
+            self.far = self.distance
+            self.ready = true
+        }
+        (self.at, self.speed) = geometry.smooth_damp3(self.at, goal, self.speed, self.smooth, dt)
+        let focus = self.at + walker.right() * self.shoulder
+        let back = walker.forward() * -self.distance
+        var free = self.distance
+        // Una esfera, y no un rayo: así tampoco se ve a través de las esquinas.
+        if let h = world.cast(physics3d.sphere(0.2), focus, focus + back, body) { free = max(h.distance, self.closest) }
+        // Se acerca de golpe y se aleja de a poco.
+        self.far = if free < self.far { free } else { math.damp(self.far, free, 4, dt) }
+        return (focus + back.normalized() * self.far, focus)
+    }
+}

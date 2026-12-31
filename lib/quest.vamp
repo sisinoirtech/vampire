@@ -1,0 +1,190 @@
+// Misiones, logros, ayudas para empezar y lugares donde se vuelve.
+//
+//   var log = quest.Log()
+//   log.add(quest.Quest(id: "wolves", name: "Lobos", steps: [quest.Step(event: "kill wolf", count: 3)]))
+//   log.start("wolves")
+//   for id in log.happened("kill wolf") { ... }     // las que se completaron
+
+pub struct Step {
+    // Lo que tiene que pasar, y cuántas veces.
+    event: text
+    count: int = 1
+    text: text = ""
+}
+
+pub enum State { Hidden, Active, Done, Failed }
+
+pub struct Quest {
+    id: text
+    name: text = ""
+    // Se cumplen en orden, o todos a la vez con `together`.
+    steps: list[Step]
+    together: bool = false
+    // Las que hay que terminar antes.
+    after: list[text] = []
+    // Segundos para completarla. Con 0 no hay apuro.
+    time: float = 0
+    rewards: dict[text, int] = []
+    state: State = State.Hidden
+    done: list[int] = []
+
+    fn step(self) -> int {
+        for i, s in self.steps { if (self.done.slice(i, min(i + 1, len(self.done))).first() ?? 0) < s.count { return i } }
+        return len(self.steps)
+    }
+    fn part(self) -> float {
+        var have = 0
+        var need = 0
+        for i, s in self.steps {
+            need += s.count
+            if i < len(self.done) { have += min(self.done[i], s.count) }
+        }
+        return float(have) / float(max(need, 1))
+    }
+}
+
+pub struct Log {
+    quests: dict[text, Quest] = []
+
+    fn add(var self, q: Quest) {
+        var fresh = q
+        fresh.done = [0; len(q.steps)]
+        self.quests[q.id] = fresh
+    }
+
+    fn state(self, id: text) -> State { return self.quests[id]?.state ?? State.Hidden }
+    fn in_state(self, s: State) -> list[Quest] { return self.quests.values().filter((q) => q.state == s) }
+
+    fn can_start(self, id: text) -> bool {
+        if let q = self.quests[id] { return q.state == State.Hidden and q.after.all((a) => self.state(a) == State.Done) }
+        return false
+    }
+    fn start(var self, id: text) -> bool {
+        if not self.can_start(id) { return false }
+        self.quests[id].state = State.Active
+        return true
+    }
+    fn fail(var self, id: text) { if self.state(id) == State.Active { self.quests[id].state = State.Failed } }
+
+    // Anota que algo pasó. Entrega las misiones que se completaron con eso.
+    fn happened(var self, event: text, count: int = 1) -> list[text] {
+        var finished: list[text] = []
+        for id in self.quests.keys() {
+            if let q = self.quests[id] {
+                if q.state != State.Active { continue }
+                let now = q.step()
+                for i, s in q.steps {
+                    if s.event != event or (not q.together and i != now) { continue }
+                    self.quests[id].done[i] = min(q.done[i] + count, s.count)
+                }
+                if (self.quests[id]?.step() ?? 0) == len(q.steps) {
+                    self.quests[id].state = State.Done
+                    finished.push(id)
+                }
+            }
+        }
+        return finished
+    }
+
+    // Entrega las que fallaron por tiempo.
+    fn update(var self, dt: float) -> list[text] {
+        var late: list[text] = []
+        for id in self.quests.keys() {
+            if let q = self.quests[id] {
+                if q.state != State.Active or q.time <= 0 { continue }
+                self.quests[id].time = q.time - dt
+                if q.time - dt <= 0 {
+                    self.quests[id].state = State.Failed
+                    late.push(id)
+                }
+            }
+        }
+        return late
+    }
+}
+
+// ---- Logros ----
+
+pub struct Achievement {
+    id: text
+    name: text
+    text: text = ""
+    // Qué se cuenta, y hasta cuánto.
+    counter: text
+    goal: float = 1
+    secret: bool = false
+}
+
+pub struct Achievements {
+    all: list[Achievement]
+    counters: dict[text, float] = []
+    unlocked: list[text] = []
+
+    // Suma a un contador, y entrega los logros que se ganaron con eso.
+    fn count(var self, counter: text, by: float = 1) -> list[Achievement] {
+        self.counters[counter] = (self.counters[counter] ?? 0.0) + by
+        return self.check(counter)
+    }
+    // Para records: guarda el valor solo si es mayor.
+    fn record(var self, counter: text, value: float) -> list[Achievement] {
+        self.counters[counter] = max(self.counters[counter] ?? 0.0, value)
+        return self.check(counter)
+    }
+    private fn check(var self, counter: text) -> list[Achievement] {
+        let now = self.counters[counter] ?? 0.0
+        let fresh = self.all.filter((a) => a.counter == counter and now >= a.goal and not self.unlocked.contains(a.id))
+        for a in fresh { self.unlocked.push(a.id) }
+        return fresh
+    }
+    fn part(self, a: Achievement) -> float { return min((self.counters[a.counter] ?? 0.0) / a.goal, 1.0) }
+}
+
+// ---- Ayudas paso a paso ----
+
+pub struct Hint {
+    text: text
+    // Lo que hay que hacer para que se vaya.
+    until: text
+    // Cuánto esperar antes de mostrarla: quizás no haga falta.
+    wait: float = 0
+}
+
+pub struct Tutorial {
+    hints: list[Hint]
+    at: int = 0
+    private time: float = 0
+
+    fn update(var self, dt: float) { self.time += dt }
+    fn current(self) -> Hint? {
+        if self.at >= len(self.hints) { return none }
+        let h = self.hints[self.at]
+        return if self.time >= h.wait { h } else { none }
+    }
+    // Si hizo lo que tocaba, pasa a la siguiente aunque no se haya mostrado.
+    fn did(var self, action: text) -> bool {
+        if self.at >= len(self.hints) or self.hints[self.at].until != action { return false }
+        self.at += 1
+        self.time = 0
+        return true
+    }
+    fn skip(var self) { self.at = len(self.hints) }
+    fn is_done(self) -> bool { return self.at >= len(self.hints) }
+}
+
+// ---- Lugares donde se vuelve ----
+
+pub struct Checkpoints[T] {
+    private saved: T? = none
+    name: text = ""
+    reached: list[text] = []
+
+    // Verdadero la primera vez que se llega a ese.
+    fn reach(var self, name: text, state: T) -> bool {
+        self.saved = state
+        self.name = name
+        if self.reached.contains(name) { return false }
+        self.reached.push(name)
+        return true
+    }
+    fn last(self) -> T? { return self.saved }
+}

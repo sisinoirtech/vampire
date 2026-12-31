@@ -1,0 +1,94 @@
+---
+import math
+---
+
+// Fuerza, defensa, suerte y lo que las cambia: objetos, pociones y niveles.
+//
+//   var s = stats.new(["strength": 10, "speed": 5])
+//   s.add(stats.Change(stat: "strength", plus: 5, source: "sword"))
+//   s.value("strength")      // 15
+//   s.remove("sword")
+
+pub struct Change {
+    stat: text
+    // Primero se suma, y después se multiplica: `times: 0.2` es un 20% más.
+    plus: float = 0
+    times: float = 0
+    // De dónde viene, para poder quitarlo.
+    source: text = ""
+    // Cuánto dura. Con 0 es para siempre.
+    time: float = 0
+}
+
+pub struct Stats {
+    base: dict[text, float]
+    changes: list[Change] = []
+    // Hasta dónde puede llegar cada una.
+    limits: dict[text, float] = []
+
+    fn value(self, stat: text) -> float {
+        var plus = 0.0
+        var times = 1.0
+        for c in self.changes {
+            if c.stat != stat { continue }
+            plus += c.plus
+            times += c.times
+        }
+        let n = max(((self.base[stat] ?? 0.0) + plus) * times, 0.0)
+        return min(n, self.limits[stat] ?? n)
+    }
+
+    fn set(var self, stat: text, value: float) { self.base[stat] = value }
+    fn raise(var self, stat: text, by: float) { self.base[stat] = (self.base[stat] ?? 0.0) + by }
+    fn add(var self, c: Change) { self.changes.push(c) }
+    fn remove(var self, source: text) { self.changes = self.changes.filter((c) => c.source != source) }
+    fn has(self, source: text) -> bool { return self.changes.any((c) => c.source == source) }
+
+    fn update(var self, dt: float) {
+        var left: list[Change] = []
+        for old in self.changes {
+            var c = old
+            if c.time > 0 {
+                c.time -= dt
+                if c.time <= 0 { continue }
+            }
+            left.push(c)
+        }
+        self.changes = left
+    }
+
+    fn all(self) -> dict[text, float] {
+        var out: dict[text, float] = []
+        for k, _ in self.base { out[k] = self.value(k) }
+        return out
+    }
+}
+
+pub fn new(base: dict[text, float]) -> Stats { return Stats(base: base) }
+
+// ---- Experiencia y niveles ----
+
+pub struct Level {
+    level: int = 1
+    // Lo juntado en este nivel.
+    points: float = 0
+    most: int = 99
+    // Lo que pide el nivel 1, y cuánto más pide cada uno.
+    first: float = 100
+    growth: float = 1.2
+
+    fn needed(self) -> float { return math.pow(self.growth, float(self.level - 1)) * self.first }
+    fn part(self) -> float { return if self.level >= self.most { 1.0 } else { self.points / self.needed() } }
+
+    // Entrega cuántos niveles subió.
+    fn gain(var self, points: float) -> int {
+        let before = self.level
+        self.points += points
+        while self.level < self.most and self.points >= self.needed() {
+            self.points -= self.needed()
+            self.level += 1
+        }
+        if self.level >= self.most { self.points = 0 }
+        return self.level - before
+    }
+}

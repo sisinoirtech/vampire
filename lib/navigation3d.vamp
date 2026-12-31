@@ -1,0 +1,354 @@
+---
+import geometry, math, priority_queue
+---
+
+// Caminos en 3D: pisos, escaleras y rampas, a partir de los triángulos del nivel.
+//
+//   let nav = navigation3d.build(points, faces, navigation3d.Walker())
+//   if let path = nav.path(enemy, player) { ... }
+//   nav.block(1, geometry.Box3(...))         // una puerta que se cierra
+//   nav.set_cost(2, lava, 20)                // pisable, pero mejor no
+
+pub struct Walker {
+    // Ancho y alto de quien camina, lo que sube de un paso, y la inclinación que
+    // aguanta.
+    radius: float = 0.4
+    height: float = 1.8
+    climb: float = 0.4
+    slope: float = 0.8
+    // Tamaño de cada casilla: más chico es más exacto y más lento.
+    cell: float = 0.25
+}
+
+struct Spot {
+    x: int
+    z: int
+    y: float
+    // Los vecinos a los que se puede pasar, o -1.
+    near: list[int] = []
+    edge: int = 0
+}
+
+struct Zone {
+    area: geometry.Box3
+    // Con costo 0 no se puede pasar.
+    cost: float
+    // A quiénes les importa. Vacío: a todos.
+    who: text = ""
+}
+
+struct Jump {
+    from: int
+    to: int
+    cost: float
+    two_ways: bool
+}
+
+pub struct NavMesh3D {
+    private walker: Walker
+    private origin: geometry.Vec3
+    private spots: list[Spot]
+    private columns: dict[(int, int), list[int]]
+    private zones: dict[int, Zone] = []
+    private jumps: list[Jump] = []
+
+    fn size(self) -> int { return len(self.spots) }
+    private fn place(self, i: int) -> geometry.Vec3 {
+        let s = self.spots[i]
+        return self.origin + geometry.vec3((float(s.x) + 0.5) * self.walker.cell, s.y, (float(s.z) + 0.5) * self.walker.cell)
+    }
+
+    // La casilla pisable más cercana, o -1 si no hay a menos de `reach`.
+    private fn nearest(self, p: geometry.Vec3, reach: float) -> int {
+        let q = p - self.origin
+        let cx = math.floor(q.x / self.walker.cell)
+        let cz = math.floor(q.z / self.walker.cell)
+        var best = -1
+        var least = reach
+        for r in 0..=math.ceil(reach / self.walker.cell) {
+            if float(r - 1) * self.walker.cell > least { break }
+            for z in cz - r..=cz + r {
+                for x in cx - r..=cx + r {
+                    if max(abs(x - cx), abs(z - cz)) != r { continue }
+                    for i in self.columns[(x, z)] ?? [] {
+                        let d = self.place(i).distance(p)
+                        if d < least {
+                            least = d
+                            best = i
+                        }
+                    }
+                }
+            }
+        }
+        return best
+    }
+
+    fn closest(self, p: geometry.Vec3, reach: float = 5) -> geometry.Vec3? {
+        let i = self.nearest(p, reach)
+        return if i < 0 { none } else { self.place(i) }
+    }
+
+    // Cierra una zona, por ejemplo una puerta. `unblock` la abre.
+    fn block(var self, id: int, area: geometry.Box3) { self.zones[id] = Zone(area: area, cost: 0) }
+    // Cuesta más pasar por ahí. Con `who`, solo para algunos.
+    fn set_cost(var self, id: int, area: geometry.Box3, cost: float, who: text = "") { self.zones[id] = Zone(area: area, cost: cost, who: who) }
+    fn unblock(var self, id: int) { self.zones.remove(id) }
+
+    // Un salto, una escalera de mano o un portal.
+    fn add_jump(var self, from: geometry.Vec3, to: geometry.Vec3, cost: float = 2, two_ways: bool = false) -> bool {
+        let a = self.nearest(from, 2)
+        let b = self.nearest(to, 2)
+        if a < 0 or b < 0 { return false }
+        self.jumps.push(Jump(from: a, to: b, cost: cost, two_ways: two_ways))
+        return true
+    }
+
+    private fn cost_at(self, i: int, who: text) -> float {
+        var out = 1.0
+        if len(self.zones) == 0 { return out }
+        let p = self.place(i)
+        for _, z in self.zones {
+            if z.who != "" and z.who != who { continue }
+            if z.area.contains(p + geometry.vec3(0, 0.05, 0)) {
+                if z.cost == 0 { return 0 }
+                out *= z.cost
+            }
+        }
+        return out
+    }
+
+    // El camino, o `none` si no se puede llegar.
+    fn path(self, from: geometry.Vec3, to: geometry.Vec3, who: text = "") -> list[geometry.Vec3]? {
+        let start = self.nearest(from, 3)
+        let goal = self.nearest(to, 3)
+        if start < 0 or goal < 0 { return none }
+        var price = [-1.0; len(self.spots)]
+        var back = [-1; len(self.spots)]
+        var open: priority_queue.Queue[int] = priority_queue.Queue()
+        let end = self.place(goal)
+        let guess = (i: int) => math.round(self.place(i).distance(end) * 1000)
+        price[start] = 0
+        open.push(start, guess(start))
+        while let i = open.pop() {
+            if i == goal { break }
+            for k, j in self.spots[i].near {
+                if j < 0 { continue }
+                let c = self.cost_at(j, who)
+                if c == 0 { continue }
+                // Cerca de los bordes cuesta un poco más: el camino queda despegado.
+                let step = self.walker.cell * (if k > 3 { 1.41421 } else { 1 }) * c * if self.spots[j].edge < 2 { 1.3 } else { 1 }
+                let total = price[i] + step
+                if price[j] < 0 or total < price[j] {
+                    price[j] = total
+                    back[j] = i
+                    open.push(j, math.round(total * 1000) + guess(j))
+                }
+            }
+            for l in self.jumps {
+                let j = if l.from == i { l.to } elif l.two_ways and l.to == i { l.from } else { -1 }
+                if j < 0 or self.cost_at(j, who) == 0 { continue }
+                let total = price[i] + l.cost
+                if price[j] < 0 or total < price[j] {
+                    price[j] = total
+                    back[j] = i
+                    open.push(j, math.round(total * 1000) + guess(j))
+                }
+            }
+        }
+        if price[goal] < 0 { return none }
+        var steps: list[int] = []
+        var i = goal
+        while i >= 0 {
+            steps.push(i)
+            i = back[i]
+        }
+        steps = steps.reversed()
+        // Se estira: quedan solo los puntos donde hay que doblar.
+        var out = [self.place(start)]
+        var at = 0
+        while at < len(steps) - 1 {
+            var next = at + 1
+            var far = min(at + 64, len(steps) - 1)
+            while far > next {
+                if self.walks(steps[at], steps[far], who) {
+                    next = far
+                    break
+                }
+                far -= max((far - next) / 4, 1)
+            }
+            out.push(self.place(steps[next]))
+            at = next
+        }
+        // Las puntas son las que pidió quien llama, y no las casillas.
+        if out[0].distance(from) < self.walker.cell * 2 { out[0] = geometry.vec3(from.x, out[0].y, from.z) }
+        let last = len(out) - 1
+        if out[last].distance(to) < self.walker.cell * 2 { out[last] = geometry.vec3(to.x, out[last].y, to.z) }
+        return out
+    }
+
+    // Si se puede ir derecho de una casilla a otra.
+    private fn walks(self, a: int, b: int, who: text) -> bool {
+        let goal = self.spots[b]
+        var here = a
+        let base = self.cost_at(a, who)
+        for _ in 0..400 {
+            if here == b { return true }
+            let s = self.spots[here]
+            // Avanza una casilla en la dirección que falta más.
+            let start = self.spots[a]
+            let dx = goal.x - start.x
+            let dz = goal.z - start.z
+            let n = max(abs(dx), abs(dz))
+            let done = max(abs(s.x - start.x), abs(s.z - start.z)) + 1
+            let x = start.x + math.round(float(dx * done) / float(n))
+            let z = start.z + math.round(float(dz * done) / float(n))
+            let k = side_of(x - s.x, z - s.z)
+            if k < 0 or s.near[k] < 0 { return false }
+            here = s.near[k]
+            if self.spots[here].edge < 1 or self.cost_at(here, who) != base { return false }
+        }
+        return false
+    }
+
+    fn is_reachable(self, from: geometry.Vec3, to: geometry.Vec3) -> bool { return self.path(from, to) != none }
+    // Para ver el resultado: el centro de cada casilla pisable.
+    fn places(self) -> list[geometry.Vec3] {
+        var out: list[geometry.Vec3] = []
+        for i in 0..len(self.spots) { out.push(self.place(i)) }
+        return out
+    }
+}
+
+let SIDES = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)]
+
+fn side_of(x: int, z: int) -> int {
+    for i, s in SIDES { if s.0 == x and s.1 == z { return i } }
+    return -1
+}
+
+// `faces` va de a tres posiciones en `points`, como en `physics3d.triangles`.
+pub fn build(points: list[geometry.Vec3], faces: list[int], w: Walker = Walker()) -> NavMesh3D {
+    var low = if len(points) > 0 { points[0] } else { geometry.Vec3() }
+    for p in points { low = low.min(p) }
+    let steep = math.cos(w.slope)
+    // Por cada columna, las alturas donde hay algo: si se puede pisar, y si no.
+    var heights: dict[(int, int), list[(float, bool)]] = []
+    for f in faces.chunks(3) {
+        let a = points[f[0]] - low
+        let b = points[f[1]] - low
+        let c = points[f[2]] - low
+        let n = (b - a).cross(c - a)
+        let size = n.length()
+        if size < 0.0000001 { continue }
+        let floor = n.y / size > steep
+        let flat = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)
+        let x0 = math.floor(min(min(a.x, b.x), c.x) / w.cell)
+        let x1 = math.floor(max(max(a.x, b.x), c.x) / w.cell)
+        let z0 = math.floor(min(min(a.z, b.z), c.z) / w.cell)
+        let z1 = math.floor(max(max(a.z, b.z), c.z) / w.cell)
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let px = (float(x) + 0.5) * w.cell
+                let pz = (float(z) + 0.5) * w.cell
+                var y = 0.0
+                if abs(flat) < 0.000001 {
+                    // Un muro: ocupa toda su altura.
+                    let q = geometry.closest_on_segment(geometry.vec2(px, pz), a.flat(), b.flat())
+                    let r = geometry.closest_on_segment(geometry.vec2(px, pz), b.flat(), c.flat())
+                    if min(q.distance(geometry.vec2(px, pz)), r.distance(geometry.vec2(px, pz))) > w.cell * 0.71 { continue }
+                    let top = max(max(a.y, b.y), c.y)
+                    var h = min(min(a.y, b.y), c.y)
+                    if not heights.contains((x, z)) { heights[(x, z)] = [] }
+                    while h < top {
+                        heights[(x, z)].push((h, false))
+                        h += w.climb
+                    }
+                    heights[(x, z)].push((top, false))
+                    continue
+                }
+                let u = ((px - a.x) * (c.z - a.z) - (c.x - a.x) * (pz - a.z)) / flat
+                let v = ((b.x - a.x) * (pz - a.z) - (px - a.x) * (b.z - a.z)) / flat
+                if u < -0.001 or v < -0.001 or u + v > 1.001 { continue }
+                y = a.y + (b.y - a.y) * u + (c.y - a.y) * v
+                if not heights.contains((x, z)) { heights[(x, z)] = [] }
+                heights[(x, z)].push((y, floor))
+            }
+        }
+    }
+    var spots: list[Spot] = []
+    var columns: dict[(int, int), list[int]] = []
+    for key, all in heights {
+        let sorted = all.sorted_by((h) => h.0)
+        for i, h in sorted {
+            if not h.1 { continue }
+            // Tiene que caber de pie. Lo que está casi a la misma altura es el mismo piso.
+            var free = true
+            for j in i + 1..len(sorted) {
+                let gap = sorted[j].0 - h.0
+                if gap <= 0.05 and sorted[j].1 {
+                    free = false
+                    break
+                }
+                if gap > w.climb * 0.5 and gap < w.height { free = false }
+            }
+            if not free { continue }
+            if not columns.contains(key) { columns[key] = [] }
+            columns[key].push(len(spots))
+            spots.push(Spot(x: key.0, z: key.1, y: h.0))
+        }
+    }
+    for i in 0..len(spots) {
+        let s = spots[i]
+        var near: list[int] = []
+        for (dx, dz) in SIDES {
+            var found = -1
+            for j in columns[(s.x + dx, s.z + dz)] ?? [] { if abs(spots[j].y - s.y) <= w.climb { found = j } }
+            near.push(found)
+        }
+        spots[i].near = near
+    }
+    // En diagonal solo si también se puede por los dos lados.
+    for i in 0..len(spots) {
+        let n = spots[i].near
+        for (k, a, b) in [(4, 0, 2), (5, 1, 2), (6, 0, 3), (7, 1, 3)] { if n[a] < 0 or n[b] < 0 { spots[i].near[k] = -1 } }
+    }
+    // A cuántas casillas está el borde, para quitar donde no cabe el cuerpo.
+    var edge = [-1; len(spots)]
+    var todo: list[int] = []
+    for i, s in spots {
+        if s.near.slice(0, 4).contains(-1) {
+            edge[i] = 0
+            todo.push(i)
+        }
+    }
+    var at = 0
+    while at < len(todo) {
+        let i = todo[at]
+        at += 1
+        for j in spots[i].near {
+            if j >= 0 and edge[j] < 0 {
+                edge[j] = edge[i] + 1
+                todo.push(j)
+            }
+        }
+    }
+    let need = math.ceil(w.radius / w.cell) - 1
+    var kept: list[Spot] = []
+    var moved = [-1; len(spots)]
+    for i, s in spots {
+        let e = if edge[i] < 0 { 1000 } else { edge[i] }
+        if e < need { continue }
+        moved[i] = len(kept)
+        var k = s
+        k.edge = e - need
+        kept.push(k)
+    }
+    columns = []
+    for i in 0..len(kept) {
+        kept[i].near = kept[i].near.map((j) => if j < 0 { -1 } else { moved[j] })
+        let key = (kept[i].x, kept[i].z)
+        if not columns.contains(key) { columns[key] = [] }
+        columns[key].push(i)
+    }
+    return NavMesh3D(walker: w, origin: low, spots: kept, columns: columns)
+}

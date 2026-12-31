@@ -21,6 +21,7 @@ pub struct Vec2 {
 
     fn length_squared(self) -> float { return self.dot(self) }
     fn negated(self) -> Vec2 { return Vec2(x: -self.x, y: -self.y) }
+    fn neg(self) -> Vec2 { return self.negated() }
 
     // Cuánto de lado queda el otro: positivo si está en el sentido del reloj.
     fn cross(self, other: Vec2) -> float { return self.x * other.y - self.y * other.x }
@@ -189,6 +190,7 @@ pub struct Vec3 {
 
     fn lerp(self, o: Vec3, t: float) -> Vec3 { return self + (o - self) * t }
     fn negated(self) -> Vec3 { return Vec3(x: -self.x, y: -self.y, z: -self.z) }
+    fn neg(self) -> Vec3 { return self.negated() }
     fn scaled(self, k: Vec3) -> Vec3 { return Vec3(x: self.x * k.x, y: self.y * k.y, z: self.z * k.z) }
     fn abs(self) -> Vec3 { return Vec3(x: abs(self.x), y: abs(self.y), z: abs(self.z)) }
     fn min(self, o: Vec3) -> Vec3 { return Vec3(x: min(self.x, o.x), y: min(self.y, o.y), z: min(self.z, o.z)) }
@@ -967,4 +969,39 @@ pub struct Path2D {
         for i in 0..self.parts() { size += self.near(i).distance(self.near(i + 1)) }
         return max(size / 200, 0.0001)
     }
+}
+
+// ---- Cuatro números, para shaders ----
+
+pub struct Vec4 {
+    x: float = 0
+    y: float = 0
+    z: float = 0
+    w: float = 0
+
+    fn add(self, o: Vec4) -> Vec4 { return Vec4(x: self.x + o.x, y: self.y + o.y, z: self.z + o.z, w: self.w + o.w) }
+    fn sub(self, o: Vec4) -> Vec4 { return Vec4(x: self.x - o.x, y: self.y - o.y, z: self.z - o.z, w: self.w - o.w) }
+    fn mul(self, k: float) -> Vec4 { return Vec4(x: self.x * k, y: self.y * k, z: self.z * k, w: self.w * k) }
+    fn div(self, k: float) -> Vec4 { return self * (1 / k) }
+    fn neg(self) -> Vec4 { return self * -1.0 }
+    fn dot(self, o: Vec4) -> float { return self.x * o.x + self.y * o.y + self.z * o.z + self.w * o.w }
+    fn length(self) -> float { return math.sqrt(self.dot(self)) }
+    fn lerp(self, o: Vec4, t: float) -> Vec4 { return self + (o - self) * t }
+    fn list(self) -> list[float] { return [self.x, self.y, self.z, self.w] }
+}
+
+pub fn vec4(x: float, y: float, z: float, w: float) -> Vec4 { return Vec4(x: x, y: y, z: z, w: w) }
+
+// Se acercan a un punto sin golpes. Ver `math.smooth_damp`.
+pub fn smooth_damp2(p: Vec2, target: Vec2, speed: Vec2, time: float, dt: float) -> (Vec2, Vec2) {
+    let (x, vx) = math.smooth_damp(p.x, target.x, speed.x, time, dt)
+    let (y, vy) = math.smooth_damp(p.y, target.y, speed.y, time, dt)
+    return (vec2(x, y), vec2(vx, vy))
+}
+
+pub fn smooth_damp3(p: Vec3, target: Vec3, speed: Vec3, time: float, dt: float) -> (Vec3, Vec3) {
+    let (x, vx) = math.smooth_damp(p.x, target.x, speed.x, time, dt)
+    let (y, vy) = math.smooth_damp(p.y, target.y, speed.y, time, dt)
+    let (z, vz) = math.smooth_damp(p.z, target.z, speed.z, time, dt)
+    return (vec3(x, y, z), vec3(vx, vy, vz))
 }

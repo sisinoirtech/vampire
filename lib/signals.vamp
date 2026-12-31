@@ -1,0 +1,60 @@
+// Avisar que algo pasó, sin saber a quién le importa.
+//
+//   var hurt: signals.Signal[int] = signals.Signal()
+//   hurt.listen("hud")
+//   hurt.send(10)
+//   ...
+//   for amount in hurt.take("hud") { ... }      // cada uno lee cuando le toca
+
+pub struct Signal[T] {
+    private waiting: dict[text, list[T]] = []
+    private calls: dict[text, fn(T)] = []
+    // El último aviso, para quien llega tarde.
+    last: T? = none
+
+    fn listen(var self, name: text) { if not self.waiting.contains(name) { self.waiting[name] = [] } }
+    // Llama a una función en el momento. Sirve para sonidos y mensajes; para cambiar
+    // cosas del juego conviene `take`.
+    fn call(var self, name: text, f: fn(T)) { self.calls[name] = f }
+
+    fn forget(var self, name: text) {
+        self.waiting.remove(name)
+        self.calls.remove(name)
+    }
+
+    fn send(var self, value: T) {
+        self.last = value
+        for name in self.waiting.keys() { self.waiting[name].push(value) }
+        for _, f in self.calls { f(value) }
+    }
+
+    // Lo que llegó desde la última vez.
+    fn take(var self, name: text) -> list[T] {
+        let all = self.waiting[name] ?? []
+        self.waiting[name] = []
+        return all
+    }
+
+    fn has_news(self, name: text) -> bool { return len(self.waiting[name] ?? []) > 0 }
+}
+
+// Un valor que avisa cuando cambia: vida, monedas, nivel.
+pub struct Watched[T] {
+    private value: T
+    private changed: bool = false
+
+    fn now(self) -> T { return self.value }
+    fn set(var self, value: T) {
+        if value == self.value { return }
+        self.value = value
+        self.changed = true
+    }
+    // Verdadero una vez por cada cambio.
+    fn take_change(var self) -> bool {
+        let c = self.changed
+        self.changed = false
+        return c
+    }
+}
+
+pub fn watched[T](value: T) -> Watched[T] { return Watched(value: value) }

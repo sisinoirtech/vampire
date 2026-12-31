@@ -1,0 +1,65 @@
+---
+import math
+---
+
+// Promedios y desviaciones, para equilibrar un juego o entender unas mediciones.
+
+pub fn mean(xs: list[float]) -> float { return if len(xs) == 0 { 0.0 } else { xs.sum() / float(len(xs)) } }
+
+// El valor que deja debajo a esa parte de los demás: `0.5` es el del medio.
+pub fn percentile(xs: list[float], part: float) -> float {
+    if len(xs) == 0 { return 0 }
+    let sorted = xs.sorted()
+    let at = math.clamp(part, 0, 1) * float(len(xs) - 1)
+    let i = math.floor(at)
+    return math.lerp(sorted[i], sorted[min(i + 1, len(xs) - 1)], at - float(i))
+}
+
+pub fn median(xs: list[float]) -> float { return percentile(xs, 0.5) }
+
+pub fn variance(xs: list[float]) -> float {
+    let m = mean(xs)
+    return mean(xs.map((x) => (x - m) * (x - m)))
+}
+
+// Cuánto se alejan del promedio.
+pub fn deviation(xs: list[float]) -> float { return math.sqrt(variance(xs)) }
+
+// De -1 a 1: si dos listas suben y bajan juntas.
+pub fn correlation(xs: list[float], ys: list[float]) -> float {
+    let a = mean(xs)
+    let b = mean(ys)
+    let both = deviation(xs) * deviation(ys)
+    return if both == 0 { 0.0 } else { mean(xs.zip_with(ys, (x, y) => (x - a) * (y - b))) / both }
+}
+
+// La recta que mejor pasa entre los puntos: cuánto sube, y dónde empieza.
+pub fn trend(xs: list[float], ys: list[float]) -> (float, float) {
+    let v = variance(xs)
+    let a = mean(xs)
+    let b = mean(ys)
+    let slope = if v == 0 { 0.0 } else { mean(xs.zip_with(ys, (x, y) => (x - a) * (y - b))) / v }
+    return (slope, b - slope * a)
+}
+
+// Cuántos caen en cada tramo.
+pub fn histogram(xs: list[float], parts: int) -> list[int] {
+    var out = [0; parts]
+    let low = xs.min_by((x) => x) ?? 0.0
+    let high = xs.max_by((x) => x) ?? 1.0
+    for x in xs { out[math.clamp(math.floor(math.part(low, high, x) * float(parts)), 0, parts - 1)] += 1 }
+    return out
+}
+
+// El promedio de los últimos valores, sin guardarlos todos: cuadros por segundo.
+pub struct Average {
+    value: float = 0
+    // Qué parte pesa el último: `0.1` cambia despacio.
+    weight: float = 0.1
+    private started: bool = false
+
+    fn add(var self, x: float) {
+        self.value = if self.started { math.lerp(self.value, x, self.weight) } else { x }
+        self.started = true
+    }
+}

@@ -1,0 +1,120 @@
+---
+use files
+import geometry, json, scene, scene3d
+---
+
+// Guardar una escena, o un molde de ella, en un archivo de texto que se puede leer.
+//
+//   try scene_file.save("level1.json", world, scene.ROOT, encode)
+//   try scene_file.load("level1.json", world, scene.ROOT, decode)
+//
+// `encode` dice cómo se escribe cada cosa, y `decode` cómo se vuelve a armar. Para
+// un molde (prefab) se guarda solo ese objeto en vez de `ROOT`.
+
+fn numbers(xs: list[float]) -> json.Json { return json.from_list(xs.map((x) => json.from_float(x))) }
+
+fn read_numbers(j: json.Json?, usual: list[float]) -> list[float] {
+    let xs = (j ?? json.null()).list().map((x) => x.float() ?? 0.0)
+    return if len(xs) == len(usual) { xs } else { usual }
+}
+
+fn texts(xs: list[text]) -> json.Json { return json.from_list(xs.map((x) => json.from_text(x))) }
+
+// ---- 2D ----
+
+pub fn pack[T](s: scene.Scene[T], id: int, encode: fn(T) -> json.Json) -> json.Json {
+    let inside = json.from_list(s.children(id).map((c) => pack(s, c, encode)))
+    if id == scene.ROOT { return json.from_fields(["children": inside]) }
+    let n = s.node(id)
+    let t = n.transform
+    var f = ["name": json.from_text(n.name), "data": encode(n.data)]
+    f["transform"] = numbers([t.position.x, t.position.y, t.rotation, t.scale.x, t.scale.y])
+    if not n.visible { f["visible"] = json.from_bool(false) }
+    if not n.active { f["active"] = json.from_bool(false) }
+    if n.order != 0 { f["order"] = json.from_int(n.order) }
+    if len(n.groups) > 0 { f["groups"] = texts(n.groups) }
+    if len(n.children) > 0 { f["children"] = inside }
+    return json.from_fields(f)
+}
+
+// Agrega lo guardado dentro de `parent`. Entrega la escena y el número del primer
+// objeto que se creó.
+pub fn unpack[T](s: scene.Scene[T], j: json.Json, parent: int, decode: fn(json.Json) -> T or Error) -> (scene.Scene[T], int) or Error {
+    var out = s
+    var here = parent
+    var first = parent
+    if let data = j.get("data") {
+        here = out.add((j.get("name") ?? json.null()).text() ?? "", try decode(data), parent)
+        first = here
+        let t = read_numbers(j.get("transform"), [0.0, 0.0, 0.0, 1.0, 1.0])
+        out.place(here, geometry.Transform2D(position: geometry.vec2(t[0], t[1]), rotation: t[2], scale: geometry.vec2(t[3], t[4])))
+        out.show(here, (j.get("visible") ?? json.null()).bool() ?? true)
+        out.enable(here, (j.get("active") ?? json.null()).bool() ?? true)
+        out.set_order(here, (j.get("order") ?? json.null()).int() ?? 0)
+        for g in (j.get("groups") ?? json.null()).list() { out.join(here, g.text() ?? "") }
+    }
+    for c in (j.get("children") ?? json.null()).list() {
+        let (next, made) = try unpack(out, c, here, decode)
+        out = next
+        if first == parent { first = made }
+    }
+    return (out, first)
+}
+
+pub fn save[T](path: text, s: scene.Scene[T], id: int, encode: fn(T) -> json.Json) -> none or Error {
+    return files.write(path, pack(s, id, encode).pretty())
+}
+
+pub fn load[T](path: text, s: scene.Scene[T], parent: int, decode: fn(json.Json) -> T or Error) -> (scene.Scene[T], int) or Error {
+    return unpack(s, try json.parse(try files.read(path)), parent, decode)
+}
+
+// ---- 3D ----
+
+pub fn pack3d[T](s: scene3d.Scene3D[T], id: int, encode: fn(T) -> json.Json) -> json.Json {
+    let inside = json.from_list(s.children(id).map((c) => pack3d(s, c, encode)))
+    if id == scene3d.ROOT { return json.from_fields(["children": inside]) }
+    let n = s.node(id)
+    let t = n.transform
+    let r = t.rotation
+    var f = ["name": json.from_text(n.name), "data": encode(n.data)]
+    f["transform"] = numbers([t.position.x, t.position.y, t.position.z, r.x, r.y, r.z, r.w, t.scale.x, t.scale.y, t.scale.z])
+    if not n.visible { f["visible"] = json.from_bool(false) }
+    if not n.active { f["active"] = json.from_bool(false) }
+    if len(n.groups) > 0 { f["groups"] = texts(n.groups) }
+    if len(n.children) > 0 { f["children"] = inside }
+    return json.from_fields(f)
+}
+
+pub fn unpack3d[T](s: scene3d.Scene3D[T], j: json.Json, parent: int, decode: fn(json.Json) -> T or Error) -> (scene3d.Scene3D[T], int) or Error {
+    var out = s
+    var here = parent
+    var first = parent
+    if let data = j.get("data") {
+        here = out.add((j.get("name") ?? json.null()).text() ?? "", try decode(data), parent)
+        first = here
+        let t = read_numbers(j.get("transform"), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0])
+        out.place(here, geometry.Transform3D(
+            position: geometry.vec3(t[0], t[1], t[2]),
+            rotation: geometry.Quaternion(x: t[3], y: t[4], z: t[5], w: t[6]),
+            scale: geometry.vec3(t[7], t[8], t[9]),
+        ))
+        out.show(here, (j.get("visible") ?? json.null()).bool() ?? true)
+        out.enable(here, (j.get("active") ?? json.null()).bool() ?? true)
+        for g in (j.get("groups") ?? json.null()).list() { out.join(here, g.text() ?? "") }
+    }
+    for c in (j.get("children") ?? json.null()).list() {
+        let (next, made) = try unpack3d(out, c, here, decode)
+        out = next
+        if first == parent { first = made }
+    }
+    return (out, first)
+}
+
+pub fn save3d[T](path: text, s: scene3d.Scene3D[T], id: int, encode: fn(T) -> json.Json) -> none or Error {
+    return files.write(path, pack3d(s, id, encode).pretty())
+}
+
+pub fn load3d[T](path: text, s: scene3d.Scene3D[T], parent: int, decode: fn(json.Json) -> T or Error) -> (scene3d.Scene3D[T], int) or Error {
+    return unpack3d(s, try json.parse(try files.read(path)), parent, decode)
+}

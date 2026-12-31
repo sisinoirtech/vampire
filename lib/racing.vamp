@@ -1,0 +1,103 @@
+---
+import geometry
+---
+
+// Carreras: vueltas, posiciones, tiempos y atajos.
+//
+//   var race = racing.new(gates, 3, ["Ana", "Leo"])
+//   race.update(dt, ["Ana": ana.position, "Leo": leo.position])
+//   race.standings()
+
+pub struct Gate {
+    // Dos postes: hay que pasar entre ellos.
+    a: geometry.Vec2
+    b: geometry.Vec2
+
+    fn center(self) -> geometry.Vec2 { return (self.a + self.b) / 2 }
+}
+
+pub struct Racer {
+    name: text
+    // Vueltas completas, y la próxima puerta.
+    lap: int = 0
+    next: int = 0
+    position: geometry.Vec2 = geometry.Vec2()
+    // Los tiempos de cada vuelta.
+    laps: list[float] = []
+    time: float = 0
+    finished: bool = false
+    // Va en contra.
+    wrong_way: bool = false
+    private started: bool = false
+    private lap_start: float = 0
+
+    fn best_lap(self) -> float? { return self.laps.min_by((t) => t) }
+}
+
+pub struct Race {
+    gates: list[Gate]
+    laps: int
+    racers: dict[text, Racer]
+    time: float = 0
+
+    // Avisa con cuántos metros recorridos va, para ordenarlos.
+    private fn progress(self, r: Racer) -> float {
+        let n = len(self.gates)
+        let goal = self.gates[r.next].center()
+        let last = self.gates[(r.next + n - 1) % n].center()
+        let part = 1 - min(r.position.distance(goal) / max(last.distance(goal), 0.001), 1.0)
+        let order = if r.next == 0 and r.lap >= 0 { n } else { r.next }
+        return float(r.lap * n + order) + part
+    }
+
+    // Entrega los nombres de los que completaron una vuelta en este paso.
+    fn update(var self, dt: float, positions: dict[text, geometry.Vec2]) -> list[text] {
+        self.time += dt
+        var out: list[text] = []
+        for name, p in positions {
+            if let old = self.racers[name] {
+                var r = old
+                if r.finished { continue }
+                if not r.started {
+                    r.started = true
+                    r.position = p
+                }
+                let g = self.gates[r.next]
+                r.wrong_way = (p - r.position).dot(g.center() - r.position) < -0.0001
+                if geometry.segments_cross(r.position, p, g.a, g.b) != none {
+                    r.next = (r.next + 1) % len(self.gates)
+                    // La puerta 0 es la meta: la primera vez solo se larga.
+                    if r.next == 1 % len(self.gates) {
+                        if r.lap_start > 0 or r.time > 0 {
+                            r.lap += 1
+                            r.laps.push(self.time - r.lap_start)
+                            out.push(name)
+                        }
+                        r.lap_start = self.time
+                        r.time = self.time
+                        r.finished = r.lap >= self.laps
+                    }
+                }
+                r.position = p
+                if r.finished { r.time = self.time }
+                self.racers[name] = r
+            }
+        }
+        return out
+    }
+
+    // Del primero al último.
+    fn standings(self) -> list[text] {
+        let score = (r: Racer) => if r.finished { 1000000000 - r.time } else { self.progress(r) }
+        return self.racers.values().sorted_by((r) => -score(r)).map((r) => r.name)
+    }
+    fn place(self, name: text) -> int { return (self.standings().index_of(name) ?? 0) + 1 }
+    fn is_over(self) -> bool { return self.racers.values().all((r) => r.finished) }
+}
+
+// La primera puerta es la largada y la meta.
+pub fn new(gates: list[Gate], laps: int, names: list[text]) -> Race {
+    var racers: dict[text, Racer] = []
+    for n in names { racers[n] = Racer(name: n) }
+    return Race(gates: gates, laps: laps, racers: racers)
+}

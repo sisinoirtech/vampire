@@ -111,6 +111,151 @@ pub struct Grid[T] {
         }
         return out.reversed()
     }
+
+    // Como `path`, pero cada casilla cuesta distinto: `cost` entrega 0 donde no se
+    // puede pasar, 1 en el camino y 3 en el barro. Con `diagonals`, también en
+    // diagonal, sin cortar esquinas.
+    fn cheapest(self, start: Cell, goal: Cell, cost: fn(T) -> float, diagonals: bool = false) -> list[Cell]? {
+        if not self.contains(start) or not self.contains(goal) { return none }
+        let price = self.items.map((x) => cost(x))
+        let least = max(price.filter((c) => c > 0).min_by((c) => c) ?? 1, 0.0001)
+        var total = [-1.0; len(self.items)]
+        var from = [-1; len(self.items)]
+        let guess = (x: int, y: int) => {
+            let dx = float(abs(x - goal.x))
+            let dy = float(abs(y - goal.y))
+            return least * if diagonals { max(dx, dy) + 0.41421 * min(dx, dy) } else { dx + dy }
+        }
+        let last = goal.y * self.width + goal.x
+        let open = (x: int, y: int) => x >= 0 and y >= 0 and x < self.width and y < self.height and price[y * self.width + x] > 0
+        total[start.y * self.width + start.x] = 0
+        var pending: priority_queue.Queue[Cell] = priority_queue.Queue()
+        pending.push(start, 0)
+        while let c = pending.pop() {
+            let i = c.y * self.width + c.x
+            if i == last { break }
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let slanted = dx != 0 and dy != 0
+                    if (dx == 0 and dy == 0) or (slanted and not diagonals) or not open(c.x + dx, c.y + dy) { continue }
+                    if slanted and not (open(c.x + dx, c.y) and open(c.x, c.y + dy)) { continue }
+                    let j = (c.y + dy) * self.width + c.x + dx
+                    let t = total[i] + price[j] * if slanted { 1.41421 } else { 1 }
+                    if total[j] < 0 or t < total[j] - 0.000001 {
+                        total[j] = t
+                        from[j] = i
+                        pending.push(Cell(x: c.x + dx, y: c.y + dy), int((t + guess(c.x + dx, c.y + dy)) * 1000) ?? 0)
+                    }
+                }
+            }
+        }
+        if total[last] < 0 { return none }
+        var out: list[Cell] = []
+        var i = last
+        while i != -1 {
+            out.push(Cell(x: i % self.width, y: i / self.width))
+            i = from[i]
+        }
+        return out.reversed()
+    }
+
+    // Las casillas iguales y pegadas a esa.
+    fn region(self, start: Cell, same: fn(T, T) -> bool) -> list[Cell] {
+        var out: list[Cell] = []
+        if let first = self.get(start) {
+            var seen = [false; len(self.items)]
+            seen[start.y * self.width + start.x] = true
+            out.push(start)
+            var at = 0
+            while at < len(out) {
+                for n in out[at].neighbors() {
+                    if let x = self.get(n) {
+                        let i = n.y * self.width + n.x
+                        if seen[i] or not same(first, x) { continue }
+                        seen[i] = true
+                        out.push(n)
+                    }
+                }
+                at += 1
+            }
+        }
+        return out
+    }
+
+    // Lo que se ve desde una casilla, sin atravesar las que tapan. Si A ve a B, B
+    // también ve a A.
+    fn visible_from(self, center: Cell, radius: int, blocks: fn(T) -> bool) -> list[Cell] {
+        var out = [center]
+        for quarter in 0..4 {
+            // Cada fila más lejos, con el pedazo que sigue abierto. Se cuenta en
+            // fracciones enteras, para que no falle por redondeo.
+            var rows = [(1, -1, 1, 1, 1)]
+            while let (depth, a, b, c, d) = rows.pop() {
+                if depth > radius { continue }
+                var low_n = a
+                var low_d = b
+                let first = down(2 * depth * a + b, 2 * b)
+                let last = -down(-(2 * depth * c - d), 2 * d)
+                var before = 0
+                for col in first..=last {
+                    let cell = center + match quarter {
+                        0: Cell(x: col, y: -depth)
+                        1: Cell(x: depth, y: col)
+                        2: Cell(x: col, y: depth)
+                        else: Cell(x: -depth, y: col)
+                    }
+                    var wall = true
+                    if let x = self.get(cell) { wall = blocks(x) }
+                    let inside = col * low_d >= depth * low_n and col * d <= depth * c
+                    if self.contains(cell) and (wall or inside) and col * col + depth * depth <= radius * radius + radius and not out.contains(cell) { out.push(cell) }
+                    if before == 2 and not wall {
+                        low_n = 2 * col - 1
+                        low_d = 2 * depth
+                    }
+                    if before == 1 and wall { rows.push((depth + 1, low_n, low_d, 2 * col - 1, 2 * depth)) }
+                    before = if wall { 2 } else { 1 }
+                }
+                if before == 1 { rows.push((depth + 1, low_n, low_d, c, d)) }
+            }
+        }
+        return out
+    }
+}
+
+// Lo que un jugador ya vio y lo que ve ahora.
+pub struct Fog {
+    width: int
+    height: int
+    // 0 nunca visto, 1 visto antes, 2 a la vista.
+    cells: list[int]
+
+    fn at(self, c: Cell) -> int { return if c.x < 0 or c.y < 0 or c.x >= self.width or c.y >= self.height { 0 } else { self.cells[c.y * self.width + c.x] } }
+    // Empieza a mirar de nuevo; después se llama a `reveal` por cada personaje.
+    fn begin(var self) { self.cells = self.cells.map((c) => min(c, 1)) }
+    fn reveal(var self, seen: list[Cell]) {
+        for c in seen { if c.x >= 0 and c.y >= 0 and c.x < self.width and c.y < self.height { self.cells[c.y * self.width + c.x] = 2 } }
+    }
+    // Qué parte del mapa se conoce.
+    fn explored(self) -> float { return float(self.cells.count((c) => c > 0)) / float(max(len(self.cells), 1)) }
+}
+
+pub fn fog(width: int, height: int) -> Fog { return Fog(width: width, height: height, cells: [0; width * height]) }
+
+fn down(a: int, b: int) -> int { return if a % b != 0 and (a < 0) != (b < 0) { a / b - 1 } else { a / b } }
+
+// Un punto entero en 3D, para mundos de cubos.
+pub struct Cell3 {
+    x: int
+    y: int
+    z: int
+
+    fn add(self, o: Cell3) -> Cell3 { return Cell3(x: self.x + o.x, y: self.y + o.y, z: self.z + o.z) }
+    fn sub(self, o: Cell3) -> Cell3 { return Cell3(x: self.x - o.x, y: self.y - o.y, z: self.z - o.z) }
+    fn distance(self, o: Cell3) -> int { return abs(self.x - o.x) + abs(self.y - o.y) + abs(self.z - o.z) }
+    fn neighbors(self) -> list[Cell3] {
+        return [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].map((d) => self + Cell3(x: d.0, y: d.1, z: d.2))
+    }
+    fn center(self) -> geometry.Vec3 { return geometry.vec3(float(self.x) + 0.5, float(self.y) + 0.5, float(self.z) + 0.5) }
 }
 
 pub fn filled[T](width: int, height: int, value: T) -> Grid[T] {

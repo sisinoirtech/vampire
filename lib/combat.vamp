@@ -1,0 +1,323 @@
+---
+import geometry, math, random
+---
+
+// Golpes, balas y armas.
+
+// ---- Zonas que golpean y que reciben ----
+
+pub enum Shape {
+    Box(rect: geometry.Rect)
+    Circle(center: geometry.Vec2, radius: float)
+    // Un pedazo de círculo: espadazos y miradas.
+    Cone(center: geometry.Vec2, direction: float, spread: float, radius: float)
+
+    fn touches(self, other: Shape) -> bool {
+        match self {
+            Box(a): match other {
+                Box(b): return a.touches(b)
+                Circle(c, r): return a.closest(c).distance(c) <= r
+                Cone(c, d, s, r): return in_cone(a.closest(c), c, d, s, r) or in_cone(a.center(), c, d, s, r)
+            }
+            Circle(c, r): match other {
+                Box(b): return b.closest(c).distance(c) <= r
+                Circle(c2, r2): return c.distance(c2) <= r + r2
+                Cone(c2, d, s, r2): return in_cone(c.toward(c2, r), c2, d, s, r2)
+            }
+            Cone(c, d, s, r): {
+                match other {
+                    Cone(c2, _, _, r2): return c.distance(c2) <= r + r2
+                    else: return other.touches(self)
+                }
+            }
+        }
+    }
+}
+
+fn in_cone(p: geometry.Vec2, center: geometry.Vec2, direction: float, spread: float, radius: float) -> bool {
+    let v = p - center
+    return v.length() <= radius and abs(math.angle_between(direction, v.angle())) <= spread / 2
+}
+
+// Un golpe en curso. Recuerda a quién ya golpeó, para no golpearlo dos veces.
+pub struct Strike {
+    shape: Shape
+    damage: float
+    kind: text = ""
+    // Los del mismo equipo no se golpean.
+    team: text = ""
+    // Hacia dónde empuja, y cuánto.
+    push: geometry.Vec2 = geometry.Vec2()
+    // Cuántos puede golpear, y cuánto dura.
+    most: int = 1000000
+    time: float = 0.1
+    private done: dict[int, bool] = []
+
+    // Verdadero si golpea a ese objeto por primera vez.
+    fn hits(var self, id: int, team: text, body: Shape) -> bool {
+        if (team != "" and team == self.team) or self.done.contains(id) or len(self.done) >= self.most { return false }
+        if not self.shape.touches(body) { return false }
+        self.done[id] = true
+        return true
+    }
+
+    // Falso cuando termina.
+    fn update(var self, dt: float) -> bool {
+        self.time -= dt
+        return self.time > 0
+    }
+}
+
+// ---- Balas, flechas y misiles ----
+
+pub struct Projectile {
+    position: geometry.Vec3
+    speed: geometry.Vec3
+    damage: float = 10
+    kind: text = ""
+    team: text = ""
+    life: float = 5
+    radius: float = 0.1
+    // Las flechas caen; las balas casi no.
+    gravity: float = 0
+    drag: float = 0
+    // A cuántos atraviesa, y cuántas veces rebota.
+    pierce: int = 0
+    bounces: int = 0
+    // Cuánto puede girar por segundo hacia su blanco. Con 0 va derecho.
+    homing: float = 0
+    // Dónde estaba antes de moverse, para revisar todo el camino y no solo la llegada.
+    before: geometry.Vec3 = geometry.Vec3()
+
+    // Falso cuando se acaba.
+    fn update(var self, dt: float, target: geometry.Vec3? = none) -> bool {
+        self.life -= dt
+        self.before = self.position
+        if let t = target {
+            if self.homing > 0 {
+                let fast = self.speed.length()
+                let now = self.speed.normalized()
+                let want = (t - self.position).normalized()
+                let angle = now.angle_to(want)
+                let k = if angle > 0.0001 { min(self.homing * dt / angle, 1.0) } else { 1.0 }
+                self.speed = geometry.Quaternion().slerp(geometry.rotation_between(now, want), k).rotate(now) * fast
+            }
+        }
+        self.speed.y -= self.gravity * dt
+        self.speed = self.speed * max(1 - self.drag * dt, 0.0)
+        self.position += self.speed * dt
+        return self.life > 0
+    }
+
+    // Si pasó cerca de un punto en este cuadro.
+    fn passed(self, center: geometry.Vec3, radius: float) -> bool {
+        return geometry.closest_on_segment3(center, self.before, self.position).distance(center) <= radius + self.radius
+    }
+
+    // Al golpear a alguien. Falso si se acaba ahí.
+    fn hit(var self) -> bool {
+        self.pierce -= 1
+        return self.pierce >= 0
+    }
+
+    // Al golpear una pared. Falso si se acaba ahí.
+    fn hit_wall(var self, at: geometry.Vec3, normal: geometry.Vec3) -> bool {
+        self.bounces -= 1
+        self.position = at + normal * self.radius
+        self.speed = self.speed.bounce(normal)
+        return self.bounces >= 0
+    }
+}
+
+// Con qué velocidad lanzar algo para que caiga justo en `to`. `none` si no llega.
+pub fn aim_arc(from: geometry.Vec3, to: geometry.Vec3, fast: float, gravity: float, high: bool = false) -> geometry.Vec3? {
+    let flat = geometry.vec3(to.x - from.x, 0, to.z - from.z)
+    let x = flat.length()
+    let y = to.y - from.y
+    let v2 = fast * fast
+    let inside = v2 * v2 - gravity * (gravity * x * x + 2 * y * v2)
+    if inside < 0 or x == 0 { return none }
+    let root = math.sqrt(inside)
+    let angle = math.atan2(if high { v2 + root } else { v2 - root }, gravity * x)
+    return flat.normalized() * (math.cos(angle) * fast) + geometry.vec3(0, math.sin(angle) * fast, 0)
+}
+
+// Hacia dónde disparar para darle a algo que se mueve.
+pub fn lead(from: geometry.Vec3, target: geometry.Vec3, speed: geometry.Vec3, fast: float) -> geometry.Vec3 {
+    let gap = target - from
+    let a = speed.dot(speed) - fast * fast
+    let b = 2 * gap.dot(speed)
+    let c = gap.dot(gap)
+    var time = 0.0
+    if abs(a) < 0.0001 {
+        if abs(b) > 0.0001 { time = -c / b }
+    } else {
+        let d = b * b - 4 * a * c
+        if d >= 0 {
+            let r = math.sqrt(d)
+            let one = (-b - r) / (2 * a)
+            let two = (-b + r) / (2 * a)
+            time = if min(one, two) > 0 { min(one, two) } else { max(one, two) }
+        }
+    }
+    return target + speed * max(time, 0.0)
+}
+
+// ---- Armas ----
+
+pub struct Weapon {
+    name: text = ""
+    damage: float = 10
+    // Disparos por segundo.
+    rate: float = 5
+    // Balas en el cargador, su tamaño y las guardadas. Con `clip` en 0 no se acaban.
+    ammo: int = 0
+    clip: int = 0
+    stock: int = 0
+    reload_time: float = 1.5
+    // Cuántas salen juntas: una escopeta lanza ocho.
+    pellets: int = 1
+    // Cuánto se abre el disparo, en radianes, y cuánto más con cada tiro seguido.
+    spread: float = 0
+    bloom: float = 0
+    // Un arma automática sigue disparando mientras se aprieta.
+    automatic: bool = true
+    // Cuántos tiros da cada apretón.
+    burst: int = 1
+    private wait: float = 0
+    private loading: float = 0
+    private heat: float = 0
+    private held: bool = false
+    private queued: int = 0
+
+    fn is_reloading(self) -> bool { return self.loading > 0 }
+    // De 0 a 1, para dibujar la recarga.
+    fn reload_part(self) -> float { return if self.loading > 0 { 1 - self.loading / self.reload_time } else { 1.0 } }
+    fn has_ammo(self) -> bool { return self.clip == 0 or self.ammo > 0 }
+
+    // Se llama en cada paso, con el gatillo apretado o no. Entrega cuántos tiros
+    // salen ahora.
+    fn update(var self, dt: float, pressed: bool) -> int {
+        self.wait -= dt
+        self.heat = max(self.heat - dt * 3, 0.0)
+        if self.loading > 0 {
+            self.loading -= dt
+            if self.loading <= 0 { self.fill() }
+        }
+        if pressed and (self.automatic or not self.held) and self.queued == 0 { self.queued = self.burst }
+        self.held = pressed
+        if self.queued == 0 or self.loading > 0 {
+            self.wait = max(self.wait, 0.0)
+            return 0
+        }
+        var shots = 0
+        while self.queued > 0 and self.wait <= 0 {
+            if not self.has_ammo() {
+                self.queued = 0
+                self.reload()
+                break
+            }
+            if self.clip > 0 { self.ammo -= 1 }
+            self.wait += 1 / self.rate
+            self.queued -= 1
+            self.heat = min(self.heat + 1, 10.0)
+            shots += 1
+            if self.automatic and pressed and self.queued == 0 { self.queued = self.burst }
+        }
+        if not pressed and self.automatic and self.burst == 1 { self.queued = 0 }
+        self.wait = max(self.wait, 0.0)
+        return shots
+    }
+
+    // Empieza a recargar. Falso si no hace falta o no quedan balas.
+    fn reload(var self) -> bool {
+        if self.loading > 0 or self.clip == 0 or self.ammo >= self.clip or self.stock == 0 { return false }
+        self.loading = self.reload_time
+        return true
+    }
+    private fn fill(var self) {
+        let n = min(self.clip - self.ammo, self.stock)
+        self.ammo += n
+        self.stock -= n
+    }
+
+    // Cuánto se abre el disparo en este momento.
+    fn opening(self) -> float { return self.spread + self.bloom * self.heat }
+
+    // Hacia dónde sale cada bala de un tiro.
+    fn directions(self, seed: int, forward: geometry.Vec3) -> list[geometry.Vec3] {
+        var dice = random.from_seed(seed)
+        var out: list[geometry.Vec3] = []
+        for _ in 0..self.pellets { out.push(dice.in_cone(forward, self.opening())) }
+        return out
+    }
+}
+
+// ---- Golpes encadenados ----
+
+pub struct Move {
+    name: text
+    // El botón que lo lanza.
+    button: text
+    // Cuánto dura, y desde cuándo y hasta cuándo golpea.
+    time: float = 0.4
+    from: float = 0.1
+    to: float = 0.2
+    damage: float = 10
+    // Desde cuándo se puede encadenar el siguiente.
+    cancel: float = 0.25
+    // Qué movimientos pueden seguirlo. Vacío: solo se puede empezar de nuevo.
+    next: list[text] = []
+}
+
+pub struct Combo {
+    moves: list[Move]
+    // Cuánto se recuerda un botón apretado antes de tiempo.
+    memory: float = 0.25
+    private current: int = -1
+    private time: float = 0
+    private waiting: text = ""
+    private left: float = 0
+    count: int = 0
+
+    fn press(var self, button: text) {
+        self.waiting = button
+        self.left = self.memory
+    }
+
+    fn move(self) -> Move? { return if self.current < 0 { none } else { self.moves[self.current] } }
+    // Si en este momento golpea.
+    fn is_striking(self) -> bool {
+        if let m = self.move() { return self.time >= m.from and self.time < m.to }
+        return false
+    }
+
+    // Verdadero cuando empieza un movimiento nuevo.
+    fn update(var self, dt: float) -> bool {
+        self.time += dt
+        self.left -= dt
+        if self.left < 0 { self.waiting = "" }
+        var options = self.moves.map((m) => m.name)
+        if let m = self.move() {
+            if self.time >= m.time {
+                self.current = -1
+                self.count = 0
+            } elif self.time < m.cancel { return false } else { options = m.next }
+        } else {
+            // Solo empiezan los que no son continuación de otro.
+            options = options.filter((n) => not self.moves.any((m) => m.next.contains(n)))
+        }
+        if self.current < 0 { options = self.moves.map((m) => m.name).filter((n) => not self.moves.any((m) => m.next.contains(n))) }
+        if self.waiting == "" { return false }
+        for i, m in self.moves {
+            if m.button == self.waiting and options.contains(m.name) {
+                self.current = i
+                self.time = 0
+                self.count += 1
+                self.waiting = ""
+                return true
+            }
+        }
+        return false
+    }
+}

@@ -1,0 +1,75 @@
+---
+import json
+---
+
+// Describir objetos en un archivo de texto, para cambiarlos sin tocar el código.
+//
+//   {
+//     "wolf":  { "life": 30, "speed": 4, "sounds": ["howl"] },
+//     "alpha": { "like": "wolf", "life": 90 }
+//   }
+//
+//   let book = try blueprint.parse(try files.read("enemies.json"))
+//   book.int("alpha", "life", 10)      // 90
+//   book.float("alpha", "speed", 1)    // 4, porque es como un lobo
+
+pub struct Book {
+    entries: dict[text, json.Json]
+
+    fn names(self) -> list[text] { return self.entries.keys() }
+    fn has(self, name: text) -> bool { return self.entries.contains(name) }
+
+    // Un dato de una ficha, o de la ficha a la que se parece.
+    fn get(self, name: text, field: text) -> json.Json? {
+        var here = name
+        for _ in 0..32 {
+            let e = self.entries[here] ?? json.null()
+            if let v = e.get(field) { return v }
+            if let next = e.get("like")?.text() { here = next } else { return none }
+        }
+        return none
+    }
+
+    fn int(self, name: text, field: text, usual: int) -> int { return self.get(name, field)?.int() ?? usual }
+    fn float(self, name: text, field: text, usual: float) -> float { return self.get(name, field)?.float() ?? usual }
+    fn bool(self, name: text, field: text, usual: bool) -> bool { return self.get(name, field)?.bool() ?? usual }
+    fn text(self, name: text, field: text, usual: text) -> text { return self.get(name, field)?.text() ?? usual }
+    fn list(self, name: text, field: text) -> list[text] {
+        return (self.get(name, field) ?? json.null()).list().map((x) => x.text() ?? "")
+    }
+
+    // Todos los datos juntos, con los que hereda.
+    fn all(self, name: text) -> json.Json {
+        var out: dict[text, json.Json] = []
+        var here = name
+        for _ in 0..32 {
+            let e = self.entries[here] ?? json.null()
+            for k, v in e.fields() { if not out.contains(k) and k != "like" { out[k] = v } }
+            if let next = e.get("like")?.text() { here = next } else { break }
+        }
+        return json.from_fields(out)
+    }
+
+    // Si una ficha es de esa clase, directa o indirectamente.
+    fn is_a(self, name: text, kind: text) -> bool {
+        var here = name
+        for _ in 0..32 {
+            if here == kind { return true }
+            if let next = self.entries[here]?.get("like")?.text() { here = next } else { return false }
+        }
+        return false
+    }
+
+    // Suma las fichas de otro libro. Las repetidas se reemplazan: sirve para mods.
+    fn merge(var self, other: Book) { for k, v in other.entries { self.entries[k] = v } }
+}
+
+pub fn parse(content: text) -> Book or Error {
+    let book = Book(entries: (try json.parse(content)).fields())
+    for name, e in book.entries {
+        if let like = e.get("like")?.text() {
+            if not book.has(like) { return Error("la ficha `{name}` se parece a `{like}`, que no existe") }
+        }
+    }
+    return book
+}

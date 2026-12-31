@@ -1,0 +1,54 @@
+// Reusar balas, enemigos y chispas en vez de crearlos y borrarlos.
+//
+//   var bullets = object_pool.new(200, Bullet())
+//   if let i = bullets.take() { bullets.items[i] = Bullet(x: 10) }
+//   for i in bullets.active() { ... bullets.give_back(i) ... }
+
+pub struct Pool[T] {
+    items: list[T]
+    private used: list[bool]
+    private free: list[int]
+    private fresh: T
+    // Si se acaban, crea más. Si no, `take` entrega `none`.
+    grows: bool = false
+
+    fn size(self) -> int { return len(self.items) }
+    fn in_use(self) -> int { return len(self.items) - len(self.free) }
+
+    // Entrega el lugar de uno libre, como nuevo.
+    fn take(var self) -> int? {
+        if len(self.free) == 0 {
+            if not self.grows { return none }
+            self.free.push(len(self.items))
+            self.items.push(self.fresh)
+            self.used.push(false)
+        }
+        let i = self.free.pop() ?? 0
+        self.items[i] = self.fresh
+        self.used[i] = true
+        return i
+    }
+
+    fn give_back(var self, i: int) {
+        if not self.used[i] { return }
+        self.used[i] = false
+        self.free.push(i)
+    }
+
+    fn is_used(self, i: int) -> bool { return self.used[i] }
+
+    fn active(self) -> list[int] {
+        var out: list[int] = []
+        for i, u in self.used { if u { out.push(i) } }
+        return out
+    }
+
+    fn clear(var self) { for i in 0..len(self.items) { self.give_back(i) } }
+}
+
+// `value` es cómo empieza cada uno.
+pub fn new[T](size: int, value: T, grows: bool = false) -> Pool[T] {
+    var free: list[int] = []
+    for i in size - 1..=0 step -1 { free.push(i) }
+    return Pool(items: [value; size], used: [false; size], free: free, fresh: value, grows: grows)
+}

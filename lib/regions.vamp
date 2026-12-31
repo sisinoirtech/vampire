@@ -1,0 +1,151 @@
+---
+import grid
+---
+
+// Caminos en mapas enormes: divide el mapa en bloques y guarda las puertas entre
+// ellos. Primero busca de bloque en bloque, y después casilla por casilla solo por
+// donde hay que pasar.
+//
+//   let map = regions.build(cells, (c) => c != "#", 16)
+//   map.path(start, goal)
+
+struct Door {
+    cell: grid.Cell
+    block: int
+    // A qué puertas se llega desde esta, y cuánto cuesta.
+    links: list[(int, int)] = []
+}
+
+pub struct Regions[T] {
+    private map: grid.Grid[T]
+    private size: int
+    private walkable: fn(T) -> bool
+    private doors: list[Door] = []
+
+    private fn block_of(self, c: grid.Cell) -> int { return c.y / self.size * ((self.map.width + self.size - 1) / self.size) + c.x / self.size }
+
+    // Distancias desde una casilla sin salir de su bloque.
+    private fn spread(self, start: grid.Cell) -> dict[grid.Cell, int] {
+        let block = self.block_of(start)
+        var out: dict[grid.Cell, int] = [start: 0]
+        var todo = [start]
+        var at = 0
+        while at < len(todo) {
+            let c = todo[at]
+            at += 1
+            for n in c.neighbors() {
+                if out.contains(n) { continue }
+                if let x = self.map.get(n) {
+                    if self.block_of(n) != block or not (self.walkable)(x) { continue }
+                    out[n] = (out[c] ?? 0) + 1
+                    todo.push(n)
+                }
+            }
+        }
+        return out
+    }
+
+    // El camino entero. No siempre es el más corto, pero le anda cerca.
+    fn path(self, start: grid.Cell, goal: grid.Cell) -> list[grid.Cell]? {
+        let from = self.spread(start)
+        if from.contains(goal) { return self.inside(start, goal) }
+        let to = self.spread(goal)
+        // Por las puertas, de la más cercana a la más lejana.
+        var price: dict[int, int] = []
+        var back: dict[int, int] = []
+        var open: list[int] = []
+        for i, d in self.doors {
+            if let n = from[d.cell] {
+                price[i] = n
+                open.push(i)
+            }
+        }
+        var best = -1
+        var least = 1000000000
+        while len(open) > 0 {
+            var k = 0
+            for j, i in open { if self.guess(price[i] ?? 0, i, goal) < self.guess(price[open[k]] ?? 0, open[k], goal) { k = j } }
+            let i = open.remove(k)
+            let p = price[i] ?? 0
+            if p >= least { continue }
+            if let n = to[self.doors[i].cell] {
+                if p + n < least {
+                    least = p + n
+                    best = i
+                }
+            }
+            for (j, cost) in self.doors[i].links {
+                if p + cost < (price[j] ?? 1000000000) {
+                    price[j] = p + cost
+                    back[j] = i
+                    if not open.contains(j) { open.push(j) }
+                }
+            }
+        }
+        if best < 0 { return none }
+        var steps = [goal]
+        var i = best
+        while true {
+            steps.push(self.doors[i].cell)
+            if let b = back[i] { i = b } else { break }
+        }
+        steps.push(start)
+        var out = [start]
+        for p in steps.reversed().windows(2) { if p[0] != p[1] { out += (self.inside(p[0], p[1]) ?? []).skip(1) } }
+        return out
+    }
+
+    private fn guess(self, price: int, door: int, goal: grid.Cell) -> int { return price + self.doors[door].cell.distance(goal) }
+
+    // Un tramo corto: dentro de un bloque, o de una puerta a la del bloque vecino.
+    private fn inside(self, a: grid.Cell, b: grid.Cell) -> list[grid.Cell]? {
+        if a.distance(b) == 1 { return [a, b] }
+        let far = self.spread(b)
+        if not far.contains(a) { return none }
+        var out = [a]
+        while out[len(out) - 1] != b {
+            let here = out[len(out) - 1]
+            out.push(here.neighbors().filter((n) => far.contains(n)).min_by((n) => far[n] ?? 0) ?? b)
+        }
+        return out
+    }
+}
+
+pub fn build[T](map: grid.Grid[T], walkable: fn(T) -> bool, size: int = 16) -> Regions[T] {
+    var out = Regions(map: map, size: size, walkable: walkable)
+    let ok = (x: int, y: int) => {
+        if let v = map.get(grid.Cell(x: x, y: y)) { return walkable(v) }
+        return false
+    }
+    // Una puerta al medio de cada tramo abierto entre dos bloques.
+    let add = (doors: list[Door], a: grid.Cell, b: grid.Cell) => {
+        let n = len(doors)
+        return doors + [Door(cell: a, block: out.block_of(a), links: [(n + 1, 1)]), Door(cell: b, block: out.block_of(b), links: [(n, 1)])]
+    }
+    for across in [true, false] {
+        let lines = if across { map.width } else { map.height }
+        let length = if across { map.height } else { map.width }
+        for edge in size..lines step size {
+            var start = -1
+            for i in 0..=length {
+                let open = i < length and if across { ok(edge - 1, i) and ok(edge, i) } else { ok(i, edge - 1) and ok(i, edge) }
+                if open and start < 0 { start = i }
+                if start >= 0 and (not open or (i + 1) % size == 0 or i == length) {
+                    let m = (start + if open { i } else { i - 1 }) / 2
+                    let a = if across { grid.Cell(x: edge - 1, y: m) } else { grid.Cell(x: m, y: edge - 1) }
+                    let b = if across { grid.Cell(x: edge, y: m) } else { grid.Cell(x: m, y: edge) }
+                    out.doors = add(out.doors, a, b)
+                    start = -1
+                }
+            }
+        }
+    }
+    for i, d in out.doors {
+        let near = out.spread(d.cell)
+        for j, e in out.doors {
+            if i == j or e.block != d.block { continue }
+            if let n = near[e.cell] { out.doors[i].links.push((j, n)) }
+        }
+    }
+    return out
+}

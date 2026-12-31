@@ -1,0 +1,62 @@
+15.0 5.0 100.0 0.0
+40.0 65.0 35.0
+20.0 1.0
+1000.0 true 0.0
+true true true true false
+false true false
+true true false
+true none
+true
+7 0 0
+9
+["uno", "dos", "fin"]
+18.0
+15.0
+10.0
+2 3 50.0 400.0
+Result.Started Result.Busy Result.Unknown
+[] ["bola"] Result.Waiting 0.5
+Result.Started 0.0
+false 2
+[Tick(name: "veneno", amount: 4.0, ended: false)]
+[Tick(name: "veneno", amount: 4.0, ended: false), Tick(name: "veneno", amount: 0.0, ended: true)]
+[]
+0 7 0 1
+0 true true ["defensa": 5.0] 1
+[Pile(id: "casco", count: 1), Pile(id: "pocion", count: 4), none]
+Pile(id: "casco", count: 1) 8.0
+false 1
+1 true true
+6 5 Error("no quedan")
+false true [] [] []
+0.6666666666666666 ["lobos"] true ["luna"] State.Failed
+[] ["Cazador"] []
+none true "Corre" true true
+1a 2a 3a 5b 7b true
+true false
+true
+rapido ["lento", "rapido", "rapido", "lento", "rapido"]
+true false
+true Error("no se entiende `2x`")
+52 0
+full escalera true Q♥
+4
+2
+0 true
+true true true true
+[(0.0, 0, 0.0), (0.5, 1, 0.0), (1.0, 0, 1.0)]
+Grade.Perfect Grade.Good none 1 0 400
+"tiene que ir junto a casa" 1 true
+"ya hay algo" [] [1] "casa"
+1 0
+true 3 1
+true
+["Ana", "Leo"]
+true ["Ana", "Leo"] 2 1
+Moment.Say(Line(who: "Luna", text: "Hola, Ana.", mood: "triste"))
+Moment.Choose([Option(text: "Pagar", index: 1), Option(text: "Irse", index: 2)])
+Moment.Event("sonar_caja")
+Moment.Say(Line(who: "Gracias", text: "te quedan 2.", mood: ""))
+Moment.End
+Moment.End
+Error("la parte `a` va a `b`, que no existe")
