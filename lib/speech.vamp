@@ -1,0 +1,138 @@
+---
+use files
+use programs
+import audio, math, process
+---
+
+// Voces a partir de texto: la del sistema, para leer menús y diálogos, y voces inventadas
+// de personajes, que suenan como un idioma que no existe.
+//
+//   var voice = speech.Reader()
+//   voice.say("Partida guardada")
+//   let mumble = try speech.mumble("Hola, viajero", speech.Voice(pitch: 240))
+
+// Lee con la voz del sistema. En Windows y macOS viene incluida; en Linux usa `spd-say` o
+// `espeak`, si están.
+pub struct Reader {
+    // 1 es lo normal.
+    speed: float = 1
+    // "es", "en"... Si el sistema no tiene ese idioma, usa el que tenga.
+    language: text = "es"
+
+    // `false` si este equipo no tiene voz. No espera a que termine.
+    fn say(self, content: text) -> bool {
+        // Solo letras, números y puntuación simple: nada que el sistema pueda tomar por una orden.
+        var clean = ""
+        for c in content.chars() {
+            let n = c.codes().first() ?? 0
+            clean += if n == 10 { ". " } elif n < 32 or "\"'`$‘’‚‛“”„\\|&;<>()\{\}".contains(c) { " " } else { c }
+        }
+        clean = clean.trim()
+        if clean == "" { return true }
+        // Para que un texto que empieza con guion no parezca una opción.
+        if clean.starts_with("-") { clean = ". " + clean }
+        if not self.language.chars().all((c) => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-".contains(c)) { return false }
+        when windows {
+            let script = "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Rate = {math.clamp(math.round((self.speed - 1) * 8), -10, 10)}; try \{ $s.SelectVoiceByHints('NotSet', 'NotSet', 0, [System.Globalization.CultureInfo]'{self.language}') \} catch \{\}; $s.Speak('{clean}')"
+            return process.start("powershell", ["-NoProfile", "-Command", script]).error() == none
+        }
+        when macos { return process.start("say", ["-r", "{math.round(180 * self.speed)}", clean]).error() == none }
+        if process.start("spd-say", ["-l", self.language, "-r", "{math.clamp(math.round((self.speed - 1) * 60), -100, 100)}", clean]).error() == none { return true }
+        return process.start("espeak", ["-v", self.language, "-s", "{math.round(170 * self.speed)}", clean]).error() == none
+    }
+}
+
+// ---- Voces inventadas ----
+
+pub struct Voice {
+    // Qué tan aguda, en hercios: un ogro 90, un niño 320.
+    pitch: float = 190
+    // Letras por segundo.
+    speed: float = 14
+    // Cuánto sube y baja al hablar.
+    melody: float = 0.12
+    // Áspera, de 0 a 1.
+    rough: float = 0.05
+    volume: float = 0.5
+}
+
+// Las dos resonancias de cada vocal, que son lo que la distingue.
+fn formants(c: text) -> (float, float) {
+    return match c {
+        "a": (750, 1300)
+        "e": (480, 1900)
+        "i", "y": (300, 2300)
+        "o": (500, 900)
+        "u", "w": (320, 750)
+        else: (500, 1500)
+    }
+}
+// Dice el texto con una voz de computador: se entienden las vocales y el ritmo. Para
+// personajes, como en los juegos donde hablan sin palabras.
+pub fn mumble(content: text, v: Voice = Voice()) -> audio.Sound or Error { return audio.from_samples(mumble_samples(content, v), 22050) }
+pub fn mumble_samples(content: text, v: Voice = Voice()) -> list[float] {
+    let rate = 22050
+    var out: list[float] = []
+    let letters = content.lower().without_accents().chars()
+    let asks = content.trim().ends_with("?")
+    var phase = 0.0
+    var grain = 12345
+    // Dos filtros que resuenan.
+    var a1 = 0.0
+    var a2 = 0.0
+    var b1 = 0.0
+    var b2 = 0.0
+    var (f1, f2) = (500.0, 1500.0)
+    for i, c in letters {
+        let t = float(i) / float(max(len(letters), 1))
+        let vowel = "aeiouyw".contains(c)
+        let quiet = " .,;:!?¿¡\n-".contains(c)
+        let hiss = "sfzxjc".contains(c)
+        let stop = "ptkbdgq".contains(c)
+        let long = if c == "." or c == "," or c == "\n" { 3.0 } elif vowel { 1.3 } else { 0.7 }
+        let count = math.round(float(rate) / v.speed * long)
+        let goal = formants(c)
+        let tone = v.pitch * (1 + v.melody * math.sin(t * 9 + float(i % 3)) + if asks { max(t - 0.7, 0.0) * 0.9 } else { -t * 0.12 })
+        for k in 0..count {
+            f1 = math.lerp(f1, goal.0, 0.004)
+            f2 = math.lerp(f2, goal.1, 0.004)
+            phase = math.wrap(phase + tone / float(rate), 0, 1)
+            grain = grain * 48271 % 2147483647
+            let noise = float(grain) / 1073741823.5 - 1
+            let buzz = (1 - phase * 2) * (1 - v.rough) + noise * v.rough * 2
+            let part = float(k) / float(count)
+            var level = if quiet { 0.0 } elif vowel { 1.0 } elif hiss { 0.0 } elif stop { if part < 0.55 { 0 } else { 0.7 } } else { 0.55 }
+            level *= min(min(part, 1 - part) * 8, 1.0)
+            let x = buzz * level
+            // Resonadores en serie, sumados.
+            let r = 0.96
+            let ya = x * 0.12 + 2 * r * math.cos(math.TAU * f1 / float(rate)) * a1 - r * r * a2
+            a2 = a1
+            a1 = ya
+            let yb = x * 0.1 + 2 * r * math.cos(math.TAU * f2 / float(rate)) * b1 - r * r * b2
+            b2 = b1
+            b1 = yb
+            let s = if hiss { noise * 0.12 * min(min(part, 1 - part) * 6, 1.0) } else { 0 }
+            out.push(math.clamp((ya + yb * 0.6 + s) * v.volume, -1, 1))
+        }
+    }
+    return out
+}
+
+// Un ruidito por letra, mientras aparece el texto: el clásico de los juegos de rol. Se llama
+// con cada letra nueva; suena una de cada `every`.
+pub struct Blips {
+    sound: audio.Sound
+    every: int = 2
+    pitch: float = 1
+    private count: int = 0
+
+    fn letter(var self, c: text) {
+        if " .,!?¿¡\n".contains(c) { return }
+        self.count += 1
+        if self.count % self.every != 0 { return }
+        // Cada letra tiene siempre el mismo tono.
+        let k = float((c.codes().first() ?? 0) % 7) / 7
+        self.sound.play_with(audio.Playback(pitch: self.pitch * (0.9 + k * 0.25), bus: audio.VOICES))
+    }
+}

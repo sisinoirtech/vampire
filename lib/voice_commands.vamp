@@ -1,0 +1,167 @@
+---
+import fourier, json, math
+---
+
+// Entiende palabras que se le enseñaron: "ataca", "salta", "abre". No necesita internet ni
+// modelos enormes: compara lo que oye con grabaciones de la misma persona. Con unas diez
+// palabras cortas y distintas funciona bien; no sirve para dictar frases.
+//
+//   var ear = voice_commands.Listener()
+//   ear.teach("salta", samples)            // dos o tres veces cada una
+//   for word in ear.hear(microphone.read()) { ... }
+
+// Cómo suena un pedazo: 12 números por cada centésima de segundo.
+type Print = list[list[float]]
+
+pub struct Listener {
+    words: list[(text, Print)] = []
+    // Qué tan parecido debe ser: más chico, más exigente.
+    strict: float = 0.65
+    rate: int = 44100
+    // Desde qué fuerza cuenta como voz; se ajusta sola al ruido del lugar.
+    noise: float = 0.01
+    private heard: list[float] = []
+    private quiet: float = 0
+    private speaking: bool = false
+
+    fn teach(var self, word: text, samples: list[float]) { self.words.push((word, print_of(trimmed(samples, self.rate), self.rate))) }
+
+    // Recibe lo que llega del micrófono. Entrega las palabras que reconoció al terminar de
+    // decirlas.
+    fn hear(var self, samples: list[float]) -> list[text] {
+        var out: list[text] = []
+        for part in samples.chunks(441) {
+            var sum = 0.0
+            for x in part { sum += x * x }
+            let loud = math.sqrt(sum / float(len(part)))
+            let time = float(len(part)) / float(self.rate)
+            if loud > self.noise * 3 {
+                self.speaking = true
+                self.quiet = 0
+            } else {
+                self.noise = math.clamp(math.lerp(self.noise, loud, 0.02), 0.002, 0.1)
+                self.quiet += time
+            }
+            if self.speaking { self.heard += part }
+            // Un silencio termina la palabra.
+            if self.speaking and (self.quiet > 0.25 or len(self.heard) > self.rate * 2) {
+                if len(self.heard) > self.rate / 5 { if let w = self.guess(self.heard) { out.push(w) } }
+                self.heard = []
+                self.speaking = false
+            }
+        }
+        return out
+    }
+
+    // Qué palabra es una grabación, o `none` si no se parece a ninguna.
+    fn guess(self, samples: list[float]) -> text? {
+        let p = print_of(trimmed(samples, self.rate), self.rate)
+        if len(p) < 5 { return none }
+        var best = ""
+        var least = 1000000000.0
+        var second = 1000000000.0
+        for (word, q) in self.words {
+            let d = distance(p, q)
+            if d < least {
+                if word != best { second = least }
+                least = d
+                best = word
+            } elif word != best and d < second { second = d }
+        }
+        // Tiene que parecerse, y ganarle claro a las demás.
+        if best == "" or least > self.strict or least > second * 0.92 { return none }
+        return best
+    }
+
+    // Para no enseñarle de nuevo cada vez.
+    fn to_json(self) -> json.Json {
+        return json.from_list(self.words.map((w) => json.from_fields(["word": json.from_text(w.0), "print": json.from_list(w.1.map((f) => json.from_list(f.map((x) => json.from_float(float(math.round(x * 1000)) / 1000)))))])))
+    }
+    fn load_json(var self, j: json.Json) {
+        self.words = []
+        for w in j.list() { self.words.push((w.get("word")?.text() ?? "", (w.get("print")?.list() ?? []).map((f) => f.list().map((x) => x.float() ?? 0)))) }
+    }
+}
+
+// Sin los silencios de las puntas.
+fn trimmed(samples: list[float], rate: int) -> list[float] {
+    let size = max(rate / 100, 1)
+    var levels: list[float] = []
+    for part in samples.chunks(size) {
+        var most = 0.0
+        for x in part { most = max(most, abs(x)) }
+        levels.push(most)
+    }
+    let top = levels.max_by((l) => l) ?? 0
+    var from = 0
+    var to = len(levels)
+    while from < to and levels[from] < top * 0.12 { from += 1 }
+    while to > from and levels[to - 1] < top * 0.12 { to -= 1 }
+    return samples.slice(from * size, min(to * size, len(samples)))
+}
+// La fuerza en 20 zonas de altura, como las distingue el oído, resumida en 12 números que no
+// cambian con el volumen.
+fn print_of(samples: list[float], rate: int) -> Print {
+    let step = max(rate / 100, 1)
+    let size = step * 3
+    let mel = (hz: float) => 2595 * math.log(1 + hz / 700) / math.log(10)
+    var out: Print = []
+    var at = 0
+    while at + size <= len(samples) {
+        let all = fourier.spectrum(samples.slice(at, at + size))
+        let each = float(rate) / float(len(all) * 2)
+        var energy: list[float] = []
+        for i in 0..20 {
+            // Zonas anchas: si fueran angostas dependería de lo aguda que es la voz.
+            let hz = 700 * (math.pow(10, math.lerp(mel(200), mel(min(6500.0, float(rate) * 0.45)), float(i) / 19) / 2595) - 1)
+            let wide = max(hz * 0.18, 230.0)
+            var sum = 0.0
+            for k in max(math.floor((hz - wide) / each), 0)..=min(math.ceil((hz + wide) / each), len(all) - 1) {
+                sum += all[k] * all[k] * max(1 - abs(float(k) * each - hz) / wide, 0.0)
+            }
+            energy.push(math.log(sum * 200 / wide + 0.0000001))
+        }
+        var row: list[float] = []
+        for c in 1..=12 {
+            var sum = 0.0
+            for i, e in energy { sum += e * math.cos(math.PI * float(c) * (float(i) + 0.5) / 20) }
+            // Los primeros dicen más de la forma de la boca.
+            row.push(sum / 10 / (1 + float(c) * 0.12))
+        }
+        out.push(row)
+        at += step
+    }
+    // Se le quita el promedio: así da lo mismo el micrófono.
+    if len(out) == 0 { return out }
+    var mean = [0.0; 12]
+    for r in out { for c in 0..12 { mean[c] += r[c] / float(len(out)) } }
+    return out.map((r) => {
+        var q = r
+        for c in 0..12 { q[c] -= mean[c] }
+        return q
+    })
+}
+// Qué tan distintas son dos, aunque una se haya dicho más rápido: las estira para que calcen.
+fn distance(a: Print, b: Print) -> float {
+    let n = len(a)
+    let m = len(b)
+    if n == 0 or m == 0 or n > m * 3 or m > n * 3 { return 1000000000 }
+    let far = 1000000000.0
+    var before = [far; m + 1]
+    before[0] = 0
+    for i in 1..=n {
+        var now = [far; m + 1]
+        for j in 1..=m {
+            // Solo cerca de la diagonal.
+            if abs(float(i) / float(n) - float(j) / float(m)) > 0.3 { continue }
+            var d = 0.0
+            for c in 0..12 {
+                let x = a[i - 1][c] - b[j - 1][c]
+                d += x * x
+            }
+            now[j] = math.sqrt(d) + min(min(before[j], now[j - 1]), before[j - 1])
+        }
+        before = now
+    }
+    return before[m] / float(n + m) * 2 * 1.4
+}

@@ -1,0 +1,81 @@
+---
+use files, programs
+import fourier, subtitles, sequencer, speech, voice_commands, voice_chat, audio, geometry, math
+---
+fn seno(hz: float, n: int, rate: int, fuerza: float) -> list[float] {
+    var out: list[float] = []
+    for i in 0..n { out.push(math.sin(float(i) * hz * math.TAU / float(rate)) * fuerza) }
+    return out
+}
+fn fuerza(xs: list[float]) -> float { return math.sqrt(xs.map((x) => x * x).sum() / float(max(len(xs), 1))) }
+
+molly {
+    // Subtítulos.
+    var s = subtitles.parse("1\n00:00:01,500 --> 00:00:03,000\n<i>Hola</i> a todos\n\n2\n00:01:00.000 --> 00:01:02.500\n[Ana] ¿Quién es?\nDime\n\nbasura")
+    print("{len(s.lines)} {s.lines[0].start} {s.lines[0].content} {s.lines[1].speaker} {s.lines[1].content} {s.length()}")
+    s.time = 2
+    print("{s.now().map((l) => l.content)} {subtitles.parse(subtitles.to_srt(s)).lines == s.lines}")
+    s.say("Un aviso", "Luis")
+    print("{len(s.now())} {subtitles.reading_time("hola")}")
+
+    // Notas, patrones y escalas.
+    print("{sequencer.key("A4")} {sequencer.key("C4")} {sequencer.key("Bb2")} {sequencer.key("F#3")} {sequencer.key("H2")} {sequencer.hertz(69)}")
+    let p = sequencer.pattern("C4 - . E4+G4 -")
+    print(p.map((n) => (n.at, n.length, n.key)))
+    print("{sequencer.drums("x.o").map((n) => n.force)} {sequencer.scale(60, "minor")}")
+    var tema = sequencer.Song(tempo: 240)
+    tema.add(sequencer.bass(), p)
+    tema.add_loop(sequencer.kick(), sequencer.drums("x..."), 1, 4)
+    let ondas = tema.samples(true, 8000)
+    print("{tema.length()} {len(ondas)} {fuerza(ondas) > 0.05} {ondas.all((x) => abs(x) <= 1)}")
+
+    // Un archivo MIDI hecho a mano: dos notas.
+    let pista = [0, 0xC0, 33, 0, 0x90, 60, 100, 96, 0x80, 60, 0, 0, 0x90, 64, 127, 48, 0x90, 64, 0, 0, 0xFF, 0x2F, 0]
+    let archivo = [0x4D, 0x54, 0x68, 0x64, 0, 0, 0, 6, 0, 0, 0, 1, 0, 96, 0x4D, 0x54, 0x72, 0x6B, 0, 0, 0, len(pista)] + pista
+    try files.write_bytes("prueba.mid", archivo)
+    let midi = try sequencer.load_midi("prueba.mid")
+    print("{len(midi.notes)} {midi.notes[0].key} {midi.notes[0].program} {midi.notes[0].length} {midi.notes[1].at} {midi.seconds}")
+    print("{len(midi.to_song().tracks)} {sequencer.load_midi("nada.mid").error() != none}")
+    try files.delete("prueba.mid")
+
+    // Una voz inventada.
+    let voz = speech.mumble_samples("Hola", speech.Voice())
+    print("{len(voz) > 4000} {fuerza(voz) > 0.02} {voz.all((x) => abs(x) <= 1)}")
+
+    // Aprende dos palabras y las distingue aunque cambien un poco.
+    var oido = voice_commands.Listener(rate: 22050)
+    let dice = (t: text, tono: float, v: float) => speech.mumble_samples(t, speech.Voice(pitch: tono, speed: v))
+    oido.teach("salta", dice("salta", 190, 14))
+    oido.teach("abre", dice("abre", 190, 14))
+    oido.teach("sigue", dice("sigue", 190, 14))
+    print("{oido.guess(dice("salta", 200, 13))} {oido.guess(dice("abre", 180, 15))} {oido.guess(seno(3000, 9000, 22050, 0.5))}")
+    var copia = voice_commands.Listener(rate: 22050)
+    copia.load_json(oido.to_json())
+    print(copia.guess(dice("sigue", 195, 14)))
+
+    // Voz por la red: se comprime, se pierde un mensaje y se desordenan otros.
+    var manda = voice_chat.Sender()
+    var callado = voice_chat.Sender()
+    let original = seno(300, 44100, 44100, 0.4)
+    let mensajes = manda.push(original)
+    print("{len(mensajes)} {len(mensajes[0])} {manda.talking} {len(callado.push(seno(300, 44100, 44100, 0.001)))}")
+    var recibe = voice_chat.Receiver()
+    for i in [0, 2, 1, 3, 5, 6] { recibe.receive(mensajes[i]) }
+    var junto: list[float] = []
+    for _ in 0..10 { if let f = recibe.pull() { junto += f } }
+    print("{len(junto) / 640} {recibe.lost} {abs(fuerza(junto) - 0.27) < 0.03}")
+    let esperado = seno(300, 640, voice_chat.RATE, 0.4)
+    print(fuerza(junto.slice(0, 600).zip_with(esperado.slice(0, 600), (a, b) => a - b)) < 0.06)
+
+    // Frecuencias: la que más suena, y deshacer la transformada.
+    print("{math.round(fourier.pitch(seno(440, 4096, 44100, 0.5), 44100))} {fourier.pitch([0.0; 64], 44100)}")
+    let ida = fourier.fft([1, 2, 3, 4, 0, 0, 0, 0], [0.0; 8])
+    print(fourier.fft(ida.0, ida.1, true).0.map((x) => math.round(x)))
+
+    // De dónde viene un sonido, y cómo cambia su tono.
+    let oreja = audio.Listener3D()
+    print("{oreja.toward(geometry.vec3(5, 0, 0))} {oreja.toward(geometry.vec3(0, 0, 3)).z} {oreja.toward(geometry.vec3(0, 2, 0)).y}")
+    print("{oreja.doppler(geometry.vec3(0, 0, -10), geometry.vec3(0, 0, 30)) > 1.05} {oreja.doppler(geometry.vec3(0, 0, -10), geometry.vec3(0, 0, -30)) < 0.95}")
+    let cueva = audio.Zone(area: geometry.Box3(low: geometry.vec3(-5, -5, -5), high: geometry.vec3(5, 5, 5)))
+    print("{cueva.inside(geometry.Vec3())} {cueva.inside(geometry.vec3(6, 0, 0))} {cueva.inside(geometry.vec3(60, 0, 0))}")
+}

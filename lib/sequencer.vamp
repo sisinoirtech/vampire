@@ -1,0 +1,268 @@
+---
+use files
+import audio, math
+---
+
+// Música hecha con notas: instrumentos inventados, patrones que se repiten y archivos MIDI.
+//
+//   var song = sequencer.Song(tempo: 120)
+//   song.add(sequencer.bass(), sequencer.pattern("C2 . C2 G2 . A#2 . G2"))
+//   song.add(sequencer.kick(), sequencer.drums("x...x...x...x.x."))
+//   let loop = try song.render()
+//   loop.loop(0.6)
+
+extern "midi.c", "sound.c" {
+    fn mid_error() -> text
+    fn mid_load(path: text) -> pointer?
+    fn mid_count(song: pointer) -> int
+    fn mid_at(song: pointer, i: int, what: int) -> float
+    fn mid_length(song: pointer) -> float
+    fn mid_font(path: text) -> pointer?
+    fn mid_play(song: pointer, font: pointer, tail: float) -> pointer?
+    fn snd_seconds(sound: pointer) -> float
+}
+
+// Cómo suena una nota.
+pub struct Instrument {
+    wave: audio.Wave = audio.Wave.Square
+    volume: float = 0.3
+    // Segundos en subir, en bajar hasta `sustain`, y en apagarse al soltar.
+    attack: float = 0.005
+    decay: float = 0.12
+    sustain: float = 0.5
+    release: float = 0.12
+    // Una segunda onda un poco desafinada, que la hace más ancha.
+    detune: float = 0
+    vibrato: float = 0
+    // El tono cae al empezar: tambores. En octavas, y en cuántos segundos.
+    drop: float = 0
+    drop_time: float = 0.05
+    // Cuánto ruido lleva, de 0 a 1.
+    noise: float = 0
+    // Quita brillo: la frecuencia desde la que apaga; 0 no quita nada.
+    dull: float = 0
+    // -1 izquierda y 1 derecha.
+    pan: float = 0
+}
+pub fn lead() -> Instrument { return Instrument(wave: audio.Wave.Saw, volume: 0.22, detune: 0.006, dull: 3500, vibrato: 0.004) }
+pub fn bass() -> Instrument { return Instrument(wave: audio.Wave.Triangle, volume: 0.5, decay: 0.2, sustain: 0.7) }
+pub fn pad() -> Instrument { return Instrument(wave: audio.Wave.Saw, volume: 0.13, attack: 0.4, sustain: 0.9, release: 0.8, detune: 0.01, dull: 1400) }
+pub fn pluck() -> Instrument { return Instrument(wave: audio.Wave.Square, volume: 0.25, decay: 0.25, sustain: 0, release: 0.05, dull: 4000) }
+pub fn bell() -> Instrument { return Instrument(wave: audio.Wave.Sine, volume: 0.35, decay: 1.2, sustain: 0, release: 0.4, detune: 0.004) }
+pub fn kick() -> Instrument { return Instrument(wave: audio.Wave.Sine, volume: 0.9, decay: 0.22, sustain: 0, release: 0.03, drop: 3, drop_time: 0.05) }
+pub fn snare() -> Instrument { return Instrument(wave: audio.Wave.Triangle, volume: 0.5, decay: 0.16, sustain: 0, release: 0.03, noise: 0.8, drop: 0.6) }
+pub fn hat() -> Instrument { return Instrument(wave: audio.Wave.Noise, volume: 0.18, decay: 0.05, sustain: 0, release: 0.02, noise: 1) }
+
+pub struct Note {
+    // En pulsos: cuándo empieza y cuánto dura.
+    at: float
+    length: float
+    // El número de la nota: 60 es el do del medio, y cada uno es medio tono.
+    key: float
+    force: float = 1
+}
+
+// "A4" es 69, y `none` si no es una nota. Acepta # y b.
+pub fn key(name: text) -> int? {
+    let c = name.trim().chars()
+    if len(c) < 2 { return none }
+    let base = "C D EF G A B".index_of(c[0].upper()) ?? -1
+    if base < 0 { return none }
+    var n = base
+    var i = 1
+    while i < len(c) and (c[i] == "#" or c[i] == "b") {
+        n += if c[i] == "#" { 1 } else { -1 }
+        i += 1
+    }
+    if let octave = int(name.trim().slice(i, len(c))) { return n + (octave + 1) * 12 }
+    return none
+}
+pub fn hertz(key: float) -> float { return 440 * math.pow(2, (key - 69) / 12) }
+
+// Notas seguidas, cada una de `step` pulsos: "C4 E4 G4 ." El punto es silencio, `-` alarga la
+// anterior, y varias unidas con `+` suenan juntas: "C4+E4+G4".
+pub fn pattern(content: text, step: float = 0.5) -> list[Note] {
+    var out: list[Note] = []
+    var last = 0
+    for i, word in content.words() {
+        let at = float(i) * step
+        if word == "-" {
+            for k in 0..last { out[len(out) - 1 - k].length += step }
+            continue
+        }
+        last = 0
+        if word == "." { continue }
+        for name in word.split("+") {
+            let k = key(name) ?? panic("`{name}` no es una nota; se escriben como C4, F#3 o Bb2")
+            out.push(Note(at: at, length: step, key: float(k)))
+            last += 1
+        }
+    }
+    return out
+}
+// Golpes: `x` fuerte, `o` suave y cualquier otra cosa, silencio. "x..ox..."
+pub fn drums(content: text, step: float = 0.25, key: float = 36) -> list[Note] {
+    var out: list[Note] = []
+    for i, c in content.chars() { if c == "x" or c == "o" { out.push(Note(at: float(i) * step, length: step * 0.9, key: key, force: if c == "x" { 1 } else { 0.45 })) } }
+    return out
+}
+// Una escala desde una nota: "major", "minor", "pentatonic", "blues"... Para melodías al azar
+// que nunca suenan mal.
+pub fn scale(root: int, name: text) -> list[int] {
+    let steps = match name {
+        "major": [0, 2, 4, 5, 7, 9, 11]
+        "minor": [0, 2, 3, 5, 7, 8, 10]
+        "pentatonic": [0, 2, 4, 7, 9]
+        "minor pentatonic": [0, 3, 5, 7, 10]
+        "blues": [0, 3, 5, 6, 7, 10]
+        "dorian": [0, 2, 3, 5, 7, 9, 10]
+        "phrygian": [0, 1, 3, 5, 7, 8, 10]
+        "harmonic minor": [0, 2, 3, 5, 7, 8, 11]
+        else: panic("no conozco la escala `{name}`")
+    }
+    return steps.map((s) => root + s)
+}
+
+pub struct Song {
+    // Pulsos por minuto.
+    tempo: float = 120
+    tracks: list[(Instrument, list[Note])] = []
+    // Cuántos pulsos dura; 0 es hasta la última nota, en compases enteros de cuatro.
+    beats: float = 0
+
+    fn add(var self, i: Instrument, notes: list[Note]) { self.tracks.push((i, notes)) }
+    // Repite unas notas `times` veces, cada `beats` pulsos.
+    fn add_loop(var self, i: Instrument, notes: list[Note], beats: float, times: int) {
+        var out: list[Note] = []
+        for k in 0..times { out += notes.map((n) => Note(at: n.at + float(k) * beats, length: n.length, key: n.key, force: n.force)) }
+        self.add(i, out)
+    }
+    fn length(self) -> float {
+        if self.beats > 0 { return self.beats }
+        var end = 0.0
+        for (_, notes) in self.tracks { for n in notes { end = max(end, n.at + n.length) } }
+        return float(math.ceil(end / 4 - 0.001)) * 4
+    }
+    // La convierte en un sonido. Con `loops`, lo que sigue sonando al final se suma al
+    // comienzo, para que al repetirse no se note el corte.
+    fn render(self, loops: bool = true, rate: int = 22050) -> audio.Sound or Error { return audio.from_samples(self.samples(loops, rate), rate) }
+    fn samples(self, loops: bool = true, rate: int = 22050) -> list[float] {
+        let count = max(math.round(self.length() * 60 / self.tempo * float(rate)), 1)
+        var out = [0.0; count]
+        for (instrument, notes) in self.tracks {
+            for n in notes {
+                let start = math.round(n.at * 60 / self.tempo * float(rate))
+                for i, x in play(instrument, n, self.tempo, rate) {
+                    var k = start + i
+                    if k >= count {
+                        if not loops { break }
+                        k = k % count
+                    }
+                    out[k] += x
+                }
+            }
+        }
+        // Lo que se pasa se aplasta suave.
+        return out.map((x) => if abs(x) < 0.8 { x } else { math.sign(x) * (1 - 0.2 * math.exp(-(abs(x) - 0.8) * 5)) })
+    }
+}
+fn play(s: Instrument, n: Note, tempo: float, rate: int) -> list[float] {
+    let held = n.length * 60 / tempo
+    let count = math.round((held + s.release) * float(rate))
+    var out: list[float] = []
+    var a = 0.0
+    var b = 0.0
+    var grain = 48271 + math.round(n.at * 1000) * 7
+    var soft = 0.0
+    let base = hertz(n.key)
+    let cut = if s.dull > 0 { 1 - math.exp(-math.TAU * s.dull / float(rate)) } else { 1 }
+    for i in 0..count {
+        let t = float(i) / float(rate)
+        let level = if t < s.attack { t / s.attack } elif s.decay > 0 { s.sustain + (1 - s.sustain) * math.exp(-(t - s.attack) * 4 / s.decay) } else { s.sustain }
+        let off = if t > held { max(1 - (t - held) / max(s.release, 0.0001), 0.0) } else { 1 }
+        let f = base * (1 + s.vibrato * math.sin(t * 35)) * if s.drop > 0 { math.pow(2, s.drop * math.exp(-t * 3 / s.drop_time)) } else { 1 }
+        a = math.wrap(a + f / float(rate), 0, 1)
+        b = math.wrap(b + f * (1 + s.detune) / float(rate), 0, 1)
+        var x = shape(s.wave, a)
+        if s.detune > 0 { x = (x + shape(s.wave, b)) / 2 }
+        if s.noise > 0 or s.wave == audio.Wave.Noise {
+            grain = grain * 48271 % 2147483647
+            x = math.lerp(x, float(grain) / 1073741823.5 - 1, if s.wave == audio.Wave.Noise { 1 } else { s.noise })
+        }
+        soft += (x - soft) * cut
+        out.push(soft * level * off * s.volume * n.force)
+    }
+    return out
+}
+fn shape(w: audio.Wave, p: float) -> float {
+    return match w {
+        Sine: math.sin(p * math.TAU)
+        Square: if p < 0.5 { 0.6 } else { -0.6 }
+        Triangle: abs(p * 4 - 2) - 1
+        Saw: (p * 2 - 1) * 0.7
+        Noise: 0
+    }
+}
+
+// ---- MIDI ----
+
+pub struct MidiNote {
+    channel: int
+    key: int
+    force: float
+    // En segundos.
+    at: float
+    length: float
+    // De 0 a 127, según la lista General MIDI. El canal 9 son tambores.
+    program: int
+}
+pub struct Midi {
+    notes: list[MidiNote]
+    seconds: float
+    private data: pointer
+
+    // Con los instrumentos de un archivo SoundFont (`.sf2`).
+    fn render(self, soundfont: text) -> audio.Sound or Error {
+        unsafe {
+            if let f = mid_font(soundfont) { if let s = mid_play(self.data, f, 1.5) { return audio.Sound(data: s, seconds: snd_seconds(s)) } }
+            return Error(mid_error())
+        }
+    }
+    // Sin SoundFont, con los instrumentos de aquí. Suena a consola vieja.
+    fn to_song(self) -> Song {
+        // Un pulso por segundo: así los tiempos quedan iguales.
+        var out = Song(tempo: 60, beats: self.seconds + 0.5)
+        var groups: dict[int, list[Note]] = []
+        for n in self.notes {
+            let g = if n.channel == 9 { 1000 + if n.key <= 36 { 0 } elif n.key <= 40 { 1 } else { 2 } } else { n.program / 8 }
+            if not groups.contains(g) { groups[g] = [] }
+            groups[g].push(Note(at: n.at, length: n.length, key: if g >= 1000 { if g == 1000 { 36 } else { 52 } } else { float(n.key) }, force: n.force * 0.8))
+        }
+        for g, notes in groups {
+            out.add(match g {
+                1000: kick()
+                1001: snare()
+                1002: hat()
+                4: bass()
+                0, 3: pluck()
+                1: bell()
+                2, 5, 6, 11: pad()
+                else: lead()
+            }, notes)
+        }
+        return out
+    }
+}
+pub fn load_midi(path: text) -> Midi or Error {
+    unsafe {
+        if let s = mid_load(path) {
+            var notes: list[MidiNote] = []
+            for i in 0..mid_count(s) {
+                let n = (what: int) => mid_at(s, i, what)
+                notes.push(MidiNote(channel: math.round(n(0)), key: math.round(n(1)), force: n(2), at: n(3), length: n(4), program: math.round(n(5))))
+            }
+            return Midi(notes: notes, seconds: mid_length(s), data: s)
+        }
+        return Error(mid_error())
+    }
+}

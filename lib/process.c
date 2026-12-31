@@ -159,3 +159,46 @@ int64_t proc_run(void) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 #endif
+
+/* Lo abre y sigue, sin esperar ni leer lo que escribe. */
+bool proc_spawn(void) {
+    problem = "";
+#ifdef _WIN32
+    STARTUPINFOW start = {.cb = sizeof start};
+    PROCESS_INFORMATION child;
+    wchar_t *line = command_line();
+    BOOL ok = CreateProcessW(NULL, line, NULL, NULL, FALSE, 0x08000000 /* sin ventana */, NULL, NULL, &start, &child);
+    free(line);
+    if (!ok) return problem = GetLastError() == ERROR_FILE_NOT_FOUND ? "no existe" : "el sistema no pudo abrirlo", false;
+    CloseHandle(child.hProcess), CloseHandle(child.hThread);
+    return true;
+#else
+    int fail[2];
+    lock();
+    if (pipe(fail)) return problem = strerror(errno), unlock(), false;
+    pid_t child = fork();
+    if (child < 0) return problem = strerror(errno), close(fail[0]), close(fail[1]), unlock(), false;
+    if (child == 0) {
+        /* Un hijo del hijo: así queda suelto y nadie tiene que esperarlo. */
+        if (fork() > 0) _exit(0);
+        extern int fcntl(int, int, ...);
+        extern int open(const char *, int, ...);
+        close(fail[0]), fcntl(fail[1], 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
+        int none = open("/dev/null", 2 /* O_RDWR */);
+        if (none >= 0) dup2(none, 0), dup2(none, 1), dup2(none, 2);
+        signal(SIGSEGV, SIG_DFL), signal(SIGPIPE, SIG_DFL);
+        execvp(words[0], words);
+        int e = errno;
+        if (write(fail[1], &e, sizeof e)) {}
+        _exit(127);
+    }
+    close(fail[1]);
+    unlock();
+    int e = 0, status;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    bool failed = read(fail[0], &e, sizeof e) == sizeof e;
+    close(fail[0]);
+    if (failed) problem = e == ENOENT ? "no existe" : e == EACCES ? "no hay permiso para abrirlo" : strerror(e);
+    return !failed;
+#endif
+}

@@ -15,11 +15,15 @@ extern "sound.c" {
     fn snd_from(samples: list[float], rate: int) -> pointer?
     fn snd_error() -> text
     fn snd_seconds(sound: pointer) -> float
-    fn snd_play(sound: pointer, volume: float, pitch: float, pan: float, bus: int, repeat: bool, fade: float, from: float) -> int
+    fn snd_play(sound: pointer, volume: float, pitch: float, pan: float, bus: int, repeat: bool, fade: float, from: float, rank: int) -> int
     fn snd_set(voice: int, what: int, value: float)
     fn snd_position(voice: int) -> float
     fn snd_playing(voice: int) -> bool
     fn snd_stop_all()
+    fn snd_ears(voice: int, x: float, y: float, z: float)
+    fn snd_devices() -> int
+    fn snd_device(i: int) -> text
+    fn snd_use_device(i: int, channels: int) -> bool
     fn snd_bus(bus: int, what: int, value: float)
     fn snd_level(bus: int) -> float
     fn snd_spectrum(frequency: float) -> float
@@ -51,6 +55,9 @@ pub struct Playback {
     fade_in: float = 0
     // Desde qué segundo.
     start: float = 0
+    // Suenan hasta 128 a la vez. Si no caben más se corta la menos importante, y si esta es
+    // la que menos importa, no suena.
+    priority: int = 0
 }
 
 pub struct Sound {
@@ -61,7 +68,7 @@ pub struct Sound {
 
     fn play_with(self, p: Playback) -> Voice {
         unsafe {
-            return Voice(id: snd_play(self.data, max(p.volume, 0), math.clamp(p.pitch, 0.01, 100), math.clamp(p.pan, -1, 1), p.bus, p.repeat, p.fade_in, p.start))
+            return Voice(id: snd_play(self.data, max(p.volume, 0), math.clamp(p.pitch, 0.01, 100), math.clamp(p.pan, -1, 1), p.bus, p.repeat, p.fade_in, p.start, p.priority))
         }
     }
 
@@ -84,6 +91,14 @@ pub struct Sound {
     // En un lugar del mundo: más lejos suena más bajo, y de su lado.
     fn play_at(self, listener: Listener, at: geometry.Vec2) -> Voice {
         return self.play_with(Playback(volume: listener.volume(at), pan: listener.pan(at)))
+    }
+    // En 3D, como lo oiría una persona con audífonos: se nota si viene de atrás o de arriba.
+    fn play_around(self, ear: Listener3D, at: geometry.Vec3, p: Playback = Playback()) -> Voice {
+        var q = p
+        q.volume = p.volume * ear.volume(at)
+        let v = self.play_with(q)
+        v.place_around(ear, at)
+        return v
     }
 }
 
@@ -117,6 +132,8 @@ pub struct Listener3D {
     right: geometry.Vec3 = geometry.vec3(1, 0, 0)
     near: float = 2
     far: float = 40
+    forward: geometry.Vec3 = geometry.vec3(0, 0, -1)
+    velocity: geometry.Vec3 = geometry.Vec3()
 
     fn volume(self, at: geometry.Vec3) -> float {
         let x = 1.0 - math.clamp(math.part(self.near, self.far, self.at.distance(at)), 0.0, 1.0)
@@ -124,6 +141,19 @@ pub struct Listener3D {
     }
 
     fn pan(self, at: geometry.Vec3) -> float { return (at - self.at).normalized().dot(self.right) * 0.8 }
+
+    // Cuánto cambia el tono si se acercan o se alejan: una sirena que pasa.
+    fn doppler(self, at: geometry.Vec3, velocity: geometry.Vec3, sound_speed: float = 343) -> float {
+        let way = (self.at - at).normalized()
+        return math.clamp((sound_speed - self.velocity.dot(way)) / max(sound_speed - velocity.dot(way), sound_speed * 0.2), 0.25, 4)
+    }
+    // Hacia dónde está, visto desde la cabeza: derecha, arriba y adelante.
+    fn toward(self, at: geometry.Vec3) -> geometry.Vec3 {
+        let gap = at - self.at
+        if gap.length() < 0.001 { return geometry.vec3(0, 0, 1) }
+        let n = gap.normalized()
+        return geometry.vec3(n.dot(self.right), n.dot(self.right.cross(self.forward)), n.dot(self.forward))
+    }
 }
 
 // Un sonido que está sonando.
@@ -142,6 +172,25 @@ pub struct Voice {
     // En qué segundo va.
     fn position(self) -> float { unsafe { return snd_position(self.id) } }
     fn is_playing(self) -> bool { unsafe { return snd_playing(self.id) } }
+
+    // Como lo oiría una persona, en un lugar del mundo. Va en cada cuadro si algo se mueve.
+    fn place_around(self, ear: Listener3D, at: geometry.Vec3) {
+        let d = ear.toward(at)
+        unsafe {
+            snd_ears(self.id, d.x, d.y, d.z)
+            // Con más de dos parlantes, lo de atrás suena atrás.
+            snd_set(self.id, 9, math.clamp(0.5 - d.z * 0.8, 0, 1))
+        }
+    }
+    // Detrás de un muro: 0 se oye entero y 1, apenas un murmullo. `Occlusion` lo calcula.
+    fn muffle(self, amount: float) { unsafe { snd_set(self.id, 6, if amount <= 0.01 { 0 } else { math.lerp(6000, 350, math.sqrt(math.clamp(amount, 0, 1))) }) } }
+    // Manda una parte a otro canal, que puede tener eco: así cada sonido suena en su sala.
+    fn send(self, bus: int, amount: float) {
+        unsafe {
+            snd_set(self.id, 7, float(bus))
+            snd_set(self.id, 8, max(amount, 0))
+        }
+    }
 
     // Lo ajusta a un lugar del mundo, para algo que se mueve.
     fn move_to(self, listener: Listener, at: geometry.Vec2) {
@@ -235,7 +284,7 @@ fn ready(data: pointer?) -> Sound or Error {
     }
 }
 
-// Un WAV, OGG o MP3. Una ruta relativa parte de la carpeta del programa.
+// Un WAV, OGG, MP3 o FLAC. Una ruta relativa parte de la carpeta del programa.
 pub fn load(path: text) -> Sound or Error { unsafe { return ready(snd_load(path)) } }
 
 // Un sonido a partir de sus valores, de -1 a 1, y cuántos van por segundo.
@@ -351,5 +400,140 @@ pub fn microphone() -> Microphone or Error {
     unsafe {
         if not snd_mic(true) { return Error(snd_error()) }
         return Microphone()
+    }
+}
+
+// ---- Salas, muros y voces ----
+
+// Lo que tapa cada sonido, sin cambios bruscos. `blocked` dice cuántos muros hay entre dos
+// lugares, casi siempre con rayos de la física:
+//   walls.update(steps, ear.at, monster, (a, b) => len(world.ray_all(a, b)), w.dt)
+pub struct Occlusion {
+    // Cuánto apaga cada muro, y cuánto baja el volumen.
+    each: float = 0.45
+    quieter: float = 0.35
+    speed: float = 5
+    amount: float = 0
+
+    // Entrega por cuánto multiplicar el volumen.
+    fn update(var self, voice: Voice, ear: geometry.Vec3, at: geometry.Vec3, blocked: fn(geometry.Vec3, geometry.Vec3) -> int, dt: float) -> float {
+        let goal = math.clamp(float(blocked(ear, at)) * self.each, 0, 1)
+        self.amount = math.approach(self.amount, goal, self.speed * dt)
+        voice.muffle(self.amount)
+        return 1 - self.amount * self.quieter
+    }
+}
+
+// Un lugar con su propio eco: cueva, baño, catedral.
+pub struct Zone {
+    area: geometry.Box3
+    // Qué tan grande suena, cuánto eco, y cuánto brillo pierde.
+    size: float = 0.6
+    mix: float = 0.4
+    damp: float = 6000
+    // En cuántos metros pasa de afuera a adentro.
+    edge: float = 2
+
+    // De 0 a 1, qué tan adentro está.
+    fn inside(self, p: geometry.Vec3) -> float {
+        let q = self.area.closest(p)
+        return math.clamp(1 - q.distance(p) / max(self.edge, 0.01), 0, 1)
+    }
+}
+// Cambia el eco de un canal según dónde está el jugador.
+pub struct Zones {
+    zones: list[Zone]
+    // Qué canal tiene el eco. Los sonidos van a él, o le mandan una parte con `send`.
+    bus: int = 8
+    now: Zone = Zone(area: geometry.Box3(), size: 0, mix: 0, damp: 20000)
+
+    fn update(var self, ear: geometry.Vec3, dt: float) {
+        var size = 0.3
+        var mix = 0.0
+        var damp = 18000.0
+        var best = 0.0
+        for z in self.zones {
+            let k = z.inside(ear)
+            if k > best {
+                best = k
+                size = z.size
+                mix = z.mix * k
+                damp = z.damp
+            }
+        }
+        let t = 1 - math.exp(-4 * dt)
+        self.now.size = math.lerp(self.now.size, size, t)
+        self.now.mix = math.lerp(self.now.mix, mix, t)
+        self.now.damp = math.lerp(self.now.damp, damp, t)
+        let b = bus(self.bus)
+        b.reverb(self.now.size, self.now.mix)
+        b.low_pass(self.now.damp)
+    }
+}
+
+// Baja un canal mientras suena otro: la música cuando alguien habla.
+//   var quiet = audio.Ducking(when: audio.VOICES, down: audio.MUSIC)
+pub struct Ducking {
+    when: int = VOICES
+    down: int = MUSIC
+    // Hasta cuánto baja, desde qué fuerza, y qué tan rápido baja y vuelve.
+    to: float = 0.3
+    level: float = 0.03
+    attack: float = 0.12
+    release: float = 0.7
+    // Espera un poco antes de volver, para no subir entre palabras.
+    hold: float = 0.35
+    normal: float = 1
+    now: float = 1
+    private wait: float = 0
+
+    fn update(var self, dt: float) {
+        if bus(self.when).level() > self.level { self.wait = self.hold } else { self.wait -= dt }
+        let goal = if self.wait > 0 { self.to } else { 1 }
+        self.now = math.approach(self.now, goal, dt / if goal < self.now { self.attack } else { self.release })
+        bus(self.down).set_volume(self.now * self.normal)
+    }
+}
+
+// Que un mismo efecto no suene demasiadas veces a la vez: cien monedas, un solo ruido.
+pub struct Limit {
+    most: int = 4
+    // Segundos que deben pasar entre uno y otro.
+    gap: float = 0.03
+    private voices: list[Voice] = []
+    private since: float = 100
+
+    fn update(var self, dt: float) {
+        self.since += dt
+        self.voices = self.voices.filter((v) => v.is_playing())
+    }
+    // `none` si no le toca sonar.
+    fn play(var self, s: Sound, p: Playback = Playback()) -> Voice? {
+        if self.since < self.gap { return none }
+        if len(self.voices) >= self.most {
+            self.voices[0].fade_out(0.03)
+            self.voices.remove(0)
+        }
+        self.since = 0
+        let v = s.play_with(p)
+        self.voices.push(v)
+        return v
+    }
+}
+
+// ---- Parlantes ----
+
+// Por dónde puede sonar: parlantes, audífonos, tele.
+pub fn outputs() -> list[text] {
+    var out: list[text] = []
+    unsafe { for i in 0..snd_devices() { out.push(snd_device(i)) } }
+    return out
+}
+// Elige uno de `outputs`; -1 es el que use el sistema. Con `speakers` 6 u 8 usa todos los de
+// una sala 5.1 o 7.1.
+pub fn use_output(number: int, speakers: int = 2) -> none or Error {
+    unsafe {
+        snd_devices()
+        if not snd_use_device(number, speakers) { return Error(snd_error()) }
     }
 }

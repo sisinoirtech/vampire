@@ -1,0 +1,182 @@
+---
+import math
+---
+
+// Hablar entre jugadores: comprime la voz para enviarla por la red y la une del otro lado,
+// aunque los mensajes lleguen tarde o desordenados.
+//
+//   var talk = voice_chat.Sender()
+//   for packet in talk.push(microphone.read()) { peer.send_bytes(packet) }
+//
+//   var ear = voice_chat.Receiver()
+//   ear.receive(packet)
+//   if let samples = ear.pull() { try audio.from_samples(samples, voice_chat.RATE).play() }
+
+// 16 mil muestras por segundo: clara, y cuatro veces más liviana que una canción.
+pub let RATE = 16000
+let FRAME = 640 // 40 milésimas de segundo
+
+let STEPS = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767]
+let CHANGES = [-1, -1, -1, -1, 2, 4, 6, 8]
+
+// Cada valor en cuatro bits: guarda cuánto cambia, con pasos que se agrandan solos (IMA
+// ADPCM). Unos 33 kilobits por segundo.
+struct Codec {
+    guess: int = 0
+    step: int = 0
+
+    fn squeeze(var self, x: float) -> int {
+        let want = math.clamp(math.round(x * 32767), -32768, 32767)
+        let s = STEPS[self.step]
+        var gap = want - self.guess
+        var code = 0
+        if gap < 0 {
+            code = 8
+            gap = -gap
+        }
+        var part = s
+        for bit in [4, 2, 1] {
+            if gap >= part {
+                code |= bit
+                gap -= part
+            }
+            part /= 2
+        }
+        self.expand(code)
+        return code
+    }
+    fn expand(var self, code: int) -> float {
+        let s = STEPS[self.step]
+        var move = s / 8
+        if code & 4 != 0 { move += s }
+        if code & 2 != 0 { move += s / 2 }
+        if code & 1 != 0 { move += s / 4 }
+        self.guess = math.clamp(self.guess + if code & 8 != 0 { -move } else { move }, -32768, 32767)
+        self.step = math.clamp(self.step + CHANGES[code & 7], 0, 88)
+        return float(self.guess) / 32768
+    }
+}
+
+pub struct Sender {
+    // Lo que da el micrófono.
+    from_rate: int = 44100
+    // No envía silencios: ahorra casi toda la red. Desde qué fuerza cuenta.
+    level: float = 0.012
+    // Para el micrófono abierto solo al apretar un botón.
+    open: bool = true
+    // Si está hablando ahora, para mostrarlo.
+    talking: bool = false
+    private pending: list[float] = []
+    private place: float = 0
+    private number: int = 0
+    private codec: Codec = Codec()
+    private hold: int = 0
+
+    // Entrega los mensajes que hay que enviar.
+    fn push(var self, samples: list[float]) -> list[list[int]] {
+        // Cambia a 16 mil muestras por segundo, promediando las que se juntan.
+        let step = float(self.from_rate) / float(RATE)
+        while self.place + step <= float(len(samples)) {
+            let from = math.floor(self.place)
+            let to = max(math.floor(self.place + step), from + 1)
+            var sum = 0.0
+            for i in from..to { sum += samples[i] }
+            self.pending.push(sum / float(to - from))
+            self.place += step
+        }
+        self.place -= float(len(samples))
+        if self.place < 0 { self.place = 0 }
+        var out: list[list[int]] = []
+        while len(self.pending) >= FRAME {
+            let frame = self.pending.slice(0, FRAME)
+            self.pending = self.pending.slice(FRAME, len(self.pending))
+            var sum = 0.0
+            for x in frame { sum += x * x }
+            // Sigue un poco después de callar, para no cortar el final de las palabras.
+            self.hold = if math.sqrt(sum / float(FRAME)) > self.level { 8 } else { max(self.hold - 1, 0) }
+            self.talking = self.open and self.hold > 0
+            self.number = (self.number + 1) % 65536
+            if not self.talking { continue }
+            // El número, y el estado del compresor: así un mensaje perdido no arruina el resto.
+            var bytes = [self.number & 255, self.number >> 8, self.codec.guess & 255, self.codec.guess >> 8 & 255, self.codec.step]
+            for i in 0..FRAME / 2 {
+                let a = self.codec.squeeze(frame[i * 2])
+                bytes.push(a | self.codec.squeeze(frame[i * 2 + 1]) << 4)
+            }
+            out.push(bytes)
+        }
+        return out
+    }
+}
+
+pub struct Receiver {
+    // Cuántos mensajes junta antes de sonar: más aguanta peor red, pero llega más tarde. Se
+    // ajusta solo.
+    wait: int = 3
+    volume: float = 1
+    // Cuántos se perdieron.
+    lost: int = 0
+    private frames: dict[int, list[float]] = []
+    private next: int = -1
+    private last: list[float] = []
+    private playing: bool = false
+    private late: int = 0
+
+    fn receive(var self, bytes: list[int]) {
+        if len(bytes) != 5 + FRAME / 2 { return }
+        let number = bytes[0] | bytes[1] << 8
+        // Los que ya pasaron no sirven.
+        if self.next >= 0 and gap(number, self.next) < 0 {
+            self.late += 1
+            if self.late > 3 {
+                self.wait = min(self.wait + 1, 10)
+                self.late = 0
+            }
+            return
+        }
+        var guess = bytes[2] | bytes[3] << 8
+        if guess >= 32768 { guess -= 65536 }
+        var c = Codec(guess: guess, step: math.clamp(bytes[4], 0, 88))
+        var out: list[float] = []
+        for i in 5..len(bytes) {
+            out.push(c.expand(bytes[i] & 15) * self.volume)
+            out.push(c.expand(bytes[i] >> 4 & 15) * self.volume)
+        }
+        self.frames[number] = out
+        if self.next < 0 { self.next = number }
+    }
+    // El próximo pedazo de 40 milésimas, o `none` si nadie habla. Pide uno cada vez que
+    // termina el anterior.
+    fn pull(var self) -> list[float]? {
+        if len(self.frames) == 0 {
+            self.playing = false
+            self.next = -1
+            return none
+        }
+        if not self.playing and len(self.frames) < self.wait {
+            self.wait = max(self.wait, 1)
+            return none
+        }
+        self.playing = true
+        if let f = self.frames.remove(self.next) {
+            self.next = (self.next + 1) % 65536
+            self.last = f
+            return f
+        }
+        // Falta uno: si hay un silencio largo salta, y si no, repite el anterior más bajo.
+        let ahead = self.frames.keys().map((k) => gap(k, self.next)).min_by((g) => g) ?? 0
+        if ahead > 5 {
+            self.next = (self.next + ahead) % 65536
+            return self.pull()
+        }
+        self.lost += 1
+        self.next = (self.next + 1) % 65536
+        self.last = self.last.map((x) => x * 0.5)
+        return self.last
+    }
+}
+// Cuánto va un número después de otro, contando la vuelta.
+fn gap(a: int, b: int) -> int {
+    let d = (a - b + 65536) % 65536
+    return if d > 32768 { d - 65536 } else { d }
+}

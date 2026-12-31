@@ -1,0 +1,142 @@
+---
+import drawing, geometry, math, window
+---
+
+// Subtítulos que siguen a la voz: se leen de un archivo SRT o VTT, o se arman en el juego.
+//
+//   var subs = subtitles.parse(try filesystem.load("voces/es.srt"))
+//   subs.time = voice.position()
+//   subs.draw(w, letters)
+
+pub struct Line {
+    start: float
+    end: float
+    content: text
+    // Quién habla: se muestra con su color.
+    speaker: text = ""
+}
+
+pub struct Track {
+    lines: list[Line]
+    time: float = 0
+    // Cómo se ven. `scale` lo elige cada jugador: ver `accessibility`.
+    size: float = 24
+    scale: float = 1
+    color: window.Color = window.WHITE
+    back: window.Color = window.BLACK.fade(170)
+    speakers: dict[text, window.Color] = []
+    shows_names: bool = true
+
+    fn update(var self, dt: float) { self.time += dt }
+    // Los que se ven ahora.
+    fn now(self) -> list[Line] { return self.lines.filter((l) => self.time >= l.start and self.time < l.end) }
+    fn length(self) -> float { return self.lines.map((l) => l.end).max_by((e) => e) ?? 0 }
+    // Agrega uno desde ahora. Sin decir cuánto, dura lo que se tarda en leerlo.
+    fn say(var self, content: text, speaker: text = "", seconds: float = 0) {
+        let time = if seconds > 0 { seconds } else { reading_time(content) }
+        self.lines = self.lines.filter((l) => l.end > self.time - 1)
+        self.lines.push(Line(start: self.time, end: self.time + time, content: content, speaker: speaker))
+    }
+
+    // Abajo y al centro, en líneas que caben. Usa las letras de la ventana (`w.writer`).
+    fn draw(self, w: window.Window, margin: float = 40) {
+        let size = self.size * self.scale
+        var y = float(w.height) - margin
+        for l in self.now().reversed() {
+            let name = if l.speaker != "" and self.shows_names { l.speaker + ": " } else { "" }
+            let rows = wrap(name + l.content, float(w.width) * 0.75, (t) => w.text_width(t, size))
+            let widest = rows.map((r) => w.text_width(r, size)).max_by((x) => x) ?? 0
+            let tall = float(len(rows)) * size * 1.35
+            y -= tall
+            drawing.rounded_rect(w, geometry.Rect(x: (float(w.width) - widest) / 2 - size * 0.5, y: y - size * 0.3, width: widest + size, height: tall + size * 0.4), size * 0.25, self.back)
+            for i, r in rows {
+                let x = (float(w.width) - w.text_width(r, size)) / 2
+                let at = y + float(i) * size * 1.35
+                w.text(x, at, r, size, self.color)
+                // El nombre, encima, con su color.
+                if i == 0 and name != "" { w.text(x, at, name, size, self.speakers[l.speaker] ?? self.color) }
+            }
+            y -= size * 0.6
+        }
+    }
+}
+fn wrap(content: text, width: float, measure: fn(text) -> float) -> list[text] {
+    var out: list[text] = []
+    for paragraph in content.split("\n") {
+        var line = ""
+        for word in paragraph.split(" ") {
+            let longer = if line == "" { word } else { line + " " + word }
+            if line != "" and measure(longer) > width {
+                out.push(line)
+                line = word
+            } else { line = longer }
+        }
+        out.push(line)
+    }
+    return out
+}
+// Unas 17 letras por segundo, que es lo que se lee cómodo.
+pub fn reading_time(content: text) -> float { return math.clamp(float(len(content)) / 17 + 0.6, 1.2, 9) }
+
+// Lee SRT y VTT. Lo que no se entiende se salta.
+pub fn parse(content: text) -> Track {
+    var lines: list[Line] = []
+    var times: (float, float)? = none
+    var body: list[text] = []
+    for row in content.replace("\r", "").split("\n") + [""] {
+        if row.contains("-->") {
+            let a = clock(row.before("-->"))
+            let b = clock(row.after("-->").trim().split(" ")[0])
+            if a >= 0 and b >= 0 { times = (a, b) }
+            body = []
+        } elif row.trim() == "" {
+            if let (a, b) = times {
+                if len(body) > 0 {
+                    let all = plain(body.join("\n"))
+                    // `<v Ana>Hola` y `[Ana] Hola` dicen quién habla.
+                    var who = ""
+                    var said = all
+                    let raw = body[0]
+                    if raw.starts_with("<v ") { who = raw.slice(3, raw.index_of(">") ?? 3) }
+                    elif all.starts_with("[") and all.contains("] ") {
+                        who = all.after("[").before("]")
+                        said = all.after("] ")
+                    }
+                    lines.push(Line(start: a, end: b, content: said, speaker: who))
+                }
+            }
+            times = none
+            body = []
+        } elif times != none { body.push(row.trim()) }
+    }
+    return Track(lines: lines)
+}
+// "01:02:03,450" en segundos, o -1.
+fn clock(t: text) -> float {
+    var out = 0.0
+    for part in t.trim().replace(",", ".").split(":") {
+        if let n = float(part) { out = out * 60 + n } else { return -1 }
+    }
+    return out
+}
+// Sin las marcas `<i>`.
+fn plain(t: text) -> text {
+    var out = ""
+    var inside = false
+    for c in t.chars() { if c == "<" { inside = true } elif c == ">" and inside { inside = false } elif not inside { out += c } }
+    return out
+}
+// Lo escribe como SRT.
+pub fn to_srt(t: Track) -> text {
+    let two = (n: int) => "{n}".pad_left(2, "0")
+    let clock = (s: float) => {
+        let ms = math.round(s * 1000)
+        return "{two(ms / 3600000)}:{two(ms / 60000 % 60)}:{two(ms / 1000 % 60)},{"{ms % 1000}".pad_left(3, "0")}"
+    }
+    var out = ""
+    for i, l in t.lines {
+        let who = if l.speaker != "" { "[{l.speaker}] " } else { "" }
+        out += "{i + 1}\n{clock(l.start)} --> {clock(l.end)}\n{who}{l.content}\n\n"
+    }
+    return out
+}

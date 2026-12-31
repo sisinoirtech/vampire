@@ -102,6 +102,74 @@ pub struct Playlist {
     }
 }
 
+// Cambia de canción justo en el compás, y si hay un puente, lo toca entremedio.
+//   var score = music.Score(songs: ["calma": music.Theme(calm, 90), "pelea": music.Theme(fight, 140)])
+//   score.play("calma")
+//   score.play("pelea")          // espera al próximo compás
+//   score.update()
+pub struct Theme {
+    sound: audio.Sound
+    tempo: float
+    bar: int = 4
+    // Cuánto demora en entrar.
+    fade: float = 0.05
+}
+pub struct Score {
+    songs: dict[text, Theme]
+    // Un sonido corto para pasar de una a otra: "calma>pelea".
+    bridges: dict[text, audio.Sound] = []
+    volume: float = 0.7
+    // Segundos que se apaga la anterior.
+    fade_out: float = 0.4
+    playing: text = ""
+    waiting: text = ""
+    voice: audio.Voice = audio.Voice(id: 0)
+    private bridge: audio.Voice? = none
+    private before: float = 0
+
+    fn play(var self, name: text) {
+        if not self.songs.contains(name) { panic("no existe la canción `{name}`; hay: {self.songs.keys().join(", ")}") }
+        if name == self.playing {
+            self.waiting = ""
+            return
+        }
+        if self.playing == "" { self.begin(name) } else { self.waiting = name }
+    }
+    fn stop(var self, seconds: float = 1) {
+        self.voice.fade_out(seconds)
+        self.playing = ""
+        self.waiting = ""
+    }
+    private fn begin(var self, name: text) {
+        let s = self.songs[name] ?? panic("esa canción ya no está")
+        self.voice = s.sound.play_with(audio.Playback(volume: self.volume, repeat: true, bus: audio.MUSIC, fade_in: s.fade, priority: 100))
+        self.playing = name
+        self.waiting = ""
+        self.before = 0
+    }
+    // Va en cada cuadro.
+    fn update(var self) {
+        if self.waiting == "" { return }
+        if let b = self.bridge {
+            if not b.is_playing() {
+                self.bridge = none
+                self.begin(self.waiting)
+            }
+            return
+        }
+        let s = self.songs[self.playing] ?? panic("esa canción ya no está")
+        let beat = Beat(tempo: s.tempo, bar: s.bar)
+        let bars = (t: float) => math.floor(beat.at(t) / float(s.bar))
+        let now = self.voice.position()
+        // Pasó a otro compás, o la canción dio la vuelta.
+        let turned = bars(now) != bars(self.before) or now < self.before
+        self.before = now
+        if not turned { return }
+        self.voice.fade_out(self.fade_out)
+        if let b = self.bridges["{self.playing}>{self.waiting}"] { self.bridge = b.play_with(audio.Playback(volume: self.volume, bus: audio.MUSIC, priority: 100)) } else { self.begin(self.waiting) }
+    }
+}
+
 // El mismo efecto, distinto cada vez: pasos, golpes, disparos.
 pub struct Variations {
     sounds: list[audio.Sound]

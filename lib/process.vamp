@@ -10,6 +10,7 @@ extern "process.c" {
     fn proc_start()
     fn proc_word(word: text)
     fn proc_run() -> int
+    fn proc_spawn() -> bool
     fn proc_output() -> text
     fn proc_problem() -> text
 }
@@ -33,5 +34,15 @@ pub fn run(program: text, arguments: list[text]) -> Result or Error {
         let code = proc_run()
         if code < 0 { return Error("no se pudo abrir `{program}`: {proc_problem()}") }
         return Result(code: code, output: proc_output())
+    }
+}
+
+// Lo abre y sigue de largo: no espera a que termine ni recibe lo que escribe.
+pub fn start(program: text, arguments: list[text]) -> none or Error {
+    unsafe {
+        proc_start()
+        proc_word(program)
+        for a in arguments { proc_word(a) }
+        if not proc_spawn() { return Error("no se pudo abrir `{program}`: {proc_problem()}") }
     }
 }

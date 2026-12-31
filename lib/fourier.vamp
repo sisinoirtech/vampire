@@ -1,0 +1,86 @@
+---
+import math
+---
+
+// De qué frecuencias está hecho un sonido u otra señal, y cómo volver a armarla.
+//
+//   let bars = fourier.spectrum(samples.slice(0, 1024))
+//   // bars[i] es cuánto suena la frecuencia i * rate / 1024
+
+// La transformada rápida. Las dos listas miden lo mismo, y es una potencia de dos. Entrega la
+// parte real y la imaginaria.
+pub fn fft(re: list[float], im: list[float], back: bool = false) -> (list[float], list[float]) {
+    let n = len(re)
+    if n == 0 or n & n - 1 != 0 or len(im) != n { panic("la transformada necesita dos listas iguales, de largo 2, 4, 8, 16...") }
+    var a = re
+    var b = im
+    // Se ordenan con los bits dados vuelta.
+    var j = 0
+    for i in 1..n {
+        var bit = n >> 1
+        while j & bit != 0 {
+            j ^= bit
+            bit = bit >> 1
+        }
+        j |= bit
+        if i < j {
+            (a[i], a[j]) = (a[j], a[i])
+            (b[i], b[j]) = (b[j], b[i])
+        }
+    }
+    var size = 2
+    while size <= n {
+        let turn = math.TAU / float(size) * if back { 1 } else { -1 }
+        let half = size / 2
+        for k in 0..half {
+            let c = math.cos(turn * float(k))
+            let s = math.sin(turn * float(k))
+            var i = k
+            while i < n {
+                let x = a[i + half] * c - b[i + half] * s
+                let y = a[i + half] * s + b[i + half] * c
+                a[i + half] = a[i] - x
+                b[i + half] = b[i] - y
+                a[i] += x
+                b[i] += y
+                i += size
+            }
+        }
+        size *= 2
+    }
+    if back {
+        for i in 0..n {
+            a[i] /= float(n)
+            b[i] /= float(n)
+        }
+    }
+    return (a, b)
+}
+
+// Cuánto hay de cada frecuencia en un pedazo, de 0 a 1 más o menos. Si no mide una potencia
+// de dos se completa con ceros. Entrega la mitad: el resto es un espejo.
+pub fn spectrum(samples: list[float]) -> list[float] {
+    var n = 1
+    while n < len(samples) { n *= 2 }
+    let size = float(max(len(samples) - 1, 1))
+    var x: list[float] = []
+    // Las puntas se suavizan, para que el corte no suene.
+    for i in 0..n { x.push(if i < len(samples) { samples[i] * (0.5 - 0.5 * math.cos(math.TAU * float(i) / size)) } else { 0 }) }
+    let (a, b) = fft(x, [0.0; n])
+    var out: list[float] = []
+    for i in 0..n / 2 { out.push(math.sqrt(a[i] * a[i] + b[i] * b[i]) * 4 / float(max(len(samples), 1))) }
+    return out
+}
+// La frecuencia que más suena, en hercios: para afinar un instrumento o cantar a tono. 0 si no
+// hay ninguna clara.
+pub fn pitch(samples: list[float], rate: int) -> float {
+    let all = spectrum(samples)
+    let n = len(all) * 2
+    var best = 1
+    for i in 1..len(all) { if all[i] > all[best] { best = i } }
+    if len(all) < 4 or all[best] < 0.001 or best + 1 >= len(all) { return 0 }
+    // La cima de verdad está entre tres valores.
+    let (a, b, c) = (all[best - 1], all[best], all[best + 1])
+    let shift = if a + c - 2 * b == 0 { 0 } else { (a - c) / (2 * (a - 2 * b + c)) }
+    return (float(best) + shift) * float(rate) / float(n)
+}

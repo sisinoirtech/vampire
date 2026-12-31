@@ -98,6 +98,12 @@ pub const GROUPS: &[Group] = &[
         &[
             ("audio", "sound music mixer aullido", "efectos y música WAV, OGG y MP3, canales y micrófono"),
             ("music", "playlist adaptive", "música por capas, listas y ritmo"),
+            ("subtitles", "captions srt vtt", "subtítulos que siguen a la voz"),
+            ("sequencer", "midi soundfont tracker", "música con notas, patrones y archivos MIDI"),
+            ("speech", "tts text_to_speech", "leer textos en voz alta y voces inventadas"),
+            ("voice_commands", "speech_recognition", "entender palabras que se le enseñaron"),
+            ("voice_chat", "voip opus", "hablar entre jugadores"),
+            ("fourier", "fft dsp", "de qué frecuencias está hecho un sonido"),
         ],
     ),
     (
