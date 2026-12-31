@@ -1,0 +1,115 @@
+---
+import geometry, math, tween
+---
+
+// Escenas armadas en una línea de tiempo: cámaras, voces, animaciones y todo lo que pasa
+// en su momento. También anima cualquier valor con curvas.
+//
+//   var scene = timeline.Timeline(cues: [
+//       timeline.Cue(at: 0, name: "camera", value: "wide"),
+//       timeline.Cue(at: 1.5, name: "say", value: "¿Quién anda ahí?", length: 2),
+//   ], values: ["zoom": timeline.values([(0, 1), (3, 2.2)])])
+//   scene.update(w.dt)
+//   for c in scene.started { ... }
+//   camera.zoom = scene.value("zoom")
+
+pub struct Cue {
+    at: float
+    name: text
+    value: text = ""
+    // Cuánto dura; 0 es un instante.
+    length: float = 0
+}
+
+pub struct Value {
+    time: float
+    value: float
+    // Cómo llega al siguiente.
+    ease: tween.Ease = tween.Ease.InOut
+    // Se queda igual hasta el siguiente, sin pasar por el medio.
+    hold: bool = false
+}
+// Un valor que cambia en el tiempo.
+pub struct Track {
+    keys: list[Value]
+
+    fn at(self, time: float) -> float {
+        let n = len(self.keys)
+        if n == 0 { return 0 }
+        if time <= self.keys[0].time { return self.keys[0].value }
+        for i in 1..n {
+            let b = self.keys[i]
+            if time < b.time {
+                let a = self.keys[i - 1]
+                return if a.hold { a.value } else { math.lerp(a.value, b.value, tween.ease(a.ease, math.part(a.time, b.time, time))) }
+            }
+        }
+        return self.keys[n - 1].value
+    }
+    fn length(self) -> float { return self.keys.last()?.time ?? 0 }
+}
+// Forma corta: pares de momento y valor.
+pub fn values(points: list[(float, float)], ease: tween.Ease = tween.Ease.InOut) -> Track { return Track(keys: points.map((p) => Value(time: p.0, value: p.1, ease: ease))) }
+
+pub struct Timeline {
+    cues: list[Cue] = []
+    values: dict[text, Track] = []
+    time: float = 0
+    speed: float = 1
+    playing: bool = true
+    repeat: bool = false
+    // Lo que empezó y lo que terminó en el último `update`.
+    started: list[Cue] = []
+    ended: list[Cue] = []
+
+    fn length(self) -> float {
+        var out = 0.0
+        for c in self.cues { out = max(out, c.at + c.length) }
+        for _, t in self.values { out = max(out, t.length()) }
+        return out
+    }
+    fn update(var self, dt: float) {
+        self.started = []
+        self.ended = []
+        if not self.playing { return }
+        let from = self.time
+        let whole = self.length()
+        self.time += dt * self.speed
+        self.pass(if from == 0 { -0.000001 } else { from }, self.time)
+        if self.time >= whole {
+            if self.repeat and whole > 0 {
+                self.time = math.wrap(self.time, 0, whole)
+                self.pass(-0.000001, self.time)
+            } else {
+                self.time = whole
+                self.playing = false
+            }
+        }
+    }
+    private fn pass(var self, from: float, to: float) {
+        for c in self.cues {
+            if c.at > from and c.at <= to { self.started.push(c) }
+            if c.at + c.length > from and c.at + c.length <= to { self.ended.push(c) }
+        }
+    }
+    // Salta a un momento, sin avisar lo del medio. Para que la escena quede igual que si se
+    // hubiera visto, revisa después `active` y `value`.
+    fn seek(var self, time: float) { self.time = math.clamp(time, 0, self.length()) }
+    // Salta al final, y avisa de una vez todo lo que faltaba: para quien se salta la escena.
+    fn skip(var self) {
+        self.started = self.cues.filter((c) => c.at > self.time)
+        self.ended = self.cues.filter((c) => c.at + c.length > self.time)
+        self.time = self.length()
+        self.playing = false
+    }
+    fn is_done(self) -> bool { return not self.playing and self.time >= self.length() }
+    fn value(self, name: text) -> float { return (self.values[name] ?? panic("no existe el valor `{name}`; hay: {self.values.keys().join(", ")}")).at(self.time) }
+    // Un lugar hecho de dos o tres valores: "camera" usa "camera.x", "camera.y" y "camera.z".
+    fn vec2(self, name: text) -> geometry.Vec2 { return geometry.vec2(self.value(name + ".x"), self.value(name + ".y")) }
+    fn vec3(self, name: text) -> geometry.Vec3 { return geometry.vec3(self.value(name + ".x"), self.value(name + ".y"), self.value(name + ".z")) }
+    // Lo que está pasando ahora con ese nombre, y qué parte va, de 0 a 1.
+    fn active(self, name: text) -> (Cue, float)? {
+        for c in self.cues { if c.name == name and self.time >= c.at and self.time < c.at + c.length { return (c, (self.time - c.at) / c.length) } }
+        return none
+    }
+}

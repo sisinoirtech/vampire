@@ -1,0 +1,135 @@
+---
+use files
+import animator, animation, timeline, tween, skeleton2d, spine, geometry, math, lip_sync, procedural_walk, model3d, rigging3d
+---
+fn r2(x: float) -> float { return float(math.round(x * 100)) / 100 }
+fn v(x: float, y: float, z: float) -> geometry.Vec3 { return geometry.vec3(x, y, z) }
+
+molly {
+    // Un cerebro de animaciones: aquí cada "pose" es un número.
+    let fuente = animator.Source(
+        sample: (name: text, t: float) => match name {
+            "quieto": 0.0
+            "camina": 10.0
+            "corre": 20.0
+            else: 100 + t
+        }, length: (name: text) => if name == "salto" { 0.5 } else { 1.0 }, mix: (a: float, b: float, t: float) => math.lerp(a, b, t),
+    )
+    var cerebro = animator.Controller(source: fuente, states: [
+        "suelo": animator.Motion.Line("rapidez", [(0, "quieto"), (2, "camina"), (6, "corre")]),
+        "aire": animator.Motion.Once("salto"),
+    ], start: "suelo", links: [
+        animator.Link(from: "suelo", to: "aire", when: [animator.When.Trigger("saltar"), animator.When.Above("rapidez", 1)], fade: 0.1),
+        animator.Link(from: "aire", to: "suelo", at_end: true, fade: 0),
+    ])
+    cerebro.trigger("saltar")
+    cerebro.update(0.1)
+    print("{cerebro.state} {cerebro.pose()}")
+    cerebro.set("rapidez", 4)
+    cerebro.trigger("saltar")
+    cerebro.update(0.05)
+    print("{cerebro.state} {r2(cerebro.pose())} {cerebro.entered}")
+    for _ in 0..10 { cerebro.update(0.05) }
+    print("{cerebro.state} {cerebro.pose()}")
+    let plano = animator.Motion.Plane("x", "y", [(0, 0, "quieto"), (0, 1, "camina"), (1, 0, "corre")])
+    var otro = animator.Controller(source: fuente, states: ["a": plano], start: "a", params: ["x": 0.5, "y": 0])
+    otro.update(0.1)
+    print("{otro.weights("a").map((p) => (p.0, r2(p.1)))} {r2(otro.pose())}")
+    let mascara = animator.mask([1], (a: float, b: float, t: float) => math.lerp(a, b, t))
+    print(mascara([1, 2, 3], [9, 9, 9], 0.5))
+
+    // Una fila de cambios.
+    var fila = tween.Sequence(steps: [
+        tween.Step.To("a", 10, 1, tween.Ease.Linear), tween.Step.Call("listo"), tween.Step.Wait(1),
+        tween.Step.Together([tween.Step.To("a", 0, 1, tween.Ease.Linear), tween.Step.Then([tween.Step.Wait(0.5), tween.Step.Set("b", 5)])]),
+    ], values: ["a": 0, "b": 1])
+    var pasos: list[text] = []
+    for _ in 0..7 {
+        fila.update(0.5)
+        pasos.push("{r2(fila.value("a"))}/{fila.value("b")}{fila.calls.join("")}")
+    }
+    print("{pasos} {fila.is_done()} {fila.length()}")
+
+    // Una escena en su línea de tiempo.
+    var escena = timeline.Timeline(cues: [timeline.Cue(at: 0, name: "camara", value: "lejos"), timeline.Cue(at: 1, name: "dice", value: "hola", length: 1)], values: ["zoom": timeline.values([(0, 1), (2, 3)], tween.Ease.Linear)])
+    var sucede: list[text] = []
+    for _ in 0..5 {
+        escena.update(0.5)
+        for c in escena.started { sucede.push("+{c.value}") }
+        for c in escena.ended { sucede.push("-{c.value}") }
+        if escena.time == 1.5 { print("{escena.value("zoom")} {escena.active("dice")?.1}") }
+    }
+    print("{sucede} {escena.is_done()}")
+
+    // Fila de animaciones 2D, y hacia atrás.
+    let corta = (x: float) => animation.Clip(length: 1, repeat: false, tracks: ["p": animation.Track(keys: [animation.Key(time: 0, pose: geometry.Transform2D()), animation.Key(time: 1, pose: geometry.Transform2D(rotation: x))])])
+    var quien = animation.Player(clips: ["una": corta(1), "dos": corta(2)])
+    quien.play("una", 0)
+    quien.play_next("dos")
+    for _ in 0..3 { quien.update(0.5) }
+    print("{quien.current} {quien.pose()["p"]?.rotation}")
+    quien.play_back("una")
+    quien.update(0.25)
+    print("{quien.time} {quien.is_done()}")
+
+    // Un personaje de Spine y otro de DragonBones.
+    var heroe = skeleton2d.Actor(rig: spine.load("datos_anim/heroe.json", false) ?? panic("no se leyó"))
+    heroe.play("golpe", 0, false)
+    let mano = heroe.rig.bone("mano") ?? 0
+    print("{heroe.places(geometry.Vec2())[mano].at}")
+    heroe.update(0.45)
+    print("{heroe.events} {heroe.pieces(geometry.Vec2()).map((p) => p.1.corners.map((c) => len(c)))}")
+    heroe.update(0.55)
+    let alto = heroe.places(geometry.vec2(100, 100))[mano].at
+    print("{r2(alto.x)} {r2(alto.y)} {heroe.pieces(geometry.Vec2()).map((p) => p.0.name)} {heroe.pieces(geometry.Vec2())[0].0.color.g}")
+    let puntas = heroe.pieces(geometry.Vec2()).find((p) => p.0.name == "puño")
+    print(puntas?.2.map((p) => (r2(p.x), r2(p.y))))
+    var cola = skeleton2d.Actor(rig: spine.load("datos_anim/dragon_ske.json", false) ?? panic("no se leyó"))
+    cola.play("mueve")
+    cola.update(1)
+    print("{r2(math.to_degrees(cola.bones()[1].angle))} {cola.pieces(geometry.Vec2()).map((p) => p.0.skin)}")
+    cola.update(0.5)
+    print(r2(math.to_degrees(cola.bones()[1].angle)))
+
+    // Bocas.
+    let boca = lip_sync.from_text("mamá", 1)
+    print("{boca.at(0).shape()} {boca.at(0.25).shape()} {boca.at(5).shape()}")
+    var tono: list[float] = []
+    for i in 0..22050 { tono.push(if i < 11025 { 0 } else { math.sin(float(i) * 800 * math.TAU / 22050) * 0.8 }) }
+    let voz = lip_sync.from_samples(tono, 22050)
+    print("{voz.at(0.2).open} {voz.at(0.8).open > 0.6} {r2(voz.length())}")
+
+    // Una araña que avanza sin animación.
+    var arana = procedural_walk.legs(8, 0.5, 1.2)
+    var lugar = geometry.Transform3D(position: v(0, 0.6, 0))
+    var pisadas = 0
+    var minimo = 8
+    for _ in 0..240 {
+        lugar.position.z += 1.5 / 60
+        arana.update(lugar, v(0, 0, 1.5), (p) => v(p.x, 0, p.z), 1.0 / 60)
+        pisadas += len(arana.landed)
+        minimo = min(minimo, arana.legs.count((l) => l.is_down()))
+    }
+    print("{pisadas > 20} {minimo >= 4} {arana.legs.all((l) => l.foot.distance(lugar.point(l.rest)) < 1.6)} {arana.up.y > 0.99}")
+    let codo = arana.knee(0, lugar, 1, 1)
+    print("{r2(codo.distance(lugar.point(arana.legs[0].hip)))} {r2(codo.distance(arana.legs[0].foot))}")
+
+    // Un esqueleto 3D armado a mano: tres partes en cadena.
+    let nodo = (name: text, parent: int, y: float) => model3d.Node(name: name, parent: parent, rest: geometry.Transform3D(position: v(0, y, 0)))
+    let modelo = model3d.Model(nodes: [nodo("cadera", -1, 2), nodo("rodilla", 0, -1), nodo("pie", 1, -1)], order: [0, 1, 2], pieces: [], skins: [], clips: [])
+    let grande = model3d.Model(nodes: [nodo("hip", -1, 4), nodo("rodilla", 0, -2), nodo("pie", 1, -2)], order: [0, 1, 2], pieces: [], skins: [], clips: [])
+    var pose = modelo.rest()
+    pose[0].rotation = geometry.from_axis(v(1, 0, 0), 0.5)
+    pose[0].position = v(0.5, 2, 0)
+    let copia = rigging3d.retarget(modelo, pose, grande, ["hip": "cadera"])
+    print("{copia[0].position} {abs(copia[0].rotation.x - pose[0].rotation.x) < 0.0001}")
+    var pies = rigging3d.Feet(legs: [rigging3d.Leg(chain: [0, 1, 2], sole: 0)], hip: 0)
+    var firme = modelo.rest()
+    for _ in 0..120 { firme = pies.update(modelo, geometry.Transform3D(), modelo.rest(), (p) => 0.4, 1.0 / 60) }
+    print(r2(modelo.places(geometry.Transform3D(), firme)[2].point(geometry.Vec3()).y))
+    var pelo = rigging3d.Chain(parts: [0, 1, 2], gravity: 0)
+    var ultimo = modelo.rest()
+    for i in 0..200 { ultimo = pelo.update(modelo, geometry.Transform3D(position: v(if i < 5 { 0 } else { 1 }, 0, 0)), modelo.rest(), 1.0 / 60) }
+    print(r2(modelo.places(geometry.Transform3D(position: v(1, 0, 0)), ultimo)[2].point(geometry.Vec3()).x))
+    print(r2(2 * math.acos(rigging3d.limit_turn(pose, modelo, 0, 0.2)[0].rotation.w)))
+}

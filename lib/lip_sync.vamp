@@ -1,0 +1,112 @@
+---
+import math
+---
+
+// La boca de un personaje mientras habla, a partir del sonido o del texto.
+//
+//   let mouth = lip_sync.from_samples(voice.samples(), voice.rate())
+//   let shape = mouth.at(playing.position())
+//   // shape.open, shape.wide y shape.round, de 0 a 1
+
+pub struct Mouth {
+    // Abierta; estirada, como en la "i"; y en punta, como en la "u".
+    open: float = 0
+    wide: float = 0
+    round: float = 0
+
+    fn mix(self, o: Mouth, t: float) -> Mouth { return Mouth(open: math.lerp(self.open, o.open, t), wide: math.lerp(self.wide, o.wide, t), round: math.lerp(self.round, o.round, t)) }
+    // La boca que más se le parece, para dibujos: "rest", "a", "e", "o", "u", "m" o "f".
+    fn shape(self) -> text {
+        if self.open < 0.08 { return if self.wide < 0 { "m" } else { "rest" } }
+        if self.round > 0.55 { return if self.open > 0.4 { "o" } else { "u" } }
+        if self.open < 0.22 and self.wide > 0.5 { return "f" }
+        return if self.wide > 0.5 { "e" } else { "a" }
+    }
+}
+pub struct Track {
+    // Una boca por cuadro.
+    frames: list[Mouth]
+    rate: float = 30
+
+    fn at(self, time: float) -> Mouth {
+        if len(self.frames) == 0 or time < 0 { return Mouth() }
+        let x = time * self.rate
+        let i = math.floor(x)
+        if i >= len(self.frames) - 1 { return if i < len(self.frames) { self.frames[i] } else { Mouth() } }
+        return self.frames[i].mix(self.frames[i + 1], x - float(i))
+    }
+    fn length(self) -> float { return float(len(self.frames)) / self.rate }
+}
+
+// Escucha cuánta fuerza tiene la voz en tres alturas: ahí se nota qué vocal es.
+pub fn from_samples(samples: list[float], rate: int) -> Track {
+    let fps = 30
+    let size = max(rate / fps, 1)
+    var out: list[Mouth] = []
+    var loudest = 0.0001
+    var raw: list[(float, float, float, float)] = []
+    for f in 0..(len(samples) + size - 1) / size {
+        let part = samples.slice(f * size, min((f + 1) * size, len(samples)))
+        var sum = 0.0
+        for s in part { sum += s * s }
+        let volume = math.sqrt(sum / float(max(len(part), 1)))
+        loudest = max(loudest, volume)
+        // La "u" y la "o" suenan graves; la "i" y la "e" tienen brillo arriba.
+        raw.push((volume, strength(part, rate, 350), strength(part, rate, 800), strength(part, rate, 2300)))
+    }
+    for (volume, low, mid, high) in raw {
+        let loud = math.clamp((volume / loudest - 0.06) * 1.5, 0, 1)
+        let whole = low + mid + high + 0.000001
+        out.push(Mouth(
+            open: loud * math.clamp(0.35 + mid / whole * 1.3 - low / whole * 0.3, 0.15, 1),
+            wide: loud * math.clamp(high / whole * 2.4, 0, 1), round: loud * math.clamp((low / whole - 0.42) * 2.4, 0, 1),
+        ))
+    }
+    // Se suaviza un poco: la boca no salta.
+    var soft = out
+    for i in 1..max(len(out) - 1, 1) { soft[i] = out[i].mix(out[i - 1].mix(out[i + 1], 0.5), 0.4) }
+    return Track(frames: soft)
+}
+// Cuánto suena una altura en un pedazo.
+fn strength(xs: list[float], rate: int, hertz: float) -> float {
+    let k = 2 * math.cos(math.TAU * hertz / float(rate))
+    var a = 0.0
+    var b = 0.0
+    for x in xs {
+        let c = x + k * a - b
+        b = a
+        a = c
+    }
+    return math.sqrt(max(a * a + b * b - k * a * b, 0.0)) / float(max(len(xs), 1))
+}
+
+// Sin grabación: la boca que haría al decir ese texto en `seconds`. Para diálogos escritos.
+pub fn from_text(content: text, seconds: float) -> Track {
+    var shapes: list[Mouth] = []
+    for c in content.lower().without_accents().chars() {
+        match c {
+            "a": shapes += [Mouth(open: 1, wide: 0.3), Mouth(open: 0.9, wide: 0.3)]
+            "e": shapes += [Mouth(open: 0.6, wide: 0.8), Mouth(open: 0.6, wide: 0.8)]
+            "i", "y": shapes += [Mouth(open: 0.3, wide: 1)]
+            "o": shapes += [Mouth(open: 0.75, round: 0.8), Mouth(open: 0.75, round: 0.8)]
+            "u", "w": shapes += [Mouth(open: 0.35, round: 1)]
+            "m", "b", "p": shapes.push(Mouth(open: 0, wide: -0.1))
+            "f", "v": shapes.push(Mouth(open: 0.12, wide: 0.6))
+            " ", ",": shapes += [Mouth(open: 0.05), Mouth()]
+            ".", "?", "!": shapes += [Mouth(), Mouth(), Mouth(), Mouth()]
+            else: shapes.push(Mouth(open: 0.25, wide: 0.4))
+        }
+    }
+    if len(shapes) == 0 or seconds <= 0 { return Track(frames: []) }
+    return Track(frames: shapes, rate: float(len(shapes)) / seconds)
+}
+
+// Cambia solo hacia la boca que se le pide, para usar con la fuerza de un micrófono.
+pub struct Follower {
+    now: Mouth = Mouth()
+    speed: float = 18
+    fn update(var self, goal: Mouth, dt: float) -> Mouth {
+        self.now = self.now.mix(goal, 1 - math.exp(-self.speed * dt))
+        return self.now
+    }
+}

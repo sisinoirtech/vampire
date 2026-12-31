@@ -1,0 +1,123 @@
+---
+import geometry, math
+---
+
+// Patas que caminan solas, sin animación: arañas, cangrejos y robots. Cada pata se queda
+// clavada en el suelo hasta que queda muy atrás, y entonces da un paso.
+//
+//   var spider = procedural_walk.legs(8, 0.6, 1.4)
+//   spider.update(place, velocity, (p) => ground_at(p), w.dt)
+//   spider.legs[0].foot       // dónde está cada pie; el dibujo o los huesos lo siguen
+
+pub struct Leg {
+    // Dónde nace y dónde descansa el pie, desde el centro del cuerpo.
+    hip: geometry.Vec3
+    rest: geometry.Vec3
+    // Patas del mismo grupo dan el paso juntas.
+    group: int = 0
+    foot: geometry.Vec3 = geometry.Vec3()
+    // De 0 a 1 mientras da un paso; 1 es apoyada.
+    step: float = 1
+    from: geometry.Vec3 = geometry.Vec3()
+    to: geometry.Vec3 = geometry.Vec3()
+
+    fn is_down(self) -> bool { return self.step >= 1 }
+}
+pub struct Walker {
+    legs: list[Leg]
+    // Cuánto puede quedar lejos un pie, cuánto demora un paso y cuánto sube.
+    reach: float = 0.5
+    time: float = 0.18
+    lift: float = 0.35
+    // Los pies que se apoyaron en el último `update`: para el sonido.
+    landed: list[int] = []
+    // Cómo debería ir el cuerpo: su altura e inclinación según los pies.
+    height: float = 0
+    up: geometry.Vec3 = geometry.Vec3(y: 1)
+    private ready: bool = false
+
+    fn update(var self, at: geometry.Transform3D, velocity: geometry.Vec3, ground: fn(geometry.Vec3) -> geometry.Vec3, dt: float) {
+        self.landed = []
+        let groups = (self.legs.map((l) => l.group).max_by((g) => g) ?? 0) + 1
+        // Mientras un grupo camina, los otros sostienen.
+        var walking = -1
+        for l in self.legs { if not l.is_down() { walking = l.group } }
+        var worst = 0.0
+        var next = -1
+        for i, l in self.legs {
+            // El pie apunta un poco adelante de donde va.
+            let goal = ground(at.point(l.rest) + velocity * self.time)
+            if not self.ready {
+                self.legs[i].foot = goal
+                continue
+            }
+            let gap = l.foot.distance(goal)
+            if l.is_down() and gap > self.reach and gap > worst {
+                worst = gap
+                next = l.group
+            }
+        }
+        self.ready = true
+        for i, l in self.legs {
+            if l.is_down() and next >= 0 and (walking == -1 or walking == next) and l.group == next {
+                let goal = ground(at.point(l.rest) + velocity * (self.time * 1.5))
+                if l.foot.distance(goal) > self.reach * 0.3 {
+                    self.legs[i].from = l.foot
+                    self.legs[i].to = goal
+                    self.legs[i].step = 0
+                }
+            }
+            if self.legs[i].step < 1 {
+                // Con más velocidad, pasos más rápidos.
+                let hurry = 1 + velocity.length() * 0.15
+                let t = min(self.legs[i].step + dt / self.time * hurry, 1.0)
+                self.legs[i].step = t
+                self.legs[i].foot = self.legs[i].from.lerp(self.legs[i].to, t) + geometry.vec3(0, math.sin(t * math.PI) * self.lift, 0)
+                if t >= 1 { self.landed.push(i) }
+            }
+        }
+        self.balance(at, groups)
+    }
+    private fn balance(var self, at: geometry.Transform3D, groups: int) {
+        var sum = 0.0
+        var n = geometry.Vec3()
+        let count = float(max(len(self.legs), 1))
+        for l in self.legs { sum += l.foot.y - at.rotation.rotate(l.rest).y }
+        self.height = sum / count
+        // Los pies forman un plano: el cuerpo se inclina con él.
+        for i in 0..len(self.legs) {
+            let a = self.legs[i].foot - at.position
+            let b = self.legs[(i + 1) % len(self.legs)].foot - at.position
+            let c = a.cross(b)
+            n += if c.y < 0 { -c } else { c }
+        }
+        if groups > 0 and n.length() > 0.0001 { self.up = self.up.lerp(n.normalized(), 0.15).normalized() }
+    }
+
+    // La rodilla de una pata de dos partes: para dibujarla con líneas o huesos.
+    fn knee(self, i: int, at: geometry.Transform3D, upper: float, lower: float) -> geometry.Vec3 {
+        let hip = at.point(self.legs[i].hip)
+        let gap = self.legs[i].foot - hip
+        let far = math.clamp(gap.length(), 0.0001, upper + lower - 0.0001)
+        let along = math.clamp((upper * upper - lower * lower + far * far) / (2 * far), -upper, upper)
+        let way = gap.normalized()
+        let side = at.rotation.up().slide(way).normalized()
+        return hip + way * along + side * math.sqrt(max(upper * upper - along * along, 0.0))
+    }
+}
+
+// Patas repartidas alrededor del cuerpo, en dos grupos que se turnan. `inner` es a qué
+// distancia nacen y `outer`, hasta dónde llegan.
+pub fn legs(count: int, inner: float, outer: float, long: float = 1.4) -> Walker {
+    var out: list[Leg] = []
+    let half = max(count / 2, 1)
+    for i in 0..count {
+        let left = i % 2 == 0
+        let row = i / 2
+        let t = if half > 1 { float(row) / float(half - 1) * 2 - 1 } else { 0 }
+        let x = if left { -1.0 } else { 1.0 }
+        out.push(Leg(hip: geometry.vec3(x * inner, 0, t * inner * long), rest: geometry.vec3(x * outer, 0, t * outer * long * 0.8), group: (row + if left { 0 } else { 1 }) % 2))
+    }
+    // En orden alrededor, para calcular la inclinación.
+    return Walker(legs: out.sorted_by((l) => math.atan2(l.rest.z, l.rest.x)), reach: outer * 0.4)
+}

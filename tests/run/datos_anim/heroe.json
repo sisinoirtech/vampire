@@ -1,0 +1,4 @@
+{"skeleton":{"spine":"4.1"},"bones":[{"name":"root"},{"name":"brazo","parent":"root","length":10,"x":0,"y":5},{"name":"mano","parent":"brazo","length":4,"x":10}],
+"slots":[{"name":"cuerpo","bone":"root","attachment":"torso"},{"name":"puño","bone":"mano","attachment":"abierta","color":"ff0000ff"}],
+"skins":[{"name":"default","attachments":{"cuerpo":{"torso":{"width":10,"height":20}},"puño":{"abierta":{"width":4,"height":4},"cerrada":{"type":"mesh","uvs":[0,0,1,0,1,1],"triangles":[0,1,2],"vertices":[2,1,10,0,0.5,2,0,0,0.5,1,2,4,0,1,1,2,0,4,1]}}}}],
+"animations":{"golpe":{"bones":{"brazo":{"rotate":[{"time":0},{"time":1,"value":90}],"translate":[{"time":0,"x":0,"y":0,"curve":"stepped"},{"time":1,"x":2,"y":2}]}},"slots":{"puño":{"attachment":[{"time":0.5,"name":"cerrada"}]}},"events":[{"time":0.4,"name":"pum"}],"drawOrder":[{"time":0.6,"offsets":[{"slot":"cuerpo","offset":1}]}]}}}

@@ -1,0 +1,398 @@
+---
+use files
+import filesystem, geometry, image, json, math, skeleton2d, window
+---
+
+// Lee personajes hechos en Spine (el archivo `.json` con su `.atlas`) y en DragonBones.
+//
+//   var hero = skeleton2d.Actor(rig: try spine.load("hero/hero.json"))
+//   hero.play("walk")
+
+struct Region {
+    page: int
+    x: float
+    y: float
+    width: float
+    height: float
+    // Girado en la lámina.
+    turned: bool = false
+    // La parte que se recortó porque estaba vacía.
+    offset: geometry.Vec2 = geometry.Vec2()
+    whole: geometry.Vec2 = geometry.Vec2()
+}
+
+// Las imágenes quedan al lado del archivo. Sin láminas (`images` en falso) sirve para revisar
+// animaciones sin abrir una ventana.
+pub fn load(path: text, images: bool = true) -> skeleton2d.Rig or Error {
+    let root = try json.parse(try filesystem.load(path))
+    let base = path.slice(0, len(path) - len(path.split("/").last() ?? path))
+    if root.get("armature") != none {
+        // DragonBones guarda la lámina aparte: `hero_ske.json` usa `hero_tex.json`.
+        let sheet = path.replace("_ske.json", "_tex.json")
+        var regions: dict[text, Region] = []
+        var pages: list[window.Image] = []
+        if images and sheet != path {
+            let t = try json.parse(try filesystem.load(sheet))
+            for s in t.get("SubTexture")?.list() ?? [] {
+                let n = (k: text) => s.get(k)?.float() ?? 0
+                regions[s.get("name")?.text() ?? ""] = Region(page: 0, x: n("x"), y: n("y"), width: n("width"), height: n("height"), offset: geometry.vec2(-n("frameX"), -n("frameY")), whole: geometry.vec2(max(n("frameWidth"), n("width")), max(n("frameHeight"), n("height"))))
+            }
+            pages.push(try image.load(base + (t.get("imagePath")?.text() ?? "")))
+        }
+        return dragon(root, regions, pages)
+    }
+    if root.get("bones") == none { return Error("`{path}` no es de Spine ni de DragonBones") }
+    var regions: dict[text, Region] = []
+    var pages: list[window.Image] = []
+    let sheet = path.replace(".json", ".atlas")
+    if images {
+        if let content = filesystem.load(sheet) {
+            let (names, all) = read_atlas(content)
+            regions = all
+            for n in names { pages.push(try image.load(base + n)) }
+        }
+    }
+    return spine(root, regions, pages)
+}
+
+fn read_atlas(content: text) -> (list[text], dict[text, Region]) {
+    var pages: list[text] = []
+    var out: dict[text, Region] = []
+    var name = ""
+    var fresh = true
+    for line in content.lines() {
+        if line.trim() == "" {
+            fresh = true
+            continue
+        }
+        if not line.contains(":") {
+            if fresh {
+                pages.push(line.trim())
+                name = ""
+                fresh = false
+            } else {
+                name = line.trim()
+                out[name] = Region(page: len(pages) - 1, x: 0, y: 0, width: 0, height: 0)
+            }
+            continue
+        }
+        if name == "" { continue }
+        let key = line.before(":").trim()
+        let v = line.after(":").split(",").map((x) => x.trim())
+        let n = (i: int) => if i < len(v) { float(v[i]) ?? 0 } else { 0 }
+        var r = out[name] ?? Region(page: 0, x: 0, y: 0, width: 0, height: 0)
+        match key {
+            "bounds": {
+                r.x = n(0)
+                r.y = n(1)
+                r.width = n(2)
+                r.height = n(3)
+            }
+            "xy": {
+                r.x = n(0)
+                r.y = n(1)
+            }
+            "size": {
+                r.width = n(0)
+                r.height = n(1)
+            }
+            "offsets": {
+                r.whole = geometry.vec2(n(2), n(3))
+                r.offset = geometry.vec2(n(0), n(1))
+            }
+            "orig": r.whole = geometry.vec2(n(0), n(1))
+            "offset": r.offset = geometry.vec2(n(0), n(1))
+            "rotate": r.turned = v[0] == "true" or v[0] == "90"
+            else: {}
+        }
+        out[name] = r
+    }
+    // Se mide desde arriba, y Spine cuenta el recorte desde abajo.
+    for k, r in out {
+        var q = r
+        if q.whole == geometry.Vec2() { q.whole = geometry.vec2(r.width, r.height) }
+        q.offset = geometry.vec2(r.offset.x, q.whole.y - r.height - r.offset.y)
+        out[k] = q
+    }
+    return (pages, out)
+}
+// De un lugar dentro del dibujo completo (0 a 1) a uno en la lámina.
+fn uv_in(r: Region?, page: window.Image?, u: float, v: float) -> geometry.Vec2 {
+    if let a = r { if let p = page {
+        let x = u * a.whole.x - a.offset.x
+        let y = v * a.whole.y - a.offset.y
+        let q = if a.turned { geometry.vec2(a.x + a.height - y, a.y + x) } else { geometry.vec2(a.x + x, a.y + y) }
+        return geometry.vec2(q.x / float(p.width), q.y / float(p.height))
+    } }
+    return geometry.vec2(u, v)
+}
+fn page_of(r: Region?, pages: list[window.Image]) -> window.Image? {
+    if let a = r { if a.page < len(pages) { return pages[a.page] } }
+    return none
+}
+fn hex_color(t: text) -> window.Color {
+    let digit = (c: int) => if c >= 97 { c - 87 } elif c >= 65 { c - 55 } else { c - 48 }
+    let c = t.codes()
+    let pair = (i: int) => if i + 1 < len(c) { digit(c[i]) * 16 + digit(c[i + 1]) } else { 255 }
+    return window.Color(r: pair(0), g: pair(2), b: pair(4), a: pair(6))
+}
+fn num(j: json.Json, key: text, other: float) -> float { return j.get(key)?.float() ?? other }
+fn word(j: json.Json, key: text) -> text { return j.get(key)?.text() ?? "" }
+
+fn spine(root: json.Json, regions: dict[text, Region], pages: list[window.Image]) -> skeleton2d.Rig or Error {
+    var rig = skeleton2d.Rig(bones: [])
+    var bones: dict[text, int] = []
+    // En Spine `y` va hacia arriba: se da vuelta todo al leer.
+    for b in root.get("bones")?.list() ?? [] {
+        let name = word(b, "name")
+        bones[name] = len(rig.bones)
+        rig.bones.push(skeleton2d.Bone(
+            name: name, parent: bones[word(b, "parent")] ?? -1, at: geometry.vec2(num(b, "x", 0), -num(b, "y", 0)), angle: -math.to_radians(num(b, "rotation", 0)),
+            scale: geometry.vec2(num(b, "scaleX", 1), num(b, "scaleY", 1)), shear: geometry.vec2(-math.to_radians(num(b, "shearX", 0)), -math.to_radians(num(b, "shearY", 0))), length: num(b, "length", 0),
+        ))
+    }
+    var slots: dict[text, int] = []
+    for s in root.get("slots")?.list() ?? [] {
+        let name = word(s, "name")
+        slots[name] = len(rig.slots)
+        rig.slots.push(skeleton2d.Slot(
+            name: name, bone: bones[word(s, "bone")] ?? 0, skin: word(s, "attachment"), color: hex_color(s.get("color")?.text() ?? "ffffffff"),
+            blend: match word(s, "blend") {
+                "additive": window.Blend.Add
+                "multiply": window.Blend.Multiply
+                "screen": window.Blend.Screen
+                else: window.Blend.Over
+            },
+        ))
+    }
+    // Las pieles son una lista desde la versión 3.8, y antes un diccionario.
+    var sets: list[(text, json.Json)] = []
+    if let s = root.get("skins") {
+        for x in s.list() { sets.push((word(x, "name"), x.get("attachments") ?? json.null())) }
+        for name, x in s.fields() { sets.push((name, x)) }
+    }
+    for (set, all) in sets {
+        for slot, options in all.fields() {
+            for name, a in options.fields() {
+                let i = slots[slot] ?? continue_error(slot)
+                if let skin = attachment(a, name, rig, i, regions, pages) {
+                    // Las de otras pieles quedan como "piel/nombre", para elegirlas con `outfit`.
+                    let full = if set == "default" { name } else { "{set}/{name}" }
+                    rig.skins["{slot}/{full}"] = skin
+                    if set != "default" and not rig.skins.contains("{slot}/{name}") { rig.skins["{slot}/{name}"] = skin }
+                }
+            }
+        }
+    }
+    for name, a in root.get("animations")?.fields() ?? [] { rig.clips[name] = spine_clip(a, bones, slots, rig) }
+    return rig
+}
+fn continue_error(slot: text) -> int { panic("el archivo usa el lugar `{slot}`, que no existe") }
+
+fn attachment(a: json.Json, name: text, rig: skeleton2d.Rig, slot: int, regions: dict[text, Region], pages: list[window.Image]) -> skeleton2d.Skin? {
+    let kind = a.get("type")?.text() ?? "region"
+    let path = a.get("path")?.text() ?? a.get("name")?.text() ?? name
+    let r = regions[path]
+    let page = page_of(r, pages)
+    let bone = rig.slots[slot].bone
+    var out = skeleton2d.Skin(image: page, corners: [], uvs: [], order: [])
+    if kind == "region" {
+        let half = geometry.vec2(num(a, "width", 0) * num(a, "scaleX", 1), num(a, "height", 0) * num(a, "scaleY", 1)) / 2
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let p = geometry.vec2(half.x * x, half.y * y).rotated(-math.to_radians(num(a, "rotation", 0))) + geometry.vec2(num(a, "x", 0), -num(a, "y", 0))
+            out.corners.push([skeleton2d.Weight(bone: bone, at: p)])
+            out.uvs.push(uv_in(r, page, (x + 1) / 2, (y + 1) / 2))
+        }
+        out.order = [0, 1, 2, 0, 2, 3]
+        return out
+    }
+    if kind != "mesh" and kind != "skinnedmesh" and kind != "weightedmesh" { return none }
+    let uvs = (a.get("uvs")?.list() ?? []).map((x) => x.float() ?? 0)
+    let v = (a.get("vertices")?.list() ?? []).map((x) => x.float() ?? 0)
+    out.order = (a.get("triangles")?.list() ?? []).map((x) => x.int() ?? 0)
+    for i in 0..len(uvs) / 2 { out.uvs.push(uv_in(r, page, uvs[i * 2], uvs[i * 2 + 1])) }
+    if len(v) == len(uvs) {
+        for i in 0..len(v) / 2 { out.corners.push([skeleton2d.Weight(bone: bone, at: geometry.vec2(v[i * 2], -v[i * 2 + 1]))]) }
+    } else {
+        // Con pesos: cuántos huesos, y por cada uno su número, el lugar y el peso.
+        var i = 0
+        while i < len(v) {
+            var all: list[skeleton2d.Weight] = []
+            for k in 0..math.round(v[i]) {
+                let j = i + 1 + k * 4
+                if j + 3 >= len(v) { return none }
+                all.push(skeleton2d.Weight(bone: math.round(v[j]), at: geometry.vec2(v[j + 1], -v[j + 2]), amount: v[j + 3]))
+            }
+            i += 1 + math.round(v[i]) * 4
+            out.corners.push(all)
+        }
+    }
+    if len(out.corners) != len(out.uvs) or out.order.any((i) => i < 0 or i >= len(out.corners)) { return none }
+    return out
+}
+
+// Los momentos clave de un valor. `read` saca los números de cada uno; `scale` los pasa a
+// las medidas de aquí.
+fn keys(all: list[json.Json], names: list[text], other: float, scale: list[float]) -> list[skeleton2d.Key] {
+    var out: list[skeleton2d.Key] = []
+    for i, k in all {
+        var values: list[float] = []
+        for n, name in names { values.push(num(k, name, if name == "value" { num(k, "angle", other) } else { other }) * scale[n]) }
+        out.push(skeleton2d.Key(time: num(k, "time", 0), values: values))
+    }
+    for i in 0..max(len(out) - 1, 0) {
+        let c = all[i].get("curve") ?? json.null()
+        if c.text() == "stepped" { out[i].stepped = true }
+        let n = c.list().map((x) => x.float() ?? 0)
+        let a = out[i]
+        let b = out[i + 1]
+        for v in 0..len(names) {
+            if len(n) >= (v + 1) * 4 and (len(names) == 1 or len(n) > 4) {
+                // Desde la versión 4: tiempo y valor de verdad.
+                out[i].curve += [n[v * 4], n[v * 4 + 1] * scale[v], n[v * 4 + 2], n[v * 4 + 3] * scale[v]]
+            } elif c.float() != none or len(n) == 4 {
+                // Antes: de 0 a 1 entre los dos momentos.
+                let p = if len(n) == 4 { n } else { [c.float() ?? 0, num(all[i], "c2", 0), num(all[i], "c3", 1), num(all[i], "c4", 1)] }
+                out[i].curve += [math.lerp(a.time, b.time, p[0]), math.lerp(a.values[v], b.values[v], p[1]), math.lerp(a.time, b.time, p[2]), math.lerp(a.values[v], b.values[v], p[3])]
+            }
+        }
+    }
+    return out
+}
+fn spine_clip(a: json.Json, bones: dict[text, int], slots: dict[text, int], rig: skeleton2d.Rig) -> skeleton2d.Clip {
+    var c = skeleton2d.Clip(length: 0)
+    let turn = -math.to_radians(1)
+    for name, all in a.get("bones")?.fields() ?? [] {
+        let b = bones[name] ?? 0
+        for what, list in all.fields() {
+            let l = list.list()
+            let add = match what {
+                "rotate": (skeleton2d.What.Turn, keys(l, ["value"], 0, [turn]))
+                "translate": (skeleton2d.What.Move, keys(l, ["x", "y"], 0, [1, -1]))
+                "scale": (skeleton2d.What.Scale, keys(l, ["x", "y"], 1, [1, 1]))
+                "shear": (skeleton2d.What.Shear, keys(l, ["x", "y"], 0, [turn, turn]))
+                else: (skeleton2d.What.Turn, [])
+            }
+            if len(add.1) > 0 { c.tracks.push(skeleton2d.Track(what: add.0, target: b, keys: add.1)) }
+        }
+    }
+    for name, all in a.get("slots")?.fields() ?? [] {
+        let s = slots[name] ?? 0
+        for what, list in all.fields() {
+            if what == "attachment" { for k in list.list() { c.swaps.push((s, num(k, "time", 0), word(k, "name"))) } }
+            if what == "rgba" or what == "color" {
+                var out: list[skeleton2d.Key] = []
+                for k in list.list() {
+                    let x = hex_color(k.get("color")?.text() ?? "ffffffff")
+                    out.push(skeleton2d.Key(time: num(k, "time", 0), values: [float(x.r) / 255, float(x.g) / 255, float(x.b) / 255, float(x.a) / 255], stepped: k.get("curve")?.text() == "stepped"))
+                }
+                if len(out) > 0 { c.tracks.push(skeleton2d.Track(what: skeleton2d.What.Color, target: s, keys: out)) }
+            }
+        }
+    }
+    for e in a.get("events")?.list() ?? [] { c.events.push((num(e, "time", 0), word(e, "name"))) }
+    // El orden viene como cuántos lugares se corre cada uno.
+    for d in a.get("drawOrder")?.list() ?? a.get("draworder")?.list() ?? [] {
+        let n = len(rig.slots)
+        var order = [-1; n]
+        var moved: dict[int, bool] = []
+        for o in d.get("offsets")?.list() ?? [] {
+            let s = slots[word(o, "slot")] ?? 0
+            let to = s + math.round(num(o, "offset", 0))
+            if to >= 0 and to < n { order[to] = s }
+            moved[s] = true
+        }
+        var next = 0
+        for i in 0..n {
+            if moved.contains(i) { continue }
+            while next < n and order[next] >= 0 { next += 1 }
+            if next < n { order[next] = i }
+        }
+        c.orders.push((num(d, "time", 0), order))
+    }
+    for t in c.tracks { c.length = max(c.length, t.keys[len(t.keys) - 1].time) }
+    for (_, t, _) in c.swaps { c.length = max(c.length, t) }
+    for (t, _) in c.events { c.length = max(c.length, t) }
+    return c
+}
+
+// ---- DragonBones ----
+
+fn dragon(root: json.Json, regions: dict[text, Region], pages: list[window.Image]) -> skeleton2d.Rig or Error {
+    let arm = root.get("armature")?.at(0) ?? json.null()
+    let rate = num(arm, "frameRate", num(root, "frameRate", 24))
+    var rig = skeleton2d.Rig(bones: [])
+    var bones: dict[text, int] = []
+    for b in arm.get("bone")?.list() ?? [] {
+        let t = b.get("transform") ?? json.null()
+        let name = word(b, "name")
+        bones[name] = len(rig.bones)
+        rig.bones.push(skeleton2d.Bone(name: name, parent: bones[word(b, "parent")] ?? -1, at: geometry.vec2(num(t, "x", 0), num(t, "y", 0)), angle: math.to_radians(num(t, "skX", 0)), scale: geometry.vec2(num(t, "scX", 1), num(t, "scY", 1)), length: num(b, "length", 0)))
+    }
+    var slots: dict[text, int] = []
+    for s in arm.get("slot")?.list() ?? [] {
+        slots[word(s, "name")] = len(rig.slots)
+        rig.slots.push(skeleton2d.Slot(name: word(s, "name"), bone: bones[word(s, "parent")] ?? 0))
+    }
+    var shown: dict[int, list[text]] = []
+    for s in arm.get("skin")?.at(0)?.get("slot")?.list() ?? [] {
+        let i = slots[word(s, "name")] ?? 0
+        var names: list[text] = []
+        for d in s.get("display")?.list() ?? [] {
+            let name = word(d, "name")
+            names.push(name)
+            let path = d.get("path")?.text() ?? name
+            let r = regions[path]
+            let page = page_of(r, pages)
+            var skin = skeleton2d.Skin(image: page, corners: [], uvs: [], order: [])
+            let bone = rig.slots[i].bone
+            if word(d, "type") == "mesh" {
+                let v = (d.get("vertices")?.list() ?? []).map((x) => x.float() ?? 0)
+                let u = (d.get("uvs")?.list() ?? []).map((x) => x.float() ?? 0)
+                skin.order = (d.get("triangles")?.list() ?? []).map((x) => x.int() ?? 0)
+                for k in 0..min(len(v), len(u)) / 2 {
+                    skin.corners.push([skeleton2d.Weight(bone: bone, at: geometry.vec2(v[k * 2], v[k * 2 + 1]))])
+                    skin.uvs.push(uv_in(r, page, u[k * 2], u[k * 2 + 1]))
+                }
+            } else {
+                let t = d.get("transform") ?? json.null()
+                let half = (r?.whole ?? geometry.vec2(2, 2)) / 2
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    skin.corners.push([skeleton2d.Weight(bone: bone, at: geometry.vec2(half.x * x * num(t, "scX", 1), half.y * y * num(t, "scY", 1)).rotated(math.to_radians(num(t, "skX", 0))) + geometry.vec2(num(t, "x", 0), num(t, "y", 0)))])
+                    skin.uvs.push(uv_in(r, page, (x + 1) / 2, (y + 1) / 2))
+                }
+                skin.order = [0, 1, 2, 0, 2, 3]
+            }
+            rig.skins["{rig.slots[i].name}/{name}"] = skin
+        }
+        shown[i] = names
+        if len(names) > 0 { rig.slots[i].skin = names[0] }
+    }
+    for a in arm.get("animation")?.list() ?? [] {
+        var c = skeleton2d.Clip(length: num(a, "duration", 0) / rate)
+        for b in a.get("bone")?.list() ?? [] {
+            let i = bones[word(b, "name")] ?? 0
+            for (part, what, names, other) in [("rotateFrame", skeleton2d.What.Turn, ["rotate"], 0.0), ("translateFrame", skeleton2d.What.Move, ["x", "y"], 0.0), ("scaleFrame", skeleton2d.What.Scale, ["x", "y"], 1.0)] {
+                var out: list[skeleton2d.Key] = []
+                var at = 0.0
+                for f in b.get(part)?.list() ?? [] {
+                    out.push(skeleton2d.Key(time: at / rate, values: names.map((n) => num(f, n, other) * if n == "rotate" { math.to_radians(1) } else { 1 }), stepped: f.get("tweenEasing") == none and f.get("curve") == none))
+                    at += num(f, "duration", 1)
+                }
+                if len(out) > 0 { c.tracks.push(skeleton2d.Track(what: what, target: i, keys: out)) }
+            }
+        }
+        for s in a.get("slot")?.list() ?? [] {
+            let i = slots[word(s, "name")] ?? 0
+            var at = 0.0
+            for f in s.get("displayFrame")?.list() ?? [] {
+                let k = math.round(num(f, "value", 0))
+                let names = shown[i] ?? []
+                c.swaps.push((i, at / rate, if k >= 0 and k < len(names) { names[k] } else { "" }))
+                at += num(f, "duration", 1)
+            }
+        }
+        rig.clips[word(a, "name")] = c
+    }
+    return rig
+}

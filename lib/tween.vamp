@@ -97,6 +97,98 @@ pub struct Tween {
     fn between(self, a: geometry.Vec2, b: geometry.Vec2) -> geometry.Vec2 { return a.lerp(b, self.progress()) }
 }
 
+// ---- Varias en fila ----
+
+pub enum Step {
+    // Cambia un valor hasta `to` en `time` segundos.
+    To(name: text, to: float, time: float, ease: Ease)
+    // Varias a la vez: sigue cuando terminan todas.
+    Together(steps: list[Step])
+    // Una detrás de otra, para usar dentro de `Together`.
+    Then(steps: list[Step])
+    Wait(seconds: float)
+    // Avisa por `Sequence.calls`.
+    Call(name: text)
+    Set(name: text, value: float)
+}
+
+// Una serie de cambios: aparecer, esperar, moverse y desaparecer.
+//   var intro = tween.Sequence(steps: [
+//       tween.Step.To("alpha", 1, 0.4, tween.Ease.Out),
+//       tween.Step.Wait(2),
+//       tween.Step.Together([tween.Step.To("alpha", 0, 0.5, tween.Ease.In), tween.Step.To("y", -40, 0.5, tween.Ease.In)]),
+//   ], values: ["alpha": 0, "y": 0])
+pub struct Sequence {
+    steps: list[Step]
+    values: dict[text, float] = []
+    // Cuántas veces; 0 es sin fin.
+    times: int = 1
+    time: float = 0
+    // Los avisos que pasaron en el último `update`.
+    calls: list[text] = []
+    private first: dict[text, float]? = none
+
+    fn length(self) -> float { return self.steps.map((s) => step_time(s)).sum() }
+    fn update(var self, dt: float) {
+        let start = self.first ?? self.values
+        self.first = start
+        self.calls = []
+        let whole = self.length()
+        let before = self.time
+        self.time += dt
+        if whole <= 0 or (self.times > 0 and self.time >= whole * float(self.times)) {
+            self.values = start
+            self.run(start, whole, if self.times > 0 { before - whole * float(self.times - 1) } else { 0 })
+            return
+        }
+        let turn = math.floor(self.time / whole)
+        // Al dar la vuelta, primero avisa lo que quedaba.
+        if math.floor(before / whole) < turn { self.run(start, whole, before - whole * float(turn - 1)) }
+        self.run(start, self.time - whole * float(turn), if math.floor(before / whole) < turn { -1 } else { before - whole * float(turn) })
+    }
+    private fn run(var self, start: dict[text, float], now: float, before: float) {
+        self.values = start
+        var at = 0.0
+        for s in self.steps {
+            self.play(s, at, now, before)
+            at += step_time(s)
+        }
+    }
+    // Aplica un paso que empieza en `at`, si ya le tocó.
+    private fn play(var self, s: Step, at: float, now: float, before: float) {
+        if now < at { return }
+        match s {
+            To(name, to, time, e): self.values[name] = math.lerp(self.values[name] ?? 0, to, ease(e, if time <= 0 { 1 } else { min((now - at) / time, 1.0) }))
+            Together(steps): for x in steps { self.play(x, at, now, before) }
+            Then(steps): {
+                var t = at
+                for x in steps {
+                    self.play(x, t, now, before)
+                    t += step_time(x)
+                }
+            }
+            Wait(_): {}
+            Call(name): if before < at or (before == 0 and at == 0) { self.calls.push(name) }
+            Set(name, value): self.values[name] = value
+        }
+    }
+    fn is_done(self) -> bool { return self.times > 0 and self.time >= self.length() * float(self.times) }
+    fn value(self, name: text) -> float { return self.values[name] ?? panic("no existe el valor `{name}`") }
+    fn restart(var self) {
+        self.values = self.first ?? self.values
+        self.time = 0
+    }
+}
+fn step_time(s: Step) -> float {
+    return match s {
+        To(_, _, time, _): max(time, 0.0)
+        Together(steps): steps.map((x) => step_time(x)).max_by((t) => t) ?? 0
+        Then(steps): steps.map((x) => step_time(x)).sum()
+        Wait(seconds): max(seconds, 0.0)
+        else: 0
+    }
+}
+
 // Persigue un valor que cambia, como un resorte: para barras de vida, cámaras y
 // todo lo que no debe saltar de golpe.
 pub struct Spring {

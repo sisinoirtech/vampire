@@ -104,6 +104,32 @@ pub struct Player {
     fade_left: float = 0
     // Los avisos que pasaron en el último `update`.
     events: list[text] = []
+    // Las que siguen, y en cuántos segundos se mezclan. Empiezan al terminar la actual.
+    queue: list[(text, float)] = []
+    // Solo una parte de la animación; `end` 0 es hasta el final.
+    start: float = 0
+    end: float = 0
+
+    // La pone en la fila.
+    fn play_next(var self, name: text, fade: float = 0) {
+        if self.current == "" or not self.playing { self.play(name, fade) } else { self.queue.push((name, fade)) }
+    }
+    // Solo de un segundo a otro, repitiendo ese pedazo.
+    fn play_part(var self, name: text, start: float, end: float, fade: float = 0) {
+        self.play(name, fade)
+        self.start = start
+        self.end = end
+        self.time = start
+    }
+    // Hacia atrás: abrir y cerrar una puerta con la misma animación.
+    fn play_back(var self, name: text, fade: float = 0) {
+        let on = self.current == name and self.playing
+        if not on {
+            self.play(name, fade)
+            self.time = self.clips[name]?.length ?? 0
+        }
+        self.speed = -abs(self.speed)
+    }
 
     // Empieza una animación, mezclándola `fade` segundos con la anterior. Si ya
     // es la actual, sigue como iba.
@@ -117,6 +143,8 @@ pub struct Player {
         if self.before == "" { self.fade_left = 0 }
         self.current = name
         self.time = 0
+        self.start = 0
+        self.end = 0
         self.playing = true
     }
 
@@ -129,11 +157,19 @@ pub struct Player {
         if let c = self.clips[self.current] {
             let from = self.time
             self.time += dt * self.speed
-            for name, at in c.events { if passed(from, self.time, at, c) { self.events.push(name) } }
-            if c.repeat {
-                self.time = math.wrap(self.time, 0, max(c.length, 0.0001))
-            } elif self.time >= c.length {
-                self.time = c.length
+            for name, at in c.events { if passed(min(from, self.time), max(from, self.time), at, c) { self.events.push(name) } }
+            let low = self.start
+            let high = if self.end > 0 { self.end } else { max(c.length, 0.0001) }
+            let over = self.time >= high or self.time < low
+            if over and len(self.queue) > 0 {
+                let (name, fade) = self.queue[0]
+                self.queue.remove(0)
+                self.playing = false
+                self.play(name, fade)
+            } elif c.repeat {
+                self.time = math.wrap(self.time, low, high)
+            } elif over {
+                self.time = math.clamp(self.time, low, high)
                 self.playing = false
             }
         }

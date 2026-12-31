@@ -1,0 +1,320 @@
+---
+import geometry, math, window
+---
+
+// Personajes 2D con huesos y piel: los dibujos se doblan en vez de girar tiesos. Se arman
+// aquí, o se leen de Spine y DragonBones con `spine`.
+//
+//   var hero = skeleton2d.Actor(rig: rig)
+//   hero.play("run")
+//   hero.update(w.dt)
+//   hero.draw(w, geometry.vec2(300, 420), 1)
+
+// Un hueso, respecto de su padre. Los ángulos van en radianes y `y` crece hacia abajo.
+pub struct Bone {
+    name: text
+    // Su padre en la lista, siempre antes que él; -1 si no tiene.
+    parent: int = -1
+    at: geometry.Vec2 = geometry.Vec2()
+    angle: float = 0
+    scale: geometry.Vec2 = geometry.Vec2(x: 1, y: 1)
+    // Inclinación de cada eje.
+    shear: geometry.Vec2 = geometry.Vec2()
+    length: float = 0
+}
+// Dónde queda un hueso en el mundo: dos ejes y un lugar.
+pub struct Place {
+    x: geometry.Vec2 = geometry.Vec2(x: 1)
+    y: geometry.Vec2 = geometry.Vec2(y: 1)
+    at: geometry.Vec2 = geometry.Vec2()
+
+    fn point(self, p: geometry.Vec2) -> geometry.Vec2 { return self.at + self.x * p.x + self.y * p.y }
+    fn times(self, o: Place) -> Place { return Place(x: self.x * o.x.x + self.y * o.x.y, y: self.x * o.y.x + self.y * o.y.y, at: self.point(o.at)) }
+    // Del mundo al hueso.
+    fn local(self, p: geometry.Vec2) -> geometry.Vec2 {
+        let d = self.x.x * self.y.y - self.x.y * self.y.x
+        if abs(d) < 0.0000001 { return geometry.Vec2() }
+        let q = p - self.at
+        return geometry.vec2((q.x * self.y.y - q.y * self.y.x) / d, (q.y * self.x.x - q.x * self.x.y) / d)
+    }
+}
+fn place_of(at: geometry.Vec2, angle: float, scale: geometry.Vec2, shear: geometry.Vec2) -> Place {
+    return Place(x: geometry.from_angle(angle + shear.x) * scale.x, y: geometry.from_angle(angle + math.PI / 2 + shear.y) * scale.y, at: at)
+}
+
+// Cuánto mueve un hueso a una esquina, y dónde está esa esquina vista desde él.
+pub struct Weight {
+    bone: int
+    at: geometry.Vec2
+    amount: float = 1
+}
+// Un dibujo que se deforma con los huesos.
+pub struct Skin {
+    image: window.Image? = none
+    // Lo que mueve a cada esquina, y su lugar en la imagen, de 0 a 1.
+    corners: list[list[Weight]]
+    uvs: list[geometry.Vec2]
+    order: list[int]
+}
+
+// Un dibujo rígido pegado a un hueso, centrado en `at`.
+pub fn sprite(image: window.Image, part: window.Part, bone: int, at: geometry.Vec2 = geometry.Vec2(), angle: float = 0, scale: float = 1) -> Skin {
+    let half = geometry.vec2(part.width, part.height) * (scale / 2)
+    let w = float(image.width)
+    let h = float(image.height)
+    var out = Skin(image: image, corners: [], uvs: [], order: [0, 1, 2, 0, 2, 3])
+    for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        out.corners.push([Weight(bone: bone, at: at + geometry.vec2(half.x * x, half.y * y).rotated(angle))])
+        out.uvs.push(geometry.vec2((part.x + part.width * (x + 1) / 2) / w, (part.y + part.height * (y + 1) / 2) / h))
+    }
+    return out
+}
+// Un dibujo que se dobla entre varios huesos: se divide en cuadros, y cada esquina sigue a
+// los huesos que tiene cerca. `at` es dónde va su esquina de arriba en el mundo, con el
+// personaje en reposo.
+pub fn bendy(rig: Rig, image: window.Image, part: window.Part, at: geometry.Vec2, bones: list[int], columns: int = 4, rows: int = 8, soft: float = 2) -> Skin {
+    let places = rig.rest()
+    var out = Skin(image: image, corners: [], uvs: [], order: [])
+    for j in 0..=rows {
+        for i in 0..=columns {
+            let u = float(i) / float(columns)
+            let v = float(j) / float(rows)
+            let p = at + geometry.vec2(part.width * u, part.height * v)
+            var all: list[Weight] = []
+            var whole = 0.0
+            for b in bones {
+                let q = places[b]
+                let far = p.distance(geometry.closest_on_segment(p, q.at, q.point(geometry.vec2(rig.bones[b].length, 0))))
+                let k = 1 / math.pow(max(far, 0.5), soft)
+                all.push(Weight(bone: b, at: q.local(p), amount: k))
+                whole += k
+            }
+            out.corners.push(all.map((w) => Weight(bone: w.bone, at: w.at, amount: w.amount / whole)).filter((w) => w.amount > 0.02))
+            out.uvs.push(geometry.vec2((part.x + part.width * u) / float(image.width), (part.y + part.height * v) / float(image.height)))
+            if i < columns and j < rows {
+                let k = j * (columns + 1) + i
+                out.order += [k, k + 1, k + columns + 2, k, k + columns + 2, k + columns + 1]
+            }
+        }
+    }
+    return out
+}
+
+// Un lugar donde va un dibujo, que puede cambiar: la boca, el arma.
+pub struct Slot {
+    name: text
+    bone: int
+    skin: text = ""
+    color: window.Color = window.WHITE
+    blend: window.Blend = window.Blend.Over
+}
+
+pub struct Key {
+    time: float
+    values: list[float]
+    // Cómo llega al siguiente: salta, va derecho, o sigue una curva por cada valor, con sus
+    // dos puntos de control (tiempo y valor).
+    stepped: bool = false
+    curve: list[float] = []
+}
+pub enum What { Turn, Move, Scale, Shear, Color }
+pub struct Track {
+    what: What
+    // El hueso, o el lugar si es `Color`.
+    target: int
+    keys: list[Key]
+
+    fn at(self, time: float) -> list[float] {
+        let n = len(self.keys)
+        if time <= self.keys[0].time { return self.keys[0].values }
+        for i in 1..n {
+            let b = self.keys[i]
+            if time >= b.time { continue }
+            let a = self.keys[i - 1]
+            if a.stepped { return a.values }
+            var out: list[float] = []
+            for k in 0..len(a.values) {
+                let v = a.values[k]
+                let w = if k < len(b.values) { b.values[k] } else { v }
+                if len(a.curve) >= k * 4 + 4 { out.push(bend(a.time, v, a.curve[k * 4], a.curve[k * 4 + 1], a.curve[k * 4 + 2], a.curve[k * 4 + 3], b.time, w, time)) } else { out.push(math.lerp(v, w, math.part(a.time, b.time, time))) }
+            }
+            return out
+        }
+        return self.keys[n - 1].values
+    }
+}
+// El valor de una curva de Bézier en un momento.
+fn bend(t0: float, v0: float, t1: float, v1: float, t2: float, v2: float, t3: float, v3: float, time: float) -> float {
+    var low = 0.0
+    var high = 1.0
+    let at = (a: float, b: float, c: float, d: float, t: float) => {
+        let u = 1 - t
+        return a * u * u * u + 3 * b * u * u * t + 3 * c * u * t * t + d * t * t * t
+    }
+    for _ in 0..14 {
+        let m = (low + high) / 2
+        if at(t0, t1, t2, t3, m) < time { low = m } else { high = m }
+    }
+    return at(v0, v1, v2, v3, (low + high) / 2)
+}
+pub struct Clip {
+    length: float
+    tracks: list[Track] = []
+    // Cambios de dibujo: lugar, momento y cuál. "" lo esconde.
+    swaps: list[(int, float, text)] = []
+    // Avisos: "paso".
+    events: list[(float, text)] = []
+    // Cambios de orden: desde qué momento, y qué lugar va en cada posición.
+    orders: list[(float, list[int])] = []
+}
+
+pub struct Rig {
+    bones: list[Bone]
+    // De atrás hacia adelante.
+    slots: list[Slot] = []
+    // Los dibujos, por "lugar/nombre".
+    skins: dict[text, Skin] = []
+    clips: dict[text, Clip] = []
+
+    fn bone(self, name: text) -> int? {
+        for i, b in self.bones { if b.name == name { return i } }
+        return none
+    }
+    fn rest(self) -> list[Place] { return self.solve(self.bones, Place()) }
+    fn solve(self, bones: list[Bone], at: Place) -> list[Place] {
+        var out: list[Place] = []
+        for b in bones {
+            let mine = place_of(b.at, b.angle, b.scale, b.shear)
+            out.push(if b.parent >= 0 { out[b.parent].times(mine) } else { at.times(mine) })
+        }
+        return out
+    }
+    // Los huesos en un momento de una animación, mezclados `amount` con los de `from`.
+    fn pose(self, from: list[Bone], clip: text, time: float, amount: float = 1) -> list[Bone] {
+        var out = from
+        let c = self.clips[clip] ?? panic("no existe la animación `{clip}`; hay: {self.clips.keys().join(", ")}")
+        for t in c.tracks {
+            let i = t.target
+            if t.what == What.Color or i >= len(out) or len(t.keys) == 0 { continue }
+            let v = t.at(time)
+            let rest = self.bones[i]
+            match t.what {
+                Turn: out[i].angle += math.wrap(rest.angle + v[0] - out[i].angle, -math.PI, math.PI) * amount
+                Move: out[i].at = out[i].at.lerp(rest.at + geometry.vec2(v[0], v[1]), amount)
+                Scale: out[i].scale = out[i].scale.lerp(rest.scale.scaled(geometry.vec2(v[0], v[1])), amount)
+                Shear: out[i].shear = out[i].shear.lerp(rest.shear + geometry.vec2(v[0], v[1]), amount)
+                Color: {}
+            }
+        }
+        return out
+    }
+}
+
+// Un personaje en pantalla.
+pub struct Actor {
+    rig: Rig
+    current: text = ""
+    time: float = 0
+    speed: float = 1
+    repeat: bool = true
+    // Los avisos del último `update`.
+    events: list[text] = []
+    // Dibujos puestos a mano: ["arma": "hacha"].
+    outfit: dict[text, text] = []
+    // Huesos girados a mano, después de la animación: apuntar.
+    turns: dict[int, float] = []
+    private old: list[Bone] = []
+    private fade: float = 0
+    private left: float = 0
+
+    fn play(var self, name: text, fade: float = 0.15, repeat: bool = true) {
+        if not self.rig.clips.contains(name) { panic("no existe la animación `{name}`; hay: {self.rig.clips.keys().join(", ")}") }
+        if name == self.current and self.repeat == repeat and repeat { return }
+        if self.current != "" and fade > 0 {
+            self.old = self.bones()
+            self.fade = fade
+            self.left = fade
+        }
+        self.current = name
+        self.repeat = repeat
+        self.time = 0
+    }
+    fn update(var self, dt: float) {
+        self.events = []
+        self.left = max(self.left - dt, 0.0)
+        let c = self.rig.clips[self.current] ?? Clip(length: 0)
+        let from = self.time
+        self.time += dt * self.speed
+        for (at, name) in c.events { if (at >= from and at < self.time) or (self.repeat and at + c.length < self.time) { self.events.push(name) } }
+        self.time = if self.repeat { math.wrap(self.time, 0, max(c.length, 0.0001)) } else { min(self.time, c.length) }
+    }
+    fn is_done(self) -> bool { return not self.repeat and self.time >= (self.rig.clips[self.current]?.length ?? 0) }
+
+    // Los huesos ahora, respecto de sus padres.
+    fn bones(self) -> list[Bone] {
+        var out = if self.current == "" { self.rig.bones } else { self.rig.pose(self.rig.bones, self.current, self.time) }
+        if self.left > 0 {
+            let k = 1 - self.left / self.fade
+            for i in 0..len(out) {
+                let a = self.old[i]
+                out[i].angle = a.angle + math.wrap(out[i].angle - a.angle, -math.PI, math.PI) * k
+                out[i].at = a.at.lerp(out[i].at, k)
+                out[i].scale = a.scale.lerp(out[i].scale, k)
+                out[i].shear = a.shear.lerp(out[i].shear, k)
+            }
+        }
+        for i, a in self.turns { out[i].angle += a }
+        return out
+    }
+    // Dónde queda cada hueso en la pantalla: para ponerle algo en la mano.
+    fn places(self, at: geometry.Vec2, scale: float = 1, flip: bool = false) -> list[Place] {
+        return self.rig.solve(self.bones(), Place(x: geometry.vec2(if flip { -scale } else { scale }, 0), y: geometry.vec2(0, scale), at: at))
+    }
+    // Las esquinas de lo que se ve, de atrás hacia adelante.
+    fn pieces(self, at: geometry.Vec2, scale: float = 1, flip: bool = false) -> list[(Slot, Skin, list[geometry.Vec2])] {
+        let places = self.places(at, scale, flip)
+        let c = self.rig.clips[self.current] ?? Clip(length: 0)
+        var order: list[int] = []
+        for i in 0..len(self.rig.slots) { order.push(i) }
+        for (t, all) in c.orders { if self.time >= t and len(all) == len(order) { order = all } }
+        var out: list[(Slot, Skin, list[geometry.Vec2])] = []
+        for i in order {
+            var s = self.rig.slots[i]
+            for (k, t, name) in c.swaps { if k == i and self.time >= t { s.skin = name } }
+            if let worn = self.outfit[s.name] { s.skin = worn }
+            for t in c.tracks {
+                if t.what != What.Color or t.target != i { continue }
+                let v = t.at(self.time)
+                let k = (n: int) => math.clamp(math.round((if n < len(v) { v[n] } else { 1 }) * 255), 0, 255)
+                s.color = window.Color(r: k(0), g: k(1), b: k(2), a: k(3))
+            }
+            if s.skin == "" { continue }
+            if let skin = self.rig.skins["{s.name}/{s.skin}"] {
+                out.push((s, skin, skin.corners.map((all) => {
+                    var p = geometry.Vec2()
+                    for w in all { p += places[w.bone].point(w.at) * w.amount }
+                    return p
+                })))
+            }
+        }
+        return out
+    }
+    fn draw(self, w: window.Window, at: geometry.Vec2, scale: float = 1, flip: bool = false, color: window.Color = window.WHITE) {
+        for (s, skin, points) in self.pieces(at, scale, flip) {
+            let mix = (a: int, b: int) => a * b / 255
+            let c = window.Color(r: mix(s.color.r, color.r), g: mix(s.color.g, color.g), b: mix(s.color.b, color.b), a: mix(s.color.a, color.a))
+            var corners: list[window.Corner] = []
+            for i, p in points { corners.push(window.Corner(at: p, uv: skin.uvs[i], color: c)) }
+            if s.blend != window.Blend.Over { if let image = skin.image { image.set_blend(s.blend) } }
+            w.mesh(skin.image, corners, skin.order)
+            if s.blend != window.Blend.Over { if let image = skin.image { image.set_blend(window.Blend.Over) } }
+        }
+    }
+    // Los huesos como líneas, para revisar.
+    fn draw_bones(self, w: window.Window, at: geometry.Vec2, scale: float = 1, flip: bool = false) {
+        for i, p in self.places(at, scale, flip) {
+            w.line(p.at, p.point(geometry.vec2(max(self.rig.bones[i].length, 6), 0)), window.rgb(255, 220, 60))
+            w.circle(p.at, 3, window.rgb(255, 90, 90))
+        }
+    }
+}

@@ -1,0 +1,321 @@
+---
+use files
+import geometry, math, model3d
+---
+
+// Lo que se le suma a la animación de un personaje 3D: pies que pisan el terreno, manos que
+// llegan, pelo que rebota, y animaciones prestadas de otro personaje.
+//
+//   var pose = brain.pose()
+//   pose = feet.update(hero, place, pose, (p) => land.height(p.x, p.z), w.dt)
+//   pose = tail.update(hero, place, pose, w.dt)
+
+type Pose = list[geometry.Transform3D]
+
+// ---- La animación mueve al personaje ----
+
+// Cuánto avanza y gira la animación entre dos momentos. `root` es la cadera, o la parte que
+// lleva el movimiento. Se suma al lugar del personaje, y la pose se arregla con `in_place`.
+pub fn root_motion(m: model3d.Model, clip: text, root: int, from: float, to: float) -> geometry.Transform3D {
+    let length = m.clips[clip]?.length ?? 0
+    if length <= 0 { return geometry.Transform3D() }
+    let at = (t: float) => flat(m.pose_at(clip, t)[root])
+    // Al dar la vuelta suma lo que faltaba y lo que va del nuevo paso.
+    if to > length {
+        let a = step(at(from), at(length))
+        return a * step(at(0), at(math.wrap(to, 0, length)))
+    }
+    return step(at(from), at(to))
+}
+fn step(a: geometry.Transform3D, b: geometry.Transform3D) -> geometry.Transform3D {
+    let back = a.rotation.inverse()
+    return geometry.Transform3D(position: back.rotate(b.position - a.position), rotation: (back * b.rotation).normalized())
+}
+// Solo lo que va por el suelo: sin altura ni inclinación.
+fn flat(t: geometry.Transform3D) -> geometry.Transform3D {
+    let f = t.rotation.rotate(geometry.vec3(0, 0, 1))
+    return geometry.Transform3D(position: geometry.vec3(t.position.x, 0, t.position.z), rotation: geometry.from_axis(geometry.vec3(0, 1, 0), math.atan2(f.x, f.z)))
+}
+// La pose sin el avance, para cuando el personaje se mueve con `root_motion`.
+pub fn in_place(pose: Pose, m: model3d.Model, clip: text, root: int) -> Pose {
+    var out = pose
+    let now = flat(pose[root])
+    let first = flat(m.pose_at(clip, 0)[root])
+    let back = now.rotation.inverse()
+    out[root].position = first.rotation.rotate(back.rotate(pose[root].position - now.position)) + first.position
+    out[root].rotation = (first.rotation * back * pose[root].rotation).normalized()
+    return out
+}
+
+// ---- Usar la animación de otro ----
+
+// La pose de un modelo en otro, aunque midan distinto. `names` une las partes que se llaman
+// diferente: ["Hips": "mixamorig:Hips"]; las que se llaman igual se unen solas.
+pub fn retarget(from: model3d.Model, pose: Pose, to: model3d.Model, names: dict[text, text] = []) -> Pose {
+    var out = to.rest()
+    let here = geometry.Transform3D()
+    let a = turns(from, from.rest())
+    let b = turns(from, pose)
+    let c = turns(to, to.rest())
+    var made = c
+    var scale = 0.0
+    for i in to.order {
+        let n = to.nodes[i]
+        let up = if n.parent >= 0 { made[n.parent] } else { geometry.Quaternion() }
+        if let k = from.node(names[n.name] ?? n.name) {
+            // Cuánto giró esa parte en el mundo, puesto sobre cómo está en este modelo.
+            let world = b[k] * a[k].inverse() * c[i]
+            out[i].rotation = (up.inverse() * world).normalized()
+            // La primera que coincide lleva también el movimiento, a su medida.
+            if scale == 0 {
+                let mine = to.places(here, to.rest())[i].point(geometry.Vec3()).y
+                let other = from.places(here, from.rest())[k].point(geometry.Vec3()).y
+                scale = if abs(other) > 0.0001 { mine / other } else { 1 }
+                let moved = from.places(here, pose)[k].point(geometry.Vec3()) - from.places(here, from.rest())[k].point(geometry.Vec3())
+                out[i].position += up.inverse().rotate(moved * scale)
+            }
+        }
+        made[i] = up * out[i].rotation
+    }
+    return out
+}
+// Cuánto gira cada parte en el mundo.
+fn turns(m: model3d.Model, pose: Pose) -> list[geometry.Quaternion] {
+    var out = m.nodes.map((n) => geometry.Quaternion())
+    for i in m.order { out[i] = if m.nodes[i].parent >= 0 { out[m.nodes[i].parent] * pose[i].rotation } else { pose[i].rotation } }
+    return out
+}
+
+// ---- Pies en el suelo ----
+
+pub struct Leg {
+    // Del muslo al pie: tres partes.
+    chain: list[int]
+    // Hacia dónde dobla la rodilla.
+    bend: geometry.Vec3 = geometry.Vec3(z: 1)
+    // De la planta al hueso del pie.
+    sole: float = 0.08
+    private low: float = 0
+}
+pub struct Feet {
+    legs: list[Leg]
+    // La cadera, que baja si un pie no llega.
+    hip: int
+    // Lo más que sube o baja un pie, y qué tan rápido.
+    most: float = 0.45
+    speed: float = 12
+    private drop: float = 0
+
+    // `ground` da la altura del suelo en un lugar del mundo.
+    fn update(var self, m: model3d.Model, at: geometry.Transform3D, pose: Pose, ground: fn(geometry.Vec3) -> float, dt: float) -> Pose {
+        let places = m.places(at, pose)
+        var lowest = 0.0
+        for i, l in self.legs {
+            let foot = places[l.chain[len(l.chain) - 1]].point(geometry.Vec3())
+            let gap = math.clamp(ground(foot) - at.position.y, -self.most, self.most)
+            self.legs[i].low = math.damp(l.low, gap, self.speed, dt)
+            lowest = min(lowest, self.legs[i].low)
+        }
+        self.drop = math.damp(self.drop, lowest, self.speed, dt)
+        var out = pose
+        let up = m.turn_above(at, pose, self.hip)
+        out[self.hip].position += up.inverse().rotate(geometry.vec3(0, self.drop, 0)) / max(at.scale.y, 0.0001)
+        for l in self.legs {
+            let foot = places[l.chain[len(l.chain) - 1]].point(geometry.Vec3())
+            let base = ground(foot) + l.sole
+            // El pie en el aire conserva lo que la animación lo levantó.
+            let goal = geometry.vec3(foot.x, max(foot.y + l.low, base), foot.z)
+            out = m.reach(at, out, l.chain, goal, at.rotation.rotate(l.bend))
+        }
+        return out
+    }
+}
+
+// ---- Copiar, limitar y mirar ----
+
+// Una parte copia el giro de otra: el antebrazo sigue a la muñeca a la mitad.
+pub fn copy_turn(pose: Pose, m: model3d.Model, from: int, to: int, amount: float) -> Pose {
+    var out = pose
+    let turn = m.nodes[from].rest.rotation.inverse() * pose[from].rotation
+    out[to].rotation = (pose[to].rotation * geometry.Quaternion().slerp(turn, amount)).normalized()
+    return out
+}
+// Una parte no gira más que `angle` desde cómo está en reposo: cuellos y codos.
+pub fn limit_turn(pose: Pose, m: model3d.Model, node: int, angle: float) -> Pose {
+    var out = pose
+    let rest = m.nodes[node].rest.rotation
+    let turn = rest.inverse() * pose[node].rotation
+    let now = 2 * math.acos(math.clamp(abs(turn.w), 0, 1))
+    if now > angle { out[node].rotation = (rest * geometry.Quaternion().slerp(turn, angle / now)).normalized() }
+    return out
+}
+// Varias partes se reparten el giro para mirar a un punto: espalda, cuello y cabeza. Cada
+// una con cuánto aporta.
+pub fn aim(m: model3d.Model, at: geometry.Transform3D, pose: Pose, parts: list[(int, float)], target: geometry.Vec3, front: geometry.Vec3 = geometry.Vec3(z: 1), most: float = 1.2) -> Pose {
+    var out = pose
+    for (i, k) in parts { out = limit_turn(m.look_at(at, out, i, target, front, k), m, i, most) }
+    return out
+}
+
+// ---- Pelo, colas y capas ----
+
+// Una cadena de partes que llega tarde a los movimientos y rebota.
+pub struct Chain {
+    // De la raíz a la punta.
+    parts: list[int]
+    // Qué tan rápido vuelve a su lugar, y cuánto frena.
+    stiffness: float = 60
+    damping: float = 6
+    gravity: float = 2
+    // Esferas que no atraviesa: la parte del modelo que siguen, y su radio.
+    bodies: list[(int, float)] = []
+    private points: list[geometry.Vec3] = []
+    private speeds: list[geometry.Vec3] = []
+
+    fn update(var self, m: model3d.Model, at: geometry.Transform3D, pose: Pose, dt: float) -> Pose {
+        let places = m.places(at, pose)
+        let rest = self.parts.map((i) => places[i].point(geometry.Vec3()))
+        // Al aparecer o moverse de golpe, empieza derecha.
+        if len(self.points) != len(rest) or self.points[0].distance(rest[0]) > 3 {
+            self.points = rest
+            self.speeds = rest.map((p) => geometry.Vec3())
+        }
+        let steps = max(math.ceil(min(dt, 0.1) / 0.012), 1)
+        let h = min(dt, 0.1) / float(steps)
+        for _ in 0..steps {
+            self.points[0] = rest[0]
+            for i in 1..len(rest) {
+                self.speeds[i] += ((rest[i] - self.points[i]) * self.stiffness - self.speeds[i] * self.damping + geometry.vec3(0, -self.gravity, 0)) * h
+                var p = self.points[i] + self.speeds[i] * h
+                for (b, radius) in self.bodies {
+                    let c = places[b].point(geometry.Vec3())
+                    let gap = p - c
+                    if gap.length() < radius { p = c + gap.normalized() * radius }
+                }
+                // Cada pedazo conserva su largo.
+                let size = rest[i].distance(rest[i - 1])
+                p = self.points[i - 1] + (p - self.points[i - 1]).normalized() * size
+                self.speeds[i] = (p - self.points[i]) / max(h, 0.00001)
+                self.points[i] = p
+            }
+        }
+        return m.follow(at, pose, self.parts, self.points)
+    }
+}
+
+// ---- Grabar ----
+
+// Guarda poses mientras pasan, para repetirlas o para un fantasma.
+pub struct Recorder {
+    rate: float = 30
+    frames: list[Pose] = []
+    private time: float = 0
+
+    fn add(var self, pose: Pose, dt: float) {
+        self.time += dt
+        while float(len(self.frames)) <= self.time * self.rate { self.frames.push(pose) }
+    }
+    fn length(self) -> float { return float(max(len(self.frames) - 1, 0)) / self.rate }
+    fn at(self, time: float) -> Pose {
+        if len(self.frames) == 0 { return [] }
+        let x = math.clamp(time * self.rate, 0, float(len(self.frames) - 1))
+        let i = min(math.floor(x), max(len(self.frames) - 2, 0))
+        return model3d.blend(self.frames[i], self.frames[min(i + 1, len(self.frames) - 1)], x - float(i))
+    }
+}
+
+// ---- Elegir solo el mejor movimiento ----
+
+// Mira todas las animaciones cada poco y salta al cuadro que mejor sigue lo que se quiere
+// hacer: hacia dónde ir y cómo van los pies. No hacen falta estados.
+pub struct Matcher {
+    // Partes que se comparan: los pies, sobre todo.
+    parts: list[int]
+    root: int
+    // Cada cuántos segundos busca, y cuánto demora en mezclar.
+    every: float = 0.12
+    fade: float = 0.2
+    private rows: list[(text, float, list[float])] = []
+    private clip: text = ""
+    private time: float = 0
+    private since: float = 0
+    private old: Pose = []
+    private left: float = 0
+
+    // Estudia esas animaciones. Se hace una vez, al cargar.
+    fn learn(var self, m: model3d.Model, clips: list[text]) {
+        for name in clips {
+            let length = m.clips[name]?.length ?? 0
+            var t = 0.0
+            while t < length - 0.05 {
+                self.rows.push((name, t, self.features(m, name, t, length)))
+                t += 1.0 / 15
+            }
+        }
+    }
+    private fn features(self, m: model3d.Model, name: text, t: float, length: float) -> list[float] {
+        let e = 0.05
+        let here = geometry.Transform3D()
+        let a = m.places(here, m.pose_at(name, t))
+        let b = m.places(here, m.pose_at(name, min(t + e, length)))
+        let root = a[self.root].point(geometry.Vec3())
+        var out: list[float] = []
+        for p in self.parts {
+            let x = a[p].point(geometry.Vec3())
+            let s = (b[p].point(geometry.Vec3()) - x) / e
+            let g = x - root
+            out += [g.x, g.y, g.z, s.x * 0.3, s.y * 0.3, s.z * 0.3]
+        }
+        // Cuánto avanza en el próximo tercio y dos tercios de segundo.
+        for ahead in [0.33, 0.66] {
+            let q = root_motion(m, name, self.root, t, t + ahead).position / ahead
+            out += [q.x * 0.6, q.z * 0.6]
+        }
+        return out
+    }
+    // `velocity` es hacia dónde quiere ir, visto desde el personaje. Entrega la pose.
+    fn update(var self, m: model3d.Model, velocity: geometry.Vec3, dt: float) -> Pose {
+        if len(self.rows) == 0 { panic("falta `learn` con las animaciones") }
+        self.time += dt
+        self.since += dt
+        self.left = max(self.left - dt, 0.0)
+        let length = m.clips[self.clip]?.length ?? 0
+        if self.clip == "" or self.since >= self.every or self.time >= length - 0.05 {
+            self.since = 0
+            var want = if self.clip == "" { self.rows[0].2 } else { self.features(m, self.clip, min(self.time, length - 0.06), length) }
+            let n = len(want)
+            for k in 0..2 {
+                want[n - 4 + k * 2] = velocity.x * 0.6
+                want[n - 3 + k * 2] = velocity.z * 0.6
+            }
+            var best = 0
+            var least = 1000000000.0
+            for i, (name, t, f) in self.rows {
+                var cost = 0.0
+                for k in 0..n {
+                    let d = f[k] - want[k]
+                    cost += d * d
+                }
+                // Seguir donde está sale más barato que saltar.
+                if name == self.clip and abs(t - self.time) < 0.1 { cost = cost * 0.8 - 0.01 }
+                if cost < least {
+                    least = cost
+                    best = i
+                }
+            }
+            let (name, t, _) = self.rows[best]
+            if name != self.clip or abs(t - self.time) > 0.2 {
+                if self.clip != "" {
+                    self.old = m.pose_at(self.clip, self.time)
+                    self.left = self.fade
+                }
+                self.clip = name
+                self.time = t
+            }
+        }
+        let now = in_place(m.pose_at(self.clip, self.time), m, self.clip, self.root)
+        if self.left <= 0 or len(self.old) == 0 { return now }
+        return model3d.blend(self.old, now, 1 - self.left / self.fade)
+    }
+    fn playing(self) -> text { return self.clip }
+}

@@ -81,6 +81,11 @@ pub const GROUPS: &[Group] = &[
             ("scene3d", "node3d transform", "objetos 3D unos dentro de otros"),
             ("camera3d", "cinemachine springarm3d", "cámaras que siguen, orbitan y hacen tomas"),
             ("curves", "spline path3d", "curvas y caminos en 3D"),
+            ("water", "ocean river lake", "mares con olas, lagos y ríos"),
+            ("foliage", "speedtree trees grass", "árboles hechos por código y pasto que se pisa"),
+            ("text3d", "textmesh label3d", "letras con grosor"),
+            ("panel3d", "worldspace_ui subviewport", "menús y pantallas dentro del mundo"),
+            ("portal", "teleport", "puertas que dejan ver otro lugar"),
         ],
     ),
     (
@@ -268,9 +273,22 @@ pub const GROUPS: &[Group] = &[
             ("autotile", "ruletile terrainset", "casillas que se unen solas"),
             ("regions", "zones", "zonas y qué toca a qué"),
             ("polygon", "clipper boolean2d", "unir, cortar y ensanchar figuras"),
+            ("lsystem", "grammar tracery", "plantas y textos que crecen con reglas"),
         ],
     ),
     ("Números", &[("statistics", "stats_math", "promedios, curvas y pruebas")]),
+    (
+        "Animación",
+        &[
+            ("animator", "animationtree mecanim statemachine", "estados, mezclas y capas de animación"),
+            ("timeline", "sequencer cutscene", "escenas en una línea de tiempo"),
+            ("skeleton2d", "skinnedmesh2d polygon2d", "personajes 2D con huesos y piel"),
+            ("spine", "dragonbones", "leer personajes de Spine y DragonBones"),
+            ("rigging3d", "ik retarget footik springbone rootmotion", "pies en el suelo, pelo, y animaciones de otro personaje"),
+            ("procedural_walk", "spider legs", "patas que caminan solas"),
+            ("lip_sync", "visemes", "bocas que siguen la voz"),
+        ],
+    ),
 ];
 
 /// La biblioteca que se suele llamar `common` en otros lenguajes.

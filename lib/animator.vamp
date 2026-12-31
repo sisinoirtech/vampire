@@ -1,0 +1,260 @@
+---
+import math
+---
+
+// Decide qué animación va según lo que hace el personaje: estados, mezclas y capas. Sirve
+// para `animation` (2D), `model3d`, `spine` y cualquier otra: solo hay que decirle cómo se
+// leen sus poses.
+//
+//   let moves = animator.Source(
+//       sample: (name, time) => hero.pose_at(name, time),
+//       length: (name) => hero.clips[name]?.length ?? 1,
+//       mix: model3d.blend,
+//   )
+//   var brain = animator.Controller(source: moves, states: [
+//       "ground": animator.Motion.Line("speed", [(0, "idle"), (2, "walk"), (6, "run")]),
+//       "jump": animator.Motion.Once("jump"),
+//   ], start: "ground", links: [
+//       animator.Link(from: "ground", to: "jump", when: [animator.When.Trigger("jump")]),
+//       animator.Link(from: "jump", to: "ground", at_end: true),
+//   ])
+//   brain.set("speed", 3)
+//   brain.update(w.dt)
+//   brain.pose()
+
+pub struct Source[P] {
+    // La pose de una animación en un momento, cuánto dura, y cómo se mezclan dos poses.
+    sample: fn(text, float) -> P
+    length: fn(text) -> float
+    mix: fn(P, P, float) -> P
+}
+
+pub enum Motion {
+    // Una que se repite, y otra que pasa una vez y se queda en el final.
+    Loop(name: text)
+    Once(name: text)
+    // Mezcla según un número: quieto en 0, caminar en 2, correr en 6.
+    Line(param: text, points: list[(float, text)])
+    // Mezcla según dos: hacia adelante y hacia los lados.
+    Plane(x: text, y: text, points: list[(float, float, text)])
+}
+
+pub enum When {
+    Above(param: text, value: float)
+    Below(param: text, value: float)
+    // Un sí o no, guardado como 1 o 0.
+    Is(param: text)
+    IsNot(param: text)
+    // Se cumple una sola vez después de `trigger`.
+    Trigger(name: text)
+}
+
+pub struct Link {
+    // "" es desde cualquiera.
+    from: text = ""
+    to: text
+    when: list[When] = []
+    // Segundos que dura la mezcla.
+    fade: float = 0.15
+    // Espera a que la animación termine.
+    at_end: bool = false
+    // Si puede cortar una mezcla que todavía no termina.
+    interrupts: bool = true
+}
+
+// Una parte del cuerpo que hace otra cosa: los brazos apuntan mientras las piernas corren.
+pub struct Layer[P] {
+    state: text = ""
+    // Cuánto se nota, de 0 a 1.
+    weight: float = 1
+    // Pone la pose de la capa sobre la de abajo, solo en sus partes. Ver `mask`.
+    over: fn(P, P, float) -> P
+    time: float = 0
+}
+
+pub struct Controller[P] {
+    source: Source[P]
+    states: dict[text, Motion]
+    start: text
+    links: list[Link] = []
+    params: dict[text, float] = []
+    layers: list[Layer[P]] = []
+    speed: float = 1
+    // En qué está, y hace cuánto. En las que mezclan varias, `phase` va de 0 a 1.
+    state: text = ""
+    time: float = 0
+    phase: float = 0
+    // Los estados a los que entró en el último `update`.
+    entered: list[text] = []
+    private triggers: dict[text, bool] = []
+    private old: P? = none
+    private fade: float = 0
+    private left: float = 0
+
+    fn set(var self, param: text, value: float) { self.params[param] = value }
+    fn set_flag(var self, param: text, on: bool) { self.params[param] = if on { 1 } else { 0 } }
+    fn trigger(var self, name: text) { self.triggers[name] = true }
+
+    // Pasa a otro estado aunque ningún enlace lo diga.
+    fn go(var self, state: text, fade: float = 0.15) {
+        if not self.states.contains(state) { panic("no existe el estado `{state}`; hay: {self.states.keys().join(", ")}") }
+        if self.state != "" and fade > 0 {
+            self.old = self.pose_of_now()
+            self.fade = fade
+            self.left = fade
+        }
+        self.state = state
+        self.time = 0
+        self.phase = 0
+        self.entered.push(state)
+    }
+
+    fn update(var self, dt: float) {
+        self.entered = []
+        if self.state == "" { self.go(self.start, 0) }
+        // Hasta tres saltos seguidos en un mismo cuadro.
+        for _ in 0..3 {
+            let link = self.next_link()
+            if let l = link {
+                for w in l.when { match w {
+                    Trigger(name): self.triggers.remove(name)
+                    else: {}
+                } }
+                self.go(l.to, l.fade)
+            } else { break }
+        }
+        self.triggers = []
+        let d = dt * self.speed
+        self.time += d
+        self.phase = math.wrap(self.phase + d / max(self.length_of(self.state), 0.0001), 0, 1)
+        self.left = max(self.left - dt, 0.0)
+        if self.left == 0 { self.old = none }
+        for i in 0..len(self.layers) { self.layers[i].time += d }
+    }
+    private fn next_link(self) -> Link? {
+        for l in self.links {
+            if (l.from != "" and l.from != self.state) or l.to == self.state { continue }
+            if not l.interrupts and self.left > 0 { continue }
+            if l.at_end and self.time < self.length_of(self.state) - l.fade { continue }
+            if l.when.all((w) => match w {
+                Above(p, v): (self.params[p] ?? 0) > v
+                Below(p, v): (self.params[p] ?? 0) < v
+                Is(p): (self.params[p] ?? 0) != 0
+                IsNot(p): (self.params[p] ?? 0) == 0
+                Trigger(name): self.triggers.contains(name)
+            }) { return l }
+        }
+        return none
+    }
+    // Si la animación de este estado ya terminó.
+    fn is_done(self) -> bool { return self.time >= self.length_of(self.state) }
+
+    // Las animaciones que se mezclan ahora en un estado, y cuánto pesa cada una.
+    fn weights(self, state: text) -> list[(text, float)] {
+        return match self.states[state] ?? panic("no existe el estado `{state}`") {
+            Loop(name): [(name, 1.0)]
+            Once(name): [(name, 1.0)]
+            Line(param, points): line_weights(points, self.params[param] ?? 0)
+            Plane(x, y, points): plane_weights(points, self.params[x] ?? 0, self.params[y] ?? 0)
+        }
+    }
+    private fn length_of(self, state: text) -> float {
+        let length = self.source.length
+        var out = 0.0
+        for (name, w) in self.weights(state) { out += length(name) * w }
+        return max(out, 0.0001)
+    }
+    private fn motion(self, state: text, time: float, phase: float) -> P {
+        let sample = self.source.sample
+        let length = self.source.length
+        let mix = self.source.mix
+        match self.states[state] ?? panic("no existe el estado `{state}`") {
+            Loop(name): return sample(name, math.wrap(time, 0, max(length(name), 0.0001)))
+            Once(name): return sample(name, min(time, length(name)))
+            else: {
+                // Todas van por la misma parte de su paso: así los pies calzan.
+                let all = self.weights(state)
+                var out = sample(all[0].0, phase * length(all[0].0))
+                var whole = all[0].1
+                for i in 1..len(all) {
+                    let (name, w) = all[i]
+                    whole += w
+                    out = mix(out, sample(name, phase * length(name)), w / whole)
+                }
+                return out
+            }
+        }
+    }
+    private fn pose_of_now(self) -> P {
+        let now = self.motion(self.state, self.time, self.phase)
+        if let from = self.old {
+            let mix = self.source.mix
+            return mix(from, now, 1 - self.left / self.fade)
+        }
+        return now
+    }
+
+    fn pose(self) -> P {
+        if self.state == "" { panic("falta `update` antes de pedir la pose") }
+        var out = self.pose_of_now()
+        for l in self.layers {
+            if l.state == "" or l.weight <= 0 { continue }
+            let over = l.over
+            out = over(out, self.motion(l.state, l.time, math.wrap(l.time / self.length_of(l.state), 0, 1)), l.weight)
+        }
+        return out
+    }
+}
+
+fn line_weights(points: list[(float, text)], v: float) -> list[(text, float)] {
+    if len(points) == 0 { panic("falta decir qué animaciones se mezclan") }
+    if v <= points[0].0 { return [(points[0].1, 1.0)] }
+    for i in 1..len(points) {
+        let (b, name) = points[i]
+        if v < b {
+            let t = math.part(points[i - 1].0, b, v)
+            return [(points[i - 1].1, 1 - t), (name, t)]
+        }
+    }
+    return [(points[len(points) - 1].1, 1.0)]
+}
+// Cada una pesa según lo cerca que está, sin pasarse de sus vecinas.
+fn plane_weights(points: list[(float, float, text)], x: float, y: float) -> list[(text, float)] {
+    if len(points) == 0 { panic("falta decir qué animaciones se mezclan") }
+    var out: list[(text, float)] = []
+    var whole = 0.0
+    for i, (ax, ay, name) in points {
+        var w = 1.0
+        for j, (bx, by, _) in points {
+            if i == j { continue }
+            let dx = bx - ax
+            let dy = by - ay
+            let size = dx * dx + dy * dy
+            if size > 0 { w = min(w, 1 - ((x - ax) * dx + (y - ay) * dy) / size) }
+        }
+        if w > 0.0001 {
+            out.push((name, w))
+            whole += w
+        }
+    }
+    if len(out) == 0 { return [(points[0].2, 1.0)] }
+    return out.map((p) => (p.0, p.1 / whole))
+}
+
+// Para `Layer.over` con poses en lista, como las de `model3d`: solo cambian las partes de
+// `parts`. `mix` mezcla una parte.
+pub fn mask[T](parts: list[int], mix: fn(T, T, float) -> T) -> fn(list[T], list[T], float) -> list[T] {
+    return (base, extra, weight) => {
+        var out = base
+        for i in parts { if i < len(out) and i < len(extra) { out[i] = mix(base[i], extra[i], weight) } }
+        return out
+    }
+}
+// Lo mismo con poses por nombre, como las de `animation`.
+pub fn mask_names[T](parts: list[text], mix: fn(T, T, float) -> T) -> fn(dict[text, T], dict[text, T], float) -> dict[text, T] {
+    return (base, extra, weight) => {
+        var out = base
+        for name in parts { if let e = extra[name] { if let b = base[name] { out[name] = mix(b, e, weight) } else { out[name] = e } } }
+        return out
+    }
+}
