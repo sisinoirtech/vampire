@@ -36,6 +36,9 @@ static const char *asset_dir(void) {
     static _Thread_local bool ready;
     if (ready) return dir;
     ready = true;
+#ifdef __EMSCRIPTEN__
+    return dir;
+#endif
     size_t len = 0;
 #ifdef _WIN32
     static _Thread_local wchar_t wide[ASSET_PATH];
@@ -76,6 +79,9 @@ static uint8_t *asset_inside(const char *path, size_t *size) {
     static _Thread_local uint64_t length;
     static _Thread_local bool looked;
     static _Thread_local char self[ASSET_PATH];
+#ifdef __EMSCRIPTEN__
+    return NULL;
+#endif
     if (!looked) {
         looked = true;
 #ifdef _WIN32

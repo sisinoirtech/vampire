@@ -27,6 +27,9 @@ pub const TARGETS: &[Target] = &[
     Target { name: "macos-x64", os: "macos", arch: "x86_64", zig: "x86_64-macos.11.0" },
 ];
 
+/// El navegador, con Emscripten.
+pub const WEB: Target = Target { name: "web", os: "web", arch: "wasm32", zig: "" };
+
 static AIM: OnceLock<Target> = OnceLock::new();
 
 /// Este equipo.
@@ -42,6 +45,10 @@ pub fn aim() -> Target {
 
 /// Elige otro sistema, por su nombre: `windows`, o `windows-arm64`.
 pub fn choose(name: &str) -> Target {
+    if name == "web" {
+        let _ = AIM.set(WEB);
+        return WEB;
+    }
     let own = host();
     let same = |t: &&Target| t.name == name || (t.os == name && t.arch == own.arch);
     let found = TARGETS.iter().find(same).or_else(|| TARGETS.iter().find(|t| t.os == name));
@@ -96,9 +103,43 @@ fn zig() -> Option<PathBuf> {
     beside.into_iter().chain(own).find(|p| p.is_file()).or_else(|| in_path("zig".as_ref()))
 }
 
+/// El compilador para el navegador: el del PATH, o el que trajo `vampire setup web`.
+fn emcc() -> OsString {
+    let name = if cfg!(windows) { "emcc.bat" } else { "emcc" };
+    let own = home().map(|h| h.join("emsdk/upstream/emscripten").join(name)).filter(|p| p.is_file());
+    in_path(name.as_ref()).or(own).map(PathBuf::into_os_string).unwrap_or_else(|| {
+        fail("para crear juegos de navegador trae antes las herramientas con `vampire setup web`")
+    })
+}
+
+/// Trae Emscripten con su propio instalador.
+fn setup_web() {
+    let Some(home) = home() else { fail("no se sabe cuál es tu carpeta personal") };
+    let place = home.join("emsdk");
+    let run = |c: &mut Command| match c.status() {
+        Ok(s) if s.success() => {}
+        Ok(_) => fail("no se pudo instalar; el detalle está más arriba"),
+        Err(e) => fail(format!("no se pudo abrir `{}`: {e}", c.get_program().to_string_lossy())),
+    };
+    if !place.join("emsdk.py").is_file() {
+        if let Err(e) = std::fs::create_dir_all(&home) {
+            fail(format!("no se pudo crear `{}`: {e}", home.display()));
+        }
+        let url = "https://github.com/emscripten-core/emsdk.git";
+        run(Command::new("git").args(["clone", "-q", "--depth", "1", url]).arg(&place));
+    }
+    let tool = place.join(if cfg!(windows) { "emsdk.bat" } else { "emsdk" });
+    run(Command::new(&tool).args(["install", "latest"]).current_dir(&place));
+    run(Command::new(&tool).args(["activate", "latest"]).current_dir(&place));
+    println!("Listo. Ahora `vampire export --target web` crea la página del juego.");
+}
+
 /// El que indica CC, el del sistema, o el que trajo `vampire setup`.
 pub fn compiler() -> Compiler {
     let t = aim();
+    if t == WEB {
+        return Compiler { program: emcc(), lead: vec!["-sUSE_SDL=3".into()] };
+    }
     let plain = |p: OsString| Compiler { program: p, lead: vec![] };
     if t == host() {
         if let Some(cc) = std::env::var_os("CC").filter(|c| !c.is_empty()) {
@@ -183,7 +224,14 @@ fn download(url: &str, hash: &str) -> Result<Vec<u8>, String> {
     Err(last)
 }
 
-pub fn setup() {
+pub fn setup(args: Vec<OsString>) {
+    match args.first().map(|a| a.to_string_lossy().into_owned()).as_deref() {
+        None => {}
+        Some("web") => return setup_web(),
+        Some(a) => {
+            fail(format!("no existe `vampire setup {a}`; están `vampire setup` y `vampire setup web`"))
+        }
+    }
     let Some(home) = home() else { fail("no se sabe cuál es tu carpeta personal") };
     let own = host();
     let place = home.join("zig");

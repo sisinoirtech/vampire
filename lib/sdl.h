@@ -16,12 +16,21 @@
 #include <unistd.h>
 #endif
 
+#ifdef __EMSCRIPTEN__
+/* En el navegador, y en los teléfonos, va unida al programa. */
+#define SDL_INSIDE
+#endif
+#ifdef SDL_INSIDE
+#define SDL_EXTERN(ret, name, params) extern ret SDL_##name params;
+SDL_FUNCTIONS(SDL_EXTERN)
+#endif
 #define SDL_DECLARE(ret, name, params) ret (*name) params;
 static struct { SDL_FUNCTIONS(SDL_DECLARE) } sdl;
 
 /* El último problema, para mostrarlo. */
 static char message[512];
 
+#ifndef SDL_INSIDE
 static void *sdl_library(void) {
 #ifdef _WIN32
     return (void *)LoadLibraryW(L"SDL3.dll");
@@ -51,10 +60,16 @@ static void *sdl_library(void) {
     return NULL;
 #endif
 }
+#endif
 
 static bool sdl_load(void) {
     static bool ready;
     if (ready) return true;
+#ifdef SDL_INSIDE
+#define SDL_JOIN(ret, name, params) sdl.name = SDL_##name;
+    SDL_FUNCTIONS(SDL_JOIN)
+    return ready = true;
+#else
     void *lib = sdl_library();
     if (!lib) {
         snprintf(message, sizeof message, "no se encontró SDL 3, que Vampire usa para la ventana y el sonido; "
@@ -81,4 +96,5 @@ static bool sdl_load(void) {
     SDL_FUNCTIONS(SDL_CHECK)
     ready = true;
     return true;
+#endif
 }

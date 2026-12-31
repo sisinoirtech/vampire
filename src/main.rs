@@ -60,7 +60,9 @@ Uso:
   vampire install                 baja las que faltan; también hay update y remove
   vampire doc [archivo] [-o x]    crea páginas con la documentación del código
   vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
-  vampire setup                   trae el compilador de C, si tu equipo no tiene
+  vampire setup                   trae el compilador de C, si tu equipo no tiene; con
+                                  `setup web`, lo que hace falta para el navegador
+  vampire serve [carpeta]         muestra una página exportada en tu navegador
   vampire guide                   muestra la guía del lenguaje
   vampire libs                    muestra las bibliotecas incluidas
   vampire emit-c [archivo]        muestra el código C generado
@@ -208,7 +210,8 @@ fn run() {
             print!("{}", to_c(&p, &sources, false, false).code);
         }
         "format" => format_files(args),
-        "setup" => target::setup(),
+        "serve" => export::serve(args),
+        "setup" => target::setup(args),
         "debug" => debug::debug(args),
         "profile" => measure::measure(false, args),
         "memory" => measure::measure(true, args),
@@ -678,6 +681,19 @@ fn compile_linked(program: &codegen::Output, sources: &[Source], how: &[&str], e
     })
 }
 
+/// Una página: `out` es su `index.html`, y al lado quedan las demás piezas.
+fn compile_page(program: &codegen::Output, sources: &[Source], out: &Path, extra: &[OsString]) {
+    let mut build = Build::new(&["-O2", "-ffunction-sections", "-fdata-sections"]);
+    let link = build.libraries(&program.links, &program.bridge, sources);
+    let source = build.temp().join("program.c");
+    build.write(&source, program.code.as_bytes());
+    let mut c = build.cc.command();
+    c.args(&build.flags).arg("-o").arg(out).arg(&source).args(&link).args(extra);
+    if let Err(e) = run_cc(&mut c) {
+        build.link_failed(&e, program.links.is_empty());
+    }
+}
+
 /// Divide un programa para probarlo. Entrega también el código en C que usa.
 fn split_quick(program: &codegen::Output, sources: &[Source]) -> (Vec<(String, u32)>, parts::Parts) {
     let library = |m: usize| sources[m].name.starts_with(LIBRARY_DIR);
@@ -848,7 +864,7 @@ impl Build {
             link.push("-ldl".into());
         }
         link.push("-lm".into());
-        if target::aim().os != "windows" {
+        if !["windows", "web"].contains(&target::aim().os) {
             link.push("-pthread".into());
         }
         link

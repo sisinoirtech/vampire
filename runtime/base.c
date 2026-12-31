@@ -31,6 +31,9 @@
 #define write _write
 #define isatty _isatty
 #else
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 #include <dirent.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -1181,7 +1184,10 @@ static void vp_time_wait(double seconds) {
     vp_flush(); /* lo ya escrito se ve antes de esperar */
     if (!(seconds > 0)) return;
     if (seconds > 1e6) seconds = 1e6;
-#ifdef _WIN32
+#if defined(__EMSCRIPTEN__)
+    /* La página tiene que seguir viva mientras tanto. */
+    emscripten_sleep((unsigned)(seconds * 1000 + 0.5));
+#elif defined(_WIN32)
     Sleep((DWORD)(seconds * 1000 + 0.5));
 #else
     struct timespec t = { (time_t)seconds, (long)((seconds - floor(seconds)) * 1e9) };

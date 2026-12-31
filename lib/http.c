@@ -63,7 +63,34 @@ const char *net_answer_headers(void) { return answer_headers.data ? answer_heade
 int64_t net_size(void) { return (int64_t)answer.len; }
 int64_t net_at(int64_t i) { return i >= 0 && (size_t)i < answer.len ? (uint8_t)answer.data[i] : 0; }
 
-#ifdef _WIN32
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+/* El navegador hace el pedido; el sitio tiene que permitirlo (CORS). */
+EM_ASYNC_JS(int, vh_fetch, (const char *method, const char *url, const char *headers, const char *body, int size, double seconds, char **out, int *length, char **back), {
+    const list = UTF8ToString(headers).split("\r\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf(":")), l.slice(l.indexOf(":") + 1).trim()]);
+    const verb = UTF8ToString(method);
+    try {
+        const r = await fetch(UTF8ToString(url), { method: verb, headers: list, body: size ? HEAPU8.slice(body, body + size) : undefined, signal: AbortSignal.timeout(seconds * 1000) });
+        const data = new Uint8Array(await r.arrayBuffer());
+        const place = _malloc(data.length + 1);
+        HEAPU8.set(data, place);
+        HEAPU32[out >> 2] = place;
+        HEAP32[length >> 2] = data.length;
+        HEAPU32[back >> 2] = stringToNewUTF8([...r.headers].map(([k, v]) => k + ": " + v + "\r\n").join(""));
+        return r.status;
+    } catch (e) {
+        return e.name == "TimeoutError" ? -2 : -1;
+    }
+});
+int64_t net_send(double seconds) {
+    clear(&answer), clear(&answer_headers), too_big = false;
+    char *data = NULL, *heads = NULL;
+    int size = 0, status = vh_fetch(method, url, headers.data, body.data, (int)body.len, seconds, &data, &size, &heads);
+    if (status < 0) return snprintf(problem, sizeof problem, status == -2 ? "tardó demasiado" : "el sitio no respondió, o no permite pedidos desde esta página"), -1;
+    add(&answer, data, (size_t)size), add(&answer_headers, heads, strlen(heads));
+    return free(data), free(heads), status;
+}
+#elif defined(_WIN32)
 #define WINHTTP_FUNCTIONS \
     F(WinHttpOpen) F(WinHttpSetTimeouts) F(WinHttpCrackUrl) F(WinHttpConnect) F(WinHttpOpenRequest) F(WinHttpAddRequestHeaders) \
     F(WinHttpSendRequest) F(WinHttpReceiveResponse) F(WinHttpQueryHeaders) F(WinHttpReadData) F(WinHttpCloseHandle) F(WinHttpSetOption)

@@ -470,7 +470,7 @@ fn offset(text: &str, place: &Json) -> usize {
 }
 
 /// La ruta de una dirección `file://`.
-fn path_of(uri: &str) -> PathBuf {
+pub fn path_of(uri: &str) -> PathBuf {
     let raw = uri.strip_prefix("file://").unwrap_or(uri).as_bytes();
     let (mut out, mut i) = (vec![], 0);
     while i < raw.len() {

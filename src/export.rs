@@ -125,6 +125,9 @@ pub fn export(mut args: Vec<OsString>) {
     let game = Game::read(crate::only_file(args));
     let t = target::choose(&name);
     let _ = crate::parser::TARGET.set(crate::parser::Target { os: t.os, release: true, test: false });
+    if t == target::WEB {
+        return web(&game);
+    }
     desktop(&game, t);
 }
 
@@ -232,6 +235,66 @@ pub fn save(game: &Game, target: &str, files: &[File]) {
     println!("Listo: {} ({:.1} MB)", path.display(), data.len() as f64 / 1048576.0);
 }
 
+/// Una página con el juego, para subirla a itch.io o a cualquier sitio.
+fn web(game: &Game) {
+    let (sources, p): (Vec<Source>, _) = crate::load(game.main.clone());
+    crate::need_molly(&sources, &p);
+    let program = crate::to_c(&p, &sources, false, false);
+    let work = crate::TempDir::new();
+    let write = |name: &str, data: &[u8]| {
+        let path = work.0.join(name);
+        if let Err(e) = std::fs::write(&path, data) {
+            fail(format!("no se pudo escribir `{}`: {e}", path.display()));
+        }
+        path
+    };
+    let html = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
+    let page = include_str!("web.html").replace("{title}", &html(&game.name));
+    let shell = write("pagina.html", page.as_bytes());
+    let out = work.0.join("web");
+    if let Err(e) = std::fs::create_dir_all(&out) {
+        fail(format!("no se pudo crear `{}`: {e}", out.display()));
+    }
+    let mut extra: Vec<OsString> = [
+        "-sASYNCIFY",
+        "-sASYNCIFY_STACK_SIZE=131072",
+        "-sSTACK_SIZE=2MB",
+        "-sALLOW_MEMORY_GROWTH",
+        "-sMIN_WEBGL_VERSION=2",
+        "-sMAX_WEBGL_VERSION=2",
+        "-sGL_ENABLE_GET_PROC_ADDRESS",
+        "-sEXIT_RUNTIME=0",
+        "-sERROR_ON_UNDEFINED_SYMBOLS=0",
+        "-sERROR_ON_UNDEFINED_SYMBOLS=0",
+        "-Wno-undefined",
+        "-lidbfs.js",
+        "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,addRunDependency,removeRunDependency",
+        "--shell-file",
+    ]
+    .iter()
+    .map(OsString::from)
+    .collect();
+    extra.push(shell.into());
+    for (name, path) in &game.files {
+        let full = std::fs::canonicalize(path).unwrap_or(path.clone());
+        extra.push("--preload-file".into());
+        // Una `@` en la ruta la separaría en dos.
+        extra.push(format!("{}@/{name}", full.display().to_string().replace('@', "@@")).into());
+    }
+    crate::compile_page(&program, &sources, &out.join("index.html"), &extra);
+    let mut files: Vec<File> = vec![];
+    for e in std::fs::read_dir(&out).into_iter().flatten().flatten() {
+        if let Ok(data) = std::fs::read(e.path()) {
+            files.push((e.file_name().to_string_lossy().into_owned(), data, false));
+        }
+    }
+    files.push(("icon.png".into(), game.icon.resized(192).png(), false));
+    files.push(("LICENCIAS.txt".into(), licenses(&program.links).into(), false));
+    files.sort();
+    save(game, "web", &files);
+    println!("Para probarlo: `vampire serve` en esa carpeta, o súbelo a itch.io como juego HTML.");
+}
+
 fn plist(game: &Game, title: &str) -> String {
     let x = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;");
     let entries = [
@@ -301,3 +364,60 @@ Permission is granted to anyone to use this software for any purpose, including 
 2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 ";
+
+// ---- Ver una página ----
+
+/// Un servidor chico, solo para este equipo.
+pub fn serve(args: Vec<OsString>) {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = args.first().map_or(PathBuf::from("."), PathBuf::from);
+    let dir = std::fs::canonicalize(&dir)
+        .unwrap_or_else(|e| fail(format!("no se pudo abrir `{}`: {e}", dir.display())));
+    let port = args.get(1).and_then(|p| p.to_string_lossy().parse().ok()).unwrap_or(8000);
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))
+        .or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))
+        .unwrap_or_else(|e| fail(format!("no se pudo abrir el puerto {port}: {e}")));
+    println!(
+        "Abre http://localhost:{} (Ctrl+C para terminar)",
+        listener.local_addr().map_or(port, |a| a.port())
+    );
+    for stream in listener.incoming().flatten() {
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let mut input = BufReader::new(&stream);
+            if input.read_line(&mut line).is_err() {
+                return;
+            }
+            let mut rest = String::new();
+            while input.read_line(&mut rest).is_ok_and(|n| n > 2) {
+                rest.clear();
+            }
+            let raw = line.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap_or("/");
+            let name = crate::ide::path_of(raw).display().to_string();
+            let name = name.trim_start_matches('/');
+            let mut path = dir.join(name);
+            if path.is_dir() {
+                path = path.join("index.html");
+            }
+            // Nada que esté fuera de la carpeta.
+            let inside = std::fs::canonicalize(&path).is_ok_and(|p| p.starts_with(&dir));
+            let kind = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+                "html" => "text/html; charset=utf-8",
+                "js" => "text/javascript",
+                "wasm" => "application/wasm",
+                "png" => "image/png",
+                "css" => "text/css",
+                "txt" => "text/plain; charset=utf-8",
+                _ => "application/octet-stream",
+            };
+            let (state, data) = match std::fs::read(&path) {
+                Ok(d) if inside => ("200 OK", d),
+                _ => ("404 Not Found", "No existe.".as_bytes().to_vec()),
+            };
+            let mut out = &stream;
+            let _ = write!(out, "HTTP/1.1 {state}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", data.len());
+            let _ = out.write_all(&data);
+        });
+    }
+}

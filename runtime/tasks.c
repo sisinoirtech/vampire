@@ -21,7 +21,11 @@ static pthread_mutex_t vp_door = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t vp_bell = PTHREAD_COND_INITIALIZER;
 static void vp_lock(void) { pthread_mutex_lock(&vp_door); }
 static void vp_unlock(void) { pthread_mutex_unlock(&vp_door); }
+#ifdef __EMSCRIPTEN__
+static void vp_sleep(void) { vp_fail("parallel", "en el navegador una tarea no puede esperar a otra que empieza después"); }
+#else
 static void vp_sleep(void) { pthread_cond_wait(&vp_bell, &vp_door); }
+#endif
 static void vp_wake(void) { pthread_cond_broadcast(&vp_bell); }
 #endif
 
@@ -93,6 +97,11 @@ static VpJob *vp_job_start(void (*run)(VpJob *), void (*discard)(VpJob *), VpFn 
     if (!j) vp_no_memory();
     j->run = run, j->discard = discard, j->input = input, j->owners = 2;
     vp_flush();
+#ifdef __EMSCRIPTEN__
+    /* En una página hay un solo hilo: la tarea se hace ahora mismo. */
+    vp_in_task = true, j->run(j), vp_in_task = false;
+    return j->done = true, j->owners = 1, j;
+#endif
     vp_lock();
     if (vp_last) vp_last->next = j;
     else vp_first = j;

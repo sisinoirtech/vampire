@@ -327,10 +327,18 @@ static void take_pen(const Event *e) {
     if (e->pen.type == EVENT_PEN_AXIS && e->pen.what.axis == 2) pen.tilt_y = e->pen.value;
 }
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+/* Espera a que el navegador quiera otro cuadro. */
+EM_ASYNC_JS(void, vw_browser_frame, (void), { await new Promise((next) => requestAnimationFrame(next)); });
+#endif
 double vw_next_frame(void) {
     if (!window) return -1;
     if (last_frame) {
         sdl.RenderPresent(renderer);
+#ifdef __EMSCRIPTEN__
+        vw_browser_frame();
+#endif
         uint64_t used = sdl.GetTicksNS() - last_frame;
         double most = most_frames > 0 ? most_frames : vsync ? 0 : 60;
         uint64_t frame = most > 0 ? (uint64_t)(1e9 / most) : 0;
@@ -497,6 +505,9 @@ static void answered(void *unused, const char *const *files, int filter) {
 }
 /* `kind`: 0 abrir uno, 1 abrir varios y 2 guardar. `types` es como "png;jpg". */
 bool vw_ask_file(int64_t kind, const char *name, const char *types, const char *start) {
+#ifdef __EMSCRIPTEN__
+    return false; /* el navegador no presta sus carpetas */
+#endif
     if (!window || __atomic_load_n(&asking, __ATOMIC_ACQUIRE)) return false;
     static struct { const char *name, *pattern; } filter;
     static char names[128], patterns[256];
