@@ -1,0 +1,255 @@
+---
+use net, time
+import json, math, network, serialize
+---
+
+// Lo de antes de jugar: salas con código, "listo" y comenzar; buscar rivales parejos; y
+// encontrar partidas en la misma casa.
+
+pub struct Member {
+    id: int
+    name: text
+    ready: bool = false
+    team: int = 0
+    // Lo que el juego quiera: personaje, color.
+    data: json.Json = json.null()
+}
+pub struct Room {
+    code: text
+    name: text = ""
+    most: int = 4
+    // El que manda. Si se va, manda el siguiente.
+    owner: int = 0
+    members: list[Member] = []
+    // Con clave no aparece en la lista pública.
+    password: text = ""
+    playing: bool = false
+    settings: json.Json = json.null()
+
+    fn member(self, id: int) -> Member? { return self.members.find((m) => m.id == id) }
+    fn is_full(self) -> bool { return len(self.members) >= self.most }
+    fn all_ready(self) -> bool { return len(self.members) > 0 and self.members.all((m) => m.ready or m.id == self.owner) }
+}
+
+// Las salas de un servidor. Solo lleva la cuenta: quién envía los mensajes lo decide el juego.
+pub struct Lobby {
+    rooms: dict[text, Room] = []
+    // Las que cambiaron desde el último `changed`.
+    private news: dict[text, bool] = []
+    private seed: int = 7919
+
+    fn create(var self, owner: int, name: text, member: text, most: int = 4, password: text = "") -> text {
+        self.leave(owner)
+        var code = self.code()
+        while self.rooms.contains(code) { code = self.code() }
+        self.rooms[code] = Room(code: code, name: name, most: most, owner: owner, password: password, members: [Member(id: owner, name: member)])
+        self.news[code] = true
+        return code
+    }
+    // Cuatro letras fáciles de dictar: sin las que se confunden.
+    private fn code(var self) -> text {
+        var out = ""
+        for _ in 0..4 {
+            self.seed = self.seed * 48271 % 2147483647
+            out += "ABCDEFGHJKMNPQRSTUVWXYZ".chars()[self.seed % 23]
+        }
+        return out
+    }
+    fn join(var self, code: text, id: int, name: text, password: text = "") -> none or Error {
+        let key = code.trim().upper()
+        let r = self.rooms[key] ?? Room(code: "")
+        if r.code == "" { return Error("no existe la sala `{key}`") }
+        if r.password != password { return Error("la clave no es esa") }
+        if r.playing { return Error("la partida ya empezó") }
+        if r.is_full() { return Error("la sala está llena") }
+        self.leave(id)
+        // En el equipo que tenga menos gente.
+        let team = if r.members.count((m) => m.team == 0) <= r.members.count((m) => m.team == 1) { 0 } else { 1 }
+        self.rooms[key].members.push(Member(id: id, name: name, team: team))
+        self.news[key] = true
+    }
+    fn leave(var self, id: int) {
+        for code, r in self.rooms {
+            if r.member(id) == none { continue }
+            self.rooms[code].members = r.members.filter((m) => m.id != id)
+            if len(r.members) <= 1 { self.rooms.remove(code) } elif r.owner == id { self.rooms[code].owner = self.rooms[code]?.members[0].id ?? 0 }
+            self.news[code] = true
+        }
+    }
+    fn room_of(self, id: int) -> Room? { return self.rooms.values().find((r) => r.member(id) != none) }
+    fn set_ready(var self, id: int, on: bool) { self.change(id, (m) => Member(id: m.id, name: m.name, ready: on, team: m.team, data: m.data)) }
+    fn set_team(var self, id: int, team: int) { self.change(id, (m) => Member(id: m.id, name: m.name, ready: false, team: team, data: m.data)) }
+    fn set_data(var self, id: int, data: json.Json) { self.change(id, (m) => Member(id: m.id, name: m.name, ready: m.ready, team: m.team, data: data)) }
+    private fn change(var self, id: int, f: fn(Member) -> Member) {
+        if let r = self.room_of(id) {
+            self.rooms[r.code].members = r.members.map((m) => if m.id == id { f(m) } else { m })
+            self.news[r.code] = true
+        }
+    }
+    // Solo el dueño, y con todos listos.
+    fn start(var self, id: int) -> none or Error {
+        let r = self.room_of(id) ?? Room(code: "")
+        if r.code == "" { return Error("no estás en ninguna sala") }
+        if r.owner != id { return Error("solo empieza quien creó la sala") }
+        if not r.all_ready() { return Error("falta que todos estén listos") }
+        self.rooms[r.code].playing = true
+        self.news[r.code] = true
+    }
+    fn kick(var self, by: int, id: int) -> bool {
+        if let r = self.room_of(by) { if r.owner == by and by != id and r.member(id) != none {
+            self.leave(id)
+            return true
+        } }
+        return false
+    }
+    // Las que cualquiera puede ver.
+    fn open_rooms(self) -> list[Room] { return self.rooms.values().filter((r) => r.password == "" and not r.playing and not r.is_full()) }
+    // Las salas que cambiaron: hay que contárselo a sus miembros.
+    fn changed(var self) -> list[Room] {
+        let out = self.news.keys().map((c) => self.rooms[c]).filter((r) => r != none).map((r) => r ?? Room(code: ""))
+        self.news = []
+        return out
+    }
+}
+
+// ---- Rivales parejos ----
+
+// Qué tan bueno es un jugador, y qué tan seguro se está de eso (como en el ajedrez).
+pub struct Rating {
+    score: float = 1500
+    // Baja mientras más juega.
+    doubt: float = 350
+}
+// Los puntajes nuevos después de una partida. `result` es 1 si ganó el primero, 0 si perdió y
+// 0.5 si empataron.
+pub fn rate(a: Rating, b: Rating, result: float) -> (Rating, Rating) {
+    let q = math.log(10) / 400
+    let one = (x: Rating, y: Rating, s: float) => {
+        let g = 1 / math.sqrt(1 + 3 * q * q * y.doubt * y.doubt / (math.PI * math.PI))
+        let e = 1 / (1 + math.pow(10, -g * (x.score - y.score) / 400))
+        let d = 1 / (q * q * g * g * e * (1 - e))
+        let k = 1 / (1 / (x.doubt * x.doubt) + 1 / d)
+        return Rating(score: x.score + q * k * g * (s - e), doubt: max(math.sqrt(k), 45.0))
+    }
+    return (one(a, b, result), one(b, a, 1 - result))
+}
+// La posibilidad de que gane el primero, de 0 a 1.
+pub fn chance(a: Rating, b: Rating) -> float { return 1 / (1 + math.pow(10, (b.score - a.score) / 400)) }
+
+struct Waiting {
+    id: int
+    rating: float
+    since: float
+    region: text
+    // Los que entraron juntos quedan juntos.
+    size: int
+}
+// La fila de espera. Primero busca a alguien muy parejo, y mientras más se espera, más abre.
+pub struct Matchmaker {
+    // Cuántos por partida.
+    size: int = 2
+    // Cuánta diferencia acepta al principio, y cuánto más por cada segundo.
+    range: float = 60
+    grow: float = 15
+    private line: list[Waiting] = []
+
+    fn enter(var self, id: int, rating: float, now: float, region: text = "", size: int = 1) {
+        self.leave(id)
+        self.line.push(Waiting(id: id, rating: rating, since: now, region: region, size: size))
+    }
+    fn leave(var self, id: int) { self.line = self.line.filter((w) => w.id != id) }
+    fn waiting(self) -> int { return len(self.line) }
+    // Las partidas que se pueden armar ahora: los números de quienes entran en cada una.
+    fn update(var self, now: float) -> list[list[int]] {
+        var out: list[list[int]] = []
+        // El que lleva más tiempo elige primero.
+        for w in self.line.sorted_by((w) => w.since) {
+            if not self.line.any((x) => x.id == w.id) { continue }
+            let reach = (x: Waiting) => self.range + self.grow * (now - x.since)
+            var group = [w]
+            var count = w.size
+            let near = self.line.filter((x) => x.id != w.id and x.region == w.region and abs(x.rating - w.rating) <= min(reach(w), reach(x))).sorted_by((x) => abs(x.rating - w.rating))
+            for x in near {
+                if count + x.size > self.size { continue }
+                group.push(x)
+                count += x.size
+                if count == self.size { break }
+            }
+            if count != self.size { continue }
+            for x in group { self.leave(x.id) }
+            out.push(group.map((x) => x.id))
+        }
+        return out
+    }
+}
+
+// ---- En la misma casa ----
+
+pub struct Found {
+    address: text
+    port: int
+    name: text
+    players: int = 0
+    most: int = 0
+    // Lo que el juego quiera mostrar: el mapa, el modo.
+    data: json.Json = json.null()
+}
+struct Shout {
+    game: text
+    ask: bool = false
+    party: Found = Found(address: "", port: 0, name: "")
+}
+let LAN_PORT = 47624
+
+// El que abre una partida contesta a quienes buscan.
+pub struct Beacon {
+    game: text
+    party: Found
+    private udp: network.Udp
+
+    // Va en cada cuadro.
+    fn update(self) {
+        for p in self.udp.receive() {
+            if let s = shout_of(p.text()) { if s.ask and s.game == self.game { self.udp.reply(p, serialize.to_text(Shout(game: self.game, party: self.party))) } }
+        }
+    }
+    fn close(self) { self.udp.close() }
+}
+fn shout_of(t: text) -> Shout or Error { return serialize.from_text(t) }
+// `game` es un nombre único del juego: no se mezclan con otros. `party` lleva el puerto.
+pub fn announce(game: text, party: Found, port: int = LAN_PORT) -> Beacon or Error { return Beacon(game: game, party: party, udp: try network.udp(port)) }
+
+// El que busca. Las partidas aparecen en menos de un segundo.
+pub struct Finder {
+    game: text
+    found: list[Found] = []
+    private udp: network.Udp
+    private port: int
+    private asked: float = -100
+    private seen: dict[text, float] = []
+    // A quién se le pregunta: toda la red, y este mismo equipo.
+    targets: list[text] = ["255.255.255.255", "127.0.0.1"]
+
+    fn update(var self) {
+        let now = time.now()
+        if now - self.asked > 1 {
+            self.asked = now
+            for t in self.targets { self.udp.send(t, self.port, serialize.to_text(Shout(game: self.game, ask: true))) }
+        }
+        for p in self.udp.receive() {
+            if let s = shout_of(p.text()) {
+                if s.ask or s.game != self.game { continue }
+                let parts = p.from.split(":")
+                var f = s.party
+                f.address = parts.slice(0, len(parts) - 1).join(":")
+                let key = "{f.name}:{f.port}"
+                self.found = self.found.filter((x) => "{x.name}:{x.port}" != key) + [f]
+                self.seen[key] = now
+            }
+        }
+        // Las que dejaron de contestar se quitan.
+        self.found = self.found.filter((x) => now - (self.seen["{x.name}:{x.port}"] ?? 0) < 4)
+    }
+    fn close(self) { self.udp.close() }
+}
+pub fn search(game: text, port: int = LAN_PORT) -> Finder or Error { return Finder(game: game, udp: try network.udp(0), port: port) }

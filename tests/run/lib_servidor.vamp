@@ -1,0 +1,96 @@
+---
+use files, net, time
+import online, json
+---
+fn espera(s: online.Server, m: online.Me, veces: int = 400) -> (online.Server, online.Me, list[online.Answer]) {
+    var a = s
+    var b = m
+    var out: list[online.Answer] = []
+    for _ in 0..veces {
+        a.update()
+        out += b.update()
+        if len(out) > 0 { break }
+        time.wait(0.003)
+    }
+    return (a, b, out)
+}
+fn muestra(r: list[online.Answer]) { for a in r { print("{a.name}: {if a.is_ok() { a.data.write() } else { a.problem }}") } }
+
+molly {
+    var s = online.serve(":memory:", 0) ?? panic("sin SQLite")
+    s.limits["n1"] = 10000
+    s.lowest = ["carrera"]
+    s.config = json.from_fields(["evento": json.from_text("navidad")])
+    s.banned = ["feo"]
+    s.custom = (quien, que, datos) => if que == "doble" { json.from_int((datos.get("x")?.int() ?? 0) * 2) } else { Error("no sé qué es {que}") }
+    var m = try online.connect("127.0.0.1", s.port(), s.key())
+    m.config()
+    m.submit("n1", 5)
+    var r: list[online.Answer] = []
+    for paso in 0..14 {
+        match paso {
+            2: m.register("an", "123456")
+            3: m.register("Ana", "123456")
+            4: m.login("ana", "mala")
+            5: m.submit("n1", 900)
+            6: m.submit("n1", 99999)
+            7: m.submit("carrera", 70)
+            8: m.save("a", json.from_fields(["oro": json.from_int(3)]))
+            9: m.load("a")
+            10: m.ask("doble", ["x": json.from_int(21)])
+            11: m.ask("nada")
+            12: m.track("muerte")
+            13: m.saves()
+            else: {}
+        }
+        let (a, b, c) = espera(s, m)
+        s = a
+        m = b
+        for x in c { print("{x.name}: {if x.is_ok() { "{x.data.get("name")?.text() ?? ""} {x.data.get("place")?.int() ?? 0} {x.data.get("oro")?.int() ?? 0} {x.data.get("evento")?.text() ?? ""} {x.data.int() ?? 0} {len(x.data.list())}" } else { x.problem }}") }
+    }
+    print("{m.name} {len(m.pass) > 20} {s.online()} {s.events()}")
+
+    // Otra persona, otro equipo: entra con el pase, choca la partida y conversan.
+    var otro = try online.connect("127.0.0.1", s.port(), s.key())
+    otro.resume(m.pass)
+    for paso in 0..4 {
+        match paso {
+            1: otro.save("a", json.from_int(7))
+            2: otro.save("a", json.from_int(7), true)
+            3: otro.load("a")
+            else: {}
+        }
+        let (a, b, c) = espera(s, otro)
+        s = a
+        otro = b
+        for x in c { print("{x.name}: {x.is_ok()} {x.is_conflict()} {x.data.int() ?? 0}") }
+    }
+    time.wait(0.3)
+    otro.register("Beto", "abcdef")
+    otro.submit("n1", 1200)
+    otro.submit("carrera", 55)
+    otro.top("n1")
+    otro.top("carrera", 5, 0, online.Period.Day)
+    otro.join_room("todos")
+    m.join_room("todos")
+    var todo: list[text] = []
+    for i in 0..500 {
+        s.update()
+        for a in otro.update() { if a.name == "top" { todo.push(a.data.list().map((x) => "{x.get("name")?.text() ?? ""}={x.get("score")?.int() ?? 0}").join(" ")) } elif a.name == "submit" { todo.push("lugar {a.data.get("place")?.int() ?? 0}") } elif a.name == "message" { todo.push("beto oye {a.data.write()}") } }
+        for a in m.update() { if a.name == "message" { todo.push("ana oye {a.data.write()}") } }
+        if i == 150 { m.say("todos", "hola\nqué  F3O día") }
+        if i == 250 { otro.say("@ana", "secreto") }
+        if len(todo) >= 7 { break }
+        time.wait(0.003)
+    }
+    for t in todo.sorted() { print(t) }
+
+    // Una clave que no es la del servidor no conecta.
+    var falso = try online.connect("127.0.0.1", s.port(), "ab".repeat(32))
+    falso.config()
+    let (a, b, c) = espera(s, falso)
+    s = a
+    muestra(c)
+    print(online.clean_message("  un   FÉO feos ", ["feo"]))
+    s.close()
+}

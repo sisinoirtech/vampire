@@ -1,0 +1,97 @@
+---
+use net, time
+import reliable, remote_calls, geometry
+---
+struct Tiro { lugar: geometry.Vec2
+    fuerza: float = 1 }
+
+molly {
+    // Dos equipos con una red pésima, en tiempo simulado.
+    var a = reliable.Link()
+    var b = reliable.Link()
+    var red = reliable.BadNetwork(loss: 0.25, repeats: 0.1, delay: 0.04, jitter: 0.05)
+    var llega: list[int] = []
+    var ultimos: list[int] = []
+    var grandes = 0
+    var grande: list[int] = []
+    for i in 0..5000 { grande.push(i % 251) }
+    var t = 0.0
+    for cuadro in 0..1500 {
+        t += 0.02
+        if cuadro < 200 {
+            a.send([1, cuadro & 255])
+            a.send([2, cuadro & 255], reliable.Way.Latest)
+        }
+        if cuadro == 50 { a.send([3] + grande) }
+        for p in a.flush(t) { red.push("b", p, t) }
+        for p in b.flush(t) { red.push("a", p, t) }
+        for (quien, p) in red.pull(t) {
+            if quien == "a" {
+                a.receive(p, t)
+                continue
+            }
+            for m in b.receive(p, t) { match m[0] {
+                1: llega.push(m[1])
+                2: ultimos.push(m[1])
+                else: if m.slice(1, len(m)) == grande { grandes += 1 }
+            } }
+        }
+    }
+    var esperado: list[int] = []
+    for i in 0..200 { esperado.push(i) }
+    print("{llega == esperado} {grandes} {a.waiting()} {len(ultimos) > 80} {len(ultimos) < 200} {ultimos == ultimos.sorted()}")
+    print("{a.ping > 0.03} {a.ping < 0.3} {a.loss > 0} {b.is_lost(t)} {b.is_lost(t + 20)}")
+    // Basura: nada se rompe.
+    print("{len(b.receive([1, 2, 3], t))} {len(b.receive([255; 40], t))}")
+
+    // Dos programas de verdad en este equipo.
+    var casa = try reliable.host(0, 1)
+    var visita = try reliable.join("127.0.0.1", casa.port())
+    var otro = try reliable.join("127.0.0.1", casa.port())
+    visita.bad = reliable.BadNetwork(loss: 0.2, delay: 0.005, jitter: 0.005)
+    var calls = remote_calls.Calls()
+    calls = remote_calls.on(calls, "tiro", (de, s: Tiro) => print("tiro de {de}: {s}"))
+    calls = remote_calls.answer(calls, "suma", (de, n: list[int]) => n.sum())
+    var mias = remote_calls.Calls()
+    var pasos: list[text] = []
+    for _ in 0..400 {
+        for e in casa.update() { match e {
+            Joined(id): pasos.push("entra {id}")
+            Message(id, bytes): calls.receive(id, texto(bytes), (a_quien, que) => {})
+            Left(id): pasos.push("sale {id}")
+        } }
+        if len(casa.others()) > 0 { otro.update() }
+        for e in visita.update() { match e {
+            Joined(id): {
+                pasos.push("adentro {id}")
+                visita.send(1, remote_calls.call("tiro", Tiro(lugar: geometry.vec2(1, 2))).bytes())
+                visita.send(1, remote_calls.call("nada", 1).bytes())
+                visita.send(1, remote_calls.call("suma", "mal").bytes())
+            }
+            else: {}
+        } }
+        if len(calls.problems) >= 2 { break }
+        time.wait(0.005)
+    }
+    print("{pasos.contains("entra 1")} {pasos.contains("adentro 1")} {len(casa.others())} {len(otro.others())} {calls.problems.map((p) => p.1)}")
+
+    // Una pregunta con respuesta, sin red.
+    let (q, sale) = remote_calls.ask(mias, "suma", [1, 2, 3], (r: int) => print("suma {r}"))
+    mias = q
+    calls.receive(1, sale, (de, que) => { print("contesta {que.contains("6")}") })
+    visita.close()
+    for _ in 0..100 {
+        for e in casa.update() { match e {
+            Left(id): print("se fue {id}")
+            else: {}
+        } }
+        if len(casa.others()) == 0 { break }
+        time.wait(0.005)
+    }
+    print(len(casa.others()))
+}
+fn texto(bytes: list[int]) -> text {
+    var codes: list[int] = []
+    for b in bytes { codes.push(b) }
+    return codes.to_text()
+}

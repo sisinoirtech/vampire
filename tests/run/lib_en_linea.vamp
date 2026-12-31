@@ -1,0 +1,135 @@
+---
+use net, time
+import state_sync, rollback, lag_compensation, lobby, relay, math, json
+---
+fn cerca(a: float, b: float) -> bool { return abs(a - b) < 0.001 }
+struct Enemigo { x: float = 0
+    vida: int = 10
+    cosas: list[int] = [] }
+struct Pelea { a: int = 0
+    b: int = 0
+    pasos: int = 0 }
+
+fn avanza(p: Pelea, botones: list[int]) -> Pelea { return Pelea(a: p.a * 3 % 1000 + botones[0], b: (p.b + botones[1] * p.a) % 1000, pasos: p.pasos + 1) }
+fn boton(quien: int, cuadro: int) -> int { return (cuadro / 7 * (quien + 3)) % 4 }
+
+molly {
+    // Copiar el estado perdiendo dos de cada tres mensajes.
+    var mundo = state_sync.Publisher()
+    var espejo = state_sync.Mirror(empty: Enemigo())
+    var bytes = 0
+    for i in 0..60 {
+        mundo.set(1, Enemigo(x: float(i), vida: 10 - i / 10))
+        mundo.set(2, Enemigo(cosas: [i / 20]))
+        if i == 30 { mundo.remove(2) }
+        if let n = mundo.news_for(7, (id) => id != 3) {
+            bytes += len(n.bytes())
+            if i % 3 == 0 or i > 55 { mundo.confirm(7, espejo.receive(n)) }
+        }
+        mundo.set(3, Enemigo())
+    }
+    print("{espejo.things} {bytes < 60 * 90}")
+    print("{mundo.news_for(7, (id) => id != 3)?.contains("things") ?? false}")
+    print("{state_sync.Mirror(empty: Enemigo()).things} {espejo.receive("basura")}")
+
+    // Volver atrás: dos equipos con los botones atrasados terminan iguales.
+    var uno = rollback.Session(players: 2, me: 0, state: Pelea(), step: avanza, empty: 0)
+    var dos = rollback.Session(players: 2, me: 1, state: Pelea(), step: avanza, empty: 0)
+    var viaje: list[(int, int, list[(int, int)])] = []
+    var repetidos = 0
+    for t in 0..300 {
+        uno.input(boton(0, uno.frame))
+        dos.input(boton(1, dos.frame))
+        if t % 4 != 1 { viaje.push((t + 5, 0, dos.outgoing())) }
+        if t % 5 != 2 { viaje.push((t + 3, 1, uno.outgoing())) }
+        for (cuando, a, lista) in viaje { if cuando == t { for (f, v) in lista { if a == 0 { uno.receive(1, f, v) } else { dos.receive(0, f, v) } } } }
+        uno.update()
+        dos.update()
+        repetidos += uno.redone + dos.redone
+    }
+    // Se callan y se ponen al día.
+    for _ in 0..40 {
+        for (f, v) in uno.outgoing(60) { dos.receive(0, f, v) }
+        for (f, v) in dos.outgoing(60) { uno.receive(1, f, v) }
+        if uno.frame < 290 { uno.update() }
+        if dos.frame < 290 { dos.update() }
+    }
+    print("{uno.frame} {dos.frame} {repetidos > 20}")
+    while uno.frame < dos.frame { uno.update() }
+    while dos.frame < uno.frame { dos.update() }
+    print("{uno.state == dos.state} {uno.state.pasos == uno.frame}")
+
+    // Disparar a lo que se veía.
+    var antes: lag_compensation.History[float] = lag_compensation.History(length: 0.4)
+    for i in 0..20 { antes.push(float(i) * 0.1, [5: float(i)]) }
+    let mezcla = (a: float, b: float, t: float) => math.lerp(a, b, t)
+    print("{cerca(antes.at(1.65, mezcla)[5] ?? 0, 16.5)} {cerca(antes.at(0, mezcla)[5] ?? 0, 15)} {antes.at(99, mezcla)[5] ?? 0} {cerca(lag_compensation.seen_time(10, 0.1, 0.1), 9.85)}")
+
+    // Salas.
+    var sala = lobby.Lobby()
+    let c = sala.create(1, "La cueva", "Ana", 3)
+    print("{len(c)} {len(sala.open_rooms())}")
+    try sala.join(c.lower(), 2, "Bo")
+    try sala.join(c, 3, "Cata")
+    print("{sala.join(c, 4, "Dani").error()?.message} | {sala.join("ZZ", 4, "D").error()?.message} | {sala.start(2).error()?.message} | {sala.start(1).error()?.message}")
+    sala.set_ready(2, true)
+    sala.leave(1)
+    print("{sala.room_of(2)?.owner} {sala.room_of(3)?.members.map((m) => "{m.name}{m.team}{m.ready}") ?? []} {sala.kick(3, 2)} {sala.kick(2, 3)}")
+    print("{sala.start(2).error() == none} {len(sala.changed())} {len(sala.changed())} {len(sala.open_rooms())}")
+
+    // Puntajes y parejas.
+    let (g, p) = lobby.rate(lobby.Rating(), lobby.Rating(), 1)
+    print("{math.round(g.score)} {math.round(p.score)} {g.doubt < 350} {cerca(lobby.chance(g, p) + lobby.chance(p, g), 1)}")
+    var fila = lobby.Matchmaker(size: 2)
+    fila.enter(1, 1500, 0)
+    fila.enter(2, 1700, 0)
+    fila.enter(3, 1530, 1)
+    fila.enter(4, 1690, 1, "otra")
+    print("{fila.update(1)} {fila.waiting()} {fila.update(2)}")
+    fila.enter(5, 1500, 2)
+    print("{fila.update(5)} {fila.update(20)}")
+
+    // En la misma casa, y por un servidor intermediario.
+    var faro = try lobby.announce("prueba-vamp", lobby.Found(address: "", port: 7777, name: "Casa de Ana", players: 1, most: 4), 47911)
+    var busca = try lobby.search("prueba-vamp", 47911)
+    var otro = try lobby.search("otro-juego", 47911)
+    for _ in 0..200 {
+        faro.update()
+        busca.update()
+        otro.update()
+        if len(busca.found) > 0 { break }
+        time.wait(0.005)
+    }
+    print("{busca.found.map((f) => "{f.name} {f.port} {f.players}/{f.most}")} {len(otro.found)}")
+
+    for directo in [true, false] {
+        var correo = try relay.serve(0)
+        var a = try relay.connect("127.0.0.1", correo.port(), "QXFT")
+        var b = try relay.connect("127.0.0.1", correo.port(), "QXFT")
+        a.tries_direct = directo
+        b.tries_direct = directo
+        var x: relay.Line? = none
+        var oido: list[text] = []
+        var mandado = false
+        for paso in 0..600 {
+            correo.update()
+            for m in a.update() { oido.push("a:{m.to_text()}") }
+            for m in b.update() { oido.push("b:{m.to_text()}") }
+            if a.is_open and b.is_open and x == none { x = try relay.connect("127.0.0.1", correo.port(), "QXFT") }
+            if let otro_mas = x {
+                var z = otro_mas
+                z.update()
+                x = z
+            }
+            if not mandado and a.is_open and b.is_open and (a.is_direct and b.is_direct) == directo {
+                a.send("hola".bytes())
+                b.send("chao".bytes())
+                mandado = true
+            }
+            if len(oido) == 2 and (x?.refused ?? false) { break }
+            time.wait(0.003)
+        }
+        print("{oido.sorted()} {a.is_direct} {b.is_direct} {x?.refused} {correo.rooms_open()}")
+        correo.close()
+    }
+}

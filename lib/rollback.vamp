@@ -1,0 +1,127 @@
+---
+import math
+---
+
+// Juegos de pelea y carreras en línea sin esperar al otro: cada equipo adivina lo que hará el
+// rival, y si se equivocó vuelve atrás y repite los cuadros que faltan. Solo viajan los botones.
+//
+//   var match = rollback.Session(players: 2, me: 0, state: fight, step: advance, empty: Buttons())
+//   match.input(mine)                       // en cada cuadro fijo
+//   send(match.outgoing())                  // número de cuadro y botones, repetidos por si se pierden
+//   match.receive(1, frame, buttons)        // lo que llega del otro
+//   match.update()
+//   draw(match.state)
+//
+// `step` recibe el estado y los botones de todos, y entrega el estado siguiente. Tiene que dar
+// siempre lo mismo con lo mismo: nada de relojes ni azar que no esté en el estado.
+
+pub struct Session[S, I] {
+    players: int
+    me: int
+    state: S
+    step: fn(S, list[I]) -> S
+    empty: I
+    // Cuadros que espera el botón propio antes de hacer efecto: 1 o 2 evitan casi todas las
+    // correcciones.
+    delay: int = 2
+    // Lo más que se adelanta al rival antes de esperarlo.
+    most: int = 8
+    frame: int = 0
+    // Cuántos cuadros tuvo que repetir en el último `update`.
+    redone: int = 0
+    // Botones por cuadro y jugador.
+    private inputs: dict[int, list[I?]] = []
+    private saved: dict[int, S] = []
+    private guessed: dict[int, list[I]] = []
+    // Hasta qué cuadro se sabe de cada uno.
+    private known: list[int] = []
+    private wrong: int = -1
+    private written: int = -1
+
+    // Los botones de este equipo ahora.
+    fn input(var self, value: I) {
+        let at = self.frame + self.delay
+        // Si está esperando al rival, el cuadro es el mismo: no se cambia lo ya enviado.
+        if at <= self.written { return }
+        while self.written < at {
+            self.written += 1
+            self.put(self.written, self.me, if self.written == at { value } else { self.empty })
+        }
+    }
+    private fn put(var self, frame: int, player: int, value: I) {
+        if not self.inputs.contains(frame) { self.inputs[frame] = [none; self.players] }
+        self.inputs[frame][player] = value
+        while len(self.known) < self.players { self.known.push(-1) }
+        while self.has(self.known[player] + 1, player) { self.known[player] += 1 }
+    }
+    private fn has(self, frame: int, player: int) -> bool {
+        if let row = self.inputs[frame] { return row[player] != none }
+        return false
+    }
+    // Los últimos botones propios, para enviarlos: cada mensaje repite los `repeat` anteriores.
+    fn outgoing(self, repeat: int = 10) -> list[(int, I)] {
+        var out: list[(int, I)] = []
+        for f in max(self.written - repeat + 1, 0)..=self.written {
+            if let row = self.inputs[f] { if let v = row[self.me] { out.push((f, v)) } }
+        }
+        return out
+    }
+    fn receive(var self, player: int, frame: int, value: I) {
+        if player == self.me or player < 0 or player >= self.players or frame < 0 or frame > self.frame + 600 or self.has(frame, player) { return }
+        self.put(frame, player, value)
+        // Si ya se jugó ese cuadro con otra cosa, hay que repetir desde ahí.
+        if let g = self.guessed[frame] { if frame < self.frame and g[player] != value { self.wrong = if self.wrong < 0 { frame } else { min(self.wrong, frame) } } }
+    }
+    // Lo que se sabe de cada uno en un cuadro; lo que falta se supone igual a lo último.
+    private fn row(self, frame: int) -> list[I] {
+        var out: list[I] = []
+        for p in 0..self.players {
+            var f = frame
+            var v = self.empty
+            while f >= 0 and f > frame - 120 {
+                if let r = self.inputs[f] { if let x = r[p] {
+                    v = x
+                    break
+                } }
+                f -= 1
+            }
+            out.push(v)
+        }
+        return out
+    }
+    // Hasta qué cuadro llegaron los botones de todos.
+    fn confirmed(self) -> int { return if len(self.known) < self.players { -1 } else { self.known.min_by((k) => k) ?? -1 } }
+
+    // Avanza un cuadro. `false` si tuvo que esperar al rival.
+    fn update(var self) -> bool {
+        let step = self.step
+        self.redone = 0
+        if self.wrong >= 0 {
+            let to = self.frame
+            if let s = self.saved[self.wrong] {
+                self.state = s
+                self.frame = self.wrong
+                while self.frame < to {
+                    self.advance(step)
+                    self.redone += 1
+                }
+            }
+            self.wrong = -1
+        }
+        // Lo que ya está confirmado no hace falta guardarlo.
+        let old = min(self.confirmed(), self.frame) - 1
+        for f in self.saved.keys() { if f < old { self.saved.remove(f) } }
+        for f in self.guessed.keys() { if f < old { self.guessed.remove(f) } }
+        for f in self.inputs.keys() { if f < old - 130 { self.inputs.remove(f) } }
+        if self.frame - self.confirmed() > self.most { return false }
+        self.advance(step)
+        return true
+    }
+    private fn advance(var self, step: fn(S, list[I]) -> S) {
+        self.saved[self.frame] = self.state
+        let r = self.row(self.frame)
+        self.guessed[self.frame] = r
+        self.state = step(self.state, r)
+        self.frame += 1
+    }
+}

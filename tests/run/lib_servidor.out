@@ -1,0 +1,28 @@
+config:  0 0 navidad 0 0
+submit: primero hay que entrar con una cuenta
+register: el nombre lleva de 3 a 20 letras
+register: Ana 0 0  0 0
+login: el nombre o la contraseña no calzan
+submit:  1 0  0 0
+submit: ese puntaje no es posible
+submit:  1 0  0 0
+save:  0 0  0 0
+load:  0 3  0 0
+doble:  0 0  42 0
+nada: no sé qué es nada
+track:  0 0  0 0
+saves:  0 0  0 1
+Ana true 1 ["muerte": 1]
+resume: true false 0
+save: false true 0
+save: true false 0
+load: true false 7
+Beto=1200 Ana=900
+Beto=55 Ana=70
+ana oye {"from":"Ana","room":"todos","text":"hola qué *** día"}
+ana oye {"from":"Beto","room":"@Beto","text":"secreto"}
+beto oye {"from":"Ana","room":"todos","text":"hola qué *** día"}
+lugar 1
+lugar 1
+config: el servidor no contesta
+un *** feos

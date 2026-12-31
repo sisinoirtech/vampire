@@ -1,0 +1,43 @@
+---
+import math
+---
+
+// Que cuente el tiro que el jugador vio: el servidor recuerda dónde estaba cada uno y vuelve al
+// momento en que se disparó.
+//
+//   var past: lag_compensation.History[geometry.Vec2] = lag_compensation.History()
+//   past.push(now, places)                       // en cada paso del servidor
+//   let then = past.at(shot_time, (a, b, t) => a.lerp(b, t))
+//   // `then` trae dónde estaba cada uno: con eso se ve si el tiro dio
+
+pub struct History[T] {
+    // Segundos que recuerda. Más ayuda al que tiene mala red, pero molesta a los demás.
+    length: float = 0.4
+    private frames: list[(float, dict[int, T])] = []
+
+    fn push(var self, time: float, things: dict[int, T]) {
+        self.frames.push((time, things))
+        self.frames = self.frames.filter((f) => f.0 >= time - self.length - 0.1)
+    }
+    // Dónde estaba cada cosa en ese momento. Un tiempo demasiado viejo se recorta: nadie puede
+    // disparar al pasado.
+    fn at(self, time: float, mix: fn(T, T, float) -> T) -> dict[int, T] {
+        let n = len(self.frames)
+        if n == 0 { return [] }
+        let t = math.clamp(time, self.frames[n - 1].0 - self.length, self.frames[n - 1].0)
+        if t <= self.frames[0].0 { return self.frames[0].1 }
+        for i in 1..n {
+            let (b, after) = self.frames[i]
+            if t > b { continue }
+            let (a, before) = self.frames[i - 1]
+            let k = math.part(a, b, t)
+            var out: dict[int, T] = []
+            for id, v in after { out[id] = if let old = before[id] { mix(old, v, k) } else { v } }
+            return out
+        }
+        return self.frames[n - 1].1
+    }
+}
+// Qué momento veía un jugador al disparar: la mitad de su ida y vuelta, más lo que su pantalla
+// muestra atrasado.
+pub fn seen_time(now: float, ping: float, delay: float) -> float { return now - ping / 2 - delay }

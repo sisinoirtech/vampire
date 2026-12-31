@@ -283,6 +283,7 @@ fn cual(a: int) -> int or Error {
 }
 
 fn pares_de_pares() {
+    print("{if len("a") == 1 { "una {1 + 1}" } else { "no" }} letra {if 1 > 2 { 1 } elif 2 > 1 { 5 } else { 3 }}")
     print("{cual(1) ?? 0} {cual(2).error()?.message} {cual(3) ?? 9}")
     let mapa = [(1, 2): ("a", true), (3, 4): ("b", false)]
     for (x, y), (nombre, vale) in mapa { print("{x + y} {nombre} {vale}") }

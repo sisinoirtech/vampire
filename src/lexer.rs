@@ -442,6 +442,8 @@ impl Lexer {
             return Err(Diag::error("hay demasiados textos dentro de otros", self.span(at)));
         }
         let mut code = Vec::new();
+        // Las llaves que se abren adentro, como en `{if a { 1 } else { 2 }}`.
+        let mut open = 0usize;
         loop {
             self.take_while(|c| c == ' ');
             let comment = self.src[self.pos..].starts_with("//");
@@ -454,12 +456,19 @@ impl Lexer {
                     return Err(Diag::error("no hay nada entre `{` y `}`", self.span(at))
                         .help("para escribir una llave usa `\\{`"));
                 }
-                Some('}') => {
+                Some('}') if open == 0 => {
                     code.push(Token { tok: Tok::Eof, span: self.span(self.pos) });
                     self.pos += 1;
                     return Ok(code);
                 }
-                Some(_) => code.push(self.token(nesting)?),
+                Some(c) => {
+                    open = match c {
+                        '{' => open + 1,
+                        '}' => open - 1,
+                        _ => open,
+                    };
+                    code.push(self.token(nesting)?);
+                }
             }
         }
     }

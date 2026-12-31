@@ -1,0 +1,191 @@
+---
+use net, time
+import network, secrets
+---
+
+// Conectar a dos jugadores que están detrás de sus routers. Primero se intenta directo
+// (los dos se llaman a la vez, y los routers dejan pasar la respuesta); si no se puede, un
+// servidor propio reparte los mensajes.
+//
+// En un servidor con dirección pública:
+//   var post = try relay.serve(47700)
+//   while true { post.update()  time.wait(0.005) }
+//
+// En cada jugador, con un código que comparten:
+//   var line = try relay.connect("miservidor.com", 47700, "QXFT")
+//   for bytes in line.update() { ... }
+//   line.send(bytes)
+//   line.is_direct        // si logró hablar sin intermediario
+
+// Los mensajes empiezan con esto, para no confundirlos con otra cosa.
+let MARK = [86, 82]
+
+struct Seat {
+    address: text
+    heard: float
+    // Un secreto que da el servidor: sin él nadie puede ocupar su lugar.
+    token: list[int]
+}
+pub struct Server {
+    // Bytes por segundo que reparte por cada jugador.
+    limit: int = 60000
+    // Cuántos caben en un código.
+    most: int = 2
+    private udp: network.Udp
+    private rooms: dict[text, list[Seat]] = []
+    private spent: dict[text, int] = []
+    private second: float = 0
+
+    fn port(self) -> int { return self.udp.port() }
+    fn rooms_open(self) -> int { return len(self.rooms) }
+    fn update(var self) {
+        let now = time.now()
+        if now - self.second > 1 {
+            self.second = now
+            self.spent = []
+            for code, seats in self.rooms {
+                let alive = seats.filter((s) => now - s.heard < 15)
+                if len(alive) == 0 { self.rooms.remove(code) } else { self.rooms[code] = alive }
+            }
+        }
+        for p in self.udp.receive() {
+            let b = p.bytes
+            if len(b) < 4 or b[0] != MARK[0] or b[1] != MARK[1] { continue }
+            let size = b[3]
+            if len(b) < 4 + size or size == 0 or size > 32 { continue }
+            let code = b.slice(4, 4 + size).to_text()
+            let rest = b.slice(4 + size, len(b))
+            match b[2] {
+                // Quiere entrar, o sigue ahí. `rest` es su secreto.
+                1: self.enter(code, p.from, rest, now)
+                // Un mensaje para los demás.
+                2: {
+                    let seats = self.rooms[code] ?? []
+                    if not seats.any((s) => s.address == p.from) { continue }
+                    let used = (self.spent[p.from] ?? 0) + len(rest)
+                    self.spent[p.from] = used
+                    if used > self.limit { continue }
+                    for s in seats { if s.address != p.from { send(self.udp, s.address, MARK + [2] + rest) } }
+                }
+                else: {}
+            }
+        }
+    }
+    private fn enter(var self, code: text, from: text, token: list[int], now: float) {
+        if len(token) != 8 { return }
+        var seats = self.rooms[code] ?? []
+        var found = false
+        for i in 0..len(seats) {
+            if seats[i].token == token {
+                // El mismo, aunque su router le haya cambiado el puerto.
+                seats[i].address = from
+                seats[i].heard = now
+                found = true
+            }
+        }
+        if not found {
+            if len(seats) >= self.most {
+                send(self.udp, from, MARK + [4])
+                return
+            }
+            if len(self.rooms) > 20000 { return }
+            seats.push(Seat(address: from, heard: now, token: token))
+        }
+        self.rooms[code] = seats
+        // A cada uno, las direcciones de los demás.
+        for s in seats {
+            let others = seats.filter((o) => o.address != s.address).map((o) => o.address).join(" ")
+            send(self.udp, s.address, MARK + [3] + others.bytes())
+        }
+    }
+    fn close(self) { self.udp.close() }
+}
+pub fn serve(port: int) -> Server or Error { return Server(udp: try network.udp(port)) }
+
+fn send(udp: network.Udp, to: text, bytes: list[int]) {
+    let parts = to.split(":")
+    udp.send_bytes(parts.slice(0, len(parts) - 1).join(":"), int(parts[len(parts) - 1]) ?? 0, bytes)
+}
+
+pub struct Line {
+    code: text
+    // Hay alguien del otro lado, y si se le habla directo.
+    is_open: bool = false
+    is_direct: bool = false
+    // La sala ya estaba llena.
+    refused: bool = false
+    // `false` obliga a pasar por el servidor.
+    tries_direct: bool = true
+    private udp: network.Udp
+    private server: text
+    private token: list[int]
+    private peers: list[text] = []
+    private direct: text = ""
+    private asked: float = -100
+    private heard: float = 0
+    private near: float = 0
+    private knocks: int = 0
+
+    fn send(self, bytes: list[int]) {
+        if self.is_direct { send(self.udp, self.direct, MARK + [6] + bytes) } else { send(self.udp, self.server, MARK + [2, len(self.code.bytes())] + self.code.bytes() + bytes) }
+    }
+    // Entrega lo que llegó. Va en cada cuadro.
+    fn update(var self) -> list[list[int]] {
+        let now = time.now()
+        // Insiste rápido hasta lograr hablar directo; después, solo para que el camino no se cierre.
+        let calm = self.is_open and (self.is_direct or not self.tries_direct or self.knocks > 15)
+        if now - self.asked > (if calm { 2.0 } else { 0.2 }) {
+            if self.is_open { self.knocks += 1 }
+            self.asked = now
+            send(self.udp, self.server, MARK + [1, len(self.code.bytes())] + self.code.bytes() + self.token)
+            // Llama a los demás: el primer mensaje abre el camino de vuelta en el propio router.
+            if self.tries_direct { for p in self.peers { send(self.udp, p, MARK + [5]) } }
+        }
+        var out: list[list[int]] = []
+        for p in self.udp.receive() {
+            let b = p.bytes
+            if len(b) < 3 or b[0] != MARK[0] or b[1] != MARK[1] { continue }
+            let rest = b.slice(3, len(b))
+            let known = self.peers.contains(p.from)
+            match b[2] {
+                2: if p.from.split(":").last() == self.server.split(":").last() {
+                    self.is_open = true
+                    self.heard = now
+                    out.push(rest)
+                }
+                3: if p.from.split(":").last() == self.server.split(":").last() {
+                    self.peers = rest.to_text().words()
+                    if len(self.peers) > 0 {
+                        self.is_open = true
+                        self.heard = now
+                    } elif not self.is_direct { self.is_open = false }
+                }
+                4: self.refused = true
+                // Una llamada directa: se contesta, y si contestan es que se puede.
+                5: if known and self.tries_direct { send(self.udp, p.from, MARK + [7]) }
+                7: if known and self.tries_direct {
+                    self.is_direct = true
+                    self.direct = p.from
+                    self.near = now
+                }
+                6: if known {
+                    self.near = now
+                    self.is_open = true
+                    self.heard = now
+                    out.push(rest)
+                }
+                else: {}
+            }
+        }
+        // Si lo directo se corta, vuelve al servidor.
+        if self.is_direct and now - self.near > 5 { self.is_direct = false }
+        if self.is_open and now - self.heard > 10 { self.is_open = false }
+        return out
+    }
+    fn close(self) { self.udp.close() }
+}
+// `code` lo comparten los jugadores: el de la sala de `lobby`, por ejemplo.
+pub fn connect(server: text, port: int, code: text) -> Line or Error {
+    if code == "" or len(code.bytes()) > 32 { return Error("el código tiene de 1 a 32 letras") }
+    return Line(code: code, udp: try network.udp(0), server: "{server}:{port}", token: secrets.bytes(8))
+}

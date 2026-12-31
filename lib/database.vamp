@@ -86,9 +86,9 @@ pub struct Database {
     fn last_id(self) -> int { unsafe { return db_last(self.data) } }
 
     // Hace varias cosas juntas: o quedan todas, o ninguna. También es mucho más rápido.
-    fn together(self, what: fn() -> Error?) -> none or Error {
+    fn together(self, what: fn() -> none or Error) -> none or Error {
         try self.run("begin")
-        if let e = what() {
+        if let e = what().error() {
             self.run("rollback").error()
             return e
         }

@@ -1,0 +1,79 @@
+---
+import serialize
+---
+
+// Llamar una función en otro equipo, pasándole cualquier valor. Sirve sobre cualquier
+// conexión: solo entrega textos para enviar.
+//
+//   struct Shot { at: geometry.Vec2  power: float }
+//   var calls = remote_calls.Calls()
+//   calls = remote_calls.on(calls, "shoot", (from, s: Shot) => fire(from, s))
+//   server.send_all(remote_calls.call("shoot", Shot(...)))
+//   ...
+//   calls.receive(id, content)       // en cada mensaje que llega
+
+struct Envelope {
+    name: text
+    data: text
+    // El número de una pregunta, o 0.
+    ask: int = 0
+    answer: int = 0
+}
+
+pub struct Calls {
+    // Los que no se pudieron atender: quién, qué función y por qué.
+    problems: list[(int, text, text)] = []
+    private handlers: dict[text, fn(int, text) -> text or Error] = []
+    private waiting: dict[int, fn(text)] = []
+    private count: int = 0
+
+    // `false` si el mensaje no era una llamada.
+    // Con `reply` contesta las preguntas: (quién, texto) hacia afuera.
+    fn receive(var self, from: int, content: text, reply: (fn(int, text))? = none) -> bool {
+        let e: Envelope = serialize.from_text(content) ?? Envelope(name: "", data: "")
+        if e.answer > 0 {
+            if let f = self.waiting.remove(e.answer) { f(e.data) }
+            return true
+        }
+        if e.name == "" { return false }
+        if let f = self.handlers[e.name] {
+            let r = f(from, e.data)
+            if let out = r { if e.ask > 0 { if let send = reply { send(from, serialize.to_text(Envelope(name: e.name, data: out, answer: e.ask))) } } } else { self.problems.push((from, e.name, r.error()?.message ?? "")) }
+        } else { self.problems.push((from, e.name, "nadie atiende esa llamada")) }
+        return true
+    }
+}
+
+// Atiende una llamada: `f` recibe quién llamó y el valor. Si los datos no calzan con el tipo, no
+// se llama y queda en `problems`.
+pub fn on[T](calls: Calls, name: text, f: fn(int, T)) -> Calls {
+    var out = calls
+    out.handlers[name] = (from, data) => {
+        let v: T = try serialize.from_text(data)
+        f(from, v)
+        return ""
+    }
+    return out
+}
+// Lo mismo, pero contesta algo.
+pub fn answer[T, R](calls: Calls, name: text, f: fn(int, T) -> R) -> Calls {
+    var out = calls
+    out.handlers[name] = (from, data) => {
+        let v: T = try serialize.from_text(data)
+        return serialize.to_text(f(from, v))
+    }
+    return out
+}
+// El texto que hay que enviar para llamar a `name`.
+pub fn call[T](name: text, value: T) -> text { return serialize.to_text(Envelope(name: name, data: serialize.to_text(value))) }
+// Una pregunta: entrega las llamadas y el texto que se envía. `done` recibe la respuesta.
+pub fn ask[T, R](calls: Calls, name: text, value: T, done: fn(R)) -> (Calls, text) {
+    var out = calls
+    out.count += 1
+    out.waiting[out.count] = (data) => {
+        if let v = read(data, done) { done(v) }
+    }
+    return (out, serialize.to_text(Envelope(name: name, data: serialize.to_text(value), ask: out.count)))
+}
+// `done` solo dice de qué tipo es la respuesta.
+fn read[R](data: text, done: fn(R)) -> R or Error { return serialize.from_text(data) }

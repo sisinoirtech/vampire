@@ -1,0 +1,145 @@
+---
+import json, serialize
+---
+
+// Que las cosas de una partida se copien solas a los demás: el servidor cambia un `struct`, y
+// a cada jugador le llega solo lo que cambió y solo de lo que tiene cerca.
+//
+//   var world = state_sync.Publisher()                 // en el servidor
+//   world.set(12, enemy)
+//   world.remove(9)
+//   for id in host.others() {
+//       if let news = world.news_for(id, (thing) => near(id, thing)) { host.send(id, news.bytes(), Way.Loose) }
+//   }
+//
+//   var seen: state_sync.Mirror[Enemy] = state_sync.Mirror(empty: Enemy())    // en cada jugador
+//   let answer = seen.receive(content)                 // se le devuelve al servidor
+//   for id, enemy in seen.things { ... }
+//
+// Funciona aunque los mensajes se pierdan: cada noticia se calcula contra lo último que el
+// jugador confirmó.
+
+struct Copy {
+    // Cómo estaba cada cosa en ese momento.
+    number: int
+    things: dict[int, json.Json]
+}
+struct Viewer {
+    // Lo último que confirmó, y lo que se le mandó después.
+    base: Copy = Copy(number: 0, things: [])
+    sent: list[Copy] = []
+}
+
+pub struct Publisher {
+    private things: dict[int, json.Json] = []
+    private viewers: dict[int, Viewer] = []
+    private count: int = 0
+
+    // Pone o cambia una cosa, con un número que la distingue.
+    fn set[T](var self, id: int, value: T) { self.things[id] = serialize.to_json(value) }
+    fn remove(var self, id: int) { self.things.remove(id) }
+    fn forget(var self, viewer: int) { self.viewers.remove(viewer) }
+
+    // Lo que hay que contarle a un jugador, o `none` si no hay nada nuevo. `sees` dice qué cosas
+    // le interesan: las demás desaparecen de su lado.
+    fn news_for(var self, viewer: int, sees: (fn(int) -> bool)? = none) -> text? {
+        if not self.viewers.contains(viewer) { self.viewers[viewer] = Viewer() }
+        let v = self.viewers[viewer] ?? Viewer()
+        var now: dict[int, json.Json] = []
+        for id, t in self.things { if let f = sees { if f(id) { now[id] = t } } else { now[id] = t } }
+        var changes: dict[text, json.Json] = []
+        for id, t in now {
+            if let old = v.base.things[id] {
+                let d = difference(old, t)
+                if d != none { changes["{id}"] = d ?? json.null() }
+            } else { changes["{id}"] = t }
+        }
+        for id in v.base.things.keys() { if not now.contains(id) { changes["{id}"] = json.null() } }
+        if len(changes) == 0 { return none }
+        self.count += 1
+        self.viewers[viewer].sent.push(Copy(number: self.count, things: now))
+        // Si dejó de contestar, no se guarda todo para siempre.
+        if len(v.sent) > 60 { self.viewers[viewer].sent.remove(0) }
+        return json.from_fields(["n": json.from_int(self.count), "from": json.from_int(v.base.number), "things": json.from_fields(changes)]).write()
+    }
+    // Lo que contestó `Mirror.receive`.
+    fn confirm(var self, viewer: int, answer: text) {
+        let n = int(answer) ?? -1
+        if let v = self.viewers[viewer] {
+            if let c = v.sent.find((c) => c.number == n) {
+                self.viewers[viewer].base = c
+                self.viewers[viewer].sent = v.sent.filter((c) => c.number > n)
+            }
+        }
+    }
+}
+
+pub struct Mirror[T] {
+    // Cómo es una cosa vacía: da el tipo, y los valores que falten.
+    empty: T
+    things: dict[int, T] = []
+    // Las que aparecieron y las que se fueron en el último mensaje.
+    added: list[int] = []
+    gone: list[int] = []
+    private copies: list[Copy] = [Copy(number: 0, things: [])]
+    private last: int = 0
+
+    // Entrega lo que hay que contestarle al servidor.
+    fn receive(var self, content: text) -> text {
+        self.added = []
+        self.gone = []
+        let j = json.parse(content) ?? json.null()
+        let n = j.get("n")?.int() ?? -1
+        let from = j.get("from")?.int() ?? -1
+        // Uno viejo, o que parte de algo que aquí ya no está.
+        if n <= self.last { return "{self.last}" }
+        let found = self.copies.find((c) => c.number == from)
+        if found == none { return "{self.last}" }
+        var now = found?.things ?? []
+        for key, d in j.get("things")?.fields() ?? [] {
+            let id = int(key) ?? 0
+            if d.is_null() {
+                now.remove(id)
+                continue
+            }
+            now[id] = if let old = now[id] { apply(old, d) } else { d }
+        }
+        for id, t in now {
+            if let v = serialize.patched(self.empty, t) {
+                if not self.things.contains(id) { self.added.push(id) }
+                self.things[id] = v
+            }
+        }
+        for id in self.things.keys() {
+            if not now.contains(id) {
+                self.things.remove(id)
+                self.gone.push(id)
+            }
+        }
+        self.last = n
+        self.copies = self.copies.filter((c) => c.number >= from) + [Copy(number: n, things: now)]
+        return "{n}"
+    }
+}
+
+// Solo los campos que cambiaron, o `none` si es igual. Lo que ya no está va en "-".
+pub fn difference(a: json.Json, b: json.Json) -> json.Json? {
+    let x = a.fields()
+    let y = b.fields()
+    if len(x) == 0 or len(y) == 0 { return if a.write() == b.write() { none } else { b } }
+    var out: dict[text, json.Json] = []
+    for k, v in y {
+        if let old = x[k] { if let d = difference(old, v) { out[k] = d } } else { out[k] = v }
+    }
+    let lost = x.keys().filter((k) => not y.contains(k))
+    if len(lost) > 0 { out["-"] = json.from_list(lost.map((k) => json.from_text(k))) }
+    return if len(out) == 0 { none } else { json.from_fields(out) }
+}
+pub fn apply(a: json.Json, d: json.Json) -> json.Json {
+    let y = d.fields()
+    var out = a.fields()
+    if len(y) == 0 or len(out) == 0 { return d }
+    for k in d.get("-")?.list() ?? [] { out.remove(k.text() ?? "") }
+    for k, v in y { if k != "-" { out[k] = if let old = out[k] { apply(old, v) } else { v } } }
+    return json.from_fields(out)
+}

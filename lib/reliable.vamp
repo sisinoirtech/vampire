@@ -1,0 +1,439 @@
+---
+use net, time
+import binary, math, network, random, secrets
+---
+
+// Mensajes rápidos por UDP que igual llegan: cada uno elige si puede perderse, si solo importa
+// el último, o si tiene que llegar sí o sí y en orden.
+//
+//   var host = try reliable.host(7777)          // el que abre la partida
+//   var host = try reliable.join("1.2.3.4", 7777)     // los demás
+//   for e in host.update() { match e { Joined(id): ...  Message(id, bytes): ...  Left(id): ... } }
+//   host.send(id, bytes, reliable.Way.Ordered)
+//
+// Lo grande se parte en pedazos y se junta del otro lado.
+
+pub enum Way {
+    // Puede perderse o llegar desordenado: efectos.
+    Loose
+    // Puede perderse, pero nunca llega uno viejo después de uno nuevo: posiciones.
+    Latest
+    // Llega siempre y en orden: compras, chat, entrar a una sala.
+    Ordered
+}
+
+let PIECE = 1100 // lo que cabe en un mensaje de red sin que se parta en el camino
+let ALIVE = 1.0 // cada cuánto avisa que sigue ahí
+
+struct Piece {
+    way: int
+    number: int
+    // Qué pedazo es, y cuántos hay.
+    part: int
+    parts: int
+    data: list[int]
+}
+struct Sent {
+    pieces: list[Piece]
+    time: float
+}
+struct Pending {
+    piece: Piece
+    sent: float = -100
+    tries: int = 0
+}
+struct Half {
+    parts: int
+    got: dict[int, list[int]] = []
+}
+
+// Los números van de 0 a 65535 y vuelven a empezar.
+fn newer(a: int, b: int) -> bool { return (a - b + 65536) % 65536 < 32768 and a != b }
+fn after(a: int, by: int = 1) -> int { return (a + by) % 65536 }
+
+// La conexión con un equipo. No toca la red: entrega los paquetes que hay que enviar, así que
+// se puede probar y usar sobre cualquier cosa (Steam, WebRTC).
+pub struct Link {
+    // Cuánto tarda en ir y volver, y qué parte se pierde.
+    ping: float = 0.1
+    loss: float = 0
+    // Segundos sin noticias para darlo por perdido.
+    timeout: float = 8
+    heard: float = 0
+    // Bytes por segundo que manda como máximo; baja solo si la red no da abasto.
+    speed: float = 60000
+    private number: int = 0
+    private seen: int = -1
+    private bits: int = 0
+    private sent: dict[int, Sent] = []
+    private loose: list[Piece] = []
+    private queue: list[Pending] = []
+    private next: list[int] = [0, 0, 0]
+    private last: int = -1
+    private wanted: int = 0
+    private early: dict[int, list[int]] = []
+    private halves: dict[(int, int), Half] = []
+    private told: float = -100
+    private owes: bool = false
+    private credit: float = 0
+    private then: float = -1
+    // Los pedazos ordenados que ya llegaron.
+    private received: dict[(int, int), bool] = []
+
+    fn send(var self, data: list[int], way: Way = Way.Ordered) {
+        let w = match way {
+            Loose: 0
+            Latest: 1
+            Ordered: 2
+        }
+        let n = self.next[w]
+        self.next[w] = after(n)
+        let parts = max((len(data) + PIECE - 1) / PIECE, 1)
+        if parts > 4000 { panic("un mensaje mide hasta 4 MB; manda los archivos de a pedazos") }
+        for i in 0..parts {
+            let p = Piece(way: w, number: n, part: i, parts: parts, data: data.slice(i * PIECE, min((i + 1) * PIECE, len(data))))
+            if w == 2 { self.queue.push(Pending(piece: p)) } else { self.loose.push(p) }
+        }
+    }
+    // Cuántos mensajes ordenados esperan confirmación.
+    fn waiting(self) -> int { return len(self.queue) }
+
+    // Los paquetes que hay que enviar ahora.
+    fn flush(var self, now: float) -> list[list[int]] {
+        if self.then < 0 { self.then = now }
+        self.credit = min(self.credit + (now - self.then) * self.speed, max(self.speed * 0.2, 4000))
+        self.then = now
+        // Lo que no se confirmó a tiempo se cuenta como perdido y se manda otra vez.
+        let late = max(self.ping * 1.6, 0.06)
+        for k, s in self.sent {
+            if now - s.time < late * 2 { continue }
+            self.sent.remove(k)
+            self.loss = math.lerp(self.loss, 1, 0.04)
+            self.speed = max(self.speed * 0.97, 8000)
+        }
+        var out: list[list[int]] = []
+        var ready: list[Piece] = []
+        for i in 0..len(self.queue) {
+            if self.credit <= 0 and self.queue[i].tries == 0 { break }
+            if now - self.queue[i].sent < late * (1 + float(min(self.queue[i].tries, 5)) * 0.25) { continue }
+            // Solo una ventana de mensajes viaja a la vez.
+            if i > 200 { break }
+            self.queue[i].sent = now
+            self.queue[i].tries += 1
+            self.credit -= float(len(self.queue[i].piece.data) + 12)
+            ready.push(self.queue[i].piece)
+        }
+        ready = self.loose + ready
+        self.loose = []
+        var now_pieces: list[Piece] = []
+        var size = 0
+        for p in ready {
+            if size + len(p.data) + 12 > PIECE + 60 and len(now_pieces) > 0 {
+                out.push(self.packet(now_pieces, now))
+                now_pieces = []
+                size = 0
+            }
+            now_pieces.push(p)
+            size += len(p.data) + 12
+        }
+        if len(now_pieces) > 0 or self.owes or now - self.told > ALIVE { out.push(self.packet(now_pieces, now)) }
+        return out
+    }
+    private fn packet(var self, pieces: list[Piece], now: float) -> list[int] {
+        var w = binary.Writer()
+        w.uint16(self.number)
+        // Los últimos 33 paquetes que llegaron: así cada uno se confirma muchas veces.
+        w.uint16(max(self.seen, 0))
+        w.uint32(if self.seen < 0 { 0 } else { self.bits })
+        w.byte(if self.seen < 0 { 0 } else { 1 })
+        w.byte(len(pieces))
+        for p in pieces {
+            w.byte(p.way | if p.parts > 1 { 4 } else { 0 })
+            w.uint16(p.number)
+            if p.parts > 1 {
+                w.uint16(p.part)
+                w.uint16(p.parts)
+            }
+            w.uint16(len(p.data))
+            w.bytes += p.data
+        }
+        if len(pieces) > 0 { self.sent[self.number] = Sent(pieces: pieces, time: now) }
+        self.number = after(self.number)
+        self.told = now
+        self.owes = false
+        return w.bytes
+    }
+
+    // Lo que llegó en un paquete. Uno mal hecho se ignora.
+    fn receive(var self, bytes: list[int], now: float) -> list[list[int]] {
+        if let out = self.read(bytes, now) { return out }
+        return []
+    }
+    private fn read(var self, bytes: list[int], now: float) -> list[list[int]] or Error {
+        var r = binary.Reader(bytes: bytes)
+        let number = try r.uint16()
+        let ack = try r.uint16()
+        let bits = try r.uint32()
+        let has = try r.byte()
+        let count = try r.byte()
+        var pieces: list[Piece] = []
+        for _ in 0..count {
+            let head = try r.byte()
+            let n = try r.uint16()
+            var part = 0
+            var parts = 1
+            if head & 4 != 0 {
+                part = try r.uint16()
+                parts = try r.uint16()
+            }
+            let size = try r.uint16()
+            if head & 3 > 2 or parts < 1 or parts > 4000 or part >= parts or size > r.left() { return Error("paquete mal hecho") }
+            pieces.push(Piece(way: head & 3, number: n, part: part, parts: parts, data: bytes.slice(r.at, r.at + size)))
+            r.at += size
+        }
+        self.heard = now
+        // Lo que el otro confirma ya no hay que repetirlo.
+        if has == 1 { for i in 0..33 { if i == 0 or bits >> (i - 1) & 1 == 1 { self.confirmed(after(ack, 65536 - i), now) } } }
+        // Un paquete repetido no se cuenta dos veces.
+        if self.seen < 0 { self.seen = number } elif newer(number, self.seen) {
+            let gap = (number - self.seen + 65536) % 65536
+            self.bits = if gap > 32 { 0 } else { (self.bits << gap | 1 << (gap - 1)) & 0xFFFFFFFF }
+            self.seen = number
+        } elif number != self.seen {
+            let gap = (self.seen - number + 65536) % 65536
+            if gap > 32 or self.bits >> (gap - 1) & 1 == 1 { return [] }
+            self.bits |= 1 << (gap - 1)
+        } else { return [] }
+        var out: list[list[int]] = []
+        for p in pieces {
+            if p.way == 2 {
+                self.owes = true
+                if newer(self.wanted, p.number) or self.early.contains(p.number) or self.received.contains((p.number, p.part)) { continue }
+                // Muy adelantado: alguien quiere llenar la memoria.
+                if (p.number - self.wanted + 65536) % 65536 > 2000 { continue }
+                self.received[(p.number, p.part)] = true
+            }
+            let whole = self.together(p)
+            if let data = whole {
+                match p.way {
+                    0: out.push(data)
+                    1: if self.last < 0 or newer(p.number, self.last) {
+                        self.last = p.number
+                        out.push(data)
+                    }
+                    else: {
+                        for i in 0..p.parts { self.received.remove((p.number, i)) }
+                        self.early[p.number] = data
+                        while let d = self.early.remove(self.wanted) {
+                            out.push(d)
+                            self.wanted = after(self.wanted)
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+    private fn together(var self, p: Piece) -> list[int]? {
+        if p.parts == 1 { return p.data }
+        let key = (p.way, p.number)
+        if not self.halves.contains(key) {
+            // Los incompletos que ya no van a llegar no se guardan para siempre.
+            if len(self.halves) > 64 { for k in self.halves.keys() { if k.0 != 2 { self.halves.remove(k) } } }
+            self.halves[key] = Half(parts: p.parts)
+        }
+        self.halves[key].got[p.part] = p.data
+        let h = self.halves[key] ?? Half(parts: 0)
+        if len(h.got) < h.parts { return none }
+        self.halves.remove(key)
+        var out: list[int] = []
+        for i in 0..h.parts { out += h.got[i] ?? [] }
+        return out
+    }
+    private fn confirmed(var self, number: int, now: float) {
+        if let s = self.sent.remove(number) {
+            self.ping = math.lerp(self.ping, now - s.time, 0.12)
+            self.loss = math.lerp(self.loss, 0, 0.04)
+            self.speed = min(self.speed * 1.01 + 40, 600000)
+            for p in s.pieces { if p.way == 2 { self.queue = self.queue.filter((q) => not (q.piece.number == p.number and q.piece.part == p.part)) } }
+        }
+    }
+    fn is_lost(self, now: float) -> bool { return now - self.heard > self.timeout }
+}
+
+// ---- Red mala, a propósito ----
+
+// Pierde, atrasa, repite y desordena paquetes, para probar el juego como lo van a sufrir los
+// jugadores. Va entre lo que se envía y lo que llega.
+pub struct BadNetwork {
+    // De 0 a 1.
+    loss: float = 0.05
+    repeats: float = 0.01
+    // Segundos que tarda, y cuánto varía.
+    delay: float = 0.06
+    jitter: float = 0.03
+    private flying: list[(float, text, list[int])] = []
+    private dice: random.Random = random.from_seed(3)
+
+    fn push(var self, to: text, bytes: list[int], now: float) {
+        if self.dice.float() < self.loss { return }
+        let times = if self.dice.float() < self.repeats { 2 } else { 1 }
+        for _ in 0..times { self.flying.push((now + self.delay + self.dice.float() * self.jitter, to, bytes)) }
+    }
+    // Los que ya llegaron, con su destino.
+    fn pull(var self, now: float) -> list[(text, list[int])] {
+        let ready = self.flying.filter((f) => f.0 <= now).sorted_by((f) => f.0)
+        self.flying = self.flying.filter((f) => f.0 > now)
+        return ready.map((f) => (f.1, f.2))
+    }
+}
+
+// ---- Partidas ----
+
+pub enum Event {
+    Joined(id: int)
+    Message(id: int, bytes: list[int])
+    Left(id: int)
+}
+struct Peer {
+    id: int
+    link: Link
+    // Un número secreto que solo conoce ese equipo: así nadie se hace pasar por él.
+    token: int
+    ready: bool = false
+}
+pub struct Host {
+    // Cuántos pueden entrar.
+    most: int = 16
+    // Para probar con mala conexión.
+    bad: BadNetwork? = none
+    private udp: network.Udp
+    private peers: dict[text, Peer] = []
+    private ids: dict[int, text] = []
+    private next: int = 1
+    private is_server: bool
+    private target: text = ""
+    private token: int = 0
+    private asked: float = -100
+    private started: float
+    private events: list[Event] = []
+
+    fn port(self) -> int { return self.udp.port() }
+    fn send(var self, id: int, bytes: list[int], way: Way = Way.Ordered) {
+        if let a = self.ids[id] { if self.peers.contains(a) { self.peers[a].link.send(bytes, way) } }
+    }
+    fn send_all(var self, bytes: list[int], way: Way = Way.Ordered) { for a in self.peers.keys() { if self.peers[a]?.ready ?? false { self.peers[a].link.send(bytes, way) } } }
+    fn others(self) -> list[int] { return self.peers.values().filter((p) => p.ready).map((p) => p.id) }
+    // Cuánto tarda y cuánto se pierde con uno.
+    fn ping(self, id: int) -> float { return self.peers[self.ids[id] ?? ""]?.link.ping ?? 0 }
+    fn loss(self, id: int) -> float { return self.peers[self.ids[id] ?? ""]?.link.loss ?? 0 }
+    fn kick(var self, id: int) {
+        if let a = self.ids[id] {
+            self.raw(a, [3])
+            self.drop(a)
+        }
+    }
+    private fn drop(var self, a: text) {
+        if let p = self.peers.remove(a) {
+            self.ids.remove(p.id)
+            if p.ready { self.events.push(Event.Left(p.id)) }
+        }
+    }
+    private fn raw(var self, to: text, bytes: list[int]) {
+        if let b = self.bad {
+            var net = b
+            net.push(to, bytes, time.now())
+            self.bad = net
+            return
+        }
+        self.out(to, bytes)
+    }
+    private fn out(self, to: text, bytes: list[int]) {
+        let parts = to.split(":")
+        self.udp.send_bytes(parts.slice(0, len(parts) - 1).join(":"), int(parts[len(parts) - 1]) ?? 0, bytes)
+    }
+
+    // Recibe, reenvía lo que se perdió y manda lo pendiente. Va en cada cuadro.
+    fn update(var self) -> list[Event] {
+        let now = time.now()
+        for p in self.udp.receive() { self.handle(p.from, p.bytes, now) }
+        // El que quiere entrar insiste hasta que le contestan.
+        if not self.is_server and len(self.peers) == 0 and now - self.asked > 0.25 {
+            self.asked = now
+            self.raw(self.target, [1] + number_bytes(self.token))
+        }
+        for a in self.peers.keys() {
+            if not self.peers.contains(a) { continue }
+            for bytes in self.peers[a].link.flush(now) { self.raw(a, [2] + number_bytes(self.peers[a]?.token ?? 0) + bytes) }
+            if self.peers[a]?.link.is_lost(now) ?? false { self.drop(a) }
+        }
+        if let b = self.bad {
+            var net = b
+            for (to, bytes) in net.pull(now) { self.out(to, bytes) }
+            self.bad = net
+        }
+        let out = self.events
+        self.events = []
+        return out
+    }
+    // El que quiso entrar y nadie le contesta en ese tiempo.
+    fn gave_up(self, seconds: float = 8) -> bool { return not self.is_server and len(self.others()) == 0 and time.now() - self.started > seconds }
+
+    private fn handle(var self, from: text, bytes: list[int], now: float) {
+        if len(bytes) == 0 { return }
+        match bytes[0] {
+            // Quiere entrar: 1 y su número secreto.
+            1: if self.is_server and len(bytes) == 9 {
+                let token = number_of(bytes, 1)
+                if not self.peers.contains(from) {
+                    if len(self.peers) >= self.most {
+                        self.raw(from, [4])
+                        return
+                    }
+                    self.peers[from] = Peer(id: self.next, link: Link(heard: now), token: token)
+                    self.ids[self.next] = from
+                    self.next += 1
+                }
+                if self.peers[from]?.token == token { self.raw(from, [5] + number_bytes(token)) }
+            }
+            2: if len(bytes) > 9 and self.peers.contains(from) and number_of(bytes, 1) == self.peers[from]?.token {
+                if not (self.peers[from]?.ready ?? true) {
+                    self.peers[from].ready = true
+                    self.events.push(Event.Joined(self.peers[from]?.id ?? 0))
+                }
+                for m in self.peers[from].link.receive(bytes.slice(9, len(bytes)), now) { self.events.push(Event.Message(self.peers[from]?.id ?? 0, m)) }
+            }
+            3: if self.peers.contains(from) and (not self.is_server or len(bytes) == 9 and number_of(bytes, 1) == self.peers[from]?.token) { self.drop(from) }
+            5: if not self.is_server and from_same(from, self.target) and len(bytes) == 9 and number_of(bytes, 1) == self.token and len(self.peers) == 0 {
+                self.peers[from] = Peer(id: 1, link: Link(heard: now), token: self.token, ready: true)
+                self.ids[1] = from
+                self.events.push(Event.Joined(1))
+            }
+            else: {}
+        }
+    }
+    fn close(var self) {
+        for a, p in self.peers { for _ in 0..3 { self.out(a, [3] + number_bytes(p.token)) } }
+        self.peers = []
+        self.udp.close()
+    }
+}
+fn number_bytes(n: int) -> list[int] {
+    var out: list[int] = []
+    for i in 0..8 { out.push(n >> (i * 8) & 255) }
+    return out
+}
+fn number_of(b: list[int], at: int) -> int {
+    var n = 0
+    for i in 0..8 { n |= b[at + i] << (i * 8) }
+    return n
+}
+// El puerto tiene que ser el mismo; el nombre del equipo puede venir como dirección.
+fn from_same(a: text, b: text) -> bool { return a.split(":").last() == b.split(":").last() }
+
+// Abre una partida. Con puerto 0 toma cualquiera libre.
+pub fn host(port: int, most: int = 16) -> Host or Error { return Host(udp: try network.udp(port), is_server: true, most: most, started: time.now()) }
+// Entra a una. `Joined(1)` avisa cuando ya está adentro.
+pub fn join(address: text, port: int) -> Host or Error {
+    return Host(udp: try network.udp(0), is_server: false, target: "{address}:{port}", token: number_of(secrets.bytes(7) + [0], 0), started: time.now())
+}
