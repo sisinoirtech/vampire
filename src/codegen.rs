@@ -39,6 +39,8 @@ struct Gen<'a> {
     consts: BTreeSet<usize>,
     /// Función con nombre que ya tiene su versión como valor.
     wrapped: BTreeSet<usize>,
+    bridge: String,
+    links: Vec<(String, u32)>,
     /// Un tipo o función que crece sin fin.
     endless: Option<String>,
     // Estado de la función que se está escribiendo.
@@ -54,9 +56,19 @@ struct Block {
     is_loop: bool,
 }
 
+/// El código C de un programa.
+pub struct Output {
+    pub code: String,
+    /// Las llamadas a funciones de C, que van en un archivo aparte: así sus
+    /// nombres no chocan con los de este código.
+    pub bridge: String,
+    /// Bibliotecas y archivos `.c` que usa, y el archivo que los nombra.
+    pub links: Vec<(String, u32)>,
+}
+
 /// `tests` elige qué hace el programa: abrir `molly` o correr una prueba. Falla
 /// si el programa necesita infinitas copias de una función.
-pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<String, String> {
+pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<Output, String> {
     let empty = Func {
         name: "",
         params: 0,
@@ -65,6 +77,7 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<String, 
         captures: vec![],
         ret: Ty::Unit,
         body: vec![],
+        external: None,
     };
     let mut g = Gen {
         p,
@@ -82,6 +95,8 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<String, 
         lifted_count: 0,
         consts: BTreeSet::new(),
         wrapped: BTreeSet::new(),
+        links: vec![],
+        bridge: String::new(),
         endless: None,
         cur: Arc::new(empty),
         scopes: vec![],
@@ -102,7 +117,8 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<String, 
     let types = g.type_definitions();
     let list = include_str!("../runtime/text_list.c");
     let base = include_str!("../runtime/base.c");
-    Ok(format!("{base}\n{types}\n{list}\n{}\n{}\n{}\n{}", g.texts, g.protos, g.lifted, g.out))
+    let code = format!("{base}\n{types}\n{list}\n{}\n{}\n{}\n{}", g.texts, g.protos, g.lifted, g.out);
+    Ok(Output { code, bridge: g.bridge, links: g.links })
 }
 
 /// Nombre corto de un tipo, único para cada uno.
@@ -113,6 +129,7 @@ fn tag(t: &Ty) -> String {
         Ty::Bool => "b".into(),
         Ty::Text => "t".into(),
         Ty::Error => "e".into(),
+        Ty::Pointer => "p".into(),
         Ty::Unit | Ty::Bad => "u".into(),
         Ty::List(t) => format!("L{}", tag(t)),
         Ty::Dict(k, v) => format!("D{}{}", tag(k), tag(v)),
@@ -136,6 +153,7 @@ fn c_type(t: &Ty) -> String {
         Ty::Bool => "bool".into(),
         Ty::Text | Ty::Error => "VpText *".into(),
         Ty::Unit | Ty::Bad => "char".into(),
+        Ty::Pointer => "void *".into(),
         Ty::Fn(..) => "VpFn *".into(),
         Ty::List(_) | Ty::Dict(..) => format!("struct {} *", tag(t)),
         _ => format!("struct {}", tag(t)),
@@ -144,7 +162,7 @@ fn c_type(t: &Ty) -> String {
 
 /// Los valores simples se copian sin contar cuántos los usan.
 fn is_plain(t: &Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Unit)
+    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Pointer)
 }
 
 /// Convierte un nombre de Vampire en uno que C acepte.
@@ -521,6 +539,12 @@ impl Gen<'_> {
         let head = format!("static {} fn{n}_{}({params})", ret_type(&f.ret), c_name(f.name));
         writeln!(self.protos, "{head};").unwrap();
         put!(self, "{head} {{");
+        if let Some(e) = &f.external {
+            f.locals.iter().map(|l| &l.1).chain([&f.ret]).for_each(|t| self.need(t));
+            self.external(&f, e, n);
+            put!(self, "}}\n");
+            return;
+        }
         self.body(f, "");
         put!(self, "}}\n");
     }
@@ -545,6 +569,108 @@ impl Gen<'_> {
             }
             _ => put!(self, "__builtin_unreachable();"),
         }
+    }
+
+    /// Pasa los argumentos a una función de C y trae su resultado, revisando
+    /// todo lo que se puede revisar desde este lado.
+    fn external(&mut self, f: &Func, e: &External, n: usize) {
+        for l in e.links.iter() {
+            if !self.links.contains(l) {
+                self.links.push(l.clone());
+            }
+        }
+        let at = self.at(e.span);
+        let int = |signed, bits| format!("{}int{bits}_t", if signed { "" } else { "u" });
+        let c_type = |t: CType| match t {
+            CType::Int { signed, bits } => int(signed, bits),
+            CType::F32 => "float".into(),
+            CType::F64 => "double".into(),
+            CType::Bool => "bool".into(),
+            CType::Text | CType::OptText => "const char *".into(),
+            CType::Pointer | CType::OptPointer => "void *".into(),
+            CType::Ints => "const int64_t *, int64_t".into(),
+            CType::Floats => "const double *, int64_t".into(),
+        };
+        let ret = e.ret.map_or("void".into(), c_type);
+        let types: Vec<String> = e.params.iter().map(|t| c_type(*t)).collect();
+        let list = |v: &[String]| if v.is_empty() { "void".to_string() } else { v.join(", ") };
+        writeln!(self.protos, "{ret} vampire_c{n}({});", list(&types)).unwrap();
+        // Una lista ocupa dos parámetros.
+        let types: Vec<&str> = types.iter().flat_map(|t| t.split(", ")).collect();
+        let params: Vec<_> = types.iter().enumerate().map(|(i, t)| format!("{t} a{i}")).collect();
+        let names: Vec<_> = (0..types.len()).map(|i| format!("a{i}")).collect();
+        let back = if e.ret.is_some() { "return " } else { "" };
+        writeln!(
+            self.bridge,
+            "extern {ret} c{n}({0}) __asm__(VP_SYMBOL(\"{1}\"));\n{ret} vampire_c{n}({0}) {{ {back}c{n}({2}); }}",
+            list(&params),
+            f.name,
+            names.join(", ")
+        )
+        .unwrap();
+
+        let mut args = vec![];
+        let mut after = String::new();
+        for (id, t) in e.params.iter().enumerate() {
+            let v = format!("v{id}_{}", c_name(f.locals[id].0));
+            args.push(match t {
+                CType::Int { signed: true, bits: 64 } | CType::F64 | CType::Bool | CType::Pointer => v,
+                CType::Int { signed, bits } => {
+                    let c = int(*signed, *bits);
+                    let name = format!("{}{bits}", if *signed { "i" } else { "u" });
+                    let test = if *bits == 64 { format!("{v} < 0") } else { format!("({c}){v} != {v}") };
+                    put!(self, "if ({test}) vp_fail({at}, \"%lld no cabe en `{name}`\", (long long){v});");
+                    v
+                }
+                CType::F32 => format!("(float){v}"),
+                CType::OptPointer => format!("({v}.has ? {v}.v : NULL)"),
+                CType::Text => {
+                    put!(self, "char *s{id} = vp_to_c({v}, {at});");
+                    writeln!(after, "vp_give(s{id}, {v}->len + 1);").unwrap();
+                    format!("s{id}")
+                }
+                CType::OptText => {
+                    put!(self, "char *s{id} = {v}.has ? vp_to_c({v}.v, {at}) : NULL;");
+                    writeln!(after, "if (s{id}) vp_give(s{id}, {v}.v->len + 1);").unwrap();
+                    format!("s{id}")
+                }
+                CType::Ints | CType::Floats => format!("{v}->data, {v}->len"),
+            });
+        }
+        // Lo que C escriba en la consola va después de lo que ya escribió Vampire.
+        put!(self, "if (vp_out_len) vp_flush();");
+        let call = format!("vampire_c{n}({})", args.join(", "));
+        let Some(t) = e.ret else {
+            put!(self, "{call};\n{after}");
+            return;
+        };
+        put!(self, "{ret} r = {call};");
+        let null = format!("vp_fail({at}, \"`{}` entregó un puntero nulo\");", f.name);
+        let opt = crate::codegen::c_type(&f.ret);
+        let value = match t {
+            CType::Int { signed: false, bits: 64 } => {
+                put!(
+                    self,
+                    "if (r > INT64_MAX) vp_fail({at}, \"%llu no cabe en un `int`\", (unsigned long long)r);"
+                );
+                "(int64_t)r".into()
+            }
+            CType::Text | CType::Pointer => {
+                put!(self, "if (!r) {null}");
+                if t == CType::Text {
+                    "vp_text_clean(r, (int64_t)strlen(r))".into()
+                } else {
+                    "r".to_string()
+                }
+            }
+            CType::OptText => {
+                format!("r ? ({opt}){{ .has = true, .v = vp_text_clean(r, (int64_t)strlen(r)) }} : ({opt}){{ .has = false }}")
+            }
+            CType::OptPointer => format!("({opt}){{ .has = r != NULL, .v = r }}"),
+            _ => "r".into(),
+        };
+        // Se copia antes de soltar los argumentos: C puede entregar uno de ellos.
+        put!(self, "{opt} out = {value};\n{after}return out;");
     }
 
     /// Una función escrita como valor. Lleva consigo una copia de las variables
@@ -799,6 +925,11 @@ impl Gen<'_> {
                 self.close();
                 put!(self, "}}");
                 self.close();
+                put!(self, "}}");
+            }
+            Stmt::Block(b) => {
+                put!(self, "{{");
+                self.block(b, false);
                 put!(self, "}}");
             }
             Stmt::Match { value, arms, other } => {

@@ -1,0 +1,6 @@
+---
+use c
+---
+extern "m" {
+    fn sin(x: float) -> float or Error //! no entrega un `Error`
+}

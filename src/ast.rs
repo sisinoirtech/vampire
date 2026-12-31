@@ -8,6 +8,8 @@ pub struct Module {
     pub uses: Vec<Name>,
     pub imports: Vec<Import>,
     pub consts: Vec<Const>,
+    /// Bibliotecas y archivos de C de los bloques `extern`.
+    pub links: Vec<(String, Span)>,
     pub structs: Vec<Struct>,
     pub enums: Vec<Enum>,
     pub funcs: Vec<Func>,
@@ -79,6 +81,8 @@ pub enum SelfKind {
 
 pub struct Func {
     pub public: bool,
+    /// Declarada en un bloque `extern`: está escrita en C y no tiene cuerpo.
+    pub external: bool,
     pub name: Name,
     pub generics: Vec<Generic>,
     pub this: SelfKind,
@@ -142,6 +146,7 @@ pub enum StmtKind {
         iter: Iter,
         body: Block,
     },
+    Unsafe(Block),
     Match {
         value: Expr,
         arms: Vec<Arm>,

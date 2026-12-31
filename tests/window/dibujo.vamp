@@ -1,0 +1,48 @@
+---
+import window, vec
+---
+
+// Dibuja sin pantalla y lee los colores de vuelta.
+fn cerca(w: window.Window, x: int, y: int, r: int, g: int, b: int) -> bool {
+    if let c = w.pixel(x, y) { return abs(c.r - r) < 8 and abs(c.g - g) < 8 and abs(c.b - b) < 8 }
+    return false
+}
+
+fn dibuja(w: window.Window) {
+    w.clear(window.rgb(10, 20, 30))
+    w.rect(10, 10, 50, 50, window.rgb(200, 0, 0))
+    let centro = vec.Vec2(x: 160, y: 80)
+    w.polygon([centro - vec.Vec2(y: 20), centro + vec.Vec2(x: 40), centro + vec.Vec2(y: 20), centro - vec.Vec2(x: 40)], window.rgb(0, 200, 0))
+    w.circle(vec.Vec2(x: 260, y: 100), 30, window.rgb(0, 0, 250).fade(128))
+    w.line(vec.Vec2(x: 0, y: 190), vec.Vec2(x: 319, y: 190), window.WHITE)
+    w.text(10, 120, "Hola", 16, window.rgb(500, 200, 0))
+}
+
+molly {
+    if let e = window.open("", 0, 10).error() { print(e.message) }
+    var w = window.Window(width: 1, height: 1)
+    if let abierta = window.open("Prueba", 320, 200) { w = abierta } else {
+        print("sin SDL")
+        return
+    }
+    print(window.open("Otra", 10, 10).error())
+    var cuadros = 0
+    while w.next_frame() {
+        cuadros += 1
+        dibuja(w)
+        assert cerca(w, 0, 0, 10, 20, 30)
+        assert cerca(w, 30, 30, 200, 0, 0)
+        assert cerca(w, 160, 80, 0, 200, 0)
+        assert cerca(w, 125, 65, 10, 20, 30)
+        assert cerca(w, 260, 100, 5, 10, 140)
+        assert cerca(w, 100, 190, 255, 255, 255)
+        assert w.pixel(320, 0) == none
+        assert not w.is_down("space") and not w.was_pressed("A") and not w.mouse_down("right")
+        if cuadros == 5 { w.close() }
+    }
+    print("{cuadros} {w.time > 0.0 and w.time < 5.0}")
+    // Después de cerrar se puede abrir otra.
+    let otra = try window.open("Otra", 10, 10)
+    otra.close()
+    print("listo")
+}

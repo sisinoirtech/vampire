@@ -1,0 +1,4 @@
+---
+import c_envuelto //! `c_envuelto` necesita el permiso `c`
+---
+molly { }

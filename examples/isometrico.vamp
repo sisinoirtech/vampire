@@ -1,0 +1,177 @@
+---
+import window, vec, grid
+---
+
+// Un personaje camina por un mapa isométrico, choca con los muros y recoge
+// monedas. Flechas o WASD para moverse, o un clic para ir solo hasta ahí.
+//
+//   vampire run examples/isometrico.vamp
+
+let ANCHO = 64.0
+let ALTO = 32.0
+let MURO = 26.0
+
+let MAPA = [
+    "############",
+    "#....#....o#",
+    "#.o..#.....#",
+    "#....##.####",
+    "#..........#",
+    "###.####...#",
+    "#o.....#.o.#",
+    "#......#...#",
+    "############",
+]
+
+let PASTO = window.rgb(84, 142, 84)
+let PASTO_2 = window.rgb(78, 133, 79)
+let PIEDRA = window.rgb(128, 118, 140)
+let MONEDA = window.rgb(245, 200, 66)
+let CAPA = window.rgb(200, 40, 66)
+
+struct Juego {
+    mapa: grid.Grid[text]
+    // En casillas; los decimales indican el lugar dentro de la casilla.
+    lugar: vec.Vec2
+    ruta: list[grid.Cell] = []
+    monedas: int = 0
+
+    fn casilla(self) -> grid.Cell { return en_casilla(self.lugar) }
+
+    fn mover(var self, paso: vec.Vec2) {
+        // Cada eje por separado, para resbalar por los muros.
+        let x = vec.Vec2(x: self.lugar.x + paso.x, y: self.lugar.y)
+        if cabe(self.mapa, x) { self.lugar = x }
+        let y = vec.Vec2(x: self.lugar.x, y: self.lugar.y + paso.y)
+        if cabe(self.mapa, y) { self.lugar = y }
+        if self.mapa.get(self.casilla()) == "o" {
+            self.mapa.set(self.casilla(), ".")
+            self.monedas += 1
+        }
+    }
+
+    // Avanza hacia el centro de la próxima casilla de la ruta.
+    fn seguir_ruta(var self, distancia: float) {
+        if let c = self.ruta.first() {
+            let falta = vec.Vec2(x: float(c.x) + 0.5, y: float(c.y) + 0.5) - self.lugar
+            if falta.length() <= distancia {
+                self.mover(falta)
+                self.ruta.remove(0)
+            } else {
+                self.mover(falta.normalized() * distancia)
+            }
+        }
+    }
+}
+
+fn en_casilla(p: vec.Vec2) -> grid.Cell { return grid.Cell(x: int(p.x) ?? 0, y: int(p.y) ?? 0) }
+
+fn libre(casilla: text) -> bool { return casilla != "#" }
+
+// El personaje ocupa un poco de espacio alrededor de su centro.
+fn cabe(mapa: grid.Grid[text], p: vec.Vec2) -> bool {
+    for dx in [-0.25, 0.25] {
+        for dy in [-0.25, 0.25] {
+            if not libre(mapa.get(en_casilla(p + vec.Vec2(x: dx, y: dy))) ?? "#") { return false }
+        }
+    }
+    return true
+}
+
+fn en_pantalla(p: vec.Vec2, camara: vec.Vec2) -> vec.Vec2 {
+    return vec.Vec2(x: (p.x - p.y) * ANCHO / 2, y: (p.x + p.y) * ALTO / 2) + camara
+}
+
+fn rombo(w: window.Window, c: grid.Cell, camara: vec.Vec2, alto: float, color: window.Color) {
+    let p = c.to_iso(ANCHO, ALTO) + camara - vec.Vec2(y: alto)
+    w.polygon([p, p + vec.Vec2(x: ANCHO / 2, y: ALTO / 2), p + vec.Vec2(y: ALTO), p + vec.Vec2(x: -ANCHO / 2, y: ALTO / 2)], color)
+}
+
+fn muro(w: window.Window, c: grid.Cell, camara: vec.Vec2) {
+    let p = c.to_iso(ANCHO, ALTO) + camara
+    let sube = vec.Vec2(y: -MURO)
+    let izquierda = p + vec.Vec2(x: -ANCHO / 2, y: ALTO / 2)
+    let derecha = p + vec.Vec2(x: ANCHO / 2, y: ALTO / 2)
+    let abajo = p + vec.Vec2(y: ALTO)
+    w.polygon([izquierda, abajo, abajo + sube, izquierda + sube], PIEDRA.shade(0.55))
+    w.polygon([derecha, abajo, abajo + sube, derecha + sube], PIEDRA.shade(0.75))
+    rombo(w, c, camara, MURO, PIEDRA)
+}
+
+fn personaje(w: window.Window, p: vec.Vec2) {
+    w.polygon([p + vec.Vec2(x: -14), p + vec.Vec2(y: -6), p + vec.Vec2(x: 14), p + vec.Vec2(y: 6)], window.BLACK.fade(90))
+    w.polygon([p + vec.Vec2(x: -10), p + vec.Vec2(x: 10), p + vec.Vec2(x: 5, y: -26), p + vec.Vec2(x: -5, y: -26)], CAPA)
+    w.circle(p + vec.Vec2(y: -31), 7, window.rgb(238, 205, 178))
+}
+
+fn dibujar(w: window.Window, juego: Juego, camara: vec.Vec2) {
+    w.clear(window.rgb(28, 20, 32))
+    let mapa = juego.mapa
+    for y in 0..mapa.height {
+        for x in 0..mapa.width {
+            let c = grid.Cell(x: x, y: y)
+            var color = PASTO
+            if (x + y) % 2 == 0 { color = PASTO_2 }
+            if libre(mapa.get(c) ?? "#") { rombo(w, c, camara, 0, color) }
+        }
+    }
+    // De atrás hacia adelante, para que los muros tapen lo que corresponde.
+    let suya = juego.casilla()
+    for y in 0..mapa.height {
+        for x in 0..mapa.width {
+            let c = grid.Cell(x: x, y: y)
+            match mapa.get(c) ?? "" {
+                "#": muro(w, c, camara)
+                "o": {
+                    let centro = en_pantalla(vec.Vec2(x: float(x) + 0.5, y: float(y) + 0.5), camara)
+                    w.circle(centro - vec.Vec2(y: 8), 7, MONEDA.shade(0.7))
+                    w.circle(centro - vec.Vec2(y: 10), 7, MONEDA)
+                }
+                else: {}
+            }
+            if c == suya { personaje(w, en_pantalla(juego.lugar, camara)) }
+        }
+    }
+    w.text(16, 16, "Monedas: {juego.monedas}/4", 16, window.WHITE)
+    if juego.monedas == 4 { w.text(16, 40, "Ganaste!", 24, MONEDA) }
+}
+
+fn nuevo() -> Juego or Error {
+    return Juego(mapa: try grid.from_text(MAPA), lugar: vec.Vec2(x: 2.5, y: 4.5))
+}
+
+test "los muros detienen y las monedas se recogen" {
+    var juego = try nuevo()
+    juego.mover(vec.Vec2(x: -10))
+    assert juego.casilla() == grid.Cell(x: 2, y: 4)
+    juego.ruta = juego.mapa.path(juego.casilla(), grid.Cell(x: 2, y: 2), libre) ?? []
+    for _ in 0..200 { juego.seguir_ruta(0.05) }
+    assert juego.casilla() == grid.Cell(x: 2, y: 2)
+    assert juego.monedas == 1
+}
+
+molly {
+    var w = try window.open("Vampire isométrico", 800, 480)
+    var juego = try nuevo()
+    let camara = vec.Vec2(x: 352, y: 70)
+    while w.next_frame() {
+        // En pantalla, arriba es atrás en los dos ejes del mapa.
+        var paso = vec.Vec2()
+        if w.is_down("up") or w.is_down("w") { paso += vec.Vec2(x: -1, y: -1) }
+        if w.is_down("down") or w.is_down("s") { paso += vec.Vec2(x: 1, y: 1) }
+        if w.is_down("left") or w.is_down("a") { paso += vec.Vec2(x: -1, y: 1) }
+        if w.is_down("right") or w.is_down("d") { paso += vec.Vec2(x: 1, y: -1) }
+
+        if paso != vec.Vec2() {
+            juego.ruta = []
+            juego.mover(paso.normalized() * 4 * w.dt)
+        } else {
+            juego.seguir_ruta(4 * w.dt)
+        }
+        if w.mouse_pressed("left") {
+            let meta = grid.from_iso(w.mouse() - camara, ANCHO, ALTO)
+            juego.ruta = juego.mapa.path(juego.casilla(), meta, libre) ?? []
+        }
+        dibujar(w, juego, camara)
+    }
+}

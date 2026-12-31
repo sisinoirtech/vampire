@@ -1,0 +1,63 @@
+---
+use c
+---
+
+extern "puente.c", "m" {
+    fn chico(n: i8) -> i8
+    fn byte(n: u8) -> u8
+    fn mayor32() -> u32
+    fn enorme(demasiado: bool) -> u64
+    fn mitad(x: f32) -> f32
+    fn contrario(b: bool) -> bool
+    fn igual(s: text) -> text
+    fn quizas(s: text?) -> text?
+    fn largo(s: text?) -> int
+    fn suma(xs: list[int]) -> int
+    fn promedio(xs: list[float]) -> float
+    fn crear(valor: int) -> pointer
+    fn leer(c: pointer) -> int
+    fn soltar(c: pointer)
+    fn nada() -> pointer?
+    fn es_nulo(p: pointer?) -> bool
+    fn escribir(s: text)
+    fn vp_print(a: int) -> int
+    fn fabs(x: float) -> float
+    fn strlen(s: text) -> u64
+}
+
+// Una caja de C dentro de un `struct` de Vampire.
+struct Caja {
+    donde: pointer
+
+    fn valor(self) -> int { unsafe { return leer(self.donde) } }
+}
+
+fn caja(valor: int) -> Caja {
+    unsafe { return Caja(donde: crear(valor)) }
+}
+
+molly {
+    unsafe {
+        print("{chico(-128)} {byte(255)} {mayor32()} {enorme(false)} {mitad(5)} {contrario(true)}")
+        print("{igual("ñandú")} {quizas("")} {quizas(none)} {quizas("sí")} {largo(none)} {largo("abc")}")
+        print("{suma([1, 2, 3])} {suma([])} {promedio([1.5, 2.5])}")
+        print("{es_nulo(nada())} {es_nulo(none)} {es_nulo(crear_y_soltar())} {nada()}")
+        print("antes")
+        escribir("desde C")
+        print("{vp_print(1)} {fabs(-3)} {strlen("largo")}")
+        let nombres = ["a", "bb"].map((s) => largo(s))
+        print(nombres)
+    }
+    let c = caja(42)
+    let copia = c
+    print("{c.valor()} {copia.valor()} {c == copia} {c}")
+    unsafe { soltar(c.donde) }
+}
+
+fn crear_y_soltar() -> pointer {
+    unsafe {
+        let p = crear(1)
+        soltar(p)
+        return p
+    }
+}

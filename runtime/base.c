@@ -316,6 +316,17 @@ static VpText *vp_text_replace(VpText *t, VpText *old, VpText *new) {
     return r;
 }
 
+/* ---- Paso de textos a C ---- */
+
+/* Una copia terminada en cero. Quien la pide la libera al volver de C. */
+static char *vp_to_c(VpText *t, const char *at) {
+    if (memchr(t->data, 0, t->len)) vp_fail(at, "un texto con el carácter 0 no se puede pasar a C");
+    char *s = vp_get((size_t)t->len + 1);
+    memcpy(s, t->data, t->len);
+    s[t->len] = 0;
+    return s;
+}
+
 /* ---- Funciones como valores ---- */
 
 /* Después de esto vienen las variables que la función copió de afuera. */
@@ -387,6 +398,8 @@ static void show_e(VpText **out, VpText *v) {
     vp_put(out, ")", 1);
 }
 
+static void show_p(VpText **out, void *v) { (void)v, vp_puts(out, "pointer"); }
+
 static void show_u(VpText **out, char v) { (void)v, vp_puts(out, "none"); }
 
 /* ---- Tipos simples, con las mismas operaciones que los demás ---- */
@@ -395,13 +408,16 @@ static inline int64_t retain_i(int64_t v) { return v; }
 static inline double retain_f(double v) { return v; }
 static inline bool retain_b(bool v) { return v; }
 static inline char retain_u(char v) { return v; }
+static inline void *retain_p(void *v) { return v; }
 static inline void drop_i(int64_t v) { (void)v; }
 static inline void drop_f(double v) { (void)v; }
 static inline void drop_b(bool v) { (void)v; }
 static inline void drop_u(char v) { (void)v; }
+static inline void drop_p(void *v) { (void)v; }
 static inline bool eq_i(int64_t a, int64_t b) { return a == b; }
 static inline bool eq_f(double a, double b) { return a == b; }
 static inline bool eq_b(bool a, bool b) { return a == b; }
+static inline bool eq_p(void *a, void *b) { return a == b; }
 static inline bool eq_u(char a, char b) { return (void)a, (void)b, true; }
 static inline VpText *retain_e(VpText *v) { return retain_t(v); }
 static inline void drop_e(VpText *v) { drop_t(v); }

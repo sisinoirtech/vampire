@@ -48,11 +48,11 @@ macro_rules! words {
 words!(keyword:
     "molly" "let" "var" "fn" "return" "true" "false" "none" "import" "pub" "use" "test" "assert"
     "if" "elif" "else" "match" "for" "in" "while" "break" "continue" "struct" "enum" "self" "and"
-    "or" "not" "try"
+    "or" "not" "try" "extern" "unsafe"
 );
 
 // Palabras que nadie puede usar como nombre y que aún no tienen función.
-words!(reserved: "sisi" "noir" "rex" "vampire" "module" "unsafe");
+words!(reserved: "sisi" "noir" "rex" "vampire" "module");
 
 pub fn is_reserved(word: &str) -> bool {
     reserved(word).is_some()

@@ -44,7 +44,10 @@ pub struct Key(Vec<u8>);
 
 impl Key {
     pub fn add(&mut self, part: impl AsRef<OsStr>) {
-        let bytes = part.as_ref().as_encoded_bytes();
+        self.add_bytes(part.as_ref().as_encoded_bytes());
+    }
+
+    pub fn add_bytes(&mut self, bytes: &[u8]) {
         self.0.extend((bytes.len() as u64).to_le_bytes());
         self.0.extend(bytes);
     }

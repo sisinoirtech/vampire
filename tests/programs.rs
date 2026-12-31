@@ -226,3 +226,26 @@ fn reading_a_folder_is_an_error() {
     std::fs::remove_file(&file).unwrap();
     assert_eq!(text(&o.stdout), "Error(\"no se pudo leer `/`: es una carpeta\")\n");
 }
+
+/// Usa SDL sin pantalla. Donde no está instalado no se puede probar, salvo que
+/// `VAMPIRE_TEST_SDL` diga que tendría que estar.
+#[test]
+fn window_draws_what_is_asked() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/window/dibujo.vamp");
+    let o = Command::new(env!("CARGO_BIN_EXE_vampire"))
+        .arg("run")
+        .arg(&file)
+        .env("VAMPIRE_CACHE_DIR", "")
+        .env("SDL_VIDEO_DRIVER", "dummy")
+        .env("SDL_RENDER_DRIVER", "software")
+        .output()
+        .unwrap();
+    let out = text(&o.stdout);
+    assert!(o.status.success(), "{out}{}", text(&o.stderr));
+    if out.ends_with("sin SDL\n") && std::env::var_os("VAMPIRE_TEST_SDL").is_none() {
+        eprintln!("SDL 3 no está instalado; no se probó la ventana");
+        return;
+    }
+    let size = "una ventana no puede medir 0 por 10";
+    assert_eq!(out, format!("{size}\nError(\"ya hay una ventana abierta\")\n5 true\nlisto\n"));
+}

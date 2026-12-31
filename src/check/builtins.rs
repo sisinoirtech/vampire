@@ -1,19 +1,21 @@
 //! Lo que trae el lenguaje: tipos, funciones, métodos y permisos.
 
 use super::{list, opt, result};
-use crate::typed::{Bound, Ty};
+use crate::ast::Type;
+use crate::typed::{Bound, CType, Ty};
 
 /// Permisos disponibles y para qué sirve cada uno.
 pub const PERMISSIONS: &[(&str, &str)] = &[
     ("files", "leer y escribir archivos"),
     ("args", "leer los argumentos con que se abrió el programa"),
     ("time", "saber la hora y esperar"),
+    ("c", "usar código en C, que puede hacer cualquier cosa"),
 ];
 
 /// Permisos con nombre decidido, todavía sin funciones.
 pub const PLANNED: &[&str] = &["net", "camera", "microphone", "location"];
 
-pub const TYPE_NAMES: &[&str] = &["int", "float", "text", "bool", "list", "dict", "Error"];
+pub const TYPE_NAMES: &[&str] = &["int", "float", "text", "bool", "list", "dict", "pointer", "Error"];
 
 pub const FUNCTIONS: &[&str] = &["print", "input", "len", "max", "min", "abs", "panic"];
 
@@ -47,6 +49,44 @@ pub fn native(name: &str) -> Option<Signature> {
         "native_atan2" => Some(("native.atan2", vec![Ty::Float, Ty::Float], Ty::Float)),
         "native_pow" => Some(("native.pow", vec![Ty::Float, Ty::Float], Ty::Float)),
         _ => None,
+    }
+}
+
+/// El tipo de C que corresponde a uno escrito en `extern`, y el que se ve en
+/// Vampire.
+pub fn c_type(t: &Type) -> Option<(CType, Ty)> {
+    let name = |t: &Type| match t {
+        Type::Name(None, n, args) if args.is_empty() => n.text,
+        _ => "",
+    };
+    let int = |signed, bits| Some((CType::Int { signed, bits }, Ty::Int));
+    match t {
+        Type::Opt(t) => match name(t) {
+            "text" => Some((CType::OptText, opt(Ty::Text))),
+            "pointer" => Some((CType::OptPointer, opt(Ty::Pointer))),
+            _ => None,
+        },
+        Type::List(t) => match name(t) {
+            "int" => Some((CType::Ints, list(Ty::Int))),
+            "float" => Some((CType::Floats, list(Ty::Float))),
+            _ => None,
+        },
+        t => match name(t) {
+            "int" | "i64" => int(true, 64),
+            "i32" => int(true, 32),
+            "i16" => int(true, 16),
+            "i8" => int(true, 8),
+            "u64" => int(false, 64),
+            "u32" => int(false, 32),
+            "u16" => int(false, 16),
+            "u8" => int(false, 8),
+            "float" => Some((CType::F64, Ty::Float)),
+            "f32" => Some((CType::F32, Ty::Float)),
+            "bool" => Some((CType::Bool, Ty::Bool)),
+            "text" => Some((CType::Text, Ty::Text)),
+            "pointer" => Some((CType::Pointer, Ty::Pointer)),
+            _ => None,
+        },
     }
 }
 

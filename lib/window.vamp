@@ -1,0 +1,151 @@
+---
+import vec
+---
+
+// Ventana, dibujo, teclado y ratón.
+
+extern "window.c" {
+    fn vw_open(title: text, width: int, height: int) -> text?
+    fn vw_close()
+    fn vw_next_frame() -> float
+    fn vw_key(name: text) -> int
+    fn vw_key_down(key: int) -> bool
+    fn vw_key_pressed(key: int) -> bool
+    fn vw_mouse_down(button: int) -> bool
+    fn vw_mouse_pressed(button: int) -> bool
+    fn vw_mouse_x() -> float
+    fn vw_mouse_y() -> float
+    fn vw_clear(r: int, g: int, b: int)
+    fn vw_rect(x: float, y: float, w: float, h: float, r: int, g: int, b: int, a: int)
+    fn vw_line(ax: float, ay: float, bx: float, by: float, r: int, g: int, b: int, a: int)
+    fn vw_polygon(points: list[float], r: int, g: int, b: int, a: int)
+    fn vw_text(x: float, y: float, content: text, scale: float, r: int, g: int, b: int, a: int)
+    fn vw_pixel(x: int, y: int) -> int
+}
+
+// Rojo, verde, azul y opacidad, de 0 a 255.
+pub struct Color {
+    r: int
+    g: int
+    b: int
+    a: int = 255
+
+    // Más claro con `k` mayor que 1 y más oscuro con `k` menor.
+    fn shade(self, k: float) -> Color {
+        return rgb(channel(self.r, k), channel(self.g, k), channel(self.b, k)).fade(self.a)
+    }
+
+    // El mismo color con otra opacidad.
+    fn fade(self, a: int) -> Color {
+        return Color(r: self.r, g: self.g, b: self.b, a: limit(a))
+    }
+}
+
+pub fn rgb(r: int, g: int, b: int) -> Color {
+    return Color(r: limit(r), g: limit(g), b: limit(b))
+}
+
+fn limit(n: int) -> int { return max(0, min(255, n)) }
+fn channel(n: int, k: float) -> int { return int(float(n) * k) ?? 255 }
+
+pub let WHITE = Color(r: 255, g: 255, b: 255)
+pub let BLACK = Color(r: 0, g: 0, b: 0)
+
+fn key_code(name: text) -> int {
+    unsafe {
+        let code = vw_key(name)
+        if code == 0 { panic("no existe la tecla `{name}`; prueba con `left`, `space`, `return` o `a`") }
+        return code
+    }
+}
+
+fn button_code(name: text) -> int {
+    match name {
+        "left": return 1
+        "middle": return 2
+        "right": return 3
+        else: panic("no existe el botón `{name}`; son `left`, `middle` y `right`")
+    }
+}
+
+pub struct Window {
+    width: int
+    height: int
+    // Segundos desde el cuadro anterior: multiplica por esto las velocidades.
+    dt: float = 0
+    // Segundos desde que se abrió.
+    time: float = 0
+
+    // Muestra lo dibujado y empieza otro cuadro. `false` si cerraron la ventana.
+    fn next_frame(var self) -> bool {
+        unsafe { self.dt = vw_next_frame() }
+        if self.dt < 0.0 { return false }
+        self.time += self.dt
+        return true
+    }
+
+    fn close(self) { unsafe { vw_close() } }
+
+    // La tecla está apretada.
+    fn is_down(self, key: text) -> bool { unsafe { return vw_key_down(key_code(key)) } }
+    // La tecla se apretó en este cuadro.
+    fn was_pressed(self, key: text) -> bool { unsafe { return vw_key_pressed(key_code(key)) } }
+
+    fn mouse(self) -> vec.Vec2 { unsafe { return vec.Vec2(x: vw_mouse_x(), y: vw_mouse_y()) } }
+    fn mouse_down(self, button: text) -> bool { unsafe { return vw_mouse_down(button_code(button)) } }
+    fn mouse_pressed(self, button: text) -> bool { unsafe { return vw_mouse_pressed(button_code(button)) } }
+
+    // Pinta toda la ventana. Se usa al comenzar cada cuadro.
+    fn clear(self, color: Color) { unsafe { vw_clear(color.r, color.g, color.b) } }
+
+    fn rect(self, x: float, y: float, width: float, height: float, color: Color) {
+        unsafe { vw_rect(x, y, width, height, color.r, color.g, color.b, color.a) }
+    }
+
+    fn line(self, from: vec.Vec2, to: vec.Vec2, color: Color) {
+        unsafe { vw_line(from.x, from.y, to.x, to.y, color.r, color.g, color.b, color.a) }
+    }
+
+    // Una figura sin entradas, como un triángulo o un rombo.
+    fn polygon(self, points: list[vec.Vec2], color: Color) {
+        var flat: list[float] = []
+        for p in points {
+            flat.push(p.x)
+            flat.push(p.y)
+        }
+        unsafe { vw_polygon(flat, color.r, color.g, color.b, color.a) }
+    }
+
+    fn circle(self, center: vec.Vec2, radius: float, color: Color) {
+        let sides = max(12, min(96, int(radius) ?? 96))
+        var points: list[vec.Vec2] = []
+        for i in 0..sides {
+            points.push(center + vec.from_angle(float(i) * 6.283185307179586 / float(sides)) * radius)
+        }
+        self.polygon(points, color)
+    }
+
+    // Letras simples de `size` puntos de alto. Por ahora, sin tildes ni ñ.
+    fn text(self, x: float, y: float, content: text, size: float, color: Color) {
+        unsafe { vw_text(x, y, content, size / 8, color.r, color.g, color.b, color.a) }
+    }
+
+    // El color de un punto ya dibujado en este cuadro.
+    fn pixel(self, x: int, y: int) -> Color? {
+        unsafe {
+            let n = vw_pixel(x, y)
+            if n < 0 { return none }
+            return rgb(n / 65536, n / 256 % 256, n % 256)
+        }
+    }
+}
+
+pub fn open(title: text, width: int, height: int) -> Window or Error {
+    if width < 1 or height < 1 or width > 16384 or height > 16384 {
+        return Error("una ventana no puede medir {width} por {height}")
+    }
+    unsafe {
+        if let why = vw_open(title, width, height) { return Error(why) }
+    }
+    return Window(width: width, height: height)
+}

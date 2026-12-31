@@ -1,0 +1,13 @@
+---
+use c
+---
+extern "../run/puente.c" {
+    fn chico(n: i8) -> i8
+    fn enorme(demasiado: bool) -> u64
+    fn quizas(s: text?) -> text //! `quizas` entregó un puntero nulo
+    fn igual(s: text) -> text
+}
+molly {
+    print("antes")
+    unsafe { print(quizas(none)) }
+}

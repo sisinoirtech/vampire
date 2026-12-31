@@ -1,0 +1,4 @@
+---
+use c
+---
+pub extern "m" { } //! lo que está en C no puede ser `pub`

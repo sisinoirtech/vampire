@@ -14,6 +14,8 @@ pub enum Ty {
     Text,
     /// Un error con su mensaje.
     Error,
+    /// Una dirección de memoria que entregó C.
+    Pointer,
     List(Box<Ty>),
     Dict(Box<Ty>, Box<Ty>),
     /// `T?`
@@ -170,6 +172,39 @@ pub struct Func {
     pub captures: Vec<(usize, usize)>,
     pub ret: Ty,
     pub body: Vec<Stmt>,
+    /// Está escrita en C.
+    pub external: Option<Arc<External>>,
+}
+
+/// Cómo se llama en C una función declarada en `extern`.
+pub struct External {
+    pub params: Vec<CType>,
+    /// `None` si no entrega nada.
+    pub ret: Option<CType>,
+    /// Bibliotecas y archivos `.c` que necesita, y el archivo que los nombra.
+    pub links: Arc<Vec<(String, u32)>>,
+    pub span: Span,
+}
+
+/// Tipos que se pueden pasar a C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CType {
+    /// Entero con signo o sin él, y sus bits.
+    Int {
+        signed: bool,
+        bits: u8,
+    },
+    F32,
+    F64,
+    Bool,
+    Text,
+    /// `text?`: un puntero que puede ser nulo.
+    OptText,
+    Pointer,
+    OptPointer,
+    /// Listas: C recibe un puntero a los datos y el largo.
+    Ints,
+    Floats,
 }
 
 #[derive(Clone)]
@@ -215,6 +250,7 @@ pub enum Stmt {
         dict: Expr,
         body: Vec<Stmt>,
     },
+    Block(Vec<Stmt>),
     Match {
         value: Expr,
         arms: Vec<(Pattern, Vec<Stmt>)>,
@@ -354,6 +390,7 @@ fn block(b: &mut [Stmt], args: &[Ty]) {
                 arms.iter_mut().for_each(|a| block(&mut a.1, args));
                 block(other, args);
             }
+            Stmt::Block(b) => block(b, args),
             Stmt::Return(e) => e.iter_mut().for_each(|e| e.choose(args)),
             Stmt::Break | Stmt::Continue => {}
         }

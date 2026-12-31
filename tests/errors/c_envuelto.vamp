@@ -1,0 +1,5 @@
+---
+use c
+---
+extern "m" { fn sin(x: float) -> float }
+pub fn f() { }

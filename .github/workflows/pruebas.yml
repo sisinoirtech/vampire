@@ -21,6 +21,17 @@ jobs:
       # En Windows se usa el gcc que ya trae el equipo de GitHub.
       - if: runner.os == 'Windows'
         run: rustup set default-host x86_64-pc-windows-gnu && rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal && rustup default stable-x86_64-pc-windows-gnu
+      # Con SDL se prueba también la ventana, sin necesidad de pantalla.
+      - if: runner.os == 'macOS'
+        run: brew install sdl3 && echo VAMPIRE_TEST_SDL=1 >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          /c/msys64/usr/bin/pacman -Sy --noconfirm mingw-w64-x86_64-sdl3
+          mkdir -p "$RUNNER_TEMP/sdl"
+          cp /c/msys64/mingw64/bin/SDL3.dll "$RUNNER_TEMP/sdl/"
+          echo "$RUNNER_TEMP\\sdl" >> "$GITHUB_PATH"
+          echo VAMPIRE_TEST_SDL=1 >> "$GITHUB_ENV"
       - run: cargo test --locked
       - run: npm ci && npm test
         working-directory: editors/vscode

@@ -55,13 +55,13 @@
     "keywords": {
       "patterns": [
         { "name": "entity.name.function.molly.vampire keyword.other.molly.vampire", "match": "\\bmolly\\b" },
-        { "name": "keyword.control.vampire", "match": "\\b(if|elif|else|match|for|in|while|break|continue|return|try|assert|test|use|import)\\b" },
-        { "name": "storage.type.vampire", "match": "\\b(let|var|fn|struct|enum)\\b" },
+        { "name": "keyword.control.vampire", "match": "\\b(if|elif|else|match|for|in|while|break|continue|return|try|assert|test|use|import|unsafe)\\b" },
+        { "name": "storage.type.vampire", "match": "\\b(let|var|fn|struct|enum|extern)\\b" },
         { "name": "storage.modifier.vampire", "match": "\\bpub\\b" },
         { "name": "keyword.operator.logical.vampire", "match": "\\b(and|or|not)\\b" },
         { "name": "constant.language.vampire", "match": "\\b(true|false|none)\\b" },
         { "name": "variable.language.self.vampire", "match": "\\bself\\b" },
-        { "name": "invalid.illegal.reserved.vampire", "match": "\\b(sisi|noir|rex|vampire|module|unsafe)\\b" }
+        { "name": "invalid.illegal.reserved.vampire", "match": "\\b(sisi|noir|rex|vampire|module)\\b" }
       ]
     },
     "numbers": {
@@ -72,7 +72,7 @@
       "patterns": [
         {
           "name": "support.type.vampire",
-          "match": "(?<![.\\p{L}\\p{N}_])(int|float|text|bool|list|dict)(?![\\p{L}\\p{N}_]|\\s*[(:=])"
+          "match": "(?<![.\\p{L}\\p{N}_])(int|float|text|bool|list|dict|pointer|[iu](?:8|16|32|64)|f32)(?![\\p{L}\\p{N}_]|\\s*[(:=])"
         },
         { "name": "entity.name.type.vampire", "match": "\\b\\p{Lu}[\\p{L}\\p{N}_]*" }
       ]

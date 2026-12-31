@@ -196,6 +196,13 @@ impl Parser {
             } else if self.at("var") {
                 return Err(Diag::error("fuera de las funciones solo hay valores fijos", self.span())
                     .help("usa `let`, o crea la variable en `molly` y pásala a las funciones"));
+            } else if self.at("extern") {
+                if public {
+                    return Err(Diag::error("lo que está en C no puede ser `pub`", span)
+                        .help("escribe una función de Vampire que lo use, y haz `pub` esa función"));
+                }
+                self.next();
+                self.external(&mut m)?;
             } else if self.eat("fn") {
                 let f = self.func(public, false)?;
                 m.funcs.push(f);
@@ -215,6 +222,7 @@ impl Parser {
                 let body = self.block()?;
                 m.molly = Some(Func {
                     public,
+                    external: false,
                     name: Name { text: "molly", span },
                     generics: vec![],
                     this: SelfKind::None,
@@ -296,6 +304,62 @@ impl Parser {
             return Err(Diag::error("la función de un `struct` empieza con `self`", start)
                 .help("usa `self` para leer el objeto o `var self` para cambiarlo"));
         }
+        let params = self.params()?;
+        let ret = self.ret()?;
+        Ok(Func { public, external: false, name, generics, this, params, ret, body: self.block()? })
+    }
+
+    /// `extern "biblioteca", "archivo.c" { fn ... }`
+    fn external(&mut self, m: &mut Module) -> Res<()> {
+        loop {
+            let span = self.span();
+            let name = match self.tok() {
+                Tok::Str(parts) => match parts.as_slice() {
+                    [StrTok::Lit(s)] => s.clone(),
+                    _ => return Err(Diag::error("aquí va un texto fijo", span)),
+                },
+                _ => {
+                    return Err(self
+                        .unexpected("una biblioteca de C entre comillas")
+                        .help("por ejemplo `extern \"m\" { ... }` o `extern \"mio.c\" { ... }`"))
+                }
+            };
+            self.next();
+            m.links.push((name, span));
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.lines(|p| {
+            if !p.eat("fn") {
+                return Err(p.unexpected("`fn`").help("en `extern` solo se declaran funciones"));
+            }
+            let name = p.name("nombre de función")?;
+            p.expect("(")?;
+            let params = p.params()?;
+            let ret = p.ret()?;
+            if ret.fails {
+                return Err(Diag::error("una función de C no entrega un `Error`", p.prev_span()));
+            }
+            if p.at("{") {
+                return Err(p.unexpected("el fin de la línea").help("su contenido está en C"));
+            }
+            m.funcs.push(Func {
+                public: false,
+                external: true,
+                name,
+                generics: vec![],
+                this: SelfKind::None,
+                params,
+                ret,
+                body: vec![],
+            });
+            Ok(())
+        })
+    }
+
+    /// Parámetros hasta el `)`.
+    fn params(&mut self) -> Res<Vec<Param>> {
         let mut params = vec![];
         while !self.eat(")") {
             let name = self.name("nombre de parámetro")?;
@@ -305,8 +369,7 @@ impl Parser {
                 return Err(self.unexpected("`,` o `)`"));
             }
         }
-        let ret = self.ret()?;
-        Ok(Func { public, name, generics, this, params, ret, body: self.block()? })
+        Ok(params)
     }
 
     /// `[T, K: key]` después de un nombre.
@@ -541,6 +604,8 @@ impl Parser {
             let from = self.expr()?;
             let iter = if self.eat("..") { Iter::Range(from, self.expr()?) } else { Iter::Each(from) };
             StmtKind::For { name, second, iter, body: self.block()? }
+        } else if self.eat("unsafe") {
+            StmtKind::Unsafe(self.block()?)
         } else if self.eat("match") {
             self.match_rest()?
         } else {

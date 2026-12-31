@@ -1,0 +1,23 @@
+---
+use c
+---
+extern "m" {
+    fn sin(x: float) -> float
+    fn mala(x: dict[int, int]) //! este tipo no puede pasarse a C
+    fn lista() -> list[int] //! este tipo no puede entregarse desde C
+    fn trozo(n: i32) -> i32
+}
+struct P { x: i32 } //! no existe el tipo `i32`
+fn envuelta(x: float) -> float {
+    unsafe { return sin(x) }
+}
+molly {
+    print(sin(1)) //! `sin` está en C, donde Vampire no puede evitar errores de memoria
+    unsafe { print(1) } //! este `unsafe` sobra
+    unsafe {
+        let f = sin //! está en C y no se puede usar como valor
+        print(trozo("a")) //! se esperaba `int`
+        print(trozo(1))
+    }
+    print(envuelta(1))
+}

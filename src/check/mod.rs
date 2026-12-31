@@ -51,6 +51,8 @@ struct Sig {
     generics: Vec<Ty>,
     params: Vec<(&'static str, Ty)>,
     ret: Ty,
+    /// Está escrita en C.
+    external: Option<Arc<External>>,
 }
 
 /// Un valor con nombre. Su tipo puede salir de su contenido, así que las
@@ -194,6 +196,15 @@ fn imported_permissions(
     diags: &mut Vec<Diag>,
 ) {
     for (m, module) in modules.iter().enumerate() {
+        if let Some((_, span)) = module.links.first().filter(|_| !module.bundled) {
+            used.insert((m, "c"));
+            if !decls.scopes[m].uses.iter().any(|(p, _)| *p == "c") {
+                diags.push(
+                    Diag::error("usar código en C necesita el permiso `c`", *span)
+                        .help("agrega `use c` en la cabecera, entre las líneas `---`"),
+                );
+            }
+        }
         for i in &module.imports {
             for (p, _) in &decls.scopes[i.module].uses {
                 if decls.scopes[m].uses.iter().any(|(q, _)| q == p) {
@@ -271,8 +282,12 @@ fn declare<'a>(
     // Tipos de cada función, campo, caso y constante.
     let mut code = vec![];
     for (m, module) in modules.iter().enumerate() {
+        let links = Arc::new(module.links.iter().map(|(n, s)| (n.clone(), s.file)).collect::<Vec<_>>());
         for f in &module.funcs {
-            let sig = signature(&d, m, f, None, diags);
+            let sig = match f.external {
+                true => external(f, &links, diags),
+                false => signature(&d, m, f, None, diags),
+            };
             d.sigs.push(sig);
             code.push((m, Code::Func(f)));
         }
@@ -350,7 +365,7 @@ fn declare<'a>(
     }
     let sig_types = |f: &'a ast::Func| f.params.iter().map(|p| &p.ty).chain(&f.ret.ty);
     let funcs = modules.iter().enumerate().flat_map(|(m, module)| module.funcs.iter().map(move |f| (m, f)));
-    for (i, (m, f)) in funcs.enumerate() {
+    for (i, (m, f)) in funcs.enumerate().filter(|(_, (_, f))| !f.external) {
         sig_types(f).for_each(|t| d.check_type(m, t, &d.sigs[i].generics, diags));
     }
     for (i, (m, s)) in structs.iter().enumerate() {
@@ -381,7 +396,7 @@ fn declare<'a>(
 
 /// La forma de algo que se calcula sin recibir nada.
 fn value_sig(name: &'static str, generics: Vec<Ty>, ret: Ty) -> Sig {
-    Sig { name, this: SelfKind::None, generics, params: vec![], ret }
+    Sig { name, this: SelfKind::None, generics, params: vec![], ret, external: None }
 }
 
 fn generics(gs: &[ast::Generic], first: usize, diags: &mut Vec<Diag>) -> Vec<Ty> {
@@ -437,7 +452,38 @@ fn signature(d: &Decls, m: usize, f: &ast::Func, this: Option<Ty>, diags: &mut V
         params.push((p.name.text, d.ty(m, &p.ty, &all, diags)));
     }
     let ret = d.ret(m, &f.ret, &all, diags);
-    Sig { name: f.name.text, this: f.this, generics: all, params, ret }
+    Sig { name: f.name.text, this: f.this, generics: all, params, ret, external: None }
+}
+
+fn external(f: &ast::Func, links: &Arc<Vec<(String, u32)>>, diags: &mut Vec<Diag>) -> Sig {
+    let mut convert = |t: &ast::Type, span: Span, back: bool| {
+        // Una lista no se puede recibir: C no dice su largo.
+        let found = c_type(t).filter(|(c, _)| !(back && matches!(c, CType::Ints | CType::Floats)));
+        found.unwrap_or_else(|| {
+            let what = if back { "entregarse desde" } else { "pasarse a" };
+            diags.push(Diag::error(format!("este tipo no puede {what} C"), span).help(
+                "sirven `int`, `i8` a `i64`, `u8` a `u64`, `float`, `f32`, `bool`, `text`, `pointer`, \
+                 y como parámetros `list[int]` y `list[float]`",
+            ));
+            (CType::Bool, Ty::Bad)
+        })
+    };
+    let params: Vec<_> = f.params.iter().map(|p| (p.name.text, convert(&p.ty, p.name.span, false))).collect();
+    let ret = f.ret.ty.as_ref().map(|t| convert(t, f.name.span, true));
+    let external = External {
+        params: params.iter().map(|p| p.1 .0).collect(),
+        ret: ret.as_ref().map(|r| r.0),
+        links: links.clone(),
+        span: f.name.span,
+    };
+    Sig {
+        name: f.name.text,
+        this: SelfKind::None,
+        generics: vec![],
+        params: params.into_iter().map(|(n, (_, t))| (n, t)).collect(),
+        ret: ret.map_or(Ty::Unit, |r| r.1),
+        external: Some(Arc::new(external)),
+    }
 }
 
 fn outline(module: &ast::Module, d: &Decls, m: usize) -> Vec<String> {
@@ -533,6 +579,7 @@ impl Decls<'_> {
             Ty::Bool => "bool".into(),
             Ty::Text => "text".into(),
             Ty::Error => "Error".into(),
+            Ty::Pointer => "pointer".into(),
             Ty::List(t) => format!("list[{}]", self.show(t)),
             Ty::Dict(k, v) => format!("dict[{}, {}]", self.show(k), self.show(v)),
             Ty::Opt(t) if matches!(**t, Ty::Fn(..)) => format!("({})?", self.show(t)),
@@ -580,6 +627,7 @@ impl Decls<'_> {
                 "bool" => Some(Ty::Bool),
                 "text" => Some(Ty::Text),
                 "Error" => Some(Ty::Error),
+                "pointer" => Some(Ty::Pointer),
                 name => gs.iter().find(|g| matches!(g, Ty::Param(_, _, n) if **n == name)).cloned(),
             };
             if let Some(t) = simple {
@@ -603,6 +651,10 @@ impl Decls<'_> {
                     "int" | "integer" | "entero" => d.help("los números enteros son de tipo `int`"),
                     "float" | "double" => d.help("los números con decimales son de tipo `float`"),
                     "bool" | "boolean" => d.help("verdadero o falso es de tipo `bool`"),
+                    "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" => {
+                        d.help("ese tipo solo existe dentro de `extern`; aquí usa `int`")
+                    }
+                    "f32" => d.help("ese tipo solo existe dentro de `extern`; aquí usa `float`"),
                     _ => d,
                 });
                 return Ty::Bad;

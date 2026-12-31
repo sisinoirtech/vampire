@@ -1,6 +1,6 @@
 # Guía de Vampire
 
-Todo lo que el lenguaje tiene en la versión 0.2. También se ve con `vampire guide`.
+Todo lo que el lenguaje tiene en la versión 0.3. También se ve con `vampire guide`.
 
 ## Un archivo
 
@@ -319,6 +319,7 @@ Una función que no entrega nada pero puede fallar termina en `-> none or Error`
 |---|---|
 | `files` | `files.read(ruta) -> text or Error`, `files.write(ruta, contenido) -> none or Error`, `files.exists(ruta) -> bool` |
 | `args` | `args.list() -> list[text]` |
+| `c` | Permite declarar funciones con `extern` |
 | `time` | `time.now() -> float`, en segundos; `time.wait(segundos)` |
 
 Quien importa un archivo que usa un permiso también tiene que declararlo. Así, la cabecera del archivo principal muestra todo lo que el programa puede hacer.
@@ -352,6 +353,7 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `vec` | `Vec2`, con `+` `-` `*` `/`, `.length()` `.distance(v)` `.normalized()` `.dot(v)` `.angle()` `.lerp(v, t)`; `from_angle` |
 | `random` | `from_seed(n)`, que entrega un `Random` con `.int(a, b)` `.float()` `.chance(p)` `.pick(xs)` `.shuffled(xs)` |
 | `queue` | `Queue`, que entrega primero lo de menor prioridad: `.push(x, prioridad)` `.pop()` `.size()` |
+| `window` | Ventana, dibujo, teclado y ratón |
 | `grid` | `Cell` y `Grid` para mapas de casillas: `.get(c)` `.set(c, x)` `.where(f)` `.path(a, b, f)`; `filled` `from_text` `from_iso` |
 
 ```vampire
@@ -378,6 +380,80 @@ molly {
 ```
 
 `vampire map lib/grid.vamp`, desde el repositorio, muestra todo lo que trae una biblioteca.
+
+## Una ventana
+
+`import window` abre una ventana, dibuja y lee el teclado y el ratón.
+
+```vampire
+---
+import window, vec
+---
+
+molly {
+    var w = try window.open("Mi juego", 640, 360)
+    var lugar = vec.Vec2(x: 320, y: 180)
+    while w.next_frame() {
+        var paso = vec.Vec2()
+        if w.is_down("left") { paso.x -= 1 }
+        if w.is_down("right") { paso.x += 1 }
+        lugar += paso * 200 * w.dt
+
+        w.clear(window.rgb(28, 20, 32))
+        w.circle(lugar, 20, window.rgb(200, 40, 66))
+        w.text(10, 10, "Usa las flechas", 16, window.WHITE)
+    }
+}
+```
+
+`next_frame` muestra lo dibujado, lee el teclado y entrega `false` cuando se cierra la ventana. `w.dt` son los segundos desde el cuadro anterior: al multiplicar por él, el juego va a la misma velocidad en cualquier equipo.
+
+| | |
+|---|---|
+| Dibujar | `.clear(color)` `.rect(x, y, ancho, alto, color)` `.line(a, b, color)` `.circle(centro, radio, color)` `.polygon(puntos, color)` `.text(x, y, texto, tamaño, color)` |
+| Teclado | `.is_down(tecla)` `.was_pressed(tecla)`, con nombres como `"left"`, `"space"`, `"return"` o `"a"` |
+| Ratón | `.mouse()` `.mouse_down(botón)` `.mouse_pressed(botón)`, con `"left"`, `"middle"` o `"right"` |
+| Colores | `window.rgb(r, g, b)`, `WHITE`, `BLACK`, `.shade(k)` para aclarar u oscurecer, `.fade(a)` para transparentar |
+| Otros | `.width` `.height` `.dt` `.time` `.pixel(x, y)` `.close()` |
+
+`polygon` dibuja figuras sin entradas, como un triángulo o un rombo. `text` usa letras simples, por ahora sin tildes ni ñ.
+
+Para ejecutarlo hace falta SDL 3. En macOS, `brew install sdl3`; en Linux, el paquete `libsdl3` o `sdl3` de tu sistema; en Windows, `SDL3.dll` de [sus descargas](https://github.com/libsdl-org/SDL/releases) en la carpeta de tu proyecto, y junto al ejecutable si lo compartes.
+
+## Código en C
+
+`extern` declara funciones que están en una biblioteca de C, o en un archivo `.c` junto al tuyo.
+
+```vampire
+---
+use c
+---
+
+extern "m" {
+    fn cbrt(x: float) -> float
+}
+
+fn raiz_cubica(x: float) -> float {
+    unsafe { return cbrt(x) }
+}
+
+molly { print(raiz_cubica(27)) }
+```
+
+- `use c` avisa que el programa usa C, que puede hacer cualquier cosa.
+- Esas funciones solo se llaman dentro de `unsafe { }`, porque ahí Vampire no puede evitar errores de memoria. Lo recomendable es envolverlas en una función normal, como en el ejemplo.
+- `extern "mio.c", "m" { ... }` usa varios a la vez. Vampire compila el `.c` por su cuenta.
+
+| En `extern` | En C | En Vampire |
+|---|---|---|
+| `int`, `i8` a `i64`, `u8` a `u64` | `int64_t`, `int8_t`... | `int`; si no cabe, el programa se detiene |
+| `float`, `f32` | `double`, `float` | `float` |
+| `bool` | `bool` | `bool` |
+| `text`, `text?` | `const char *` | `text`; C recibe una copia que dura solo esa llamada |
+| `pointer`, `pointer?` | `void *` | `pointer`, que se puede guardar y pasar de vuelta |
+| `list[int]`, `list[float]` | `const int64_t *, int64_t` | Solo como parámetro: los datos y el largo |
+
+Si C entrega un puntero nulo, llega como `none` cuando el tipo lleva `?`, y si no lo lleva el programa se detiene.
 
 ## Pruebas
 
@@ -441,6 +517,6 @@ En un texto, `{ }` inserta un valor. Las combinaciones especiales son `\n` `\t` 
 
 ## Palabras reservadas
 
-`molly` `let` `var` `fn` `return` `true` `false` `none` `import` `pub` `use` `test` `assert` `if` `elif` `else` `match` `for` `in` `while` `break` `continue` `struct` `enum` `self` `and` `or` `not` `try`
+`molly` `let` `var` `fn` `return` `true` `false` `none` `import` `pub` `use` `test` `assert` `if` `elif` `else` `match` `for` `in` `while` `break` `continue` `struct` `enum` `self` `and` `or` `not` `try` `extern` `unsafe`
 
-`sisi`, `noir`, `rex`, `vampire`, `module` y `unsafe` están guardadas para el futuro: todavía no hacen nada y no se pueden usar como nombre.
+`sisi`, `noir`, `rex`, `vampire` y `module` están guardadas para el futuro: todavía no hacen nada y no se pueden usar como nombre.

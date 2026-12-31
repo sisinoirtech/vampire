@@ -10,8 +10,8 @@ Dos reglas valen para todos:
 | | Módulo | Prueba | Estado |
 |---|---|---|---|
 | 1 | Lenguaje completo | Escribir bibliotecas útiles solo en Vampire | Listo |
-| 2 | Puente con C | Abrir una ventana con SDL | Sigue |
-| 3 | Juegos | Un personaje isométrico camina, choca y recoge un objeto | |
+| 2 | Puente con C | Abrir una ventana con SDL | Listo |
+| 3 | Juegos | Un personaje isométrico camina, choca y recoge un objeto | [Funciona con figuras](../examples/isometrico.vamp); sigue con imágenes y sonido |
 | 4 | Velocidad | Ver un cambio en el juego en menos de 50 ms | |
 | 5 | Instalar y compartir | Alguien nuevo ejecuta su primer programa en 5 minutos | |
 | 6 | Conexión | Una tabla de puntajes en línea | |
@@ -28,14 +28,17 @@ Dos reglas valen para todos:
 
 ## 2. Puente con C
 
-- [ ] Llamar funciones de bibliotecas escritas en C
-- [ ] `unsafe`: marcar el código que puede dañar la memoria
-- [ ] Un permiso para los programas que usan C
+- [x] Llamar funciones de bibliotecas y archivos escritos en C
+- [x] `unsafe`: marcar el código que puede dañar la memoria
+- [x] Un permiso para los programas que usan C
+- [ ] Pasarle a C una función de Vampire
 
 ## 3. Juegos
 
-- [ ] Ventana, teclado, ratón y mandos
-- [ ] Imágenes, animaciones, cámara y texto
+- [x] Ventana, figuras, teclado y ratón
+- [ ] Mandos
+- [ ] Imágenes, animaciones y cámara
+- [ ] Texto con cualquier letra y tilde
 - [ ] Sonido y música
 - [ ] Mapas de casillas dibujados y colisiones
 
@@ -48,7 +51,7 @@ Dos reglas valen para todos:
 
 ## 5. Instalar y compartir
 
-- [ ] Instaladores para Windows, macOS y Linux que no pidan nada más
+- [ ] Instaladores para Windows, macOS y Linux que no pidan nada más, con SDL incluido
 - [ ] Usar bibliotecas de otras personas
 - [ ] Publicar la extensión de VS Code, con nombres sugeridos y tipos a la vista
 - [ ] Ordenar el código automáticamente

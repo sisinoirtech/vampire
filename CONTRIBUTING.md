@@ -19,7 +19,7 @@ Necesitas Rust y `gcc` o `clang`. Las pruebas compilan programas reales y, si el
 | `src/check/`, `src/typed.rs` | Revisa nombres, tipos y permisos |
 | `src/codegen.rs` | Programa revisado a C |
 | `runtime/` | Código C que acompaña a cada programa |
-| `lib/` | Bibliotecas incluidas, escritas en Vampire |
+| `lib/` | Bibliotecas incluidas, escritas en Vampire; `window` se apoya en `window.c` |
 | `src/cache.rs` | Guarda programas ya compilados |
 | `src/arena.rs` | Memoria rápida para el compilador |
 | `src/main.rs` | Comandos de la herramienta |

@@ -38,12 +38,14 @@ struct Frame {
     ret: Ty,
     top: bool,
     loops: usize,
+    /// Está dentro de un bloque `unsafe`.
+    in_unsafe: bool,
     captures: Vec<(usize, usize)>,
 }
 
 impl Frame {
     fn new(ret: Ty, top: bool) -> Frame {
-        Frame { locals: vec![], scopes: vec![vec![]], ret, top, loops: 0, captures: vec![] }
+        Frame { locals: vec![], scopes: vec![vec![]], ret, top, loops: 0, in_unsafe: false, captures: vec![] }
     }
 }
 
@@ -56,6 +58,8 @@ pub struct Body<'d> {
     visiting: Vec<usize>,
     diags: Vec<Diag>,
     used: HashSet<&'static str>,
+    /// Llamadas a funciones de C, para avisar si un `unsafe` sobra.
+    c_calls: usize,
     f: Frame,
     /// Las funciones que rodean a `f`, de afuera hacia adentro.
     outer: Vec<Frame>,
@@ -71,10 +75,18 @@ impl<'d> Body<'d> {
             visiting: visiting.to_vec(),
             diags: vec![],
             used: HashSet::default(),
+            c_calls: 0,
             f: Frame::new(sig.ret.clone(), matches!(code, Code::Top(_) | Code::Const(_))),
             outer: vec![],
         };
         let body = match code {
+            // Lo que está en C no se puede revisar.
+            Code::Func(f) if f.external => {
+                for (name, ty) in &sig.params {
+                    b.f.locals.push((name, ty.clone()));
+                }
+                vec![]
+            }
             Code::Func(f) => {
                 let skip = (sig.this != SelfKind::None) as usize;
                 for (i, (name, ty)) in sig.params.iter().enumerate() {
@@ -109,6 +121,7 @@ impl<'d> Body<'d> {
             captures: vec![],
             ret: b.f.ret,
             body,
+            external: sig.external.clone(),
         };
         Out { func, diags: b.diags, used: b.used }
     }
@@ -338,6 +351,20 @@ impl<'d> Body<'d> {
                     Some(to) => Stmt::Range { var, from: iter.1, to, body },
                     None => Stmt::Each { var, list: iter.1, body },
                 }
+            }
+            StmtKind::Unsafe(body) => {
+                let calls = self.c_calls;
+                let outside = std::mem::replace(&mut self.f.in_unsafe, true);
+                let (body, e) = self.block(body);
+                self.f.in_unsafe = outside;
+                ends = e;
+                if self.c_calls == calls || outside {
+                    self.diags.push(
+                        Diag::warning("este `unsafe` sobra", s.span)
+                            .help("solo hace falta para llamar funciones de `extern`"),
+                    );
+                }
+                Stmt::Block(body)
             }
             StmtKind::Match { value, arms, other } => {
                 let (s, e) = self.match_stmt(value, arms, other.as_ref(), s.span);
@@ -900,6 +927,14 @@ impl<'d> Body<'d> {
                     }
                 }
             }
+            Item::Func(i) if self.d.sigs[i].external.is_some() => {
+                self.error_help(
+                    format!("`{name}` está en C y no se puede usar como valor"),
+                    span,
+                    "escribe una función de Vampire que la llame",
+                );
+                Self::bad(span)
+            }
             Item::Func(i) => {
                 let sig = &self.d.sigs[i];
                 let ty = Ty::Fn(sig.params.iter().map(|p| p.1.clone()).collect(), Box::new(sig.ret.clone()));
@@ -962,7 +997,8 @@ impl<'d> Body<'d> {
             });
         }
         let ret = if has_hole(&ret) { HOLE } else { ret };
-        let outer = std::mem::replace(&mut self.f, Frame::new(ret, false));
+        let in_unsafe = self.f.in_unsafe;
+        let outer = std::mem::replace(&mut self.f, Frame { in_unsafe, ..Frame::new(ret, false) });
         self.outer.push(outer);
         for ((name, _), ty) in params.iter().zip(&types) {
             self.add_var(name, ty.clone(), false, false);
@@ -1003,6 +1039,7 @@ impl<'d> Body<'d> {
             captures: f.captures,
             ret: f.ret,
             body,
+            external: None,
         };
         Expr { kind: Kind::Closure(Arc::new(func)), ty, span }
     }
@@ -1342,6 +1379,19 @@ impl<'d> Body<'d> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Expr {
+        if self.d.sigs[i].external.is_some() {
+            self.c_calls += 1;
+            if !self.f.in_unsafe {
+                self.error_help(
+                    format!(
+                        "`{}` está en C, donde Vampire no puede evitar errores de memoria",
+                        self.d.sigs[i].name
+                    ),
+                    span,
+                    "si la revisaste, ponla dentro de `unsafe { ... }`",
+                );
+            }
+        }
         let Some((types, args)) = self.func_args(i, this.is_some(), &mut types, args, expected, span) else {
             return Self::bad(span);
         };
