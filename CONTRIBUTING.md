@@ -18,6 +18,8 @@ Necesitas Rust y `gcc` o `clang`. Las pruebas compilan programas reales y, si el
 | `src/parser.rs`, `src/ast.rs` | Piezas a un árbol con el programa |
 | `src/check/`, `src/typed.rs` | Revisa nombres, tipos y permisos |
 | `src/codegen.rs` | Programa revisado a C |
+| `src/parts.rs` | Divide ese C para compilar solo lo que cambió |
+| `src/live.rs` | `vampire live`: cambios con el programa abierto |
 | `runtime/` | Código C que acompaña a cada programa |
 | `lib/` | Bibliotecas incluidas, escritas en Vampire; las de ventana, imagen y sonido se apoyan en archivos `.c` |
 | `src/cache.rs` | Guarda programas ya compilados |

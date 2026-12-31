@@ -162,6 +162,8 @@ pub type Case = (&'static str, Vec<(&'static str, Ty)>);
 #[derive(Clone)]
 pub struct Func {
     pub name: &'static str,
+    /// El archivo donde está escrita.
+    pub module: usize,
     /// Las primeras `params` variables son los parámetros, incluido `self`.
     pub params: usize,
     /// El primer parámetro es `var self`: se recibe por referencia.

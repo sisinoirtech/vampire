@@ -62,8 +62,18 @@ impl Key {
     }
 
     pub fn finish(&self) -> String {
-        sha256(&self.0).iter().map(|b| format!("{b:02x}")).collect()
+        hash(&self.0)
     }
+}
+
+pub fn hash(data: &[u8]) -> String {
+    let mut out = String::with_capacity(64);
+    for b in sha256(data) {
+        for d in [b >> 4, b & 15] {
+            out.push(char::from_digit(d as u32, 16).unwrap());
+        }
+    }
+    out
 }
 
 /// Marca un resultado como usado recién, para que no sea el próximo en borrarse.
@@ -75,6 +85,12 @@ pub fn touch(path: &Path) {
 
 /// Mantiene la carpeta bajo su tamaño máximo.
 pub fn prune(dir: &Path) {
+    // Mirar todos los archivos toma tiempo: basta con hacerlo cada tanto.
+    let mark = dir.join("limpieza");
+    let age = fs::metadata(&mark).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    if age.is_some_and(|a| a < Duration::from_secs(600)) || fs::write(&mark, "").is_err() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else { return };
     let mut files: Vec<(SystemTime, u64, PathBuf)> = entries
         .filter_map(|e| {

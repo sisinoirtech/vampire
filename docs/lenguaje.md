@@ -1,6 +1,6 @@
 # Guía de Vampire
 
-Todo lo que el lenguaje tiene en la versión 0.4. También se ve con `vampire guide`.
+Todo lo que el lenguaje tiene en la versión 0.5. También se ve con `vampire guide`.
 
 ## Un archivo
 
@@ -523,6 +523,18 @@ test "doble de un número" {
 ```
 
 Se corren con `vampire test`. Si un `assert` falla, muestra los dos valores.
+
+## Cambiar el programa mientras corre
+
+`vampire live` abre el programa y mira sus archivos. Cuando guardas un cambio, reemplaza las funciones y las constantes que cambiaron; las variables conservan sus valores, así que el juego sigue donde estaba.
+
+```text
+Cambio aplicado en 42 ms: Jugador.saltar
+```
+
+El programa toma los cambios cada vez que un `while` da una vuelta. Si el código nuevo tiene un error, lo muestra y sigue abierta la versión anterior.
+
+Algunos cambios no se pueden hacer así, y el programa se abre de nuevo: los de `molly` o de otra función que está a medio ejecutar, los que agregan o quitan campos de un `struct`, y los del código en C. Por eso conviene que el ciclo del juego sea corto y llame a otras funciones.
 
 ## Funciones incluidas
 

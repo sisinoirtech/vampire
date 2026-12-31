@@ -20,11 +20,14 @@ macro_rules! put {
 struct Gen<'a> {
     p: &'a Program,
     sources: &'a [Source],
+    /// Se compilará por partes, para probarlo.
+    parts: bool,
     out: String,
     /// Textos fijos del programa.
     texts: String,
-    text_count: usize,
     types: BTreeSet<Ty>,
+    /// Los tipos ya averiguados con `is_plain`.
+    plain: HashMap<Ty, bool>,
     /// Los que se usan como clave de un diccionario.
     keys: BTreeSet<Ty>,
     temps: usize,
@@ -35,7 +38,10 @@ struct Gen<'a> {
     protos: String,
     /// Funciones guardadas como valor y constantes, que van antes que las demás.
     lifted: String,
-    lifted_count: usize,
+    /// Número de la función que se está escribiendo, y cuántos textos y
+    /// funciones guardadas lleva: con eso se nombran.
+    owner: usize,
+    inner: usize,
     consts: BTreeSet<usize>,
     /// Función con nombre que ya tiene su versión como valor.
     wrapped: BTreeSet<usize>,
@@ -64,13 +70,22 @@ pub struct Output {
     pub bridge: String,
     /// Bibliotecas y archivos `.c` que usa, y el archivo que los nombra.
     pub links: Vec<(String, u32)>,
+    /// Nombre de cada función, con sus tipos, y el archivo donde está.
+    pub funcs: Vec<String>,
+    pub modules: Vec<usize>,
+    pub consts: Vec<String>,
+    pub const_modules: Vec<usize>,
+    pub structs: Vec<String>,
+    pub enums: Vec<String>,
 }
 
 /// `tests` elige qué hace el programa: abrir `molly` o correr una prueba. Falla
-/// si el programa necesita infinitas copias de una función.
-pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<Output, String> {
+/// si el programa necesita infinitas copias de una función. Con `parts`, el
+/// código sirve para dividirlo con `parts::split`.
+pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Result<Output, String> {
     let empty = Func {
         name: "",
+        module: 0,
         params: 0,
         changes_self: false,
         locals: vec![],
@@ -82,17 +97,19 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<Output, 
     let mut g = Gen {
         p,
         sources,
+        parts,
         out: String::new(),
         texts: String::new(),
-        text_count: 0,
         types: BTreeSet::new(),
+        plain: HashMap::default(),
         keys: BTreeSet::new(),
         temps: 0,
         copies: HashMap::default(),
         queue: vec![],
         protos: String::new(),
         lifted: String::new(),
-        lifted_count: 0,
+        owner: 0,
+        inner: 0,
         consts: BTreeSet::new(),
         wrapped: BTreeSet::new(),
         links: vec![],
@@ -116,9 +133,45 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool) -> Result<Output, 
     }
     let types = g.type_definitions();
     let list = include_str!("../runtime/text_list.c");
-    let base = include_str!("../runtime/base.c");
+    let base = if parts { "" } else { include_str!("../runtime/base.c") };
     let code = format!("{base}\n{types}\n{list}\n{}\n{}\n{}\n{}", g.texts, g.protos, g.lifted, g.out);
-    Ok(Output { code, bridge: g.bridge, links: g.links })
+    let own = |names: &mut dyn Iterator<Item = &'static str>| names.map(c_name).collect();
+    // Dos funciones pueden llamarse igual si están en archivos distintos.
+    let mut seen: HashMap<&str, usize> = HashMap::default();
+    let mut numbers = vec![0; p.funcs.len()];
+    // El `struct` de cada método.
+    let mut owners = vec![""; p.funcs.len()];
+    let mut funcs = vec![String::new(); g.copies.len()];
+    let mut modules = vec![0; g.copies.len()];
+    if parts {
+        for (f, n) in p.funcs.iter().zip(&mut numbers) {
+            let k = seen.entry(f.name).or_default();
+            *k += 1;
+            *n = *k;
+        }
+        for s in &p.structs {
+            s.methods.values().for_each(|i| owners[*i] = s.name);
+        }
+        for ((i, types), n) in &g.copies {
+            let name = c_name(&match owners[*i] {
+                "" => p.funcs[*i].name.to_string(),
+                owner => format!("{owner}.{}", p.funcs[*i].name),
+            });
+            funcs[*n] = format!("{name}${}${}", numbers[*i], tags(types));
+            modules[*n] = p.funcs[*i].module;
+        }
+    }
+    Ok(Output {
+        code,
+        bridge: g.bridge,
+        links: g.links,
+        funcs,
+        modules,
+        consts: own(&mut p.consts.iter().map(|i| p.funcs[*i].name)),
+        const_modules: p.consts.iter().map(|i| p.funcs[*i].module).collect(),
+        structs: own(&mut p.structs.iter().map(|s| s.name)),
+        enums: own(&mut p.enums.iter().map(|e| e.name)),
+    })
 }
 
 /// Nombre corto de un tipo, único para cada uno.
@@ -135,8 +188,8 @@ fn tag(t: &Ty) -> String {
         Ty::Dict(k, v) => format!("D{}{}", tag(k), tag(v)),
         Ty::Opt(t) => format!("O{}", tag(t)),
         Ty::Result(t) => format!("R{}", tag(t)),
-        Ty::Struct(i, ts) => format!("S{i}{}", tags(ts)),
-        Ty::Enum(i, ts) => format!("E{i}{}", tags(ts)),
+        Ty::Struct(i, ts) => format!("S{i}${}", tags(ts)),
+        Ty::Enum(i, ts) => format!("E{i}${}", tags(ts)),
         Ty::Fn(ps, r) => format!("F{}{}{}", ps.len(), tags(ps), tag(r)),
         Ty::Param(..) => unreachable!("tipo sin elegir"),
     }
@@ -158,11 +211,6 @@ fn c_type(t: &Ty) -> String {
         Ty::List(_) | Ty::Dict(..) => format!("struct {} *", tag(t)),
         _ => format!("struct {}", tag(t)),
     }
-}
-
-/// Los valores simples se copian sin contar cuántos los usan.
-fn is_plain(t: &Ty) -> bool {
-    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Pointer)
 }
 
 /// Convierte un nombre de Vampire en uno que C acepte.
@@ -195,6 +243,33 @@ fn c_string(s: &str) -> String {
 
 impl Gen<'_> {
     // ---- Tipos ----
+
+    /// Los valores simples se copian sin contar cuántos los usan, y no hay que
+    /// liberarlos.
+    fn is_plain(&mut self, t: &Ty) -> bool {
+        let inside = match t {
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Pointer => return true,
+            Ty::Opt(t) => return self.is_plain(t),
+            Ty::Struct(..) | Ty::Enum(..) => self.parts(t),
+            _ => return false,
+        };
+        if let Some(known) = self.plain.get(t) {
+            return *known;
+        }
+        // Mientras se averigua, la respuesta segura.
+        self.plain.insert(t.clone(), false);
+        let plain = inside.iter().all(|t| self.is_plain(t));
+        self.plain.insert(t.clone(), plain);
+        plain
+    }
+
+    /// Una copia de un valor que tiene otro dueño.
+    fn retain(&mut self, t: &Ty, value: &str) -> String {
+        match self.is_plain(t) {
+            true => value.into(),
+            false => format!("retain_{}({value})", tag(t)),
+        }
+    }
 
     fn need(&mut self, t: &Ty) {
         if !self.types.insert(t.clone()) {
@@ -505,12 +580,15 @@ impl Gen<'_> {
 
     fn at(&self, s: Span) -> String {
         let source = &self.sources[s.file as usize];
+        if self.parts {
+            return format!("AT${}${}", s.file, source.position(s.start).0);
+        }
         c_string(&format!("{}:{}", source.name, source.position(s.start).0))
     }
 
     fn text(&mut self, s: &str) -> String {
-        let i = self.text_count;
-        self.text_count += 1;
+        self.inner += 1;
+        let i = format!("{}_{}", self.owner, self.inner);
         writeln!(
             self.texts,
             "static struct {{ int64_t rc, len, cap; char data[{}]; }} text{i} = {{ -1, {}, 0, {} }};",
@@ -534,6 +612,7 @@ impl Gen<'_> {
     }
 
     fn func(&mut self, f: Arc<Func>, n: usize) {
+        (self.owner, self.inner, self.temps) = (n, 0, 0);
         let params = self.params(&f);
         let params = if params.is_empty() { "void".into() } else { params.join(", ") };
         let head = format!("static {} fn{n}_{}({params})", ret_type(&f.ret), c_name(f.name));
@@ -602,7 +681,7 @@ impl Gen<'_> {
         let back = if e.ret.is_some() { "return " } else { "" };
         writeln!(
             self.bridge,
-            "extern {ret} c{n}({0}) __asm__(VP_SYMBOL(\"{1}\"));\n{ret} vampire_c{n}({0}) {{ {back}c{n}({2}); }}",
+            "extern {ret} real{n}({0}) __asm__(VP_SYMBOL(\"{1}\"));\n{ret} vampire_c{n}({0}) {{ {back}real{n}({2}); }}",
             list(&params),
             f.name,
             names.join(", ")
@@ -676,8 +755,8 @@ impl Gen<'_> {
     /// Una función escrita como valor. Lleva consigo una copia de las variables
     /// de afuera que usa.
     fn closure(&mut self, f: &Arc<Func>) -> String {
-        self.lifted_count += 1;
-        let n = self.lifted_count;
+        self.inner += 1;
+        let n = format!("{}_{}", self.owner, self.inner);
         let copies: Vec<String> = f
             .captures
             .iter()
@@ -747,7 +826,9 @@ impl Gen<'_> {
     fn constant(&mut self, i: usize, t: &Ty) -> String {
         let func = self.p.consts[i];
         let f = self.p.funcs[func].clone();
-        if let [Stmt::Return(Some(e))] = f.body.as_slice() {
+        // Al probar un programa ninguna se escribe directo: así cambiar una no
+        // cambia a las funciones que la usan.
+        if let ([Stmt::Return(Some(e))], false) = (f.body.as_slice(), self.parts) {
             match &e.kind {
                 Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::Text(_) => return self.expr(e),
                 Kind::Neg(v) if matches!(v.kind, Kind::Float(_)) => return format!("(-{})", self.expr(v)),
@@ -792,7 +873,7 @@ impl Gen<'_> {
     // ---- Bloques ----
 
     fn own(&mut self, name: String, t: &Ty) {
-        if !is_plain(t) {
+        if !self.is_plain(t) {
             self.scopes.last_mut().unwrap().owned.push((name, t.clone()));
         }
     }
@@ -857,7 +938,8 @@ impl Gen<'_> {
                 let p = self.pointer(place, steps);
                 let name = self.func_name(*func, types);
                 let new = self.temp(&place.ty, &format!("{name}(*{p}, {})", v[0]));
-                put!(self, "drop_{}(*{p});\n*{p} = {new};", tag(&place.ty));
+                self.release(vec![(format!("*{p}"), place.ty.clone())]);
+                put!(self, "*{p} = {new};");
                 self.release(owned);
             }
             Stmt::If { cond, then, other } => {
@@ -871,6 +953,9 @@ impl Gen<'_> {
             }
             Stmt::While { cond, body } => {
                 put!(self, "while (1) {{");
+                if self.parts {
+                    put!(self, "if (vp_live_ready) vp_live_apply();");
+                }
                 self.cond(cond, body, true, |g| put!(g, "break;"));
                 put!(self, "}}");
             }
@@ -899,7 +984,8 @@ impl Gen<'_> {
                 let k = format!("k{}", self.temps);
                 put!(self, "for (int64_t {k} = 0; {k} < {l}->len; {k}++) {{");
                 self.open(true);
-                self.declare(*var, &format!("retain_{}({l}->data[{k}])", tag(t)));
+                let v = self.retain(t, &format!("{l}->data[{k}]"));
+                self.declare(*var, &v);
                 self.block(body, false);
                 self.close();
                 put!(self, "}}");
@@ -919,8 +1005,12 @@ impl Gen<'_> {
                     "for (int64_t {i} = 0; {i} < {d}->used; {i}++) {{\nif (!{d}->items[{i}].live) continue;"
                 );
                 self.open(true);
-                self.declare(*key, &format!("retain_{}({d}->items[{i}].k)", tag(k)));
-                self.declare(*value, &format!("retain_{}({d}->items[{i}].v)", tag(v)));
+                let (k, v) = (
+                    self.retain(k, &format!("{d}->items[{i}].k")),
+                    self.retain(v, &format!("{d}->items[{i}].v")),
+                );
+                self.declare(*key, &k);
+                self.declare(*value, &v);
                 self.block(body, false);
                 self.close();
                 put!(self, "}}");
@@ -951,8 +1041,9 @@ impl Gen<'_> {
                     self.open(false);
                     if let Pattern::Case(c, locals) = pattern {
                         for (j, id) in locals.iter().enumerate() {
-                            let t = tag(&self.cur.locals[*id].1);
-                            self.declare(*id, &format!("retain_{t}({v}.u.c{c}.m{j})"));
+                            let t = self.cur.locals[*id].1.clone();
+                            let part = self.retain(&t, &format!("{v}.u.c{c}.m{j}"));
+                            self.declare(*id, &part);
                         }
                     }
                     self.block(body, false);
@@ -992,7 +1083,7 @@ impl Gen<'_> {
             Stmt::Assert(e, span) => self.assert(e, *span),
             Stmt::Expr(e) => {
                 let v = self.expr(e);
-                if !is_plain(&e.ty) {
+                if !self.is_plain(&e.ty) {
                     put!(self, "drop_{}({v});", tag(&e.ty));
                 }
             }
@@ -1060,7 +1151,7 @@ impl Gen<'_> {
             if let Step::Index(e, _) | Step::Key(e, _) = s {
                 let i = self.expr(e);
                 let i = self.temp(&e.ty, &i);
-                if !is_plain(&e.ty) {
+                if !self.is_plain(&e.ty) {
                     self.pending.push((i.clone(), e.ty.clone()));
                 }
                 out.push(i);
@@ -1074,7 +1165,7 @@ impl Gen<'_> {
     fn path(&mut self, p: &Place, steps: &[Step], indices: Vec<String>) -> String {
         for s in &p.steps {
             if let Step::Key(e, _) = s {
-                if !is_plain(&e.ty) {
+                if !self.is_plain(&e.ty) {
                     self.pending.pop();
                 }
             }
@@ -1120,6 +1211,10 @@ impl Gen<'_> {
             return;
         }
         let p2 = self.pointer(p, indices);
+        if self.is_plain(&p.ty) {
+            put!(self, "*{p2} = {v};");
+            return;
+        }
         let old = self.temp(&p.ty, &format!("*{p2}"));
         put!(self, "*{p2} = {v};\ndrop_{}({old});", tag(&p.ty));
     }
@@ -1132,7 +1227,7 @@ impl Gen<'_> {
         let mut out = vec![];
         for e in es {
             let v = self.expr(e);
-            if !is_plain(&e.ty) {
+            if !self.is_plain(&e.ty) {
                 self.pending.push((v.clone(), e.ty.clone()));
             }
             out.push(v);
@@ -1150,13 +1245,13 @@ impl Gen<'_> {
         let start = self.pending.len();
         let mut out = vec![];
         for e in es {
-            if safe && !is_plain(&e.ty) && is_place(e) {
+            if safe && !self.is_plain(&e.ty) && is_place(e) {
                 self.need(&e.ty);
                 out.push(self.read(e, false));
                 continue;
             }
             let v = self.expr(e);
-            if !is_plain(&e.ty) {
+            if !self.is_plain(&e.ty) {
                 self.pending.push((v.clone(), e.ty.clone()));
             }
             out.push(v);
@@ -1167,7 +1262,9 @@ impl Gen<'_> {
 
     fn release(&mut self, owned: Vec<(String, Ty)>) {
         for (v, t) in owned {
-            put!(self, "drop_{}({v});", tag(&t));
+            if !self.is_plain(&t) {
+                put!(self, "drop_{}({v});", tag(&t));
+            }
         }
     }
 
@@ -1199,7 +1296,7 @@ impl Gen<'_> {
             }
             Kind::Local(id) => {
                 let v = self.local(*id);
-                if is_plain(&e.ty) {
+                if self.is_plain(&e.ty) {
                     v
                 } else {
                     self.temp(&e.ty, &format!("retain_{}({v})", tag(&e.ty)))
@@ -1246,7 +1343,8 @@ impl Gen<'_> {
                 let all: String = v.iter().map(|a| format!(", {a}")).collect();
                 let call = format!("{}({p}{all})", self.func_name(*i, types));
                 let r = self.call(&e.ty, &call);
-                let owned = v.into_iter().zip(args).filter(|(_, a)| !is_plain(&a.ty));
+                let plain: Vec<bool> = args.iter().map(|a| self.is_plain(&a.ty)).collect();
+                let owned = v.into_iter().zip(args).zip(plain).filter(|a| !a.1).map(|a| a.0);
                 self.release(owned.map(|(v, a)| (v, a.ty.clone())).collect());
                 r
             }
@@ -1440,11 +1538,12 @@ impl Gen<'_> {
                 _ => unreachable!(),
             };
         }
-        let value = if is_plain(&e.ty) || !keep { path } else { format!("retain_{}({path})", tag(&e.ty)) };
+        let value =
+            if self.is_plain(&e.ty) || !keep { path } else { format!("retain_{}({path})", tag(&e.ty)) };
         let t = self.temp(&e.ty, &value);
         if let Some(v) = owned {
             self.pending.pop();
-            put!(self, "drop_{}({v});", tag(&base.ty));
+            self.release(vec![(v, base.ty.clone())]);
         }
         t
     }

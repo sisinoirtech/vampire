@@ -67,9 +67,18 @@ static void vp_write(const char *data, size_t len) {
     }
 }
 
+#ifdef VP_PARTS
+/* Las partes que se compilan por separado; ver `live.c`. */
+static void *vp_stack_top;
+static void vp_live_start(void);
+extern const char *vp_where(const char *at);
+#else
+#define vp_where(at) (at)
+#endif
+
 static void vp_fail(const char *at, const char *format, ...) {
     vp_flush();
-    fprintf(stderr, "error en %s: ", at);
+    fprintf(stderr, "error en %s: ", vp_where(at));
     va_list args;
     va_start(args, format);
     vfprintf(stderr, format, args);
@@ -739,6 +748,10 @@ static void vp_start(int argc, char **argv) {
     ULONG reserve = 65536;
     SetThreadStackGuarantee(&reserve);
     AddVectoredExceptionHandler(1, vp_on_exception);
+#endif
+#ifdef VP_PARTS
+    vp_stack_top = __builtin_frame_address(0);
+    vp_live_start();
 #endif
     vp_out_line = isatty(1);
     /* La dirección de la pila ya es distinta en cada ejecución. */

@@ -7,7 +7,9 @@ mod check;
 mod codegen;
 mod diag;
 mod lexer;
+mod live;
 mod parser;
+mod parts;
 mod typed;
 
 use diag::{Diag, Source};
@@ -27,6 +29,7 @@ Vampire, un lenguaje de programación.
 Uso:
   vampire new <nombre>            crea un proyecto
   vampire run [archivo] [...]     ejecuta un programa; el resto son sus argumentos
+  vampire live [archivo] [...]    lo ejecuta y aplica tus cambios sin cerrarlo
   vampire build [archivo] [-o x]  crea un ejecutable optimizado
   vampire check [archivo]         revisa el código sin ejecutarlo
   vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
@@ -69,11 +72,18 @@ fn run() {
             let file = if is_file { args.remove(0).into() } else { "main.vamp".into() };
             let (sources, p) = load(file);
             need_molly(&sources, &p);
-            let exe = compile(&to_c(&p, &sources, false), &sources, false);
-            let status =
-                Command::new(&exe.path).args(&args).env("VAMPIRE_DIR", program_dir(&sources)).status();
-            drop(exe);
+            let (links, parts) = split_quick(&to_c(&p, &sources, false, true), &sources);
+            let exe = compile_parts(&parts, &links, &sources);
+            let lines = Lines::new(&parts, &sources);
+            let mut c = Command::new(&exe.path);
+            let status = lines.set(&mut c).args(&args).env("VAMPIRE_DIR", program_dir(&sources)).status();
+            drop((exe, lines));
             exit(code(status.unwrap_or_else(|e| fail(format!("no se pudo ejecutar: {e}")))))
+        }
+        "live" => {
+            let is_file = args.first().is_some_and(|a| Path::new(a).extension().is_some_and(|e| e == "vamp"));
+            let file = if is_file { args.remove(0).into() } else { "main.vamp".into() };
+            live::live(file, args);
         }
         "build" => {
             let mut out = None;
@@ -88,7 +98,7 @@ fn run() {
             let out = out.unwrap_or_else(|| default_output(&file));
             let (sources, p) = load(file);
             need_molly(&sources, &p);
-            let exe = compile(&to_c(&p, &sources, false), &sources, true);
+            let exe = compile(&to_c(&p, &sources, false, false), &sources);
             // Se borra antes el anterior: así se puede reemplazar aunque esté abierto.
             let _ = std::fs::remove_file(&out);
             if let Err(e) = std::fs::copy(&exe.path, &out) {
@@ -138,7 +148,7 @@ fn run() {
         }
         "emit-c" => {
             let (sources, p) = load(only_file(args));
-            print!("{}", to_c(&p, &sources, false).code);
+            print!("{}", to_c(&p, &sources, false, false).code);
         }
         "guide" => print!("{}", include_str!("../docs/lenguaje.md")),
         "clean" => {
@@ -181,8 +191,8 @@ const LISTS: &str = include_str!("../lib/lists.vamp");
 /// Carpeta que aparece en los mensajes sobre esos archivos.
 const LIBRARY_DIR: &str = "<vampire>";
 
-fn to_c(p: &typed::Program, sources: &[Source], tests: bool) -> codegen::Output {
-    codegen::generate(p, sources, tests).unwrap_or_else(|e| fail(e))
+fn to_c(p: &typed::Program, sources: &[Source], tests: bool, parts: bool) -> codegen::Output {
+    codegen::generate(p, sources, tests, parts).unwrap_or_else(|e| fail(e))
 }
 
 /// La carpeta del archivo principal, donde el programa busca sus dibujos y
@@ -409,6 +419,45 @@ impl Drop for TempDir {
     }
 }
 
+/// Un archivo con las líneas del programa, para decir dónde falló.
+struct Lines(PathBuf, #[allow(dead_code)] Option<TempDir>);
+
+impl Lines {
+    /// Queda con los programas guardados, para no crear carpetas cada vez.
+    fn new(parts: &parts::Parts, sources: &[Source]) -> Lines {
+        let text = Lines::text(parts, sources);
+        let name = format!("{}.lineas", cache::hash(text.as_bytes()));
+        if let Some(path) = cache::dir().map(|d| d.join(&name)) {
+            if path.is_file() || std::fs::write(&path, &text).is_ok() {
+                cache::touch(&path);
+                return Lines(path, None);
+            }
+        }
+        let dir = TempDir::new();
+        let lines = Lines(dir.0.join(&name), Some(dir));
+        lines.write(&text);
+        lines
+    }
+
+    fn text(parts: &parts::Parts, sources: &[Source]) -> String {
+        let mut text = String::new();
+        for (place, file, line) in parts.lines() {
+            text += &format!("{place} {}:{line}\n", sources[file as usize].name);
+        }
+        text
+    }
+
+    fn write(&self, text: &str) {
+        if let Err(e) = std::fs::write(&self.0, text) {
+            fail(format!("no se pudo preparar el programa: {e}"));
+        }
+    }
+
+    fn set<'a>(&self, c: &'a mut Command) -> &'a mut Command {
+        c.env("VAMPIRE_LINES", &self.0)
+    }
+}
+
 /// Un programa compilado. Vive en la carpeta de guardados o, si no se puede
 /// usar, en una temporal que se borra con él.
 struct Exe {
@@ -421,68 +470,16 @@ struct Exe {
 }
 
 /// `release` elige entre compilar rápido y crear un programa rápido.
-fn compile(program: &codegen::Output, sources: &[Source], release: bool) -> Exe {
-    let cc = c_compiler();
-    let mut flags: Vec<String> = vec!["-std=gnu11".into(), "-w".into(), "-fno-strict-aliasing".into()];
+/// Compila el programa como un solo código, lo más rápido y chico posible.
+fn compile(program: &codegen::Output, sources: &[Source]) -> Exe {
     // Las funciones chicas se insertan donde se usan: pesa algo más y corre
     // bastante más rápido.
-    let more: &[&str] = match release {
-        true => &["-O2", "-finline-limit=400", "-ffunction-sections", "-fdata-sections"],
-        false => &["-O0"],
-    };
-    flags.extend(more.iter().map(|f| f.to_string()));
-    if let Ok(extra) = std::env::var("VAMPIRE_CFLAGS") {
-        flags.extend(extra.split_whitespace().map(String::from));
-    }
-    let mut build = Build { cc, flags, store: cache::dir().filter(|d| cache::prepare(d)), dir: None };
-
-    // Lo que solo importa al unir las partes.
+    let mut build = Build::new(&["-O2", "-finline-limit=400", "-ffunction-sections", "-fdata-sections"]);
     let mut link: Vec<OsString> = vec![];
-    if release && cfg!(target_os = "linux") {
+    if cfg!(target_os = "linux") {
         link.extend(["-s".into(), "-Wl,--gc-sections".into()]);
     }
-    if cfg!(windows) {
-        // Sin bibliotecas aparte que copiar, y con la misma pila que en Linux.
-        link.push("-static".into());
-        if !build.cc.to_string_lossy().contains("clang") {
-            link.push("-Wl,--stack,8388608".into());
-        }
-    }
-    if !program.bridge.is_empty() {
-        let code = format!("{}{}", include_str!("../runtime/bridge.c"), program.bridge);
-        link.push(build.object(code.as_bytes(), None).into());
-    }
-    let mut libraries: Vec<OsString> = vec![];
-    let mut objects: Vec<PathBuf> = vec![];
-    for (name, file) in &program.links {
-        let from = &sources[*file as usize].name;
-        if !name.ends_with(".c") {
-            if cfg!(windows) {
-                // Las bibliotecas de otros sí pueden venir como `.dll`.
-                libraries.extend(["-Wl,-Bdynamic".into(), format!("-l{name}").into(), "-Wl,-Bstatic".into()]);
-            } else {
-                libraries.push(format!("-l{name}").into());
-            }
-        } else if from.starts_with(LIBRARY_DIR) {
-            let code = LIBRARY_C.iter().find(|l| l.0 == name).unwrap().1;
-            objects.push(build.object(code.as_bytes(), None));
-        } else {
-            let path = Path::new(from).parent().unwrap_or(Path::new("")).join(name);
-            let code = std::fs::read(&path)
-                .unwrap_or_else(|e| build.fail(format!("no se pudo leer `{}`: {e}", path.display())));
-            objects.push(build.object(&code, Some(&path)));
-        }
-    }
-    // Varios archivos pueden usar el mismo `.c`.
-    objects.sort();
-    objects.dedup();
-    link.extend(objects.into_iter().map(OsString::from));
-    link.extend(libraries);
-    if cfg!(target_os = "linux") {
-        link.push("-ldl".into());
-    }
-    link.push("-lm".into());
-
+    link.extend(build.libraries(&program.links, &program.bridge, sources));
     let mut key = build.key(program.code.as_bytes());
     link.iter().for_each(|f| key.add(f));
     let name = format!("{}{}", key.finish(), std::env::consts::EXE_SUFFIX);
@@ -492,24 +489,91 @@ fn compile(program: &codegen::Output, sources: &[Source], release: bool) -> Exe 
         let mut c = Command::new(&b.cc);
         c.args(&b.flags).arg("-o").arg(out).arg(&source).args(&link);
         if let Err(e) = run_cc(&mut c) {
-            // Sin código ajeno, el C que no compila es el que escribió Vampire.
-            b.fail(match program.links.is_empty() {
-                true => {
-                    format!("{e}\nel compilador de C falló; esto es una falla de Vampire, no de tu programa")
-                }
-                false => format!(
-                    "{e}\nno se pudo unir el programa con el código en C; revisa los nombres en `extern` \
-                     y que las bibliotecas estén instaladas"
-                ),
-            });
+            b.link_failed(&e, program.links.is_empty());
         }
     })
+}
+
+/// Divide un programa para probarlo. Entrega también el código en C que usa.
+fn split_quick(program: &codegen::Output, sources: &[Source]) -> (Vec<(String, u32)>, parts::Parts) {
+    let library = |m: usize| sources[m].name.starts_with(LIBRARY_DIR);
+    (program.links.clone(), parts::split(program, library))
+}
+
+fn compile_parts(parts: &parts::Parts, links: &[(String, u32)], sources: &[Source]) -> Exe {
+    compile_units(&parts.units(), &parts.bridge, links, sources)
+}
+
+fn compile_units(units: &[parts::Unit], bridge: &str, links: &[(String, u32)], sources: &[Source]) -> Exe {
+    let mut build = Build::quick();
+    let mut link: Vec<OsString> = vec![];
+    // Lo que está en el programa queda a la vista de los cambios que se le
+    // agreguen mientras está abierto.
+    if cfg!(target_os = "macos") {
+        link.push("-Wl,-export_dynamic".into());
+    } else if cfg!(windows) {
+        link.push("-Wl,--export-all-symbols".into());
+    } else {
+        link.push("-rdynamic".into());
+    }
+    if !cfg!(windows) {
+        link.push("-pthread".into());
+    }
+    let codes: Vec<&str> = units.iter().map(|u| u.code.as_str()).collect();
+    let names: Vec<String> = codes.iter().map(|c| build.key(c.as_bytes()).finish()).collect();
+    link.extend(build.libraries(links, bridge, sources));
+    let mut key = build.key(b"");
+    names.iter().for_each(|n| key.add(n));
+    link.iter().for_each(|f| key.add(f));
+    let name = format!("{}{}", key.finish(), std::env::consts::EXE_SUFFIX);
+    build.once(&name, |b, out| {
+        let objects = b.objects(&names, &codes);
+        let mut c = Command::new(&b.cc);
+        c.arg("-o").arg(out).args(objects).args(&link).args(&b.extra);
+        if cfg!(windows) {
+            let place = b.store.clone().unwrap_or_else(|| b.temp()).join(&name);
+            c.arg(imports(&place));
+        }
+        if let Err(e) = run_cc(&mut c) {
+            b.link_failed(&e, links.is_empty());
+        }
+    })
+}
+
+/// En Windows, una biblioteca que usa cosas de un programa necesita una lista
+/// de lo que ofrece. Va junto a él.
+fn imports(exe: &Path) -> String {
+    format!("-Wl,--out-implib,{}", exe.with_extension("lib").display())
+}
+
+/// Compila funciones nuevas para un programa abierto. `before` son las
+/// bibliotecas que ya abrió.
+fn compile_library(code: &str, exe: &Path, before: &[PathBuf], out: &Path) {
+    let mut build = Build::quick();
+    let source = out.with_extension("c");
+    build.write(&source, code.as_bytes());
+    let mut c = Command::new(&build.cc);
+    // Aquí manda el tiempo de compilar.
+    c.args(&build.flags).args(["-O0", "-shared", "-o"]).arg(out).arg(&source);
+    if cfg!(target_os = "macos") {
+        c.args(["-undefined", "dynamic_lookup"]);
+    } else if cfg!(windows) {
+        c.arg(imports(out)).args(["-Wl,--export-all-symbols", "-static-libgcc"]);
+        c.args([exe].into_iter().chain(before.iter().map(|b| b.as_path())).map(|p| p.with_extension("lib")));
+    } else {
+        c.args(["-nostdlib", "-Wl,-Bsymbolic"]);
+    }
+    if let Err(e) = run_cc(&mut c) {
+        build.link_failed(&e, true);
+    }
 }
 
 /// Las opciones de una compilación y dónde quedan sus resultados.
 struct Build {
     cc: OsString,
     flags: Vec<String>,
+    /// Las que pide quien usa Vampire; también sirven para unir.
+    extra: Vec<String>,
     /// Carpeta de guardados, si se puede usar.
     store: Option<PathBuf>,
     /// Carpeta temporal; se crea solo si hay algo que compilar.
@@ -517,6 +581,130 @@ struct Build {
 }
 
 impl Build {
+    fn new(flags: &[&str]) -> Build {
+        let extra = std::env::var("VAMPIRE_CFLAGS").unwrap_or_default();
+        let extra: Vec<String> = extra.split_whitespace().map(String::from).collect();
+        let basic = ["-std=gnu11", "-w", "-fno-strict-aliasing"];
+        let flags = basic.iter().chain(flags).map(|f| f.to_string()).chain(extra.iter().cloned()).collect();
+        Build { cc: c_compiler(), flags, extra, store: cache::dir().filter(|d| cache::prepare(d)), dir: None }
+    }
+
+    /// Para probar: compilar y correr rápido a la vez. El programa tiene que
+    /// poder saber qué funciones están a medio ejecutar.
+    fn quick() -> Build {
+        let mut flags = vec!["-O1", "-fno-omit-frame-pointer", "-pipe"];
+        if !cfg!(windows) {
+            flags.push("-fPIC");
+        }
+        // Las funciones, en el orden en que se escriben; clang siempre lo hace.
+        if !is_clang(&c_compiler()) {
+            flags.push("-fno-toplevel-reorder");
+        }
+        Build::new(&flags)
+    }
+
+    /// Lo que se une al programa: las bibliotecas y el código en C que usa.
+    fn libraries(&mut self, links: &[(String, u32)], bridge: &str, sources: &[Source]) -> Vec<OsString> {
+        let mut link: Vec<OsString> = vec![];
+        if cfg!(windows) {
+            // Sin bibliotecas aparte que copiar, y con la misma pila que en Linux.
+            link.push("-static".into());
+            if !is_clang(&self.cc) {
+                link.push("-Wl,--stack,8388608".into());
+            }
+        }
+        if !bridge.is_empty() {
+            let code = format!("{}{bridge}", include_str!("../runtime/bridge.c"));
+            link.push(self.object(code.as_bytes(), None).into());
+        }
+        let mut libraries: Vec<OsString> = vec![];
+        let mut objects: Vec<PathBuf> = vec![];
+        for (name, file) in links {
+            let from = &sources[*file as usize].name;
+            if !name.ends_with(".c") {
+                if cfg!(windows) {
+                    // Las bibliotecas de otros sí pueden venir como `.dll`.
+                    libraries.extend([
+                        "-Wl,-Bdynamic".into(),
+                        format!("-l{name}").into(),
+                        "-Wl,-Bstatic".into(),
+                    ]);
+                } else {
+                    libraries.push(format!("-l{name}").into());
+                }
+            } else if from.starts_with(LIBRARY_DIR) {
+                let code = LIBRARY_C.iter().find(|l| l.0 == name).unwrap().1;
+                objects.push(self.object(code.as_bytes(), None));
+            } else {
+                let path = Path::new(from).parent().unwrap_or(Path::new("")).join(name);
+                let code = std::fs::read(&path)
+                    .unwrap_or_else(|e| self.fail(format!("no se pudo leer `{}`: {e}", path.display())));
+                objects.push(self.object(&code, Some(&path)));
+            }
+        }
+        // Varios archivos pueden usar el mismo `.c`.
+        objects.sort();
+        objects.dedup();
+        link.extend(objects.into_iter().map(OsString::from));
+        link.extend(libraries);
+        if cfg!(target_os = "linux") {
+            link.push("-ldl".into());
+        }
+        link.push("-lm".into());
+        link
+    }
+
+    fn link_failed(&mut self, e: &str, own: bool) -> ! {
+        // Sin código ajeno, el C que no compila es el que escribió Vampire.
+        self.fail(match own {
+            true => format!("{e}\nel compilador de C falló; esto es una falla de Vampire, no de tu programa"),
+            false => format!(
+                "{e}\nno se pudo unir el programa con el código en C; revisa los nombres en `extern` \
+                 y que las bibliotecas estén instaladas"
+            ),
+        })
+    }
+
+    /// Compila varias partes a la vez. Las que ya están guardadas se reutilizan.
+    fn objects(&mut self, names: &[String], codes: &[&str]) -> Vec<PathBuf> {
+        let temp = self.temp();
+        let saved = |n: &String| self.store.as_ref().map(|s| s.join(format!("{n}.o")));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::Mutex::new(None);
+        let out: Vec<PathBuf> =
+            names.iter().map(|n| saved(n).unwrap_or_else(|| temp.join(format!("{n}.o")))).collect();
+        let missing: Vec<usize> = (0..names.len()).filter(|i| !out[*i].is_file()).collect();
+        (0..names.len()).filter(|i| !missing.contains(i)).for_each(|i| cache::touch(&out[i]));
+        let work = || {
+            while let Some(&i) = missing.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let source = temp.join(format!("{}.c", names[i]));
+                let built = out[i].with_extension(format!("{}.tmp", std::process::id()));
+                let mut c = Command::new(&self.cc);
+                c.args(&self.flags).arg("-c").arg(&source).arg("-o").arg(&built);
+                let result = std::fs::write(&source, codes[i])
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| run_cc(&mut c))
+                    .and_then(|_| std::fs::rename(&built, &out[i]).map_err(|e| e.to_string()));
+                if let Err(e) = result {
+                    let _ = std::fs::remove_file(&built);
+                    *failed.lock().unwrap() = Some(e);
+                    return;
+                }
+            }
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(missing.len());
+        std::thread::scope(|s| {
+            for _ in 1..threads {
+                s.spawn(work);
+            }
+            work();
+        });
+        if let Some(e) = failed.into_inner().unwrap() {
+            self.link_failed(&e, true);
+        }
+        out
+    }
+
     /// Todo lo que influye en el resultado de compilar `code`.
     fn key(&self, code: &[u8]) -> cache::Key {
         let mut key = cache::Key::default();
@@ -647,6 +835,10 @@ fn c_compiler() -> OsString {
     names.into_iter().find(|n| in_path(n.as_ref()).is_some()).unwrap_or("cc").into()
 }
 
+fn is_clang(cc: &std::ffi::OsStr) -> bool {
+    cfg!(target_os = "macos") || cc.to_string_lossy().contains("clang")
+}
+
 fn in_path(name: &std::ffi::OsStr) -> Option<PathBuf> {
     let mut file = name.to_os_string();
     if Path::new(name).extension().is_none() {
@@ -684,7 +876,9 @@ fn test(file: PathBuf) {
         println!("`{}` no tiene pruebas.", sources[0].name);
         return;
     }
-    let exe = compile(&to_c(&p, &sources, true), &sources, false);
+    let (links, parts) = split_quick(&to_c(&p, &sources, true, true), &sources);
+    let exe = compile_parts(&parts, &links, &sources);
+    let lines = Lines::new(&parts, &sources);
     // Sin permisos, un programa no puede ver nada de afuera: si no cambió, sus
     // pruebas darán lo mismo.
     let mark = exe.path.with_extension("ok");
@@ -697,7 +891,8 @@ fn test(file: PathBuf) {
     let mut failed = 0;
     for (i, (name, _)) in p.tests.iter().enumerate() {
         // Cada prueba corre en su propio proceso: si una falla, las demás siguen.
-        match Command::new(&exe.path).arg(i.to_string()).env("VAMPIRE_DIR", &assets).output() {
+        let mut c = Command::new(&exe.path);
+        match lines.set(&mut c).arg(i.to_string()).env("VAMPIRE_DIR", &assets).output() {
             Ok(o) if o.status.success() => println!("bien   {name}"),
             Ok(o) => {
                 failed += 1;
@@ -712,7 +907,7 @@ fn test(file: PathBuf) {
     if failed == 0 && exe.saved && !p.has_permissions {
         let _ = std::fs::write(&mark, "");
     }
-    drop(exe);
+    drop((exe, lines));
     println!("\n{} bien, {failed} con fallas", count - failed);
     if failed > 0 {
         exit(1);

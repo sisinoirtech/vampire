@@ -27,6 +27,7 @@ molly {
 - **Todo programa empieza en `molly`.** Lo que está dentro de ese bloque se ejecuta al abrirlo.
 - **Los permisos se ven.** Un programa que no declara `use files` en su cabecera no puede tocar archivos: el compilador lo rechaza.
 - **Revisión en microsegundos.** Un archivo de 100 líneas se revisa en unas 0,2 milésimas de segundo.
+- **Los cambios se ven al instante.** Con `vampire live`, guardas el archivo y el juego abierto sigue donde estaba, con el código nuevo. Suele tomar unas 45 milésimas de segundo.
 - **Programas rápidos y chicos.** Se compila a código nativo, sin intérprete ni recolector de basura. Un programa simple pesa unos 15 KB.
 - **Listo para juegos.** Incluye ventana, imágenes, animaciones, sonido, teclado y ratón, cámara, vectores, números al azar y mapas de casillas con búsqueda de caminos.
 - **Se entiende con C.** Puede usar cualquier biblioteca escrita en C, y ese código queda a la vista.
@@ -36,7 +37,7 @@ molly {
 
 _[`examples/isometrico.vamp`](examples/isometrico.vamp): unas 250 líneas, en un ejecutable de 120 KB._
 
-> Vampire recién empieza; esta es la versión 0.4. La sintaxis todavía puede cambiar.
+> Vampire recién empieza; esta es la versión 0.5. La sintaxis todavía puede cambiar.
 
 ## Instalar
 
@@ -63,6 +64,7 @@ cd juego && vampire run
 | Comando | Qué hace |
 |---|---|
 | `vampire run` | Ejecuta el programa |
+| `vampire live` | Lo ejecuta y aplica tus cambios sin cerrarlo |
 | `vampire check` | Revisa el código sin ejecutarlo |
 | `vampire test` | Corre las pruebas |
 | `vampire build` | Crea un ejecutable optimizado |
@@ -82,7 +84,7 @@ cd vampire/editors/vscode && npm run package
 ```
 
 ```bash
-code --install-extension vampire-0.4.0.vsix
+code --install-extension vampire-0.5.0.vsix
 ```
 
 ## Errores que ayudan
@@ -111,8 +113,9 @@ Medido en una máquina virtual Linux x86-64 de 4 núcleos, con gcc 13. Son media
 
 | `vampire run` en un programa chico | Tiempo |
 |---|---|
-| La primera vez | 127 ms |
-| Si el código no cambió | 4 ms |
+| La primera vez que usas Vampire | 260 ms |
+| Después de cambiar algo | 41 ms |
+| Si el código no cambió | 6 ms |
 
 | Ejecutar | Vampire | Rust | Python |
 |---|---|---|---|

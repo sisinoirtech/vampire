@@ -253,3 +253,94 @@ fn windows_images_and_sounds_work() {
         assert_eq!(out, expected, "{}", file.display());
     }
 }
+
+/// Los cambios se aplican sin cerrar el programa, y conservan sus valores.
+#[test]
+fn live_changes_keep_the_program_open() {
+    let dir = std::env::temp_dir().join(format!("vampire-live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("vivo.vamp");
+    let base = "\
+---
+use time
+---
+let TASA = 1
+let TABLA = [TASA, 2]
+struct Caja {
+    n: int
+    fn texto(self) -> text { return \"uno {self.n > 0}\" }
+}
+fn paso(n: int) -> int { return n + 1 }
+molly {
+    var c = Caja(n: 0)
+    while true {
+        c.n = paso(c.n)
+        print(\"{c.texto()} {TABLA} {c.n > 40}\")
+        time.wait(0.01)
+        if c.n > 3000 { panic(\"nadie lo cerró\") }
+    }
+}
+";
+    std::fs::write(&file, base).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vampire"))
+        .arg("live")
+        .arg(&file)
+        .env("VAMPIRE_CACHE_DIR", dir.join("cache"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Todo lo que escriben el programa y `vampire live`, a medida que llega.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let pipes: [Box<dyn std::io::Read + Send>; 2] =
+        [Box::new(child.stdout.take().unwrap()), Box::new(child.stderr.take().unwrap())];
+    for pipe in pipes {
+        let seen = seen.clone();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(pipe)).map_while(Result::ok) {
+                *seen.lock().unwrap() += &(line + "\n");
+            }
+        });
+    }
+    let mut problem = None;
+    let mut wait = |what: &str| {
+        let start = std::time::Instant::now();
+        while problem.is_none() {
+            if seen.lock().unwrap().contains(what) {
+                return;
+            }
+            if start.elapsed().as_secs() > 30 {
+                problem = Some(format!("no apareció `{what}`"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    // Que ya haya contado un rato: así se nota si el valor se pierde.
+    wait("uno true [1, 2] true");
+    let mut code = base.to_string();
+    let mut change = |from: &str, to: &str, what: &str| {
+        seen.lock().unwrap().clear();
+        assert!(code.contains(from));
+        code = code.replace(from, to);
+        std::fs::write(&file, &code).unwrap();
+        wait(what);
+    };
+    change("uno {", "dos {", "dos true [1, 2] true");
+    // Una constante que se calcula a partir de otra, y que usa `molly`.
+    change("TASA = 1", "TASA = 7", "dos true [7, 2] true");
+    change("return n + 1", "return mas(n)", "no existe la función `mas`");
+    change("fn paso", "fn mas(n: int) -> int { return n + 1 }\nfn paso", "Cambio aplicado");
+    change("dos {", "tres {", "tres true [7, 2] true");
+    let same = !seen.lock().unwrap().contains("de nuevo");
+    // Con otra forma los valores no sirven: se abre otra vez.
+    change("    n: int\n", "    n: int\n    m: int = 0\n", "de nuevo");
+    change("tres {", "cuatro {", "cuatro true [7, 2] false");
+    change("return n + 1", "panic(\"adiós\")", "se cerró por un error");
+    let end = seen.lock().unwrap().clone();
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(problem, None, "{end}");
+    assert!(same, "un cambio simple cerró el programa");
+    assert!(end.contains("vivo.vamp:11: adiós"), "{end}");
+}

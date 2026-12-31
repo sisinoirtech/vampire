@@ -1,6 +1,6 @@
 # Hacia dónde va Vampire
 
-La meta es que cualquiera pueda hacer un videojuego rápido en un lenguaje fácil de leer. Se avanza por módulos, y cada uno termina con una prueba concreta: si no la pasa, no se sigue con el próximo.
+La meta es que cualquiera pueda hacer un videojuego rápido en un lenguaje fácil de leer. Se avanza por módulos, y cada uno termina con una prueba concreta: si no la pasa, no se sigue con el próximo. Las librerías van aparte y crecen con ellos.
 
 Dos reglas valen para todos:
 
@@ -12,7 +12,7 @@ Dos reglas valen para todos:
 | 1 | Lenguaje completo | Escribir bibliotecas útiles solo en Vampire | Listo |
 | 2 | Puente con C | Abrir una ventana con SDL | Listo |
 | 3 | Juegos | Un personaje isométrico camina, choca y recoge un objeto | [Listo](../examples/isometrico.vamp); se sigue ampliando |
-| 4 | Velocidad | Ver un cambio en el juego en menos de 50 ms | |
+| 4 | Velocidad | Ver un cambio en el juego en menos de 50 ms | Listo |
 | 5 | Instalar y compartir | Alguien nuevo ejecuta su primer programa en 5 minutos | |
 | 6 | Conexión | Una tabla de puntajes en línea | |
 | 7 | Web | El sitio de Vampire hecho en Vampire | |
@@ -42,15 +42,15 @@ Dos reglas valen para todos:
 - [x] Letras simples con tildes
 - [ ] Tipografías propias
 - [ ] Música en OGG, que pesa diez veces menos
-- [ ] Colisiones entre figuras
+- [ ] Física: choques, gravedad, rebotes y empujes
 - [ ] Guardar y cargar partidas
 - [ ] Mapas hechos con un editor como Tiled
 
 ## 4. Velocidad
 
-- [ ] Compilar para probar sin esperar a `gcc`
-- [ ] Recordar entre una revisión y otra lo que no cambió
-- [ ] Cambiar código con el juego abierto
+- [x] Recompilar solo las funciones que cambiaron
+- [x] Cambiar código con el juego abierto: `vampire live`
+- [ ] Compilar para probar sin `gcc`
 - [ ] Listas que guardan cada campo por separado
 
 ## 5. Instalar y compartir
@@ -77,7 +77,7 @@ Dos reglas valen para todos:
 
 ## Límites conocidos
 
-- La primera ejecución después de cada cambio espera a gcc o clang.
+- Con `vampire live`, un cambio en `molly` o en los campos de un `struct` abre el programa de nuevo.
 - `.remove(0)` y `.contains()` recorren la lista completa.
 - `len(texto)` cuenta las letras una por una.
 - Una función guardada como valor no puede cambiar las variables de afuera.

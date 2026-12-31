@@ -115,6 +115,7 @@ impl<'d> Body<'d> {
         };
         let func = Func {
             name: sig.name,
+            module,
             params: sig.params.len(),
             changes_self: sig.this == SelfKind::Change,
             locals: b.f.locals,
@@ -1033,6 +1034,7 @@ impl<'d> Body<'d> {
         let ty = Ty::Fn(types.into(), Box::new(f.ret.clone()));
         let func = Func {
             name: "fn",
+            module: self.module,
             params: params.len(),
             changes_self: false,
             locals: f.locals,
