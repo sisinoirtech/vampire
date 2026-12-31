@@ -1,0 +1,342 @@
+---
+use files
+import camera, cloth2d, geometry, image, math, window
+import juego
+---
+
+// Molly, armada con piezas: el cuerpo se mueve con poses que se funden entre sí, y la
+// capa y el pelo son telas con física.
+
+// Cuánto mide en el mundo un punto de los dibujos originales, y de los que se cargan.
+let S = 0.0545
+let K = 0.2
+
+// Los ángulos de cada parte, en grados. Cero es colgando hacia abajo y positivo es hacia
+// delante. Los codos y las rodillas dicen cuánto se doblan.
+pub struct Pose {
+    torso: float = 0
+    cabeza: float = 0
+    brazo: float = 0
+    codo: float = 0
+    brazo2: float = 0
+    codo2: float = 0
+    muslo: float = 0
+    rodilla: float = 0
+    muslo2: float = 0
+    rodilla2: float = 0
+    // Giro del cuerpo entero.
+    vuelta: float = 0
+
+    fn hacia(self, o: Pose, t: float) -> Pose {
+        let m = (a: float, b: float) => a + (b - a) * t
+        return Pose(
+            torso: m(self.torso, o.torso),
+            cabeza: m(self.cabeza, o.cabeza),
+            brazo: m(self.brazo, o.brazo),
+            codo: m(self.codo, o.codo),
+            brazo2: m(self.brazo2, o.brazo2),
+            codo2: m(self.codo2, o.codo2),
+            muslo: m(self.muslo, o.muslo),
+            rodilla: m(self.rodilla, o.rodilla),
+            muslo2: m(self.muslo2, o.muslo2),
+            rodilla2: m(self.rodilla2, o.rodilla2),
+            vuelta: m(self.vuelta, o.vuelta),
+        )
+    }
+}
+
+// Una curva cerrada que pasa por todos los valores, sin esquinas.
+fn ciclo(v: list[float], t: float) -> float {
+    let n = len(v)
+    let u = (t - float(math.floor(t))) * float(n)
+    let i = math.floor(u)
+    let f = u - float(i)
+    let (a, b, c, d) = (v[(i + n - 1) % n], v[i % n], v[(i + 1) % n], v[(i + 2) % n])
+    return b + 0.5 * f * (c - a + f * (2.0 * a - 5.0 * b + 4.0 * c - d + f * (3.0 * (b - c) + d - a)))
+}
+
+//                 pisa  apoya  pasa empuja sale  recoge pasa  estira
+let MUSLO = [36.0, 20.0, -4.0, -28.0, -24.0, 12.0, 46.0, 50.0]
+let RODILLA = [16.0, 30.0, 20.0, 12.0, 62.0, 104.0, 84.0, 34.0]
+
+pub fn correr(t: float) -> Pose {
+    let vaiven = math.sin(t * math.TAU + 0.5)
+    return Pose(
+        torso: 15.0 + 2.5 * math.sin(t * math.TAU * 2.0),
+        cabeza: 2.0 - 2.0 * math.sin(t * math.TAU * 2.0 + 0.6),
+        brazo: -8.0 - 52.0 * vaiven,
+        codo: 72.0 - 22.0 * vaiven,
+        brazo2: -8.0 + 52.0 * vaiven,
+        codo2: 72.0 + 22.0 * vaiven,
+        muslo: ciclo(MUSLO, t),
+        rodilla: ciclo(RODILLA, t),
+        muslo2: ciclo(MUSLO, t + 0.5),
+        rodilla2: ciclo(RODILLA, t + 0.5),
+    )
+}
+
+fn quieta(t: float) -> Pose {
+    let r = math.sin(t * 2.1)
+    return Pose(torso: 1.0 + r * 1.1, cabeza: -r * 1.4, brazo: -6.0 + r * 2.5, codo: 10.0 + r * 2.0, brazo2: 8.0 - r * 2.0, codo2: 12, muslo: 3, rodilla: 4, muslo2: 9, rodilla2: 7)
+}
+// Quieta un buen rato, se tapa la cara con la capa.
+fn misterio(t: float) -> Pose {
+    let r = math.sin(t * 1.6)
+    return Pose(torso: 3.0 + r, cabeza: 7, brazo: 62.0 + r * 2.0, codo: 88, brazo2: 14, codo2: 20, muslo: 2, rodilla: 4, muslo2: 11, rodilla2: 8)
+}
+
+let SUBE = Pose(torso: 6, cabeza: -9, brazo: -58, codo: 35, brazo2: 112, codo2: 32, muslo: 58, rodilla: 82, muslo2: -16, rodilla2: 26)
+let CAE = Pose(torso: 3, cabeza: 9, brazo: -88, codo: 22, brazo2: 96, codo2: 26, muslo: 30, rodilla: 52, muslo2: -14, rodilla2: 38)
+let BOLITA = Pose(torso: 42, cabeza: 24, brazo: 34, codo: 92, brazo2: 48, codo2: 88, muslo: 104, rodilla: 122, muslo2: 88, rodilla2: 116)
+let EMBISTE = Pose(torso: 66, cabeza: -46, brazo: -34, codo: 8, brazo2: 88, codo2: 6, muslo: -44, rodilla: 14, muslo2: -62, rodilla2: 30)
+let MURO = Pose(torso: -7, cabeza: 12, brazo: 74, codo: 66, brazo2: 122, codo2: 26, muslo: 62, rodilla: 96, muslo2: 14, rodilla2: 52)
+let AGACHADA = Pose(torso: 30, cabeza: -12, brazo: -38, codo: 42, brazo2: 34, codo2: 40, muslo: 66, rodilla: 104, muslo2: 38, rodilla2: 92)
+
+struct Pieza {
+    dibujo: window.Image
+    // Dónde se une a la anterior, en puntos del dibujo original.
+    eje: geometry.Vec2
+}
+
+struct Parte {
+    pieza: Pieza
+    lugar: geometry.Vec2
+    giro: float
+    sombra: float
+}
+
+pub struct Marioneta {
+    private cara: Pieza
+    private torso: Pieza
+    private broche: Pieza
+    private brazo: Pieza
+    private mano: Pieza
+    private muslo: Pieza
+    private pierna: Pieza
+    private dibujo_pelo: window.Image
+    private dibujo_capa: window.Image
+    pelo: cloth2d.Cloth
+    capa: cloth2d.Cloth
+    pose: Pose = Pose()
+    // 1 mira a la derecha y -1 a la izquierda; al darse vuelta pasa por el medio.
+    lado: float = 1
+    // Aplastada al caer, estirada al saltar.
+    alto: float = 1
+    private alto_v: float = 0
+    paso: float = 0
+    private tiempo: float = 0
+    private ocio: float = 0
+    private golpe: float = 9
+    private giro: float = 9
+    pies: geometry.Vec2 = geometry.Vec2()
+    private cadera: geometry.Vec2 = geometry.Vec2()
+    // Si en este cuadro apoyó un pie.
+    piso: bool = false
+
+    fn salta(var self, en_aire: bool) {
+        self.alto_v += 3.4
+        if en_aire { self.giro = 0 }
+    }
+    fn aterriza(var self, fuerza: float) {
+        self.golpe = 0
+        self.alto_v -= math.clamp(fuerza / 190, 1.5, 5.5)
+    }
+
+    // `lugar` es donde se ve ahora: entre dos pasos del juego, para que nada salte.
+    fn actualizar(var self, j: juego.Juego, lugar: geometry.Vec2, dt: float) {
+        let h = j.heroina
+        let v = h.velocity
+        self.tiempo += dt
+        self.golpe += dt
+        self.giro += dt
+        self.piso = false
+        self.pies = lugar + geometry.vec2(0, juego.MEDIO.y)
+        let lado = if h.wall != 0 and not h.on_floor and v.y > 0 { h.wall } else { h.facing }
+        self.lado = math.approach(self.lado, float(lado), dt * 15)
+
+        let rapido = abs(v.x)
+        var meta = quieta(self.tiempo)
+        var prisa = 16.0
+        if h.is_dashing {
+            meta = EMBISTE
+            prisa = 40
+            self.giro = 9
+        } elif h.on_floor {
+            self.giro = 9
+            let antes = self.paso
+            // El paso avanza con la distancia: los pies no resbalan.
+            self.paso += rapido * dt / 205.0
+            if rapido > 40 {
+                meta = meta.hacia(correr(self.paso), math.clamp(rapido / 260, 0, 1))
+                prisa = 26
+                self.piso = math.floor(antes * 2.0) != math.floor(self.paso * 2.0)
+                self.ocio = 0
+            } else {
+                self.ocio += dt
+                if self.ocio > 5 { meta = misterio(self.tiempo) }
+                if self.ocio > 5 { prisa = 5 }
+            }
+            let g = 1.0 - math.clamp(self.golpe / 0.22, 0, 1)
+            if g > 0 { meta = meta.hacia(AGACHADA, g * (if rapido > 120 { 0.4 } else { 0.85 })) }
+        } elif h.wall != 0 and v.y > 0 {
+            meta = MURO
+            self.giro = 9
+        } elif self.giro < 0.42 {
+            meta = BOLITA
+            prisa = 24
+        } else {
+            // De subir a caer, según la velocidad.
+            meta = SUBE.hacia(CAE, math.smoothstep(-260, 260, v.y))
+            prisa = 13
+        }
+        meta.vuelta = 0
+        self.pose = self.pose.hacia(meta, 1.0 - math.exp(-prisa * dt))
+        self.pose.vuelta = if self.giro < 0.42 { 360.0 * math.smoothstep(0, 0.42, self.giro) } else { 0 }
+
+        // Un resorte: se aplasta y vuelve.
+        let paso = min(dt, 0.033)
+        self.alto_v += (1.0 - self.alto) * 620.0 * paso
+        self.alto_v *= math.exp(-15.0 * paso)
+        self.alto = math.clamp(self.alto + self.alto_v * paso, 0.72, 1.22)
+
+        self.apoyar(h.on_floor)
+        self.telas(j, dt)
+    }
+
+    // La cadera queda a la altura en que el pie más bajo toca el piso.
+    private fn apoyar(var self, en_piso: bool) {
+        self.cadera = geometry.Vec2()
+        var bajo = 0.0
+        for p in self.partes() {
+            if p.pieza.dibujo.id == self.pierna.dibujo.id { for q in [geometry.vec2(25, 545), geometry.vec2(215, 540)] { bajo = max(bajo, self.punto(p, q).y) } }
+        }
+        let largo = 840.0 * S
+        // En el aire las piernas se recogen, y el cuerpo no salta de golpe.
+        self.cadera = self.pies + geometry.vec2(0, if en_piso { -bajo } else { -max(bajo, largo * 0.9) })
+    }
+
+    private fn telas(var self, j: juego.Juego, dt: float) {
+        let aire = geometry.vec2(math.sin(self.tiempo * 1.3) * 26 + math.sin(self.tiempo * 3.1) * 12, 0)
+        let (cuello, inclina) = self.cuello()
+        let (nuca, gira) = self.cabeza()
+        self.capa.wind = aire
+        self.pelo.wind = aire
+        self.capa.floor = if j.heroina.on_floor { self.pies.y - 1.5 } else { 1.0e9 }
+        self.capa.update(cloth2d.Hanger(at: cuello, scale: S / K, angle: inclina * 0.6, side: self.lado_firme()), dt)
+        self.pelo.update(cloth2d.Hanger(at: nuca, scale: S / K, angle: gira, side: self.lado_firme()), dt)
+    }
+
+    // Nunca queda de canto del todo.
+    private fn lado_firme(self) -> float { return if abs(self.lado) < 0.12 { if self.lado < 0 { -0.12 } else { 0.12 } } else { self.lado } }
+
+    // Todo gira y se aplasta junto, alrededor del centro del cuerpo.
+    private fn mundo(self, p: geometry.Vec2) -> geometry.Vec2 {
+        var q = p
+        if self.pose.vuelta != 0 {
+            let c = geometry.vec2(0, -8)
+            q = (q - c).rotated(math.to_radians(self.pose.vuelta)) + c
+        }
+        let base = self.pies.y - self.cadera.y
+        let y = base + (q.y - base) * self.alto
+        return self.cadera + geometry.vec2(q.x * self.lado_firme() * (1.0 + (1.0 - self.alto) * 0.5), y)
+    }
+    private fn punto(self, p: Parte, q: geometry.Vec2) -> geometry.Vec2 { return self.mundo(p.lugar + girado((q - p.pieza.eje) * S, p.giro)) }
+
+    private fn cuello(self) -> (geometry.Vec2, float) {
+        let a = -math.to_radians(self.pose.torso)
+        return (self.mundo(girado(geometry.vec2(-30, -505) * S, a)), -a)
+    }
+    private fn cabeza(self) -> (geometry.Vec2, float) {
+        let t = -math.to_radians(self.pose.torso)
+        let a = t - math.to_radians(self.pose.cabeza)
+        return (self.mundo(girado(geometry.vec2(8, -572) * S, t)), -a + math.to_radians(self.pose.vuelta))
+    }
+
+    // Las piezas, de atrás hacia delante.
+    private fn partes(self) -> list[Parte] {
+        let p = self.pose
+        let g = (n: float) => math.to_radians(n)
+        let t = -g(p.torso)
+        let en = (x: float, y: float) => girado(geometry.vec2(x, y) * S, t)
+        let miembro = (a: Pieza, b: Pieza, desde: geometry.Vec2, uno: float, dos: float, codo: geometry.Vec2, sombra: float) => [
+            Parte(pieza: a, lugar: desde, giro: uno, sombra: sombra),
+            Parte(pieza: b, lugar: desde + girado((codo - a.eje) * S, uno), giro: dos, sombra: sombra),
+        ]
+        var out: list[Parte] = []
+        let hombro = en(72, -425)
+        for q in miembro(self.brazo, self.mano, hombro, g(p.brazo2) + t * 0.5, g(p.brazo2 + p.codo2) + t * 0.5, geometry.vec2(46, 290), 0.62) { out.push(q) }
+        for q in miembro(self.muslo, self.pierna, geometry.vec2(38, 4) * S, g(p.muslo2), g(p.muslo2 - p.rodilla2), geometry.vec2(86, 432), 0.62) { out.push(q) }
+        for q in miembro(self.muslo, self.pierna, geometry.vec2(-22, 4) * S, g(p.muslo), g(p.muslo - p.rodilla), geometry.vec2(86, 432), 1) { out.push(q) }
+        out.push(Parte(pieza: self.torso, lugar: geometry.Vec2(), giro: t, sombra: 1))
+        out.push(Parte(pieza: self.broche, lugar: en(52, -478), giro: t, sombra: 1))
+        out.push(Parte(pieza: self.cara, lugar: en(8, -572), giro: t - g(p.cabeza), sombra: 1))
+        for q in miembro(self.brazo, self.mano, en(-82, -408), g(p.brazo) + t * 0.5, g(p.brazo + p.codo) + t * 0.5, geometry.vec2(46, 290), 1) { out.push(q) }
+        return out
+    }
+
+    fn dibujar(self, w: window.Window, c: camera.Camera, color: window.Color = window.WHITE) {
+        let ver = (p: geometry.Vec2) => c.to_screen(p)
+        self.capa.draw_from(w, self.dibujo_capa, ver, color)
+        self.pelo.draw_from(w, self.dibujo_pelo, ver, color)
+        for p in self.partes() {
+            let ancho = float(p.pieza.dibujo.width) / K
+            let alto = float(p.pieza.dibujo.height) / K
+            let t = color.shade(p.sombra)
+            let e = (x: float, y: float) => window.Corner(at: c.to_screen(self.punto(p, geometry.vec2(x * ancho, y * alto))), uv: geometry.vec2(x, y), color: t)
+            w.mesh(p.pieza.dibujo, [e(0, 0), e(1, 0), e(1, 1), e(0, 1)], [0, 1, 2, 0, 2, 3])
+        }
+    }
+
+    fn aparecer(var self, j: juego.Juego) {
+        self.pose = quieta(0)
+        self.pies = j.lugar() + geometry.vec2(0, juego.MEDIO.y)
+        self.lado = 1
+        self.apoyar(true)
+        let (cuello, a) = self.cuello()
+        let (nuca, b) = self.cabeza()
+        self.capa.reset(cloth2d.Hanger(at: cuello, scale: S / K, angle: a * 0.6))
+        self.pelo.reset(cloth2d.Hanger(at: nuca, scale: S / K, angle: b))
+    }
+}
+
+// Girado hacia delante: el cero cuelga hacia abajo.
+fn girado(p: geometry.Vec2, a: float) -> geometry.Vec2 {
+    let (s, c) = (math.sin(a), math.cos(a))
+    return geometry.vec2(p.x * c + p.y * s, p.y * c - p.x * s)
+}
+
+pub fn armar(carpeta: text) -> Marioneta or Error {
+    let pieza = (n: text) => suave("{carpeta}/{n}.png")
+    let capa = try image.read("{carpeta}/capa.png")
+    let pelo = try image.read("{carpeta}/cabeza.png")
+    var tela = cloth2d.cut(capa, 6, 11, geometry.vec2(360, 95) * K, 120.0 * K)
+    tela.gravity = geometry.vec2(0, 1150)
+    tela.drag = 3.4
+    tela.memory = 0.8
+    var melena = cloth2d.cut(pelo, 5, 9, geometry.vec2(345, 340) * K, 300.0 * K)
+    melena.gravity = geometry.vec2(0, 1000)
+    melena.drag = 2.6
+    melena.memory = 9
+    melena.turns = 0
+    melena.folds = 0.15
+    return Marioneta(
+        cara: Pieza(dibujo: try pieza("cara"), eje: geometry.vec2(345, 340)),
+        broche: Pieza(dibujo: try pieza("cuello"), eje: geometry.vec2(478, 92)),
+        torso: Pieza(dibujo: try pieza("torso"), eje: geometry.vec2(137, 597)),
+        brazo: Pieza(dibujo: try pieza("brazo"), eje: geometry.vec2(66, 62)),
+        mano: Pieza(dibujo: try pieza("mano"), eje: geometry.vec2(48, 36)),
+        muslo: Pieza(dibujo: try pieza("muslo"), eje: geometry.vec2(108, 95)),
+        pierna: Pieza(dibujo: try pieza("pierna"), eje: geometry.vec2(98, 62)),
+        dibujo_pelo: try suave("{carpeta}/cabeza.png"),
+        dibujo_capa: try suave("{carpeta}/capa.png"),
+        pelo: melena,
+        capa: tela,
+    )
+}
+
+// Un dibujo que se ve suave a cualquier tamaño.
+pub fn suave(ruta: text) -> window.Image or Error {
+    let i = try image.load(ruta)
+    i.set_smooth(true)
+    return i
+}

@@ -210,6 +210,63 @@ molly {
 
 `tilemap` abre mapas hechos con [Tiled](https://www.mapeditor.org) y [LDtk](https://ldtk.io). Para crear mundos con código están `worldgen`, `noise`, `grid`, `hexgrid` y `autotile`.
 
+### Una cámara que sabe filmar
+
+Seguir al personaje es fácil; que se vea bien es otra cosa. `camera.Operator` se adelanta hacia donde corres, no sube con cada saltito, mira hacia abajo cuando caes y se aleja cuando todo va rápido.
+
+```vampire
+---
+import window, camera, geometry, physics2d, platformer
+---
+
+molly {
+    var w = try window.open("Persecución", 960, 540)
+    var mundo = physics2d.World(gravity: geometry.Vec2())
+    mundo.add(physics2d.wall(geometry.vec2(3000, 400), 6000, 80))
+    let yo = mundo.add(physics2d.Body(position: geometry.vec2(100, 300), shape: physics2d.box(20, 40), mass: 0))
+    var heroe = platformer.Hero(speed: 400)
+
+    var vista = camera.Camera(view: geometry.vec2(960, 540))
+    var filma = camera.Operator(zoom: 1.4, fast_zoom: 1.1)
+
+    while w.next_frame() {
+        let b = platformer.Buttons(move: if w.is_down("right") { 1 } else { 0 }, jump: w.is_down("space"))
+        (mundo, heroe) = platformer.step(mundo, yo, heroe, b, w.dt)
+        let lugar = mundo.bodies[yo].position
+        vista = filma.follow(vista, lugar, heroe.velocity, heroe.on_floor, w.dt)
+        w.clear(window.rgb(20, 18, 40))
+        for i in 0..60 { w.circle(vista.to_screen(geometry.vec2(float(i) * 100, 340)), 6, window.WHITE) }
+        w.circle(vista.to_screen(lugar), 20 * vista.zoom, window.rgb(214, 19, 44))
+    }
+}
+```
+
+### Capas y pelo que se mueven solos
+
+`cloth2d` toma un dibujo, lo recorta y lo cuelga de tu personaje. Ondea al correr, se levanta al caer y se queda quieto cuando paras. No dibujas ni un cuadro de más.
+
+```vampire
+---
+use files
+import window, cloth2d, geometry, image
+---
+
+molly {
+    var w = try window.open("Capa", 960, 540)
+    let dibujo = try image.read("capa.png")
+    let capa = try dibujo.to_image()
+    var tela = cloth2d.cut(dibujo, 6, 10, geometry.vec2(70, 5))
+
+    while w.next_frame() {
+        tela.update(cloth2d.Hanger(at: w.mouse()), w.dt)
+        w.clear(window.rgb(20, 18, 40))
+        tela.draw(w, capa)
+    }
+}
+```
+
+Con `memory` alto vuelve a su forma y sirve para el pelo; con `wind` sopla el viento. Míralas juntas en [Molly](../../examples/molly), un juego completo.
+
 ## Efectos
 
 ```vampire

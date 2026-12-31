@@ -1,0 +1,1090 @@
+---
+use files
+import audio, camera, color, drawing, effects2d, font, geometry, image, math, particles, random, window
+import juego, marioneta
+---
+
+// Todo lo que se ve y se oye: el bosque en capas, las luces, la niebla, la cámara y los
+// efectos. No decide nada del juego: solo lo mira.
+
+pub let ANCHO = 1920.0
+pub let ALTO = 1080.0
+let C = juego.CASILLA
+let FONDO = float(juego.ALTO_MAPA) * C
+
+struct Tramo {
+    desde: int
+    hasta: int
+    fila: int
+    // Donde termina hacia abajo; el muro puede flotar.
+    fin: int
+    muro: bool
+    // Si a ese lado queda a la vista.
+    izquierda: bool
+    derecha: bool
+}
+
+struct Luz {
+    lugar: geometry.Vec2
+    radio: float
+    r: float
+    g: float
+    b: float
+}
+
+struct Fantasma {
+    figura: marioneta.Marioneta
+    vida: float
+}
+
+struct Letrero {
+    x: float
+    y: float
+    teclado: text
+    mando: text
+}
+
+fn tinte(r: int, g: int, b: int, a: int) -> window.Color { return window.Color(r: r, g: g, b: b, a: a) }
+
+pub struct Escena {
+    w: window.Window
+    vista: camera.Camera
+    filma: camera.Operator
+    ella: marioneta.Marioneta
+    dibujos: dict[text, window.Image]
+    titulo: font.Font
+    letra: font.Font
+    sonidos: dict[text, audio.Sound]
+    private brillo: window.Image
+    private niebla: window.Image
+    private tramos: list[Tramo] = []
+    private luces: list[Luz] = []
+    private fantasmas: list[Fantasma] = []
+    private polvo: particles.Emitter
+    private chispas: particles.Emitter
+    private humo: particles.Emitter
+    private ceniza: particles.Emitter
+    private luciernagas: particles.Emitter
+    private hojas: particles.Emitter
+    private destello: effects2d.Flash = effects2d.Flash()
+    cortina: effects2d.Transition = effects2d.Transition(color: tinte(8, 6, 14, 255), time: 0.55)
+    freno: effects2d.HitStop = effects2d.HitStop()
+    private ondas: list[effects2d.Shockwave] = []
+    tiempo: float = 0
+    // Entre el paso anterior del juego y el que viene.
+    private antes: geometry.Vec2 = geometry.Vec2()
+    private ahora: geometry.Vec2 = geometry.Vec2()
+    lugar: geometry.Vec2 = geometry.Vec2()
+    private entre: float = 0
+    private prendido: list[float] = []
+    private caido: list[float] = []
+    private bicho: float = 0
+    private aletea: float = 0
+    private late: float = 0
+    private alba: float = 0
+    private aviso: float = 9
+    private musica: audio.Voice? = none
+    private suena: text = ""
+    private arde: audio.Voice? = none
+    private dado: random.Random = random.from_seed(5)
+    con_mando: bool = false
+
+    fn oir(self, cual: text, fuerza: float = 0.6, tono: float = 1) { if let s = self.sonidos[cual] { s.play_with(audio.Playback(volume: fuerza, pitch: tono)) } }
+    fn varia(var self, cuanto: float) -> float { return 1.0 + (self.dado.float() - 0.5) * cuanto }
+
+    private fn dibujo(self, nombre: text) -> window.Image { return self.dibujos[nombre] ?? self.brillo }
+
+    // Cambia de canción fundiendo una con otra.
+    fn tocar(var self, cual: text) {
+        if self.suena == cual { return }
+        // Sin una canción propia para huir, la del bosque se acelera.
+        if self.sonidos["persecucion"] == none and (cual == "persecucion" or cual == "bosque" and self.suena == "persecucion") {
+            self.suena = cual
+            if let m = self.musica {
+                m.set_pitch(if cual == "bosque" { 1 } else { 1.07 })
+                m.set_volume(if cual == "bosque" { 0.55 } else { 0.75 })
+            }
+            return
+        }
+        self.suena = cual
+        if let m = self.musica { m.fade_out(1.2) }
+        self.musica = if let s = self.sonidos[cual] { s.play_with(audio.Playback(volume: 0.55, repeat: cual != "final", bus: audio.MUSIC, fade_in: 0.8)) } else { none }
+    }
+
+    fn empezar(var self, j: juego.Juego) {
+        self.lugar = j.lugar()
+        self.antes = self.lugar
+        self.ahora = self.lugar
+        self.ella.aparecer(j)
+        self.vista = self.filma.cut_to(self.vista, self.lugar)
+        self.prendido = j.faroles.map((f) => 0.0)
+        self.caido = j.fragiles.map((f) => 0.0)
+        self.tramos = tramos()
+        self.fantasmas = []
+        self.alba = 0
+        self.aviso = 9
+        self.cien = 9
+    }
+
+    // Después de cada paso del juego: escucha lo que pasó.
+    fn contar(var self, j: juego.Juego) {
+        self.antes = self.ahora
+        self.ahora = j.lugar()
+        if self.antes.distance(self.ahora) > 90 { self.antes = self.ahora }
+        for a in j.avisos {
+            match a {
+                Salto(p, aire): {
+                    self.ella.salta(aire)
+                    self.oir(if aire { "doble" } else { "salto" }, 0.5, self.varia(0.12))
+                    self.polvo.at = p
+                    self.polvo.burst(if aire { 0 } else { 9 })
+                    if aire { self.ondas.push(effects2d.Shockwave(at: p, radius: 44, life: 0.28, width: 3, color: tinte(190, 200, 255, 120), squash: 0.35)) }
+                }
+                Muro(p): {
+                    self.ella.salta(false)
+                    self.oir("salto", 0.5, 1.15)
+                    self.polvo.at = p
+                    self.polvo.burst(8)
+                }
+                Cae(p, fuerza): {
+                    self.ella.aterriza(fuerza)
+                    self.oir("cae", math.clamp(fuerza / 1500, 0.15, 0.7), self.varia(0.15))
+                    self.polvo.at = p
+                    self.polvo.burst(math.round(math.clamp(fuerza / 60, 4, 18)))
+                    if fuerza > 900 { self.vista.shake(5) }
+                }
+                Embiste(p): {
+                    self.oir("embiste", 0.6, self.varia(0.08))
+                    self.vista.shake(4)
+                    self.chispas.at = p
+                    self.chispas.burst(14)
+                }
+                Murcielago(p, entra): {
+                    self.humo.at = p
+                    self.humo.burst(14)
+                    if entra {
+                        self.bicho = 0
+                        self.oir("murcielago", 0.45, self.varia(0.1))
+                    }
+                }
+                Gota(p): {
+                    self.late = 1
+                    if j.junta == juego.META {
+                        self.cien = 0
+                        self.oir("farol", 0.6, 1.2)
+                    }
+                    self.oir("gota", 0.3, 1.0 + float(j.junta % 10) * 0.05)
+                    self.chispas.at = p
+                    self.chispas.burst(5)
+                }
+                Rebota(p): {
+                    self.ella.salta(false)
+                    self.oir("rebota", 0.7, self.varia(0.08))
+                    self.vista.shake(5)
+                    self.chispas.at = p
+                    self.chispas.burst(10)
+                    self.polvo.at = p
+                    self.polvo.burst(14)
+                    for i in 0..len(j.hongos) { if j.hongos[i].distance(p) < 2 { self.golpe_hongo = (i, 0) } }
+                }
+                Farol(p): {
+                    self.aviso = 0
+                    self.oir("farol", 0.6)
+                    self.ceniza.at = p - geometry.vec2(-14, 40)
+                    self.ceniza.burst(26)
+                    self.ondas.push(effects2d.Shockwave(at: p - geometry.vec2(-14, 40), radius: 110, life: 0.5, width: 3, color: tinte(255, 190, 90, 70)))
+                }
+                Quiebra(p): {
+                    self.oir("quiebra", 0.6, self.varia(0.2))
+                    self.polvo.at = p
+                    self.polvo.burst(16)
+                }
+                Vence(p): {
+                    self.oir("vence", 0.6, self.varia(0.15))
+                    self.freno.hit(0.07)
+                    self.vista.shake(9)
+                    self.humo.at = p
+                    self.humo.burst(34)
+                    self.ondas.push(effects2d.Shockwave(at: p, radius: 130, life: 0.4, width: 7, color: tinte(180, 150, 255, 170)))
+                }
+                Muere(p): {
+                    self.oir("muere", 0.7)
+                    self.freno.hit(0.1)
+                    self.vista.shake(14)
+                    self.destello.hit(tinte(255, 120, 60, 120), 0.35)
+                    self.ceniza.at = p
+                    self.ceniza.burst(70)
+                    self.humo.at = p
+                    self.humo.burst(24)
+                    self.murio = p
+                }
+                Amanece: {
+                    self.oir("amanece", 0.8)
+                    self.vista.shake(10)
+                    self.tocar("persecucion")
+                }
+                Abre: {
+                    self.oir("quiebra", 0.8, 0.7)
+                    self.oir("farol", 0.7, 0.75)
+                    self.vista.shake(16)
+                    self.freno.hit(0.12)
+                    for i in 0..9 {
+                        self.ceniza.at = geometry.vec2(self.barrera(j).x, self.barrera(j).y - float(i) * 60)
+                        self.ceniza.burst(14)
+                        self.humo.at = self.ceniza.at
+                        self.humo.burst(5)
+                    }
+                }
+                Gana: {
+                    self.oir("gana", 0.8)
+                    self.oir("puerta", 0.6)
+                    self.tocar("final")
+                }
+            }
+        }
+    }
+    private golpe_hongo: (int, float) = (-1, 9)
+    private murio: geometry.Vec2 = geometry.Vec2()
+    private estaba: bool = false
+    // Hace cuánto juntó las cien.
+    private cien: float = 9
+
+    // El pie de las zarzas que cierran el camino.
+    private fn barrera(self, j: juego.Juego) -> geometry.Vec2 { return j.mundo.bodies[j.zarzas].position + geometry.vec2(0, 1500) }
+
+    // Una vez por cuadro. `entre` dice cuánto falta para el próximo paso del juego.
+    fn actualizar(var self, j: juego.Juego, entre: float, dt: float) {
+        self.tiempo += dt
+        self.entre = entre
+        self.lugar = self.antes.lerp(self.ahora, entre)
+        let v = j.heroina.velocity
+        // Al volver a un farol, la cámara va con ella y Molly se forma de nuevo.
+        if self.estaba and j.muerta < 0 {
+            self.antes = self.ahora
+            self.lugar = self.ahora
+            self.ella.aparecer(j)
+            self.humo.at = self.lugar
+            self.humo.burst(22)
+            self.oir("murcielago", 0.35)
+            if self.suena == "persecucion" { self.tocar("bosque") }
+        }
+        self.estaba = j.muerta >= 0
+
+        if j.muerta < 0 {
+            self.ella.actualizar(j, self.lugar, dt)
+            if self.ella.piso {
+                self.oir("paso{1 + self.dado.int(0, 2)}", 0.22, self.varia(0.2))
+                self.polvo.at = self.ella.pies
+                self.polvo.burst(2)
+            }
+        }
+        if j.heroina.is_dashing and j.muerta < 0 {
+            if len(self.fantasmas) == 0 or self.fantasmas[len(self.fantasmas) - 1].vida < 0.27 { self.fantasmas.push(Fantasma(figura: self.ella, vida: 0.3)) }
+        }
+        for i in 0..len(self.fantasmas) { self.fantasmas[i].vida -= dt }
+        self.fantasmas = self.fantasmas.filter((f) => f.vida > 0)
+        if j.vuela {
+            self.bicho += dt
+            let antes = self.aletea
+            self.aletea += dt * (if v.y < 0 { 3.4 } else { 1.6 })
+            // Volar cuesta: va dejando gotas.
+            if self.dado.float() < dt * 16 {
+                self.chispas.at = self.lugar + geometry.vec2(0, 14)
+                self.chispas.burst(1)
+            }
+            if math.floor(antes) != math.floor(self.aletea) { self.oir("ala{1 + self.dado.int(0, 1)}", 0.35, self.varia(0.2)) }
+        }
+
+        // La cámara. En la persecución se aleja, y mira más hacia delante.
+        let huye = j.alba > -1.0e8 and j.ganada < 0
+        self.alba = math.damp(self.alba, if huye { 1 } else { 0 }, if j.ganada >= 0 { 0.4 } else { 1.2 }, dt)
+        self.filma.fast_zoom = 1.86 - self.alba * 0.12
+        self.filma.zoom = 2.15 - self.alba * 0.25
+        let mira = if j.muerta > 0.35 { j.vuelve.lerp(self.murio, 1.0 - math.smoothstep(0.35, 1.05, j.muerta)) } else { self.lugar }
+        self.vista = self.filma.follow(self.vista, mira, if j.muerta >= 0 { geometry.Vec2() } else { v }, j.heroina.on_floor or j.muerta >= 0, dt)
+        self.vista.update_shake(dt)
+        self.vista.keep_inside(geometry.vec2(0, -60), geometry.vec2(float(juego.largo()) * C, FONDO + 30))
+
+        for i in 0..min(j.prendidos, len(self.prendido)) { self.prendido[i] = min(self.prendido[i] + dt * 2.2, 1.0) }
+        for i in 0..len(j.fragiles) { self.caido[i] = if j.fragiles[i].t < 0 { max(self.caido[i] - dt * 2.5, 0.0) } elif j.fragiles[i].t < 0.55 { 0.0 } else { min(self.caido[i] + dt * 1.7, 1.0) } }
+        let (cual, hace) = self.golpe_hongo
+        self.golpe_hongo = (cual, hace + dt)
+
+        // El sol en la piel.
+        if j.quema > 0.05 and j.muerta < 0 {
+            self.ceniza.at = self.lugar
+            if self.dado.float() < dt * 60.0 * j.quema { self.ceniza.burst(1) }
+        }
+        let vol = if j.muerta < 0 { math.clamp(j.quema * 1.4, 0, 0.8) } else { 0.0 }
+        if let a = self.arde { a.set_volume(vol) } elif vol > 0 { if let s = self.sonidos["quema"] { self.arde = s.loop(vol) } }
+
+        let caja = self.vista.visible()
+        self.luciernagas.at = caja.center() + geometry.vec2(0, 60)
+        self.hojas.at = geometry.vec2(caja.x + caja.width * 0.7, caja.y - 20)
+        if self.alba > 0.05 {
+            self.ceniza.at = geometry.vec2(j.alba + 40, caja.y + caja.height * self.dado.float())
+            if j.alba > caja.x - 200 and self.dado.float() < dt * 50 { self.ceniza.burst(2) }
+        }
+        for s in j.sombras {
+            if s.vive and abs(s.lugar.x - self.lugar.x) < 900 and self.dado.float() < dt * 14 {
+                self.humo.at = s.lugar + geometry.vec2(self.dado.float() * 40 - 20, -20)
+                self.humo.burst(1)
+            }
+        }
+        self.mover_efectos(dt)
+        self.late = max(self.late - dt * 4, 0.0)
+        self.aviso += dt
+        self.cien += dt
+    }
+
+    fn mover_efectos(var self, dt: float) {
+        self.polvo.update(dt)
+        self.chispas.update(dt)
+        self.humo.update(dt)
+        self.ceniza.update(dt)
+        self.luciernagas.update(dt)
+        self.hojas.update(dt)
+        self.destello.update(dt)
+        for i in 0..len(self.ondas) { self.ondas[i].update(dt) }
+        self.ondas = self.ondas.filter((o) => not o.is_done())
+    }
+
+    // ---- Luz ----
+
+    private fn encender(var self, j: juego.Juego) {
+        self.luces = []
+        let caja = self.vista.visible()
+        let cerca = (p: geometry.Vec2, r: float) => p.x > caja.x - r and p.x < caja.x + caja.width + r
+        for i in 0..len(j.faroles) {
+            let p = j.faroles[i] + geometry.vec2(14, -44)
+            if self.prendido[i] > 0 and cerca(p, 330) {
+                let k = self.prendido[i] * (1.0 + 0.05 * math.sin(self.tiempo * 11 + float(i)) + 0.04 * math.sin(self.tiempo * 17.3))
+                self.luces.push(Luz(lugar: p, radio: 330, r: 0.95 * k, g: 0.6 * k, b: 0.2 * k))
+            }
+        }
+        for h in j.hongos { if cerca(h, 200) { self.luces.push(Luz(lugar: h, radio: 190, r: 0.35, g: 0.12, b: 0.3)) } }
+        for i in 0..len(j.gotas) { if i % 5 == 0 and cerca(j.gotas[i], 110) { self.luces.push(Luz(lugar: j.gotas[i], radio: 120, r: 0.45, g: 0.06, b: 0.05)) } }
+        for r in j.rayos {
+            let s = j.sol(r)
+            if s > 0 and cerca(geometry.vec2(r.x, 0), 330) { self.luces.push(Luz(lugar: geometry.vec2(r.x, r.abajo - 20), radio: 330, r: 0.9 * s, g: 0.7 * s, b: 0.35 * s)) }
+        }
+        if cerca(j.puerta, 420) { self.luces.push(Luz(lugar: j.puerta - geometry.vec2(0, 40), radio: 420, r: 0.7, g: 0.42, b: 0.2)) }
+        self.luces.push(Luz(lugar: self.lugar, radio: 240, r: 0.16, g: 0.15, b: 0.22))
+    }
+
+    // Cuánta luz llega a un punto: la luna, lo que está encendido, y el amanecer.
+    private fn luz(self, p: geometry.Vec2, j: juego.Juego) -> window.Color {
+        let alto = math.clamp((700.0 - p.y) / 700.0, 0, 1)
+        var r = 0.66 + alto * 0.12
+        var g = 0.7 + alto * 0.12
+        var b = 0.88 + alto * 0.1
+        for l in self.luces {
+            let d = l.lugar.distance(p) / l.radio
+            if d >= 1 { continue }
+            let k = (1.0 - d) * (1.0 - d) * 1.5
+            r += l.r * k
+            g += l.g * k
+            b += l.b * k
+        }
+        if self.alba > 0.01 {
+            let k = self.alba * (0.22 + 1.3 * (1.0 - math.smoothstep(j.alba - 100, j.alba + 620, p.x)))
+            r += k
+            g += k * 0.55
+            b += k * 0.1
+        }
+        return tinte(math.round(min(r, 1) * 255), math.round(min(g, 1) * 255), math.round(min(b, 1) * 255), 255)
+    }
+
+    // Un resplandor que suma luz.
+    private fn resplandor(self, p: geometry.Vec2, radio: float, c: window.Color) {
+        let k = radio * 2 * self.vista.zoom / 128
+        self.w.image_part(self.brillo, window.Part(x: 0, y: 0, width: 128, height: 128), self.vista.to_screen(p), window.Look(scale: k, color: c, pivot: geometry.vec2(0.5, 0.5)))
+    }
+
+    // ---- Fondo ----
+
+    private fn capa(self, d: window.Image, x: float, y: float, escala: float, c: window.Color, espejo: bool) {
+        self.w.image_part(d, window.Part(x: 0, y: 0, width: float(d.width), height: float(d.height)), geometry.vec2(x, y), window.Look(scale: escala, color: c, flip: espejo))
+    }
+
+    // Un banco de niebla que pasa despacio.
+    private fn bruma(self, y: float, alto: float, c: window.Color, corre: float) {
+        let d = self.niebla
+        let k = ANCHO * 1.3 / float(d.width)
+        let ancho = ANCHO * 1.3
+        let x = -math.wrap(corre, 0, ancho)
+        for i in 0..3 {
+            let e = (u: float, v: float) => window.Corner(at: geometry.vec2(x + (float(i) + u) * ancho, y + v * alto), uv: geometry.vec2(u, v), color: c)
+            self.w.mesh(d, [e(0, 0), e(1, 0), e(1, 1), e(0, 1)], [0, 1, 2, 0, 2, 3])
+        }
+    }
+
+    fn fondo(self, avance: float, sube: float, alba: float) {
+        let w = self.w
+        w.image_part(self.dibujo("cielo"), window.Part(x: 0, y: 0, width: 1920, height: 1080), geometry.vec2(-20 - avance * 40, -12 - sube * 0.02), window.Look(scale: 1.045))
+        // El cielo se calienta a medida que se acerca la mañana.
+        let calor = math.clamp(avance * 0.55 + alba * 0.6, 0, 1)
+        w.set_blend(window.Blend.Add)
+        w.gradient(geometry.Rect(x: 0, y: 250, width: ANCHO, height: 620), tinte(120, 40, 70, 0), tinte(255, 120, 50, math.round(calor * 150)))
+        w.set_blend(window.Blend.Over)
+
+        // Montañas: primero solo cerros, y al final aparece el castillo.
+        let montes = self.dibujo("montes")
+        let mx = -avance * 1800
+        let my = 205.0 - sube * 0.1
+        let lejos = tinte(200 + math.round(calor * 40), 205, 235, 255)
+        let cerros = window.Part(x: 0, y: 0, width: 900, height: float(montes.height))
+        w.image_part(montes, cerros, geometry.vec2(mx, my), window.Look(color: lejos))
+        w.image_part(montes, cerros, geometry.vec2(mx + 899, my), window.Look(color: lejos, flip: true))
+        self.capa(montes, mx + 1798, my, 1, lejos, false)
+        w.gradient(geometry.Rect(x: 0, y: 560 - sube * 0.1, width: ANCHO, height: 520 + sube * 0.1), tinte(70, 84, 128, 0), tinte(70, 80, 122, 225))
+        self.bruma(620 - sube * 0.12, 330, tinte(150, 165, 215, 95), self.tiempo * 9 + avance * 2600)
+
+        let arboles = self.dibujo("arboles")
+        let fila = (y: float, escala: float, corre: float, c: window.Color) => {
+            let paso = float(arboles.width) * escala
+            let x = math.wrap(corre, 0, paso * 2)
+            for i in 0..3 {
+                let lugar = float(i) * paso - x
+                if lugar < ANCHO and lugar + paso > 0 { self.capa(arboles, lugar, y, escala, c, i % 2 == 1) }
+            }
+        }
+        fila(420 - sube * 0.24, 0.86, avance * 4300, tinte(140, 152, 205, 255))
+        self.bruma(700 - sube * 0.26, 360, tinte(120, 135, 195, 120), self.tiempo * 16 + avance * 5000)
+        w.gradient(geometry.Rect(x: 0, y: 640 - sube * 0.26, width: ANCHO, height: 460 + sube * 0.3), tinte(48, 54, 92, 0), tinte(44, 48, 84, 235))
+        fila(330 - sube * 0.5, 1.22, avance * 9200 + 500, tinte(150, 155, 185, 255))
+        w.gradient(geometry.Rect(x: 0, y: 700 - sube * 0.5, width: ANCHO, height: 700), tinte(22, 22, 44, 0), tinte(16, 15, 32, 255))
+        self.bruma(800 - sube * 0.5, 300, tinte(105, 118, 180, 95), self.tiempo * 24 + avance * 11000)
+    }
+
+    // ---- El bosque ----
+
+    // Un pedazo de dibujo, en partes chicas para que la luz cambie a lo largo.
+    private fn pedazo(self, d: window.Image, r: geometry.Rect, uv: geometry.Rect, j: juego.Juego, columnas: int, filas: int, sombra: float = 1) {
+        var esquinas: list[window.Corner] = []
+        var orden: list[int] = []
+        for y in 0..=filas {
+            for x in 0..=columnas {
+                let u = float(x) / float(columnas)
+                let v = float(y) / float(filas)
+                let p = geometry.vec2(r.x + r.width * u, r.y + r.height * v)
+                let c = self.luz(p, j)
+                esquinas.push(window.Corner(at: self.vista.to_screen(p), uv: geometry.vec2(uv.x + uv.width * u, uv.y + uv.height * v), color: if sombra < 1 { c.shade(sombra) } else { c }))
+                if x < columnas and y < filas {
+                    let i = y * (columnas + 1) + x
+                    for k in [i, i + 1, i + columnas + 2, i, i + columnas + 2, i + columnas + 1] { orden.push(k) }
+                }
+            }
+        }
+        self.w.mesh(d, esquinas, orden)
+    }
+    // El dibujo entero, medido desde un punto suyo.
+    private fn cosa(self, nombre: text, p: geometry.Vec2, pivote: geometry.Vec2, j: juego.Juego, escala: float = 1, aplasta: float = 1, sombra: float = 1) {
+        let d = self.dibujo(nombre)
+        let ancho = float(d.width) / 2 * escala / math.sqrt(aplasta)
+        let alto = float(d.height) / 2 * escala * aplasta
+        self.pedazo(d, geometry.Rect(x: p.x - ancho * pivote.x, y: p.y - alto * pivote.y, width: ancho, height: alto), geometry.Rect(x: 0, y: 0, width: 1, height: 1), j, 2, 2, sombra)
+    }
+
+    private fn suelo(self, t: Tramo, j: juego.Juego) {
+        let caja = self.vista.visible()
+        let x0 = float(t.desde) * C
+        let x1 = float(t.hasta) * C
+        if x1 < caja.x - 60 or x0 > caja.x + caja.width + 60 { return }
+        let y = float(t.fila) * C
+        if t.muro {
+            self.muro(x0, x1, y, float(t.fin) * C, j, 1)
+            return
+        }
+        let d = self.dibujo("pasto")
+        let largo = float(d.width) / 2
+        let alto = float(d.height) / 2
+        let arriba = y - 68
+        // Lo hondo del suelo, casi negro.
+        let tierra = self.dibujo("tierra")
+        let paso = float(tierra.height) / 2
+        var hondo = arriba + alto - 48
+        var capa = 0
+        while hondo < caja.y + caja.height {
+            // Cada capa más abajo recibe menos luz.
+            let sombra = math.clamp(0.8 - float(capa) * 0.17, 0.12, 1)
+            var x = max(x0, caja.x - 40)
+            let fin = min(x1, caja.x + caja.width + 40)
+            while x < fin {
+                let dentro = math.wrap(x + float(capa) * 217, 0, largo)
+                let ancho = min(min(fin - x, largo - dentro), 240.0)
+                self.pedazo(tierra, geometry.Rect(x: x, y: hondo, width: ancho, height: paso + 1), geometry.Rect(x: dentro / largo, y: 0, width: ancho / largo, height: 1), j, 2, 1, sombra)
+                x += ancho
+            }
+            hondo += paso
+            capa += 1
+        }
+        // El borde de los costados.
+        for (x, hay) in [(x0, t.izquierda), (x1, t.derecha)] {
+            if not hay { continue }
+            let a = self.vista.to_screen(geometry.vec2(x - 1.5, arriba + alto - 60))
+            let b = self.vista.to_screen(geometry.vec2(x + 1.5, FONDO + 200))
+            self.w.rect(a.x, a.y, b.x - a.x, max(b.y - a.y, 0), window.rgb(12, 9, 16))
+        }
+        var x = max(x0, caja.x - 40)
+        let fin = min(x1, caja.x + caja.width + 40)
+        while x < fin {
+            let dentro = math.wrap(x, 0, largo)
+            let ancho = min(min(fin - x, largo - dentro), 120.0)
+            self.pedazo(d, geometry.Rect(x: x, y: arriba, width: ancho, height: alto), geometry.Rect(x: dentro / largo, y: 0, width: ancho / largo, height: 1), j, 2, 4)
+            x += ancho
+        }
+        let punta = self.dibujo("pasto_izq")
+        if t.izquierda { self.pedazo(punta, geometry.Rect(x: x0 - 18, y: arriba, width: 80, height: alto), geometry.Rect(x: 0, y: 0, width: 1, height: 1), j, 2, 4) }
+        if t.derecha { self.pedazo(self.dibujo("pasto_der"), geometry.Rect(x: x1 - 60, y: arriba, width: 80, height: alto), geometry.Rect(x: 0, y: 0, width: 1, height: 1), j, 2, 4) }
+    }
+
+    private fn muro(self, x0: float, x1: float, arriba: float, abajo: float, j: juego.Juego, sombra: float) {
+        let d = self.dibujo("muro")
+        let ancho = float(d.width) / 2
+        let alto = float(d.height) / 2
+        // Los que flotan llevan rocas colgando.
+        if abajo < FONDO - 1 and not juego.es_tierra(math.floor(x0 / C), math.floor(abajo / C)) and sombra == 1 { self.cosa("losa", geometry.vec2((x0 + x1) / 2, abajo - 8), geometry.vec2(0.5, 0.36), j, (x1 - x0) / 172) }
+        var x = (x0 + x1) / 2 - ancho / 2
+        var y = arriba + 40
+        while y < abajo {
+            let h = min(alto, abajo - y)
+            self.pedazo(d, geometry.Rect(x: x, y: y, width: ancho, height: h), geometry.Rect(x: 0, y: 0, width: 1, height: h / alto), j, 3, 3, sombra)
+            y += alto
+        }
+        let r = self.dibujo("muro_arriba")
+        self.pedazo(r, geometry.Rect(x: x, y: arriba - 24, width: ancho, height: float(r.height) / 2), geometry.Rect(x: 0, y: 0, width: 1, height: 1), j, 3, 2, sombra)
+    }
+
+    // Un rayo de luz entre las ramas.
+    private fn rayo(self, r: juego.Rayo, fuerza: float) {
+        if fuerza <= 0.01 { return }
+        let v = self.vista
+        let a = math.round(fuerza * 150)
+        let haz = (medio: float, corre: float, alfa: int) => {
+            let c = tinte(255, 215, 130, alfa)
+            let n = tinte(255, 190, 90, 0)
+            let arriba = v.to_screen(geometry.vec2(r.x + corre + 130, -120))
+            let abajo = v.to_screen(geometry.vec2(r.x + corre, r.abajo + 14))
+            let m = medio * v.zoom
+            let e = (x: float, y: float, q: window.Color) => window.Corner(at: geometry.vec2(x, y), uv: geometry.Vec2(), color: q)
+            self.w.mesh(none, [e(arriba.x - m * 0.6, arriba.y, n), e(arriba.x, arriba.y, c.fade(alfa / 2)), e(arriba.x + m * 0.6, arriba.y, n), e(abajo.x - m, abajo.y, n), e(abajo.x, abajo.y, c), e(abajo.x + m, abajo.y, n)], [0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4])
+        }
+        self.w.set_blend(window.Blend.Add)
+        haz(92, 0, a)
+        haz(34, -22 + math.sin(self.tiempo * 0.7) * 8, a / 2)
+        haz(26, 30 + math.sin(self.tiempo * 0.9) * 9, a / 2)
+        self.w.set_blend(window.Blend.Over)
+        self.resplandor(geometry.vec2(r.x, r.abajo), 130, tinte(255, 200, 110, math.round(fuerza * 130)))
+    }
+
+    private fn farol(self, i: int, p: geometry.Vec2, j: juego.Juego) {
+        let piso = p.y + juego.MEDIO.y
+        let k = self.prendido[i]
+        self.cosa("pilar", geometry.vec2(p.x - 14, piso + 5), geometry.vec2(0.5, 1), j, 1.05)
+        let mece = geometry.vec2(p.x - 6, piso - 132)
+        if k < 1 { self.cosa("farol", mece, geometry.vec2(0, 0), j) }
+        if k > 0 {
+            let d = self.dibujo("farol_luz")
+            let q = self.vista.to_screen(mece)
+            self.w.image_part(d, window.Part(x: 0, y: 0, width: float(d.width), height: float(d.height)), q, window.Look(scale: 0.5 * self.vista.zoom, color: window.WHITE.fade(math.round(k * 255))))
+            let llama = 1.0 + 0.08 * math.sin(self.tiempo * 13 + float(i) * 2) + 0.05 * math.sin(self.tiempo * 21)
+            self.resplandor(geometry.vec2(p.x + 19, piso - 90), 120 * llama * k, tinte(255, 160, 60, 130))
+            self.resplandor(geometry.vec2(p.x + 19, piso - 86), 30 * llama * k, tinte(255, 230, 160, 200))
+        }
+    }
+
+    // Una muralla de espinas. Al abrirse se seca y se deshace de abajo hacia arriba.
+    private fn zarzas(self, j: juego.Juego) {
+        let w = self.w
+        let p = self.barrera(j)
+        if abs(p.x - self.vista.center.x) > 1000 or j.abre > 1.8 { return }
+        // Dos mitades enredadas que se separan. Van en franjas, para que ondeen.
+        let abre = math.smoothstep(0, 1.3, j.abre)
+        let seca = math.smoothstep(0.7, 1.7, j.abre)
+        for lado in [-1.0, 1.0] {
+            let d = self.dibujo(if lado < 0 { "zarzas_izq" } else { "zarzas_der" })
+            let ancho = float(d.width) / 2 * 0.74
+            let alto = float(d.height) / 2
+            let n = 18
+            var esquinas: list[window.Corner] = []
+            var orden: list[int] = []
+            for i in 0..=n {
+                let v = float(i) / float(n)
+                let sube = 1.0 - v
+                let mece = (math.sin(self.tiempo * 1.2 + sube * 6 + lado) * 4 + math.sin(self.tiempo * 2.3 + sube * 13) * 2) * math.smoothstep(0, 0.3, sube)
+                // Las puntas se abren más que las raíces.
+                let corre = lado * abre * (70.0 + sube * 190.0) + mece
+                // Las mitades se pisan en el centro.
+                let borde = p.x + corre - lado * 34
+                for u in [0.0, 1.0] {
+                    let q = geometry.vec2(if lado < 0 { borde - ancho + u * ancho } else { borde + u * ancho }, p.y + 26 - sube * alto * (1.0 - seca * 0.25))
+                    esquinas.push(window.Corner(at: self.vista.to_screen(q), uv: geometry.vec2(u, v), color: self.luz(q, j).shade(1.0 - seca * 0.5).fade(math.round((1.0 - seca) * 255))))
+                }
+                if i < n { for k in [0, 1, 3, 0, 3, 2] { orden.push(i * 2 + k) } }
+            }
+            w.mesh(d, esquinas, orden)
+        }
+        if abre < 1 { self.cosa("zarzas_pie", p + geometry.vec2(0, 16 + abre * 130), geometry.vec2(0.5, 1), j, 0.82, 1.0 - abre * 0.5) }
+        if j.abre < 0 {
+            let late = 0.5 + 0.5 * math.sin(self.tiempo * 2.6)
+            self.resplandor(p - geometry.vec2(0, 150), 150, tinte(255, 30, 40, 50 + math.round(late * 40)))
+            let cerca = 1.0 - math.smoothstep(300, 560, abs(self.lugar.x - p.x))
+            if cerca > 0 {
+                let q = self.vista.to_screen(p - geometry.vec2(0, 220))
+                let faltan = juego.META - j.junta
+                if faltan > 0 { self.gotico("{faltan}", q, 96 + late * 6, tinte(255, 110, 100, math.round(cerca * 255))) }
+                if faltan > 0 { self.escribir(if faltan == 1 { "gota falta para pasar" } else { "gotas faltan para pasar" }, q + geometry.vec2(0, 100), 30, tinte(255, 220, 215, math.round(cerca * 230))) }
+            }
+        }
+    }
+
+    private fn puerta(self, j: juego.Juego) {
+        let p = geometry.vec2(j.puerta.x, j.puerta.y + juego.MEDIO.y)
+        let caja = self.vista.visible()
+        if p.x - 500 > caja.x + caja.width { return }
+        for i in 0..4 { self.muro(p.x - 90 + float(i) * 164, p.x + 90 + float(i) * 164, p.y - 420 + (if i % 2 == 1 { 60.0 } else { 0.0 }), p.y + 10, j, 0.62) }
+        // Adentro hay luz.
+        let v = self.vista
+        let abre = math.smoothstep(0, 1.1, j.ganada)
+        let a = v.to_screen(geometry.vec2(p.x - 46, p.y - 160))
+        let b = v.to_screen(geometry.vec2(p.x + 46, p.y))
+        self.w.gradient(geometry.Rect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y), window.rgb(255, 196, 110), window.rgb(150, 70, 40))
+        let d = self.dibujo("hojas")
+        let ancho = float(d.width) / 2
+        let alto = float(d.height) / 2
+        let cierra = 1.0 - abre * 0.86
+        self.pedazo(d, geometry.Rect(x: p.x - ancho / 2 + 30, y: p.y + 3 - alto, width: (ancho / 2 - 30) * cierra, height: alto), geometry.Rect(x: 30 / ancho, y: 0, width: 0.5 - 30 / ancho, height: 1), j, 1, 2)
+        self.pedazo(d, geometry.Rect(x: p.x + (ancho / 2 - 30) * (1.0 - cierra), y: p.y + 3 - alto, width: (ancho / 2 - 30) * cierra, height: alto), geometry.Rect(x: 0.5, y: 0, width: 0.5 - 30 / ancho, height: 1), j, 1, 2)
+        self.cosa("marco", geometry.vec2(p.x, p.y + 4), geometry.vec2(0.5, 1), j)
+        if abre > 0 { self.resplandor(geometry.vec2(p.x, p.y - 70), 190 * abre, tinte(255, 190, 100, 170)) }
+    }
+
+    private fn sombra(self, s: juego.Sombra, j: juego.Juego) {
+        let d = self.dibujo("sombra")
+        let ancho = float(d.width) / 4
+        let p = s.lugar + geometry.vec2(-(1.0 - self.entre) * 95.0 / 60.0 * s.sentido, 43)
+        // Los pasos avanzan con la distancia, y un cuadro se funde con el siguiente.
+        let u = math.wrap(p.x * s.sentido / 27.0, 0, 4)
+        let i = math.floor(u)
+        let f = math.smoothstep(0.55, 1, u - float(i))
+        let sube = abs(math.sin(u * math.PI / 2)) * 3.0
+        let q = self.vista.to_screen(p - geometry.vec2(0, sube))
+        let c = self.luz(p - geometry.vec2(0, 50), j)
+        let ver = (n: int, a: float) => self.w.image_part(d, window.Part(x: float(n % 4) * ancho, y: 0, width: ancho, height: float(d.height)), q, window.Look(scale: 0.5 * self.vista.zoom, flip: s.sentido < 0, color: c.fade(math.round(a * 255)), pivot: geometry.vec2(0.5, 1)))
+        ver(i, 1)
+        if f > 0 { ver(i + 1, f) }
+        self.resplandor(p + geometry.vec2(s.sentido * 27, -80), 26, tinte(190, 200, 255, 90))
+    }
+
+    private fn murcielago(self, p: geometry.Vec2, lado: float, fase: float, escala: float, c: window.Color, giro: float = 0) {
+        // De lejos se usa un dibujo más chico: achicar mucho uno grande lo deja con dientes.
+        let chico = escala * self.vista.zoom < 1
+        let d = self.dibujo(if chico { "murcielago_chico" } else { "murcielago" })
+        let ancho = float(d.width) / 4
+        let cual = [0, 1, 3, 2, 3, 1][math.floor(math.wrap(fase, 0, 1) * 6.0) % 6]
+        let sube = math.sin(fase * math.TAU) * 5
+        self.w.image_part(d, window.Part(x: float(cual) * ancho, y: 0, width: ancho, height: float(d.height)), self.vista.to_screen(p + geometry.vec2(0, sube)), window.Look(scale: 0.5 * escala * self.vista.zoom * (if chico { 2.5 } else { 1.0 }), angle: giro, flip: lado < 0, color: c, pivot: geometry.vec2(if lado < 0 { 0.4 } else { 0.6 }, 0.56)))
+    }
+
+    fn pintar(var self, j: juego.Juego) {
+        let w = self.w
+        let v = self.vista
+        let caja = v.visible()
+        self.encender(j)
+        let total = float(juego.largo()) * C - caja.width
+        self.fondo(math.clamp(caja.x / max(total, 1), 0, 1), (caja.y + caja.height - 700) * v.zoom * 0.55, self.alba)
+
+        for r in j.rayos { if abs(r.x - v.center.x) < 1000 { self.rayo(r, max(j.sol(r), 0.07)) } }
+        self.puerta(j)
+        // Las espinas del fondo de los pozos.
+        for i in 0..len(j.espinas) {
+            let e = j.espinas[i]
+            if i % 2 == 0 and e.x > caja.x - 100 and e.x < caja.x + caja.width + 100 { self.cosa("espinas", geometry.vec2(e.x + 30, e.y + 56), geometry.vec2(0.5, 1), j, 0.95 + 0.12 * math.sin(float(i) * 2.3), 1.0 + 0.03 * math.sin(self.tiempo * 1.4 + float(i))) }
+        }
+        self.letreros(j)
+
+        let reloj = j.tiempo - (1.0 - self.entre) / 60
+        for m in j.moviles {
+            let p = m.centro + m.va * math.sin(reloj * 1.15 + m.fase)
+            self.cosa("losa", p - geometry.vec2(0, 9), geometry.vec2(0.5, 0.178), j, 0.95)
+        }
+        for i in 0..len(j.fragiles) {
+            let f = j.fragiles[i]
+            let cae = self.caido[i]
+            if cae >= 1 { continue }
+            let tiembla = if f.t >= 0 and cae == 0 { geometry.vec2(math.sin(self.tiempo * 70) * 2.2, math.sin(self.tiempo * 53) * 1.2) } else { geometry.Vec2() }
+            self.cosa("losa", f.lugar + tiembla + geometry.vec2(0, cae * cae * 420 - 8), geometry.vec2(0.5, 0.178), j, 0.72, 1, 0.8)
+        }
+        for r in self.ramas { self.cosa("rama", geometry.vec2(r.x, r.y), geometry.vec2(0.5, 0.365), j, r.width / 268) }
+        self.zarzas(j)
+        for t in self.tramos { self.suelo(t, j) }
+        for i in 0..len(j.faroles) { if abs(j.faroles[i].x - v.center.x) < 1000 { self.farol(i, j.faroles[i], j) } }
+        for i in 0..len(j.hongos) {
+            let (cual, hace) = self.golpe_hongo
+            let bota = if cual == i { math.exp(-hace * 7) * math.cos(hace * 30) } else { 0.0 }
+            self.cosa("hongo", j.hongos[i] + geometry.vec2(0, 74), geometry.vec2(0.5, 1), j, 0.94, 1.0 - 0.38 * bota + 0.015 * math.sin(self.tiempo * 2 + float(i)))
+            self.resplandor(j.hongos[i], 85, tinte(200, 60, 160, 60))
+        }
+        for i in 0..len(j.gotas) {
+            let g = j.gotas[i] + geometry.vec2(0, math.sin(self.tiempo * 2.4 + j.gotas[i].x * 0.02) * 3)
+            if abs(g.x - v.center.x) > 1000 { continue }
+            let p = v.to_screen(g)
+            self.resplandor(g, 32, tinte(255, 40, 30, 105 + math.round(math.sin(self.tiempo * 3 + g.x) * 25)))
+            w.image_part(self.dibujo("gota"), window.Part(x: 0, y: 0, width: 72, height: 97), p, window.Look(scale: 0.25 * v.zoom * (1.0 + 0.06 * math.sin(self.tiempo * 3 + g.x)), pivot: geometry.vec2(0.5, 0.5)))
+        }
+        for s in self.dibujar_sombras(j) { self.sombra(s, j) }
+
+        let desde = v.to_screen(geometry.Vec2())
+        self.humo.draw_from(w, desde, v.zoom)
+        self.polvo.draw_from(w, desde, v.zoom)
+        self.heroina(j)
+        self.ceniza.draw_from(w, desde, v.zoom)
+        self.chispas.draw_from(w, desde, v.zoom)
+        self.luciernagas.draw_from(w, desde, v.zoom)
+        self.hojas.draw_from(w, desde, v.zoom)
+        for o in self.ondas {
+            var q = o
+            q.at = v.to_screen(o.at)
+            q.radius = o.radius * v.zoom
+            q.draw(w)
+        }
+        self.amanecer(j)
+        self.delante(caja)
+        self.destello.draw(w)
+    }
+    private ramas: list[geometry.Rect] = []
+    fn poner_ramas(var self, r: list[geometry.Rect]) { self.ramas = r }
+
+    private fn dibujar_sombras(self, j: juego.Juego) -> list[juego.Sombra] { return j.sombras.filter((s) => s.vive and abs(s.lugar.x - self.vista.center.x) < 1000) }
+
+    private fn heroina(self, j: juego.Juego) {
+        let w = self.w
+        for f in self.fantasmas {
+            w.set_blend(window.Blend.Add)
+            f.figura.dibujar(w, self.vista, tinte(255, 70, 90, math.round(f.vida / 0.3 * 90)))
+            w.set_blend(window.Blend.Over)
+        }
+        if j.muerta >= 0 {
+            // Se deshace en murciélagos que vuelan hasta el último farol.
+            for i in 0..7 {
+                let a = float(i) * 0.9
+                let t = math.smoothstep(0.1, 1.05, j.muerta)
+                let abre = math.sin(t * math.PI) * 130
+                let p = self.murio.lerp(j.vuelve, t) + geometry.vec2(math.cos(a * 2.3 + j.muerta * 5) * abre, math.sin(a * 3.1 + j.muerta * 4) * abre * 0.7 - abre * 0.5)
+                self.murcielago(p, if j.vuelve.x < self.murio.x { -1 } else { 1 }, j.muerta * 5 + a, 0.34 + 0.05 * float(i % 3), tinte(190, 170, 200, 255))
+            }
+            return
+        }
+        // Siempre un poco más clara que lo que la rodea, para no perderla de vista.
+        let c = color.lerp(self.luz(self.lugar, j), window.WHITE, 0.45)
+        self.resplandor(self.lugar - geometry.vec2(0, 10), 95, tinte(130, 125, 220, 46))
+        if j.quema > 0.1 { self.resplandor(self.lugar, 80 + j.quema * 50, tinte(255, 130, 40, math.round(j.quema * 150))) }
+        if j.vuela {
+            let nace = math.smoothstep(0, 0.14, self.bicho)
+            self.resplandor(self.lugar, 70, tinte(220, 40, 60, 80))
+            self.murcielago(self.lugar, float(j.heroina.facing), self.aletea, 0.7 + 0.4 * nace + 0.25 * math.sin(nace * math.PI), c, math.clamp(j.heroina.velocity.y / 700, -0.4, 0.4) * float(j.heroina.facing))
+            // Cuánto le queda de vuelo: lo que se acabe primero, el tiempo o la sangre.
+            let p = self.vista.to_screen(self.lugar - geometry.vec2(0, 62))
+            let queda = math.clamp(min(1.0 - j.vuelo / juego.VUELO, j.sangre / 15), 0, 1)
+            w.arc(p, 17, 0, math.TAU, tinte(16, 10, 24, 190))
+            w.arc(p, 13, -math.PI / 2, -math.PI / 2 + math.TAU * queda, if queda < 0.3 { tinte(255, 190, 90, 240) } else { tinte(235, 50, 64, 240) })
+        } else {
+            let entra = 1.0 - math.smoothstep(1.3, 2.1, j.ganada)
+            if entra > 0 { self.ella.dibujar(w, self.vista, c.shade(0.4 + 0.6 * entra).fade(math.round(entra * 255))) }
+        }
+    }
+
+    // La luz que viene por detrás.
+    private fn amanecer(self, j: juego.Juego) {
+        if self.alba < 0.02 { return }
+        let w = self.w
+        let borde = self.vista.to_screen(geometry.vec2(j.alba, 0)).x
+        let fuerza = self.alba * (if j.ganada >= 0 { 0.6 } else { 1.0 })
+        w.set_blend(window.Blend.Add)
+        if borde > -700 {
+            var esquinas: list[window.Corner] = []
+            var orden: list[int] = []
+            let filas = 14
+            for i in 0..=filas {
+                let y = ALTO * float(i) / float(filas)
+                let ola = math.sin(y * 0.011 + self.tiempo * 2.1) * 46 + math.sin(y * 0.027 - self.tiempo * 3.3) * 20
+                let q = (x: float, c: window.Color) => window.Corner(at: geometry.vec2(x, y), uv: geometry.Vec2(), color: c)
+                esquinas.push(q(min(borde - 900, 0.0), tinte(255, 214, 140, math.round(fuerza * 235))))
+                esquinas.push(q(borde - 140 + ola, tinte(255, 170, 80, math.round(fuerza * 200))))
+                esquinas.push(q(borde + 60 + ola, tinte(255, 120, 50, math.round(fuerza * 90))))
+                esquinas.push(q(borde + 640 + ola, tinte(255, 90, 40, 0)))
+                if i < filas {
+                    for k in 0..3 {
+                        let n = i * 4 + k
+                        for m in [n, n + 1, n + 5, n, n + 5, n + 4] { orden.push(m) }
+                    }
+                }
+            }
+            w.mesh(none, esquinas, orden)
+        }
+        w.gradient(geometry.Rect(x: 0, y: 0, width: ANCHO, height: ALTO), tinte(255, 120, 60, math.round(fuerza * 26)), tinte(255, 90, 40, math.round(fuerza * 40)))
+        w.set_blend(window.Blend.Over)
+    }
+
+    // Lo que pasa muy cerca de la cámara, casi negro.
+    private fn delante(self, caja: geometry.Rect) {
+        let z = self.vista.zoom / 1.7
+        for i in 0..30 {
+            let x = (float(i) * 760.0 + 300.0 - self.vista.center.x * 1.42) * self.vista.zoom + ANCHO / 2
+            if x < -900 or x > ANCHO + 900 { continue }
+            // Abajo espinas; y cada tanto, una rama que cruza por arriba.
+            let e = self.dibujo("cerca_espinas")
+            let baja = (FONDO - 40 - caja.y - caja.height) * 0.8
+            self.w.image_part(e, window.Part(x: 0, y: 0, width: float(e.width), height: float(e.height)), geometry.vec2(x, ALTO + 250 + baja), window.Look(scale: (1.25 + 0.25 * math.sin(float(i) * 3.7)) * z, flip: i % 2 == 1, pivot: geometry.vec2(0.5, 1)))
+            if i % 3 == 1 {
+                let r = self.dibujo("cerca_rama")
+                self.w.image_part(r, window.Part(x: 0, y: 0, width: float(r.width), height: float(r.height)), geometry.vec2(x + 380 * z, -70 - max(caja.y, 0) * 0.35), window.Look(scale: 1.35 * z, flip: i % 2 == 0, angle: 0.12 * math.sin(float(i)), pivot: geometry.vec2(0.5, 0.5)))
+            }
+        }
+        // Las esquinas más oscuras llevan la mirada al centro.
+        self.w.gradient(geometry.Rect(x: 0, y: 0, width: ANCHO, height: 190), tinte(6, 5, 16, 130), tinte(6, 5, 16, 0))
+        self.w.gradient(geometry.Rect(x: 0, y: ALTO - 170, width: ANCHO, height: 170), tinte(6, 5, 16, 0), tinte(6, 5, 16, 150))
+    }
+
+    // ---- Letras ----
+
+    fn escribir(self, que: text, p: geometry.Vec2, alto: float, c: window.Color, medio: bool = true) {
+        let x = if medio { p.x - self.letra.sized(alto).width(que) / 2 } else { p.x }
+        self.letra.draw_sized(self.w, geometry.vec2(x + 2, p.y + 3), que, alto, tinte(8, 6, 16, c.a * 3 / 4))
+        self.letra.draw_sized(self.w, geometry.vec2(x, p.y), que, alto, c)
+    }
+    fn gotico(self, que: text, p: geometry.Vec2, alto: float, c: window.Color) {
+        let x = p.x - self.titulo.sized(alto).width(que) / 2
+        self.titulo.draw_sized(self.w, geometry.vec2(x + 3, p.y + 5), que, alto, tinte(8, 6, 16, c.a * 3 / 4))
+        self.titulo.draw_sized(self.w, geometry.vec2(x, p.y), que, alto, c)
+    }
+
+    // Los consejos están escritos en el bosque, donde hacen falta.
+    private fn letreros(self, j: juego.Juego) {
+        for l in [
+            Letrero(x: 4.4, y: 6.6, teclado: "A  D   correr", mando: "Palanca   correr"),
+            Letrero(x: 8.6, y: 5.2, teclado: "ESPACIO   saltar", mando: "A   saltar"),
+            Letrero(x: 26.4, y: 4.1, teclado: "ESPACIO otra vez en el aire   ser murciélago", mando: "A otra vez en el aire   ser murciélago"),
+            Letrero(x: 54, y: 5.6, teclado: "SHIFT   atravesar sombras", mando: "X   atravesar sombras"),
+            Letrero(x: 64.2, y: 1.2, teclado: "ESPACIO contra el muro   trepar", mando: "A contra el muro   trepar"),
+            Letrero(x: 84, y: 4.4, teclado: "El sol quema: espera la sombra", mando: "El sol quema: espera la sombra"),
+            Letrero(x: 103, y: 4.6, teclado: "Volar gasta sangre. Los faroles la devuelven", mando: "Volar gasta sangre. Los faroles la devuelven"),
+        ] {
+            let p = geometry.vec2(l.x * C, l.y * C)
+            let cerca = 1.0 - math.smoothstep(330, 520, abs(self.lugar.x - p.x))
+            if cerca <= 0 { continue }
+            self.escribir(if self.con_mando { l.mando } else { l.teclado }, self.vista.to_screen(p), 32 * self.vista.zoom / 1.9, tinte(225, 228, 255, math.round(cerca * 215)))
+        }
+    }
+
+    fn encima(self, j: juego.Juego) {
+        let w = self.w
+        if j.ganada < 0 {
+            let k = 1.0 + self.late * 0.25
+            w.image_part(self.dibujo("gota"), window.Part(x: 0, y: 0, width: 72, height: 97), geometry.vec2(76, 84), window.Look(scale: 0.8 * k, pivot: geometry.vec2(0.5, 0.5)))
+            let lleno = j.junta >= juego.META
+            self.escribir("{j.junta}", geometry.vec2(124, 36), 58, if lleno { tinte(255, 214, 140, 255) } else { window.WHITE }, false)
+            let ancho = self.letra.sized(58).width("{j.junta}")
+            self.escribir("/ {juego.META}", geometry.vec2(134 + ancho, 56), 32, tinte(215, 208, 232, 200), false)
+            // La sangre que le queda para volar.
+            let largo = 250.0
+            w.polyline([geometry.vec2(128, 114), geometry.vec2(128 + largo, 114)], 17, tinte(12, 8, 20, 200), window.Cap.Round)
+            let queda = largo * j.sangre / juego.LLENA
+            let c = if j.sangre < 5 { tinte(255, 150, 60, 170 + math.round(math.sin(self.tiempo * 12) * 80)) } else { tinte(214, 24, 48, 255) }
+            if queda > 1 {
+                w.polyline([geometry.vec2(128, 114), geometry.vec2(128 + queda, 114)], 11, c, window.Cap.Round)
+                w.polyline([geometry.vec2(128, 111), geometry.vec2(128 + queda, 111)], 3, tinte(255, 150, 150, 130), window.Cap.Round)
+            }
+        }
+        if self.cien < 3 {
+            let a = math.smoothstep(0, 0.25, self.cien) * (1.0 - math.smoothstep(2.3, 3, self.cien))
+            self.gotico("¡Cien gotas! A las zarzas", geometry.vec2(ANCHO / 2, 140), 84, tinte(255, 120, 110, math.round(a * 255)))
+        } elif self.aviso < 2.4 and (j.abre < 0 or j.abre > 3) {
+            let a = math.smoothstep(0, 0.3, self.aviso) * (1.0 - math.smoothstep(1.7, 2.4, self.aviso))
+            self.gotico("Un farol en la noche", geometry.vec2(ANCHO / 2, 150 - 12 * a), 60, tinte(255, 214, 140, math.round(a * 255)))
+        }
+        if j.abre >= 0 and j.abre < 3 and self.alba < 0.05 { self.gotico("Las zarzas se abren", geometry.vec2(ANCHO / 2, 140), 84, tinte(255, 120, 110, math.round((1.0 - math.smoothstep(2.2, 3, j.abre)) * 255))) }
+        if self.alba > 0.05 and j.ganada < 0 {
+            let t = (j.lugar().x - j.empieza_alba) / 430
+            let a = self.alba * (1.0 - math.smoothstep(3, 4.2, t))
+            if a > 0 { self.gotico("¡Amanece! ¡Corre!", geometry.vec2(ANCHO / 2, 130 + math.sin(self.tiempo * 22) * 2), 96, tinte(255, 224, 150, math.round(a * 255))) }
+        }
+        if j.quema > 0.02 and j.muerta < 0 {
+            let borde = tinte(255, 110, 30, math.round(j.quema * 190))
+            effects2d.edge_glow(w, borde, 0.16)
+        }
+    }
+
+    // ---- La portada ----
+
+    // Molly de pie, respirando: la capa y el pelo se mueven más mientras más abajo y más
+    // lejos del cuerpo.
+    private fn figura(self, medio: float, piso: float, alto: float) {
+        let d = self.dibujo("figura")
+        let ancho = alto * float(d.width) / float(d.height)
+        var esquinas: list[window.Corner] = []
+        var orden: list[int] = []
+        let (nx, ny) = (12, 16)
+        for y in 0..=ny {
+            for x in 0..=nx {
+                let u = float(x) / float(nx)
+                let v = float(y) / float(ny)
+                let lejos = math.smoothstep(0.1, 0.5, abs(u - 0.56))
+                let tela = lejos * math.smoothstep(0.12, 0.85, v) * (1.0 - math.smoothstep(0.93, 1, v))
+                let viento = math.sin(self.tiempo * 1.7 - v * 4.2 + u * 1.5) * 17 + math.sin(self.tiempo * 2.9 - v * 7) * 6
+                let respira = math.sin(self.tiempo * 1.7) * 4.5 * (1.0 - math.smoothstep(0.1, 0.62, v))
+                esquinas.push(window.Corner(at: geometry.vec2(medio + (u - 0.5) * ancho + viento * tela, piso - alto * (1.0 - v) - respira), uv: geometry.vec2(u, v), color: window.WHITE))
+                if x < nx and y < ny {
+                    let i = y * (nx + 1) + x
+                    for k in [i, i + 1, i + nx + 2, i, i + nx + 2, i + nx + 1] { orden.push(k) }
+                }
+            }
+        }
+        self.w.mesh(d, esquinas, orden)
+    }
+
+    fn portada(var self, t: float, dt: float) {
+        let w = self.w
+        self.tiempo += dt
+        self.vista = camera.Camera(view: geometry.vec2(ANCHO, ALTO), center: geometry.vec2(ANCHO / 2, ALTO / 2))
+        self.luciernagas.at = geometry.vec2(ANCHO / 2, ALTO * 0.62)
+        self.hojas.at = geometry.vec2(ANCHO * 0.7, -20)
+        self.mover_efectos(dt)
+        self.fondo(1.0 - 0.06 * math.exp(-t * 0.5) + 0.006 * math.sin(self.tiempo * 0.16), math.sin(self.tiempo * 0.3) * 8, 0)
+        for i in 0..5 {
+            let q = math.wrap(self.tiempo * 0.05 + float(i) * 0.23, 0, 1)
+            self.murcielago(geometry.vec2(-120 + q * 2200, 330 - math.sin(q * math.PI + float(i)) * 170 + float(i) * 34), 1, self.tiempo * (2.2 + float(i) * 0.2) + float(i), 0.98 - float(i) * 0.13, tinte(74, 56, 92, 255))
+        }
+        let entra = math.smoothstep(0, 1.1, t)
+        self.resplandor(geometry.vec2(560, 620), 520, tinte(120, 110, 220, 70))
+        self.figura(560, 1062 + (1.0 - entra) * 60, 930)
+        self.bruma(900, 260, tinte(110, 122, 185, 150), self.tiempo * 30)
+        self.luciernagas.draw_from(w, geometry.Vec2(), 1)
+        self.hojas.draw_from(w, geometry.Vec2(), 1)
+        // El nombre cae con peso.
+        let llega = math.smoothstep(0.35, 1.0, t)
+        let logo = self.dibujo("logo")
+        let y = 390.0 + math.sin(self.tiempo * 1.1) * 7
+        self.resplandor(geometry.vec2(1290, y), 560, tinte(200, 40, 50, math.round(60 * llega)))
+        w.image_part(logo, window.Part(x: 0, y: 0, width: float(logo.width), height: float(logo.height)), geometry.vec2(1290, y), window.Look(scale: 1.16 + (1.0 - llega) * 0.5, color: window.WHITE.fade(math.round(llega * 255)), pivot: geometry.vec2(0.5, 0.5)))
+        if t > 1.3 {
+            let d = self.dibujo("empieza")
+            let late = 0.62 + 0.38 * math.sin((t - 1.3) * 3.4)
+            w.image_part(d, window.Part(x: 0, y: 0, width: float(d.width), height: float(d.height)), geometry.vec2(1290, 790), window.Look(scale: 1.0 + 0.02 * late, color: window.WHITE.fade(math.round(110 + 145 * late)), pivot: geometry.vec2(0.5, 0.5)))
+            self.escribir("Junta 100 gotas de sangre y vuelve al castillo antes de que amanezca", geometry.vec2(1290, 890), 28, tinte(215, 215, 240, math.round(math.smoothstep(1.3, 2.2, t) * 190)))
+        }
+        self.w.gradient(geometry.Rect(x: 0, y: 0, width: ANCHO, height: 170), tinte(6, 5, 16, 150), tinte(6, 5, 16, 0))
+        self.destello.draw(w)
+    }
+
+    fn final(var self, j: juego.Juego, t: float, dt: float) {
+        self.tiempo += dt
+        let k = 1.14 - 0.12 * math.smoothstep(0, 9, t)
+        let d = self.dibujo("final")
+        self.w.image_part(d, window.Part(x: 0, y: 0, width: 1920, height: 1080), geometry.vec2(ANCHO * 0.5, ALTO * 0.5), window.Look(scale: k, pivot: geometry.vec2(0.5 + 0.02 * k, 0.5)))
+        self.w.gradient(geometry.Rect(x: 0, y: 560, width: ANCHO, height: 520), tinte(8, 6, 18, 0), tinte(8, 6, 18, 235))
+        let a = math.round(math.smoothstep(0.8, 1.8, t) * 255)
+        self.gotico("Molly llegó a casa", geometry.vec2(ANCHO / 2, 730), 128, tinte(255, 226, 170, a))
+        let s = math.floor(j.tiempo)
+        self.escribir("{j.junta} gotas      {s / 60}:{if s % 60 < 10 { "0" } else { "" }}{s % 60}      {if j.muertes == 0 { "sin caer ni una vez" } elif j.muertes == 1 { "1 caída" } else { "{j.muertes} caídas" }}", geometry.vec2(ANCHO / 2, 885), 40, tinte(235, 230, 245, a))
+        if t > 3 { self.escribir(if self.con_mando { "START   otra vez" } else { "ENTER   otra vez" }, geometry.vec2(ANCHO / 2, 960), 30, tinte(210, 205, 230, 120 + math.round(math.sin(t * 3.4) * 70))) }
+    }
+}
+
+// La tierra y los muros, juntando las casillas vecinas de la misma altura.
+fn tramos() -> list[Tramo] {
+    var out: list[Tramo] = []
+    let n = juego.largo()
+    let cima = (x: int) => {
+        for y in 0..juego.ALTO_MAPA { if juego.letra(x, y) == "#" { return y } }
+        return if juego.letra(x, juego.ALTO_MAPA - 1) == "^" or x < 0 or x >= n { juego.ALTO_MAPA } else { 99 }
+    }
+    var x = 0
+    while x < n {
+        let y = cima(x)
+        var fin = x + 1
+        while fin < n and cima(fin) == y { fin += 1 }
+        if y < 99 { out.push(Tramo(desde: x, hasta: fin, fila: y, fin: juego.ALTO_MAPA, muro: false, izquierda: x > 0 and cima(x - 1) > y, derecha: fin < n and cima(fin) > y)) }
+        x = fin
+    }
+    // Primero lo bajo: el pasto de arriba cuelga sobre lo de abajo.
+    out = out.sorted_by((t) => -t.fila)
+    for y in 0..juego.ALTO_MAPA {
+        for k in 0..n {
+            if juego.letra(k, y) != "%" or juego.letra(k - 1, y) == "%" or juego.letra(k, y - 1) == "%" { continue }
+            var abajo = y
+            while juego.letra(k, abajo) == "%" { abajo += 1 }
+            out.push(Tramo(desde: k, hasta: k + 3, fila: y, fin: abajo, muro: true, izquierda: true, derecha: true))
+        }
+    }
+    return out
+}
+
+fn ramas() -> list[geometry.Rect] {
+    var out: list[geometry.Rect] = []
+    for y in 0..juego.ALTO_MAPA {
+        for x in 0..juego.largo() {
+            if juego.letra(x, y) != "=" or juego.letra(x - 1, y) == "=" { continue }
+            var k = 1
+            while juego.letra(x + k, y) == "=" { k += 1 }
+            out.push(geometry.Rect(x: (float(x) + float(k) / 2) * C, y: float(y) * C + 5, width: float(k) * C, height: 0))
+        }
+    }
+    return out
+}
+
+pub fn abrir(j: juego.Juego) -> Escena or Error {
+    var w = try window.open("Molly", 1920, 1080)
+    w.set_view(1920, 1080)
+    var dibujos: dict[text, window.Image] = []
+    for n in ["tierra", "pasto", "pasto_izq", "pasto_der", "muro", "muro_arriba", "pilar", "rama", "losa", "farol", "farol_luz", "gota", "hongo", "espinas", "zarzas_izq", "zarzas_der", "zarzas_pie", "marco", "hojas", "montes", "arboles", "sombra", "murcielago", "murcielago_chico", "figura", "logo", "empieza", "cerca_espinas", "cerca_rama"] { dibujos[n] = try marioneta.suave("arte/{n}.png") }
+    for n in ["cielo", "final"] { dibujos[n] = try marioneta.suave("arte/{n}.jpg") }
+    var sonidos: dict[text, audio.Sound] = []
+    for n in ["paso1", "paso2", "paso3", "salto", "doble", "cae", "embiste", "ala1", "ala2", "murcielago", "gota", "rebota", "farol", "quiebra", "vence", "muere", "quema", "amanece", "gana", "puerta"] { sonidos[n] = try audio.load("sonidos/{n}.ogg") }
+    // La música va aparte: si falta una canción, el juego sigue sin ella.
+    for n in ["titulo", "bosque", "persecucion", "final"] { if let s = audio.load("sonidos/{n}.ogg") { sonidos[n] = s } }
+
+    let brillo = image.build(128, 128, (x, y) => {
+        let d = geometry.vec2(float(x) - 63.5, float(y) - 63.5).length() / 63.5
+        let a = max(1.0 - d, 0.0)
+        return tinte(255, 255, 255, math.round(a * a * (3.0 - 2.0 * a) * 255))
+    })
+    let niebla = image.build(256, 64, (x, y) => {
+        // Se repite de lado a lado.
+        let u = float(x) / 256 * math.TAU
+        let v = float(y) / 64
+        let nube = 0.5 + 0.22 * math.sin(u + 1.3 + v * 2) + 0.16 * math.sin(u * 2 + v * 3.1) + 0.12 * math.sin(u * 3 - v * 4 + 2)
+        return tinte(255, 255, 255, math.round(math.clamp(nube * math.sin(v * math.PI) * math.sin(v * math.PI), 0, 1) * 255))
+    })
+    let luz = try brillo.to_image()
+    luz.set_smooth(true)
+    luz.set_blend(window.Blend.Add)
+    let gas = try niebla.to_image()
+    gas.set_smooth(true)
+    let hoja = try brillo.to_image()
+    hoja.set_smooth(true)
+    let punto = particles.sheet(hoja)
+
+    var e = Escena(
+        w: w,
+        vista: camera.Camera(view: geometry.vec2(ANCHO, ALTO), zoom: 2.15),
+        filma: camera.Operator(above: 62, still: 105, zoom: 2.15, fast_zoom: 1.86, fast: 430, ahead: 0.42, most_ahead: 190),
+        ella: try marioneta.armar("arte"),
+        dibujos: dibujos,
+        titulo: try font.load("letras/PirataOne-Regular.ttf", 128),
+        letra: try font.load("letras/AlegreyaSans-Bold.ttf", 52),
+        sonidos: sonidos,
+        brillo: luz,
+        niebla: gas,
+        polvo: particles.Emitter(life: 0.55, speed: 70, variety: 0.6, angle: -math.PI / 2, spread: 2.8, drag: 4, size: 16, end_size: 34, area: geometry.vec2(20, 4), sheet: punto, colors: color.Gradient(colors: [tinte(120, 128, 150, 120), tinte(110, 118, 150, 0)])),
+        chispas: particles.Emitter(life: 0.5, speed: 210, variety: 0.7, drag: 4, size: 9, end_size: 1, additive: true, sheet: punto, area: geometry.vec2(14, 14), colors: color.Gradient(colors: [tinte(255, 200, 190, 255), tinte(255, 60, 60, 220), tinte(160, 10, 40, 0)])),
+        humo: particles.Emitter(life: 0.8, speed: 65, variety: 0.7, drag: 2.5, size: 34, end_size: 62, gravity: geometry.vec2(0, -60), sheet: punto, area: geometry.vec2(34, 60), colors: color.Gradient(colors: [tinte(26, 18, 40, 190), tinte(44, 30, 66, 120), tinte(40, 30, 60, 0)])),
+        ceniza: particles.Emitter(life: 1.1, speed: 120, variety: 0.8, drag: 1.8, size: 8, end_size: 1, gravity: geometry.vec2(0, -110), additive: true, sheet: punto, area: geometry.vec2(36, 80), forces: [particles.Force.Swirl(90, 160)], colors: color.Gradient(colors: [tinte(255, 240, 170, 255), tinte(255, 150, 50, 230), tinte(190, 40, 20, 0)])),
+        luciernagas: particles.Emitter(rate: 5, life: 5, speed: 16, variety: 0.8, size: 9, end_size: 9, additive: true, sheet: punto, area: geometry.vec2(1300, 420), forces: [particles.Force.Swirl(120, 26)], colors: color.Gradient(colors: [tinte(190, 255, 120, 0), tinte(200, 255, 130, 190), tinte(190, 255, 120, 30), tinte(200, 255, 130, 200), tinte(190, 255, 120, 0)])),
+        hojas: particles.Emitter(rate: 2.2, life: 7, speed: 46, variety: 0.5, angle: 2.5, spread: 0.7, gravity: geometry.vec2(-6, 9), size: 6, end_size: 6, spin: 2, area: geometry.vec2(1500, 60), forces: [particles.Force.Swirl(140, 40)], colors: color.Gradient(colors: [tinte(70, 44, 60, 0), tinte(80, 48, 62, 220), tinte(60, 36, 54, 220), tinte(60, 36, 54, 0)])),
+    )
+    e.poner_ramas(ramas())
+    e.empezar(j)
+    return e
+}

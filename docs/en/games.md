@@ -210,6 +210,63 @@ molly {
 
 `tilemap` opens maps made with [Tiled](https://www.mapeditor.org) and [LDtk](https://ldtk.io). To create worlds with code there are `worldgen`, `noise`, `grid`, `hexgrid` and `autotile`.
 
+### A camera that knows how to film
+
+Following the character is easy; making it look good is another story. `camera.Operator` looks ahead to where you run, does not bounce with every little jump, looks down when you fall and pulls back when everything speeds up.
+
+```vampire
+---
+import window, camera, geometry, physics2d, platformer
+---
+
+molly {
+    var w = try window.open("Chase", 960, 540)
+    var world = physics2d.World(gravity: geometry.Vec2())
+    world.add(physics2d.wall(geometry.vec2(3000, 400), 6000, 80))
+    let me = world.add(physics2d.Body(position: geometry.vec2(100, 300), shape: physics2d.box(20, 40), mass: 0))
+    var hero = platformer.Hero(speed: 400)
+
+    var view = camera.Camera(view: geometry.vec2(960, 540))
+    var film = camera.Operator(zoom: 1.4, fast_zoom: 1.1)
+
+    while w.next_frame() {
+        let b = platformer.Buttons(move: if w.is_down("right") { 1 } else { 0 }, jump: w.is_down("space"))
+        (world, hero) = platformer.step(world, me, hero, b, w.dt)
+        let place = world.bodies[me].position
+        view = film.follow(view, place, hero.velocity, hero.on_floor, w.dt)
+        w.clear(window.rgb(20, 18, 40))
+        for i in 0..60 { w.circle(view.to_screen(geometry.vec2(float(i) * 100, 340)), 6, window.WHITE) }
+        w.circle(view.to_screen(place), 20 * view.zoom, window.rgb(214, 19, 44))
+    }
+}
+```
+
+### Capes and hair that move on their own
+
+`cloth2d` takes a drawing, cuts it out and hangs it from your character. It waves when you run, lifts when you fall and settles when you stop. You do not draw a single extra frame.
+
+```vampire
+---
+use files
+import window, cloth2d, geometry, image
+---
+
+molly {
+    var w = try window.open("Cape", 960, 540)
+    let drawing = try image.read("cape.png")
+    let cape = try drawing.to_image()
+    var cloth = cloth2d.cut(drawing, 6, 10, geometry.vec2(70, 5))
+
+    while w.next_frame() {
+        cloth.update(cloth2d.Hanger(at: w.mouse()), w.dt)
+        w.clear(window.rgb(20, 18, 40))
+        cloth.draw(w, cape)
+    }
+}
+```
+
+With a high `memory` it returns to its shape and works for hair; with `wind` the wind blows. See them together in [Molly](../../examples/molly), a complete game.
+
 ## Effects
 
 ```vampire

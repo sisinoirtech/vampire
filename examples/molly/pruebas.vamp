@@ -43,8 +43,8 @@ test "mantener el salto llega más alto, y el doble salto, más todavía" {
 
 test "alcanza a saltar un instante después de caer del borde" {
     var j = pasar(juego.crear(), platformer.Buttons(), 20)
-    // El primer pozo empieza en la casilla 8.
-    j.mundo.bodies[j.yo].position = geometry.vec2(8 * 60.0 + 10, j.lugar().y)
+    // El primer pozo empieza en la casilla 9.
+    j.mundo.bodies[j.yo].position = geometry.vec2(9 * 60.0 + 10, j.lugar().y)
     j = pasar(j, platformer.Buttons(move: 1), 4)
     assert not j.heroina.on_floor
     j.avanzar(platformer.Buttons(move: 1, jump: true), DT)
@@ -53,7 +53,7 @@ test "alcanza a saltar un instante después de caer del borde" {
 
 test "resbala por el muro y salta desde él" {
     // El muro alto del tercer tramo.
-    var j = en(50 * 60.0 - 18, 480)
+    var j = en(50 * 60.0 - 18, 400)
     j = pasar(j, platformer.Buttons(move: 1), 40)
     assert j.heroina.wall == 1
     assert j.heroina.velocity.y <= 151
@@ -76,22 +76,73 @@ test "la embestida cruza de golpe y deshace a las sombras" {
     assert k.muerta >= 0
 }
 
-test "con el salto apretado planea como murciélago, y las alas se cansan" {
-    var j = en(65 * 60.0, 100)
-    j.heroina.velocity = geometry.vec2(0, 0)
+// Salta y vuelve a apretar en el aire.
+fn vuela(j: juego.Juego) -> juego.Juego {
+    var q = pasar(j, platformer.Buttons(), 20)
+    q = pasar(q, platformer.Buttons(jump: true), 16)
+    q = pasar(q, platformer.Buttons(), 3)
+    q.avanzar(platformer.Buttons(jump: true), DT)
+    return q
+}
+
+test "el segundo salto la vuelve murciélago: sube, baja y gasta sangre" {
+    var j = juego.crear()
+    j.sangre = 30
+    j = vuela(j)
+    assert j.vuela
+    let y = j.lugar().y
+    j = pasar(j, platformer.Buttons(jump: true), 40)
+    let alto = j.lugar().y
+    assert alto < y - 120
+    j = pasar(j, platformer.Buttons(), 30)
+    assert j.vuela and j.lugar().y > alto
+    assert j.sangre < 26 and j.sangre > 22
+    // Vuela tres segundos, ni uno más.
+    j = pasar(j, platformer.Buttons(jump: true), 120)
+    assert not j.vuela
+    assert j.sangre > 14
+}
+
+test "sin sangre el segundo salto es solo un salto, y el farol la devuelve" {
+    var j = juego.crear()
+    j.sangre = 0
+    j = vuela(j)
+    assert not j.vuela and j.heroina.velocity.y < -500
+    j.mundo.bodies[j.yo].position = j.faroles[0]
+    j = pasar(j, platformer.Buttons(), 70)
+    assert j.sangre >= 28
+}
+
+test "las gotas se acercan solas, cuentan y dan sangre" {
+    var j = juego.crear()
+    // Una que esté al alcance de la mano, sobre el piso.
+    let g = j.gotas.filter((g) => g.y > 620 and g.x < 540)[0]
+    let antes = len(j.gotas)
+    j.mundo.bodies[j.yo].position = geometry.vec2(g.x - 90, 11 * 60.0 - 42)
+    let sangre = j.sangre
     j = pasar(j, platformer.Buttons(), 14)
-    j = pasar(j, platformer.Buttons(jump: true), 3)
-    // Primero gasta el doble salto.
-    var volo = 0
-    for _ in 0..160 {
-        j.avanzar(platformer.Buttons(jump: true), DT)
-        if j.vuela {
-            volo += 1
-            assert j.heroina.velocity.y <= 125
-        }
-    }
-    assert volo > 80 and volo < 95
-    assert j.alas == 0 or j.heroina.on_floor
+    assert j.junta > 0 and len(j.gotas) + j.junta == antes
+    assert j.sangre > sangre
+}
+
+test "las zarzas no dejan pasar hasta juntar cien" {
+    var j = juego.crear()
+    let x = j.mundo.bodies[j.zarzas].position.x
+    j.mundo.bodies[j.yo].position = geometry.vec2(x - 130, 10 * 60.0 - 42)
+    j = pasar(j, platformer.Buttons(move: 1), 60)
+    assert j.lugar().x < x - 90
+    j.junta = juego.META
+    j = pasar(j, platformer.Buttons(move: 1), 45)
+    assert j.abre > 0 and j.lugar().x > x
+}
+
+test "frente a las zarzas, las gotas vuelven a brotar" {
+    var j = juego.crear()
+    let x = j.mundo.bodies[j.zarzas].position.x
+    j.gotas = []
+    j.mundo.bodies[j.yo].position = geometry.vec2(x - 130, 10 * 60.0 - 42)
+    j = pasar(j, platformer.Buttons(), 260)
+    assert len(j.gotas) > 30
 }
 
 test "el hongo la lanza más alto que cualquier salto" {
@@ -103,21 +154,21 @@ test "el hongo la lanza más alto que cualquier salto" {
         j.avanzar(platformer.Buttons(), DT)
         arriba = min(arriba, j.lugar().y)
     }
-    assert h.y - arriba > 420
+    assert h.y - arriba > 480
 }
 
 test "el sol quema de a poco, y en la sombra se recupera" {
     var j = juego.crear()
     let r = j.rayos[0]
-    j.mundo.bodies[j.yo].position = geometry.vec2(r.x, 11 * 60.0 - 31)
+    j.mundo.bodies[j.yo].position = geometry.vec2(r.x, 11 * 60.0 - 42)
     j.tiempo = 4.0 - r.fase % 4.0 + 0.3
     j = pasar(j, platformer.Buttons(), 12)
     assert j.quema > 0.2 and j.muerta < 0
     let tenia = j.quema
-    j.mundo.bodies[j.yo].position = geometry.vec2(r.x + 200, 11 * 60.0 - 31)
+    j.mundo.bodies[j.yo].position = geometry.vec2(r.x + 200, 11 * 60.0 - 42)
     j = pasar(j, platformer.Buttons(), 6)
     assert j.quema < tenia
-    j.mundo.bodies[j.yo].position = geometry.vec2(r.x, 11 * 60.0 - 31)
+    j.mundo.bodies[j.yo].position = geometry.vec2(r.x, 11 * 60.0 - 42)
     j.tiempo = 4.0 - r.fase % 4.0 + 0.3
     j = pasar(j, platformer.Buttons(), 40)
     assert j.muerta >= 0
@@ -139,7 +190,7 @@ test "la plataforma que se mueve la lleva encima" {
 test "la rama frágil avisa, se cae y vuelve" {
     var j = juego.crear()
     let f = j.fragiles[0]
-    j.mundo.bodies[j.yo].position = geometry.vec2(f.lugar.x, f.lugar.y - 42)
+    j.mundo.bodies[j.yo].position = geometry.vec2(f.lugar.x, f.lugar.y - 53)
     j = pasar(j, platformer.Buttons(), 12)
     assert j.heroina.on_floor and j.fragiles[0].t >= 0
     j = pasar(j, platformer.Buttons(), 40)
@@ -160,8 +211,24 @@ test "al morir vuelve al último farol" {
     assert j.lugar().distance(f) < 5 and j.muertes == 1
 }
 
-test "un robot cruza el bosque entero" {
-    let j = robot.partida(150)
+test "el amanecer la persigue, y quedarse quieta es morir" {
+    var j = juego.crear()
+    j.mundo.bodies[j.yo].position = geometry.vec2(j.empieza_alba + 20, 9 * 60.0 - 42)
+    j = pasar(j, platformer.Buttons(), 10)
+    assert j.alba > 0 and j.muerta < 0
+    // Le lleva 760 puntos: demora un poco más de dos segundos.
+    j = pasar(j, platformer.Buttons(), 110)
+    assert j.muerta < 0
+    j = pasar(j, platformer.Buttons(), 90)
+    assert j.muertes == 1
+    // Al volver al farol, la noche también vuelve.
+    j = pasar(j, platformer.Buttons(), 60)
+    assert j.alba < 0
+}
+
+test "un robot cruza el bosque entero, sin saberse el camino" {
+    let j = robot.partida(90)
     assert j.ganada >= 0
-    assert j.muertes <= 3
+    assert j.muertes <= 1
+    assert j.junta >= juego.META
 }

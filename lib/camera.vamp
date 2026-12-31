@@ -193,3 +193,65 @@ pub fn split(width: float, height: float, players: int, gap: float = 4) -> list[
     }
     return out
 }
+
+// Alguien que sabe filmar un juego de plataformas. Se adelanta hacia donde corre el
+// personaje, no sube con cada saltito, mira hacia abajo cuando cae, y se aleja cuando
+// todo va rápido.
+//
+//   var film = camera.Operator()
+//   view = film.follow(view, hero_place, hero.velocity, hero.on_floor, w.dt)
+pub struct Operator {
+    // Segundos que se adelanta, y hasta cuántos puntos.
+    ahead: float = 0.4
+    most_ahead: float = 200
+    // Cuánto queda el personaje por debajo del centro.
+    above: float = 40
+    // Cuánto puede subir o bajar sin que la cámara lo siga.
+    still: float = 90
+    // Qué tan grande se ve quieto, y a la velocidad `fast`.
+    zoom: float = 1
+    fast_zoom: float = 0.88
+    fast: float = 450
+    // Segundos que demora en llegar: menos es más nerviosa.
+    smooth: float = 0.16
+    private side: float = 1
+    private lead: float = 0
+    private lead_speed: float = 0
+    private ground: float? = none
+    private speed: geometry.Vec2 = geometry.Vec2()
+    private rush: float = 0
+
+    // Aparece de golpe en ese lugar: al empezar, o al volver a un punto guardado.
+    fn cut_to(var self, c: Camera, target: geometry.Vec2) -> Camera {
+        var out = c
+        self.ground = target.y
+        self.lead = 0
+        self.lead_speed = 0
+        self.speed = geometry.Vec2()
+        self.rush = 0
+        out.center = target - geometry.vec2(0, self.above)
+        out.zoom = self.zoom
+        return out
+    }
+
+    fn follow(var self, c: Camera, target: geometry.Vec2, velocity: geometry.Vec2, on_floor: bool, dt: float) -> Camera {
+        if dt <= 0 { return c }
+        var out = c
+        if abs(velocity.x) > 30 { self.side = if velocity.x > 0 { 1 } else { -1 } }
+        // El adelanto cambia despacio: darse vuelta un instante no marea.
+        let wish = math.clamp(velocity.x * self.ahead, -self.most_ahead, self.most_ahead) + self.side * self.most_ahead * 0.2
+        (self.lead, self.lead_speed) = math.smooth_damp(self.lead, wish, self.lead_speed, 0.45, dt)
+        // La altura es la del último piso, mientras no se aleje mucho de él.
+        var ground = self.ground ?? target.y
+        if on_floor { ground = target.y }
+        if target.y < ground - self.still { ground = target.y + self.still }
+        if target.y > ground + self.still * 0.3 { ground = target.y - self.still * 0.3 }
+        self.ground = ground
+        let fall = math.clamp(velocity.y - 300, 0, 700) * 0.22
+        let goal = geometry.vec2(target.x + self.lead, ground - self.above + fall)
+        (out.center, self.speed) = geometry.smooth_damp2(out.center, goal, self.speed, if on_floor { self.smooth * 1.4 } else { self.smooth }, dt)
+        self.rush = math.damp(self.rush, math.clamp(velocity.length() / self.fast, 0, 1), 1.1, dt)
+        out.zoom = math.damp(out.zoom, self.zoom + (self.fast_zoom - self.zoom) * self.rush, 2.5, dt)
+        return out
+    }
+}

@@ -1,0 +1,155 @@
+---
+use files, args
+import input, platformer, recorder, window
+import escena, juego, robot
+---
+
+// Molly
+//
+// Una vampira junta cien gotas de sangre para que las zarzas la dejen pasar, y vuelve a
+// su castillo antes de que amanezca. Salta, trepa, embiste y se vuelve murciélago, pero
+// volar gasta sangre.
+//
+//   vampire run
+//
+//   A D o flechas, palanca     correr
+//   espacio, W o A             saltar; otra vez en el aire, volar como murciélago
+//   shift, K o X               embestir
+//   S o abajo                  bajar de una rama
+//
+// En la portada, si nadie toca nada, juega un robot.
+//
+//   vampire run -- --grabar molly.mp4 30        deja un video del robot jugando
+//   vampire run -- --grabar portada.mp4 6 portada
+
+enum Pantalla {
+    Portada
+    Juego
+    Final
+}
+
+fn controles() -> input.Controls {
+    var c = input.Controls()
+    c.bind("izquierda", ["a", "left", "stick:left", "pad:left"])
+    c.bind("derecha", ["d", "right", "stick:right", "pad:right"])
+    c.bind("abajo", ["s", "down", "stick:down", "pad:down"])
+    c.bind("saltar", ["space", "w", "up", "pad:a"])
+    c.bind("embestir", ["left shift", "right shift", "k", "pad:x", "pad:right_shoulder"])
+    c.bind("empezar", ["return", "space", "pad:start", "pad:a"])
+    return c
+}
+
+let PASO = 1.0 / 60
+
+molly {
+    var j = juego.crear()
+    var e = try escena.abrir(j)
+    let c = controles()
+    var r = robot.Robot()
+    var pantalla = Pantalla.Portada
+    var va_a: Pantalla? = none
+    var t = 0.0
+    var resto = 0.0
+    var solo = false
+
+    let pedido = args.list()
+    var cintas: list[recorder.Film] = []
+    var hasta = 1.0e9
+    var desde = 0.0
+    if len(pedido) >= 3 and pedido[0] == "--grabar" {
+        cintas.push(try recorder.start(pedido[1], 60))
+        hasta = float(pedido[2]) ?? 10
+        if len(pedido) < 4 or pedido[3] != "portada" {
+            pantalla = Pantalla.Juego
+            solo = true
+            if len(pedido) > 3 { desde = float(pedido[3]) ?? 0 }
+        }
+    }
+    let graba = len(cintas) > 0
+    var total = 0.0
+
+    while e.w.next_frame() {
+        let dt = if graba { PASO } else { min(e.w.dt, 0.05) }
+        total += dt
+        t += dt
+        if e.w.was_pressed("escape") {
+            if pantalla == Pantalla.Portada { break }
+            va_a = Pantalla.Portada
+            e.cortina.start()
+        }
+        if e.w.pads() > 0 and ["a", "b", "x", "start"].any((b) => e.w.pad_down(0, b)) { e.con_mando = true }
+        if e.w.last_key() != "" { e.con_mando = false }
+        let toca = c.pressed(e.w, "empezar")
+
+        // A mitad de la cortina cambia lo que hay detrás.
+        if e.cortina.update(dt) {
+            if let p = va_a {
+                pantalla = p
+                t = 0
+                resto = 0
+                if p == Pantalla.Juego {
+                    j = juego.crear()
+                    r = robot.Robot()
+                    e.empezar(j)
+                }
+            }
+            va_a = none
+        }
+
+        match pantalla {
+            Portada: {
+                e.tocar("titulo")
+                e.portada(t, dt)
+                if va_a == none and not graba and (toca and t > 0.4 or t > 22) {
+                    solo = not toca
+                    if toca { e.oir("farol", 0.6) }
+                    va_a = Pantalla.Juego
+                    e.cortina.start()
+                }
+            }
+            Juego: {
+                if j.alba < -1.0e8 and j.ganada < 0 { e.tocar("bosque") }
+                if solo and toca and not graba and va_a == none {
+                    va_a = Pantalla.Portada
+                    e.cortina.start()
+                }
+                let b = platformer.Buttons(
+                    move: c.axis(e.w, "izquierda", "derecha"),
+                    jump: c.down(e.w, "saltar"),
+                    dash: c.down(e.w, "embestir"),
+                    down: c.down(e.w, "abajo"),
+                )
+                // El juego avanza en pasos iguales, y el dibujo va entre uno y otro: se ve
+                // igual de fluido a 60 que a 240 cuadros.
+                resto += e.freno.update(dt)
+                while resto >= PASO {
+                    resto -= PASO
+                    j.avanzar(if solo { r.pensar(j) } else { b }, PASO)
+                    e.contar(j)
+                }
+                e.actualizar(j, resto / PASO, dt)
+                if total >= desde {
+                    e.pintar(j)
+                    e.encima(j)
+                }
+                if j.ganada > 2.7 and va_a == none {
+                    va_a = Pantalla.Final
+                    e.cortina.start()
+                }
+            }
+            Final: {
+                e.final(j, t, dt)
+                if va_a == none and (toca and t > 1.5 or solo and t > 9) {
+                    va_a = Pantalla.Portada
+                    e.cortina.start()
+                }
+            }
+        }
+        e.cortina.draw(e.w)
+        if graba {
+            if total >= desde { cintas[0].add(dt) }
+            if total > desde + hasta { break }
+        }
+    }
+    if graba { try cintas[0].finish() }
+}

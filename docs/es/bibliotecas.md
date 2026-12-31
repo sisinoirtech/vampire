@@ -2,7 +2,7 @@
 
 [English](../en/libraries.md) · [Volver al comienzo](../../README.es.md)
 
-Vampire trae **202 bibliotecas**. No hay que instalar nada: escribe `import` con el nombre en la cabecera, y tu programa lleva solo las funciones que uses.
+Vampire trae **203 bibliotecas**. No hay que instalar nada: escribe `import` con el nombre en la cabecera, y tu programa lleva solo las funciones que uses.
 
 Para ver todo lo que trae una:
 
@@ -22,7 +22,8 @@ Cada nombre lleva a su código, con comentarios sobre cómo se usa.
 | [`image`](../../lib/image.vamp) | Imágenes: cargar, editar puntos y guardar |
 | [`sprite`](../../lib/sprite.vamp) | Láminas y animaciones por cuadros |
 | [`font`](../../lib/font.vamp) | Letras de cualquier tipografía TTF u OTF |
-| [`camera`](../../lib/camera.vamp) | La cámara que sigue al personaje |
+| [`camera`](../../lib/camera.vamp) | La cámara que sigue al personaje, y quien la filma |
+| [`cloth2d`](../../lib/cloth2d.vamp) | Capas, pelo y banderas que ondean, en 2D |
 | [`lighting2d`](../../lib/lighting2d.vamp) | Luces y sombras en 2D |
 | [`particles`](../../lib/particles.vamp) | Partículas: fuego, humo y chispas |
 | [`color`](../../lib/color.vamp) | Mezclas y degradados de color |

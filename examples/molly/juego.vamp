@@ -6,9 +6,11 @@ import geometry, math, physics2d, platformer
 // abrir una ventana.
 
 // El bosque, por tramos de 20 casillas de 60 puntos.
-//   A empieza   # tierra     = rama que se atraviesa desde abajo    ^ espinas
-//   o gota      C farol      H hongo que rebota      T rama que se cae
+//   A empieza   # tierra   % muro   = rama que se atraviesa desde abajo    ^ espinas
+//   o cuatro gotas   l dos gotas   R las zarzas que piden sangre
+//        C farol      H hongo que rebota      T rama que se cae
 //   S rayo de sol, que baja desde ahí     M plataforma que va y viene     V que sube y baja
+//   Z el amanecer empieza a perseguirla
 //   E sombra que camina      F la puerta del castillo
 let TRAMOS = [
     [
@@ -20,12 +22,12 @@ let TRAMOS = [
         "....................",
         "....................",
         "....................",
-        "..............o.o...",
-        "....................",
-        "..A..........####...",
-        "########..##########",
-        "########..##########",
-        "########^^##########",
+        "...............o.o..",
+        "................lll.",
+        "..A..llll.....######",
+        "#########..#########",
+        "#########..#########",
+        "#########^^#########",
     ],
     [
         "....................",
@@ -34,33 +36,49 @@ let TRAMOS = [
         "....................",
         "....................",
         "....................",
-        ".........o..........",
-        "....................",
-        ".......====.....o...",
-        "....................",
-        "..##.........C......",
+        "..........o.........",
+        "........llll........",
+        "........====........",
+        "...............o....",
+        "###..........l.lC...",
         "#####......#########",
         "#####......#########",
         "#####^^^^^^#########",
     ],
     [
         "....................",
-        "....................",
-        "....................",
         "...........o........",
-        "..........###.......",
-        "..........###.......",
-        "..........###.......",
-        "..........###..o....",
-        "..........###.......",
-        "..........###.......",
-        "....H.....###.....E.",
+        "....................",
+        "..........%%%.......",
+        "..........%%%.......",
+        "..........%%%.......",
+        "..........%%%.......",
+        "..........%%%..o....",
+        "..........%%%.......",
+        "..........%%%.......",
+        ".lll..H...%%%.ll..E.",
         "####################",
         "####################",
         "####################",
     ],
     [
-        ".......S.......S....",
+        "....................",
+        "...........o........",
+        "..........%%%.......",
+        "....%%%...%%%.......",
+        "....%%%...%%%.......",
+        "....%%%...%%%.......",
+        "....%%%...%%%.......",
+        "....%%%...%%%.......",
+        "....%%%o..%%%.......",
+        "..........%%%.......",
+        ".C..lll...%%%.lll...",
+        "####################",
+        "####################",
+        "####################",
+    ],
+    [
+        ".......S........S...",
         "....................",
         "....................",
         "....................",
@@ -68,9 +86,9 @@ let TRAMOS = [
         "....................",
         "....................",
         "....................",
-        "...o.......o........",
+        "...o........o.......",
         "....................",
-        ".C..................",
+        "...ll.......ll....C.",
         "####################",
         "####################",
         "####################",
@@ -86,7 +104,7 @@ let TRAMOS = [
         "........o...o.......",
         "....................",
         "....................",
-        "....................",
+        "ll............l..lll",
         "####.M.......M..####",
         "####............####",
         "####^^^^^^^^^^^^####",
@@ -99,13 +117,29 @@ let TRAMOS = [
         "....................",
         ".......o..o..o......",
         "....................",
-        "....................",
+        "......ll.ll.ll......",
         "......TT.TT.TT......",
         "....................",
-        ".C.H............E...",
+        ".C.ll...........E...",
         "#####..........#####",
         "#####..........#####",
         "#####^^^^^^^^^^#####",
+    ],
+    [
+        "....................",
+        "....................",
+        "..........o.o.......",
+        "........o.....o.....",
+        "................o...",
+        ".l..................",
+        "......===.........o.",
+        "....................",
+        "..===...............",
+        "....................",
+        "...................C",
+        "###.............####",
+        "###.............####",
+        "###^^^^^^^^^^^^^####",
     ],
     [
         "....................",
@@ -115,10 +149,58 @@ let TRAMOS = [
         "....................",
         "....................",
         "....................",
-        ".......S............",
+        ".............o......",
+        "....................",
+        "............###.....",
+        "..R.Z.......########",
+        "########..##########",
+        "########..##########",
+        "########^^##########",
+    ],
+    [
         "....................",
         "....................",
-        "..E...........F.....",
+        "....................",
+        "...............o....",
+        "....................",
+        "..............######",
+        "..............######",
+        "..............######",
+        "....TT..TT....######",
+        "..............######",
+        "...........H..######",
+        "###.......##########",
+        "###.......##########",
+        "###^^^^^^^##########",
+    ],
+    [
+        "....................",
+        "....................",
+        "....................",
+        "....................",
+        "....................",
+        ".....o.o............",
+        "....................",
+        "####................",
+        "####....====........",
+        "####................",
+        "####..........E.....",
+        "#####.....##########",
+        "#####.....##########",
+        "#####^^^^^##########",
+    ],
+    [
+        "....................",
+        "....................",
+        "....................",
+        "....................",
+        "....................",
+        "....................",
+        "....................",
+        "....................",
+        "....o...............",
+        "....................",
+        "..........F.........",
         "####################",
         "####################",
         "####################",
@@ -132,7 +214,7 @@ pub fn letra(x: int, y: int) -> text {
     return TRAMOS[x / 20][y].slice(x % 20, x % 20 + 1)
 }
 pub fn largo() -> int { return len(TRAMOS) * 20 }
-pub fn es_tierra(x: int, y: int) -> bool { return letra(x, y) == "#" }
+pub fn es_tierra(x: int, y: int) -> bool { return ["#", "%"].contains(letra(x, y)) }
 
 pub enum Aviso {
     Salto(lugar: geometry.Vec2, en_aire: bool)
@@ -146,6 +228,8 @@ pub enum Aviso {
     Quiebra(lugar: geometry.Vec2)
     Vence(lugar: geometry.Vec2)
     Muere(lugar: geometry.Vec2)
+    Amanece
+    Abre
     Gana
 }
 
@@ -176,7 +260,13 @@ pub struct Rayo {
     fase: float
 }
 
-pub let MEDIO = geometry.vec2(17, 31)
+pub let MEDIO = geometry.vec2(17, 42)
+// Las gotas que piden las zarzas, cuánta sangre le cabe, cuánta gasta por segundo como
+// murciélago, y cuántos segundos vuela.
+pub let META = 100
+pub let LLENA = 40.0
+let SED = 5.0
+pub let VUELO = 3.0
 
 pub struct Juego {
     mundo: physics2d.World
@@ -194,12 +284,21 @@ pub struct Juego {
     vuelve: geometry.Vec2
     prendidos: int = 0
     junta: int = 0
-    todas: int
-    // Cuánto le queda para planear como murciélago, de 0 a 1.
-    alas: float = 1
+    // Si es murciélago, y cuánto lleva volando.
     vuela: bool = false
+    vuelo: float = 0
+    // Lo que gasta el murciélago. Las gotas que juntó no se pierden: esas se cuentan aparte.
+    sangre: float = 12
+    // Las zarzas que cierran el paso, y cuánto hace que se abrieron.
+    zarzas: int
+    abre: float = -1
+    brotan: list[geometry.Vec2]
+    private espera: float = 0
     // Cuánto se ha quemado: con 1 muere.
     quema: float = 0
+    // Hasta dónde llegó la luz del amanecer, y desde dónde empieza a correr.
+    alba: float = -1.0e9
+    empieza_alba: float = 1.0e9
     muerta: float = -1
     ganada: float = -1
     muertes: int = 0
@@ -232,8 +331,9 @@ pub struct Juego {
         self.heroina.velocity = geometry.Vec2()
         self.muerta = -1
         self.quema = 0
-        self.alas = 1
         self.vuela = false
+        self.sangre = max(self.sangre, 12)
+        self.alba = -1.0e9
         for i in 0..len(self.fragiles) {
             self.fragiles[i].t = -1
             self.mundo.bodies[self.fragiles[i].cuerpo].active = true
@@ -253,7 +353,8 @@ pub struct Juego {
             self.ganada += dt
             // Entra caminando al castillo.
             var solo = platformer.Buttons()
-            solo.move = if self.lugar().x < self.puerta.x + 20 { 0.45 } else { 0.0 }
+            let falta = self.puerta.x - self.lugar().x
+            solo.move = if abs(falta) < 8 { 0 } elif falta > 0 { 0.4 } else { -0.4 }
             (self.mundo, self.heroina) = platformer.step(self.mundo, self.yo, self.heroina, solo, dt)
             return
         }
@@ -267,25 +368,36 @@ pub struct Juego {
         if self.heroina.landed and cayendo > 260 { self.avisos.push(Aviso.Cae(p + geometry.vec2(0, MEDIO.y), cayendo)) }
         if self.heroina.is_dashing and not estaba { self.avisos.push(Aviso.Embiste(p)) }
 
-        // Con el salto apretado mientras cae, se vuelve murciélago y planea.
-        let quiere = b.jump and self.heroina.velocity.y > 60 and not self.heroina.on_floor and self.heroina.wall == 0 and self.alas > 0 and not self.heroina.is_dashing
-        if quiere != self.vuela {
-            self.vuela = quiere
-            self.avisos.push(Aviso.Murcielago(p, quiere))
-        }
-        if self.vuela {
-            self.alas = max(self.alas - dt / 1.5, 0.0)
-            self.heroina.velocity.y = min(self.heroina.velocity.y, 125.0)
-        } elif self.heroina.on_floor { self.alas = min(self.alas + dt * 3, 1.0) }
+        self.volar(b, cayendo, muro, dt)
 
         let caja = self.caja()
+        // Las que están cerca se le acercan solas.
+        for i in 0..len(self.gotas) {
+            let d = self.gotas[i].distance(p)
+            if d < 125 { self.gotas[i] = self.gotas[i].toward(p, dt * (900.0 - d * 4.0)) }
+        }
         for g in self.gotas {
-            if g.distance(p) < 52 {
-                self.junta += 1
-                self.avisos.push(Aviso.Gota(g))
+            if g.distance(p) >= 34 { continue }
+            self.junta += 1
+            self.sangre = min(self.sangre + 1, LLENA)
+            self.avisos.push(Aviso.Gota(g))
+        }
+        self.gotas = self.gotas.filter((g) => g.distance(p) >= 34)
+        // Con las cien, se abren cuando la ven llegar.
+        if self.junta >= META and self.abre < 0 and p.x > self.mundo.bodies[self.zarzas].position.x - 400 {
+            self.abre = 0
+            self.mundo.bodies[self.zarzas].active = false
+            self.avisos.push(Aviso.Abre)
+        }
+        if self.abre >= 0 { self.abre += dt }
+        // Si llega a las zarzas y le faltan, las últimas vuelven a brotar cada tanto.
+        if self.junta < META and p.x > self.mundo.bodies[self.zarzas].position.x - 700 {
+            self.espera += dt
+            if self.espera > 4 {
+                self.espera = 0
+                for g in self.brotan { if not self.gotas.any((o) => o.distance(g) < 20) { self.gotas.push(g) } }
             }
         }
-        self.gotas = self.gotas.filter((g) => g.distance(p) >= 52)
         for i in self.prendidos..len(self.faroles) {
             if self.faroles[i].distance(p) < 80 {
                 self.prendidos = i + 1
@@ -293,12 +405,13 @@ pub struct Juego {
                 self.avisos.push(Aviso.Farol(self.faroles[i]))
             }
         }
+        // Junto a un farol recupera sangre: siempre se puede volver volando por lo que falta.
+        for i in 0..self.prendidos { if self.faroles[i].distance(p) < 80 { self.sangre = max(self.sangre, min(self.sangre + dt * 30, 30)) } }
         for h in self.hongos {
-            if abs(p.x - h.x) < 46 and abs(p.y + MEDIO.y - h.y) < 22 and self.heroina.velocity.y >= 0 and self.tiempo - self.toque > 0.25 {
+            if abs(p.x - h.x) < 46 and abs(p.y + MEDIO.y - h.y) < 24 and self.heroina.velocity.y >= 0 and self.tiempo - self.toque > 0.25 {
                 self.toque = self.tiempo
                 self.heroina.launch(geometry.vec2(self.heroina.velocity.x, -1740), 0)
                 self.heroina.refill()
-                self.alas = 1
                 self.avisos.push(Aviso.Rebota(h))
             }
         }
@@ -329,11 +442,13 @@ pub struct Juego {
             if self.sombras[i].lugar.x < self.sombras[i].desde { self.sombras[i].sentido = 1 }
             if self.sombras[i].lugar.x > self.sombras[i].hasta { self.sombras[i].sentido = -1 }
             let d = self.sombras[i].lugar - p
-            if abs(d.x) > 44 or abs(d.y) > 54 { continue }
+            if abs(d.x) > 44 or abs(d.y) > 72 { continue }
             // Con la embestida, o cayéndole encima, se deshace.
-            if self.heroina.is_dashing or cayendo > 200 and d.y > 26 {
+            if self.heroina.is_dashing or cayendo > 200 and d.y > 40 {
                 self.sombras[i].vive = false
                 self.avisos.push(Aviso.Vence(self.sombras[i].lugar))
+                // Suelta lo que se había tomado.
+                for k in 0..6 { self.gotas.push(self.sombras[i].lugar + geometry.from_angle(-math.PI + float(k) * math.PI / 5) * 58) }
                 if not self.heroina.is_dashing { self.heroina.velocity.y = -620 }
             } else { self.morir() }
         }
@@ -341,12 +456,47 @@ pub struct Juego {
         var al_sol = 0.0
         for r in self.rayos { if abs(p.x - r.x) < 78 and p.y > r.arriba { al_sol = max(al_sol, self.sol(r)) } }
         self.quema = if al_sol > 0.3 { self.quema + dt * al_sol * 2.4 } else { max(self.quema - dt * 1.4, 0.0) }
+        // El amanecer corre un poco menos que ella, pero nunca se queda muy atrás.
+        if self.alba < -1.0e8 {
+            if p.x > self.empieza_alba {
+                self.alba = p.x - 760
+                self.avisos.push(Aviso.Amanece)
+            }
+        } else {
+            self.alba = max(self.alba + 345.0 * dt, p.x - 680)
+            if p.x < self.alba { self.quema += dt * 5 }
+        }
         if self.quema >= 1 { self.morir() }
 
         if abs(p.x - self.puerta.x) < 40 and self.heroina.on_floor {
             self.ganada = 0
             self.avisos.push(Aviso.Gana)
         }
+    }
+
+    // El segundo salto la vuelve murciélago, si le queda sangre. Con el salto apretado
+    // sube, y al soltarlo baja.
+    private fn volar(var self, b: platformer.Buttons, antes: float, muro: int, dt: float) {
+        let h = self.heroina
+        if not self.vuela {
+            if h.jumped and muro == 0 and not h.on_floor and h.jumps() == 0 and self.sangre >= 2 {
+                self.vuela = true
+                self.vuelo = 0
+                self.heroina.velocity.y = -420
+                self.avisos.push(Aviso.Murcielago(self.lugar(), true))
+            }
+            return
+        }
+        self.vuelo += dt
+        self.sangre = max(self.sangre - dt * SED, 0.0)
+        if self.vuelo > VUELO or self.sangre <= 0 or h.on_floor or h.is_dashing or b.down {
+            self.vuela = false
+            self.avisos.push(Aviso.Murcielago(self.lugar(), false))
+            return
+        }
+        let meta = if b.jump { -270.0 } else { 190.0 }
+        // No se pierde por arriba de los árboles.
+        self.heroina.velocity.y = math.approach(antes, if self.lugar().y < 60 { max(meta, 40) } else { meta }, 1700 * dt)
     }
 
     fn mover_plataformas(var self, dt: float) {
@@ -373,6 +523,8 @@ pub fn crear() -> Juego {
     var rayos: list[Rayo] = []
     var inicio = geometry.Vec2()
     var puerta = geometry.Vec2()
+    var alba = 1.0e9
+    var zarzas = 0
     let n = largo()
     // La tierra se junta en columnas del mismo alto, para que haya pocos cuerpos.
     var x = 0
@@ -407,9 +559,12 @@ pub fn crear() -> Juego {
             let piso = (float(y) + 1.0) * CASILLA
             match letra(cx, y) {
                 "A": inicio = geometry.vec2(p.x, piso - MEDIO.y)
-                "o": gotas.push(p)
+                // Un rombo de cuatro, o dos en fila.
+                "o": for d in [geometry.vec2(-32, 0), geometry.vec2(32, 0), geometry.vec2(0, -32), geometry.vec2(0, 32)] { gotas.push(p + d) }
+                "l": for d in [-15.0, 15.0] { gotas.push(p + geometry.vec2(d, 4)) }
+                "R": zarzas = mundo.add(physics2d.wall(geometry.vec2(p.x, piso - 1500), 170, 3000))
                 "C": faroles.push(geometry.vec2(p.x, piso - MEDIO.y))
-                "H": hongos.push(geometry.vec2(p.x, piso - 34))
+                "H": hongos.push(geometry.vec2(p.x, piso - 68))
                 "^": espinas.push(geometry.Rect(x: p.x - 26, y: p.y - 12, width: 52, height: 40))
                 "=": {
                     if letra(cx - 1, y) == "=" { continue }
@@ -427,13 +582,15 @@ pub fn crear() -> Juego {
                     fragiles.push(Fragil(cuerpo: b, lugar: q))
                 }
                 "M", "V": {
-                    let b = mundo.add(physics2d.wall(p, 150, 18))
+                    let centro = p + geometry.vec2(60, -21)
+                    let b = mundo.add(physics2d.wall(centro, 150, 18))
                     mundo.bodies[b].one_way = true
                     let va = if letra(cx, y) == "M" { geometry.vec2(130, 0) } else { geometry.vec2(0, 150) }
-                    moviles.push(Movil(cuerpo: b, centro: p + geometry.vec2(60, -21), va: va, fase: float(len(moviles)) * math.PI, ancho: 150))
+                    moviles.push(Movil(cuerpo: b, centro: centro, va: va, fase: float(len(moviles)) * math.PI, ancho: 150))
                 }
                 "S": rayos.push(Rayo(x: p.x, arriba: -400, abajo: 11 * CASILLA, fase: float(len(rayos)) * 1.6))
-                "E": sombras.push(Sombra(lugar: geometry.vec2(p.x, piso - 30), desde: orilla(cx, y, -1), hasta: orilla(cx, y, 1)))
+                "E": sombras.push(Sombra(lugar: geometry.vec2(p.x, piso - 40), desde: orilla(cx, y, -1), hasta: orilla(cx, y, 1)))
+                "Z": alba = p.x
                 "F": puerta = geometry.vec2(p.x, piso - MEDIO.y)
                 else: {}
             }
@@ -441,7 +598,7 @@ pub fn crear() -> Juego {
     }
     let yo = mundo.add(physics2d.Body(position: inicio, shape: physics2d.box(MEDIO.x * 2, MEDIO.y * 2), mass: 0, fixed_rotation: true))
     let heroina = platformer.Hero(speed: 430, acceleration: 3600, braking: 4200, jump_height: 195, jump_time: 0.36, most_fall: 1150, extra_jumps: 1, wall_slide: 150, wall_push: 460, dash_speed: 1180, dash_time: 0.17, dash_wait: 0.45)
-    return Juego(mundo: mundo, yo: yo, heroina: heroina, gotas: gotas, faroles: faroles, hongos: hongos, espinas: espinas, moviles: moviles, fragiles: fragiles, sombras: sombras, rayos: rayos, puerta: puerta, vuelve: inicio, todas: len(gotas))
+    return Juego(mundo: mundo, yo: yo, heroina: heroina, gotas: gotas, faroles: faroles, hongos: hongos, espinas: espinas, moviles: moviles, fragiles: fragiles, sombras: sombras, rayos: rayos, puerta: puerta, vuelve: inicio, empieza_alba: alba, zarzas: zarzas, brotan: gotas.filter((g) => g.x > mundo.bodies[zarzas].position.x - 1900 and g.x < mundo.bodies[zarzas].position.x))
 }
 
 // Hasta dónde camina una sombra: el borde del piso, un muro, o cinco casillas.

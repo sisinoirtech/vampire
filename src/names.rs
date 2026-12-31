@@ -255,6 +255,7 @@ pub const GROUPS: &[Group] = &[
                 "rope2d softbody2d ragdoll2d",
                 "cuerdas, gelatina, muñecos, autos y agua en 2D",
             ),
+            ("cloth2d", "cape hair flag softbody2d", "capas, pelo y banderas que ondean, en 2D"),
             ("physics3d_kit", "ragdoll fracture", "muñecos con fuerza, cosas que se rompen y varios núcleos"),
             (
                 "vehicles",

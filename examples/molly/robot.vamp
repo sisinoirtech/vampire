@@ -3,85 +3,166 @@ import geometry, math, platformer
 import juego
 ---
 
-// Alguien que sabe jugar «Molly»: corre a la derecha y resuelve lo que encuentra. Las
-// pruebas lo usan para comprobar que el bosque se puede terminar.
+// Alguien que sabe jugar «Molly». Antes de moverse imagina qué pasaría con cada jugada
+// que conoce, juega de verdad una copia de la partida, y se queda con la mejor. Por eso
+// sirve para cualquier nivel: no conoce ningún salto de memoria.
 
-let C = juego.CASILLA
+enum Jugada {
+    Corre
+    Espera
+    // Salta en ese cuadro y aprieta esos; `otra` es cuándo salta por segunda vez.
+    Salta(en: int, aprieta: int, otra: int)
+    // Un segundo salto que la vuelve murciélago, y cuántos cuadros sube y baja.
+    Vuela(en: int, sube: int, baja: int)
+    Embiste(en: int)
+    // Subir entre dos muros.
+    Trepa
+}
+
+fn botones(j: Jugada, cuadro: int, hacia: float, h: platformer.Hero) -> platformer.Buttons {
+    // Primero suelta el botón: si venía apretado, no cuenta como otro salto.
+    let i = cuadro - 1
+    var b = platformer.Buttons(move: hacia)
+    match j {
+        Corre: {}
+        Espera: b.move = 0
+        Embiste(en): b.dash = i >= en and i < en + 4
+        Trepa: {
+            // De un muro al otro: salta apenas lo toca, y cruza.
+            b.move = if h.wall != 0 { float(h.wall) } elif h.on_floor { hacia } elif h.velocity.x < 0 { -1 } else { 1 }
+            b.jump = if h.wall != 0 or h.on_floor { i % 2 == 0 } else { h.velocity.y < 0 }
+        }
+        Salta(en, aprieta, otra): b.jump = i >= en and i < en + aprieta or otra > 0 and i >= en + otra and i < en + otra + 22
+        Vuela(en, sube, baja): b.jump = i >= 0 and i < 16 or i >= en and (i - en) % (sube + baja) < sube
+    }
+    return b
+}
+
+let JUGADAS = [
+    Jugada.Corre,
+    Jugada.Salta(0, 8, 0),
+    Jugada.Salta(0, 22, 0),
+    Jugada.Salta(8, 22, 0),
+    Jugada.Salta(0, 20, 28),
+    Jugada.Vuela(22, 14, 10),
+    Jugada.Vuela(26, 40, 6),
+    Jugada.Vuela(30, 8, 22),
+    Jugada.Vuela(22, 90, 6),
+    Jugada.Trepa,
+    Jugada.Embiste(0),
+    Jugada.Embiste(10),
+    Jugada.Espera,
+]
+// Cuántos cuadros imagina, y cada cuántos vuelve a pensar.
+let MIRA = 84
+let PIENSA = 10
 
 pub struct Robot {
-    // Segundos que sigue apretado el salto.
-    private salta: float = 0
-    private suelta: float = 0
-    private atasco: float = 0
-    private antes: float = 0
+    jugada: Jugada = Jugada.Corre
+    private hacia: float = 1
+    private va: int = 99
+    private pausa: int = 0
+    // La gota que quiere ahora, cuánto lleva intentándolo, y hasta dónde ya no insiste.
+    quiere: geometry.Vec2? = none
+    private intento: int = 0
+    private junta: int = 0
+    deja: float = 0
 
-    fn pensar(var self, j: juego.Juego, dt: float) -> platformer.Buttons {
-        var b = platformer.Buttons(move: 1)
-        let p = j.lugar()
-        let h = j.heroina
-        let pies = p.y + juego.MEDIO.y
-        self.salta -= dt
-        self.suelta -= dt
-        let cx = math.floor(p.x / C)
-        let cy = math.floor((pies - 4) / C)
-
-        // Un rayo encendido delante: espera en la sombra.
-        for r in j.rayos {
-            let d = r.x - p.x
-            let t = (j.tiempo + r.fase) % 4.0
-            if d > 60 and d < 190 and (t > 3.4 or t < 1.9) and h.on_floor { return platformer.Buttons(move: if d < 120 { -0.4 } else { 0 }) }
-        }
-        // Una sombra a mano: la atraviesa.
-        for e in j.sombras {
-            let d = e.lugar - p
-            if e.vive and d.x > 20 and d.x < 170 and abs(d.y) < 60 { b.dash = true }
-        }
-        let hay = (dx: int, dy: int) => juego.es_tierra(cx + dx, cy + dy)
-        let suelo = self.apoyo(j, p.x + 58, pies)
-        if h.on_floor {
-            // Espera a la plataforma en vez de lanzarse al vacío.
-            if not suelo and not hay(1, 0) {
-                let alcance = self.proximo(j, p.x + 40, pies)
-                if alcance > 520 { return platformer.Buttons(move: 0) }
-                if self.suelta <= 0 { self.salta = 0.34 }
+    fn pensar(var self, j: juego.Juego) -> platformer.Buttons {
+        if self.pausa >= PIENSA or self.va >= 99 {
+            let hacia = self.elegir(j)
+            var mejor = -1.0e9
+            var elegida = Jugada.Corre
+            var desde = 0
+            // La que ya venía haciendo parte con ventaja: así no cambia de idea a cada rato.
+            if self.va < 90 and hacia == self.hacia {
+                mejor = self.valor(j, self.jugada, self.va, hacia) + 30
+                elegida = self.jugada
+                desde = self.va
             }
-            if hay(1, 0) and self.suelta <= 0 { self.salta = 0.36 }
-        } else {
-            // Contra un muro, salta de él; si no, gasta el segundo salto al caer.
-            if h.wall != 0 and self.salta <= 0 and self.suelta <= 0 { self.salta = 0.3 }
-            let bajo = self.apoyo(j, p.x + 10, pies) or self.apoyo(j, p.x + 50, pies)
-            if h.velocity.y > 120 and not bajo and h.jumps() > 0 and self.salta <= 0 and self.suelta <= 0 { self.salta = 0.34 }
-            // Sin saltos y sobre el vacío: a volar.
-            if h.velocity.y > 60 and not bajo and h.jumps() == 0 and h.wall == 0 { b.jump = true }
+            for q in JUGADAS {
+                let v = self.valor(j, q, 0, hacia)
+                if v > mejor {
+                    mejor = v
+                    elegida = q
+                    desde = 0
+                }
+            }
+            self.jugada = elegida
+            self.hacia = hacia
+            self.va = desde
+            self.pausa = 0
         }
-        if self.salta > 0 { b.jump = true } elif self.salta > -dt * 2 and not b.jump { self.suelta = 0.06 }
-
-        // Si no avanza, toma vuelo.
-        self.atasco = if p.x > self.antes + 0.5 { 0.0 } else { self.atasco + dt }
-        self.antes = max(self.antes - 400 * dt, p.x)
-        return b
+        self.pausa += 1
+        self.va += 1
+        return botones(self.jugada, self.va - 1, self.hacia, j.heroina)
     }
 
-    // Si hay algo donde caer debajo de ese lugar.
-    fn apoyo(self, j: juego.Juego, x: float, desde: float) -> bool {
-        if let c = j.mundo.ray(geometry.vec2(x, desde - 6), geometry.vec2(x, desde + 420), j.yo) { return not j.espinas.any((e) => abs(e.x + 26 - x) < 40 and c.point.y > e.y) }
-        return false
-    }
-    // A qué distancia está el próximo apoyo hacia la derecha.
-    fn proximo(self, j: juego.Juego, x: float, pies: float) -> float {
-        for k in 1..24 {
-            let d = float(k) * 30
-            if let c = j.mundo.ray(geometry.vec2(x + d, pies - 200), geometry.vec2(x + d, pies + 260), j.yo) { if not j.espinas.any((e) => abs(e.x + 26 - x - d) < 40 and c.point.y > e.y) { return d } }
+    // Para dónde ir: por la gota que quedó más atrás, o si ya están todas, a casa.
+    private fn elegir(var self, j: juego.Juego) -> float {
+        let antes = self.quiere
+        self.quiere = none
+        if j.junta >= juego.META { return 1 }
+        let zarzas = j.mundo.bodies[j.zarzas].position.x
+        let p = j.lugar()
+        // Ya frente a las zarzas mira alrededor; antes, no se devuelve más que un poco.
+        let ultima = p.x > zarzas - 700
+        var cerca = 1.0e9
+        for g in j.gotas {
+            if g.x > zarzas or g.x < (if ultima { zarzas - 1900 } else { max(self.deja, p.x - 150) }) { continue }
+            let d = if g.x < p.x and not ultima { g.distance(p) * 1.5 } else { g.distance(p) }
+            if d < cerca {
+                cerca = d
+                self.quiere = g
+            }
         }
-        return 9999
+        if let q = self.quiere {
+            self.intento = if antes == none or (antes ?? q).distance(q) > 40 or j.junta != self.junta { 0 } else { self.intento + PIENSA }
+            self.junta = j.junta
+            if self.intento > 80 { self.deja = q.x + 70 }
+            return if q.x < j.lugar().x { -1 } else { 1 }
+        }
+        return 1
+    }
+
+    // Qué tan bien termina esa jugada.
+    private fn valor(self, j: juego.Juego, q: Jugada, desde: int, hacia: float) -> float {
+        var k = j
+        let gotas = k.junta
+        let vivas = vivos(k)
+        let x = k.lugar().x
+        for i in 0..MIRA {
+            k.avanzar(botones(q, desde + i, hacia, k.heroina), 1.0 / 60)
+            if k.muerta >= 0 { return -20000.0 + float(i) * 50 }
+            if k.ganada >= 0 { return 20000.0 - float(i) * 20 }
+        }
+        let p = k.lugar()
+        // Terminar cayendo a un pozo es casi morir.
+        let abismo = if not k.heroina.on_floor and k.mundo.ray(p, p + geometry.vec2(0, 700), k.yo) == none { 400.0 } else { 0.0 }
+        // Saltar y embestir a cada rato cansa la vista: solo cuando sirve.
+        let caro = match q {
+            Embiste(en): 70.0
+            Salta(en, aprieta, otra): if otra > 0 { 60.0 } else { 25.0 }
+            Vuela(en, sube, baja): 90.0
+            Trepa: 40.0
+            else: 0.0
+        }
+        // Con la meta lejos, ganar altura sirve: puede haber un muro delante.
+        let sube = abs((self.quiere ?? geometry.vec2(1.0e9, 0)).x - x) > 130
+        // Antes de las zarzas importan las gotas; después, correr.
+        var avance = (p.x - x) * hacia
+        if let q = self.quiere { avance = (j.lugar().distance(q) - p.distance(q)) * (if k.junta > gotas { 0.0 } else { 1.0 }) }
+        return avance - caro + float(k.junta - gotas) * (if j.junta < juego.META { 110.0 } else { 14.0 }) + float(vivas - vivos(k)) * 260 - k.quema * 500 - abismo + max(j.lugar().y - p.y, 0) * (if sube { 0.6 } else { 0.1 })
     }
 }
+
+fn vivos(j: juego.Juego) -> int { return len(j.sombras.filter((s) => s.vive)) }
 
 pub fn partida(segundos: float) -> juego.Juego {
     var j = juego.crear()
     var r = Robot()
     for _ in 0..math.round(segundos * 60) {
-        j.avanzar(r.pensar(j, 1.0 / 60), 1.0 / 60)
+        j.avanzar(r.pensar(j), 1.0 / 60)
         if j.ganada >= 0 { break }
     }
     return j

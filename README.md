@@ -10,10 +10,10 @@ Write a game the way you think about it.<br>Watch it change while you play. Ship
 
 [**Install**](#install-in-a-minute) · [**Learn**](docs/en/games.md) · [**Examples**](examples) · [Español](README.es.md)
 
-<img src="docs/img/cripta.gif" alt="A knight fights the Bone King in a crypt lit by blue torches" width="100%">
+<img src="docs/img/molly.gif" alt="Molly, a vampire in a red cape, runs and flies through a night forest as the sun rises behind her" width="100%">
 
-**The Last Crypt.** Combo combat, enemies that think, physics, lights and shadows.<br>
-1,500 lines of Vampire. No engine underneath. [Read the code →](examples/cripta)
+**Molly.** Collect a hundred drops, turn into a bat and get home before the sun comes up.<br>
+A complete game in 2,300 lines of Vampire. No engine underneath. [Read the code →](examples/molly)
 
 </div>
 
@@ -38,6 +38,12 @@ molly {
 
 No project to configure, no classes to inherit, no semicolons. It reads top to bottom and does what it says.
 
+## In 3D too
+
+<img src="docs/img/cripta.gif" alt="A knight fights the Bone King in a crypt lit by blue torches" width="100%">
+
+**The Last Crypt.** Combo combat, enemies that think, physics, lights and shadows. The same language, 1,500 lines. [Read the code →](examples/cripta)
+
 ## Change the code. The game keeps going.
 
 ```bash
@@ -50,7 +56,7 @@ Trying an idea stops being expensive. So you try more of them, and the game gets
 
 ## It comes with everything. Really.
 
-**202 libraries** are built in. No searching, no comparing, no installing: write `import` and keep going.
+**203 libraries** are built in. No searching, no comparing, no installing: write `import` and keep going.
 
 - **Worlds** — 3D with lights and shadows, 2D, terrain, oceans, forests, weather
 - **Action** — physics, animation, particles, combat, vehicles, platformers
@@ -58,7 +64,7 @@ Trying an idea stops being expensive. So you try more of them, and the game gets
 - **The parts nobody wants to write** — menus, gamepads, saved games, languages, sound
 - **With friends** — online matches, lobbies, voice chat, your own server
 
-[See all 202 →](docs/en/libraries.md)
+[See all 203 →](docs/en/libraries.md)
 
 ## Characters that remember you
 

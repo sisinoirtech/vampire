@@ -135,6 +135,14 @@ fn examples_pass_their_own_tests() {
         let o = vampire(&["test"], &file, "", "");
         assert!(o.status.success(), "{}\n{}{}", file.display(), text(&o.stdout), text(&o.stderr));
     }
+    // Un juego entero: sus mecánicas, y un robot que lo termina.
+    let o = vampire(
+        &["test"],
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/molly/pruebas.vamp"),
+        "",
+        "",
+    );
+    assert!(o.status.success(), "molly\n{}{}", text(&o.stdout), text(&o.stderr));
 }
 
 /// No mide la velocidad exacta, que depende del equipo: detecta si revisar un

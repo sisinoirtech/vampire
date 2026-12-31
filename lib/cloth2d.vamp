@@ -1,0 +1,234 @@
+---
+use files
+import geometry, image, math, window
+---
+
+// Telas para juegos en 2D: capas, pelo largo, banderas, faldas y colas. Se recorta un
+// dibujo, se cuelga de un personaje, y ondea solo cuando corre, salta o hay viento.
+//
+//   let drawing = try image.read("capa.png")
+//   var cape = cloth2d.cut(drawing, 6, 10, geometry.vec2(70, 5))
+//   let picture = try drawing.to_image()
+//   while w.next_frame() {
+//       cape.update(cloth2d.Hanger(at: neck, scale: 0.5), w.dt)
+//       cape.draw(w, picture)
+//   }
+
+// De dónde cuelga. `side` da vuelta el dibujo: 1 como está y -1 en espejo; pasando por
+// los valores de en medio, el personaje gira.
+pub struct Hanger {
+    at: geometry.Vec2
+    scale: float = 1
+    angle: float = 0
+    side: float = 1
+
+    // Un punto del dibujo, medido desde donde cuelga, llevado al mundo.
+    fn place(self, p: geometry.Vec2) -> geometry.Vec2 {
+        let q = p.rotated(self.angle) * self.scale
+        return self.at + geometry.vec2(q.x * self.side, q.y)
+    }
+}
+
+pub struct Cloth {
+    columns: int
+    rows: int
+    // Cuántas filas de arriba van fijas al personaje.
+    held: int = 1
+    gravity: geometry.Vec2 = geometry.vec2(0, 900)
+    wind: geometry.Vec2 = geometry.Vec2()
+    // Cuánto la frena el aire: más alto, más liviana.
+    drag: float = 2.5
+    // Cuánto recuerda su forma: 0 es seda y 20 es cuero. El pelo queda bien con 6.
+    memory: float = 0
+    // Cuánto gira la parte fija siguiendo a la tela: 0 no gira y 1 la sigue del todo. Sin
+    // esto, una capa que vuela de lado se ve aplastada.
+    turns: float = 0.85
+    // No baja de acá: el piso.
+    floor: float = 1.0e9
+    // Oscurece los pliegues.
+    folds: float = 0.35
+    points: list[geometry.Vec2] = []
+    private rest: list[geometry.Vec2]
+    private uvs: list[geometry.Vec2]
+    private order: list[int]
+    private before: list[geometry.Vec2] = []
+    private hung: list[geometry.Vec2] = []
+    private side: float = 1
+    private left: float = 0
+    private stream: float = 0
+    private last: geometry.Vec2 = geometry.Vec2()
+
+    // La deja quieta en su lugar, sin arrastrar el movimiento que traía.
+    fn reset(var self, h: Hanger) {
+        self.points = self.rest.map((p) => h.place(p))
+        self.before = self.points
+        self.hung = self.points
+        self.side = h.side
+        self.left = 0
+        self.stream = 0
+        self.last = h.at
+    }
+
+    fn update(var self, hanger: Hanger, dt: float) {
+        if dt <= 0 { return }
+        var h = hanger
+        let top = self.columns * self.held
+        if len(self.points) == 0 or self.hung[0].distance(h.place(self.rest[0])) > self.height() * h.scale * 2 {
+            self.reset(h)
+            return
+        }
+        // Al darse vuelta el personaje, la tela pasa al otro lado con él.
+        if self.side * h.side < 0 {
+            for i in 0..len(self.points) {
+                self.points[i].x = 2.0 * h.at.x - self.points[i].x
+                self.before[i].x = 2.0 * h.at.x - self.before[i].x
+            }
+            for i in 0..len(self.hung) { self.hung[i].x = 2.0 * h.at.x - self.hung[i].x }
+        }
+        self.side = h.side
+        // Para dónde tira todo junto: el peso, el aire y la velocidad que lleva.
+        let push = self.gravity + (self.wind - (h.at - self.last) / dt) * self.drag
+        self.last = h.at
+        let angle = math.clamp(math.atan2(-push.x, max(push.y, 0.001)), -1.75, 1.75)
+        self.stream = math.damp(self.stream, angle * self.turns, 9, dt)
+        h.angle += self.stream * (if h.side < 0 { -1.0 } else { 1.0 })
+        let goal = self.rest.map((p) => h.place(p))
+        let step = 1.0 / 120
+        self.left = min(self.left + dt, 0.1)
+        let steps = math.floor(self.left / step)
+        self.left -= float(steps) * step
+        for s in 0..steps {
+            let t = float(s + 1) / float(steps)
+            for i in 0..top {
+                self.points[i] = self.hung[i].lerp(goal[i], t)
+                self.before[i] = self.points[i]
+            }
+            self.move(goal, step)
+            for _ in 0..5 { self.tighten(h.scale, abs(h.side)) }
+        }
+        if steps > 0 { self.hung = goal }
+    }
+
+    private fn move(var self, goal: list[geometry.Vec2], h: float) {
+        let keep = math.exp(-self.drag * h)
+        let pull = self.gravity * (h * h)
+        let air = self.wind * h
+        for i in self.columns * self.held..len(self.points) {
+            let p = self.points[i]
+            var q = p + (p - self.before[i] - air) * keep + air + pull
+            if self.memory > 0 {
+                // Arriba recuerda más que en las puntas.
+                let depth = float(i / self.columns) / float(self.rows - 1)
+                q = q.lerp(goal[i], 1.0 - math.exp(-self.memory * (1.15 - depth) * h))
+            }
+            if q.y > self.floor { q = geometry.vec2(p.x + (q.x - p.x) * 0.5, self.floor) }
+            self.before[i] = p
+            self.points[i] = q
+        }
+    }
+
+    private fn tighten(var self, scale: float, wide: float) {
+        let n = self.columns
+        for y in 0..self.rows {
+            for x in 0..n {
+                let i = y * n + x
+                if x + 1 < n { self.tie(i, i + 1, scale * max(wide, 0.3), 0.5) }
+                if y + 1 < self.rows {
+                    self.tie(i, i + n, scale, 1)
+                    if x + 1 < n { self.tie(i, i + n + 1, scale, 0.25) }
+                    if x > 0 { self.tie(i, i + n - 1, scale, 0.25) }
+                }
+            }
+        }
+    }
+
+    private fn tie(var self, a: int, b: int, scale: float, firm: float) {
+        let gap = self.points[b] - self.points[a]
+        let now = gap.length()
+        let long = self.rest[a].distance(self.rest[b]) * scale
+        if now < 0.0001 { return }
+        let top = self.columns * self.held
+        let loose = (if a < top { 0.0 } else { 1.0 }) + (if b < top { 0.0 } else { 1.0 })
+        if loose == 0 { return }
+        let fix = gap * ((now - long) / now * firm / loose)
+        if a >= top { self.points[a] += fix }
+        if b >= top { self.points[b] -= fix }
+    }
+
+    // Cuánto mide el dibujo de arriba a abajo.
+    fn height(self) -> float { return self.rest[len(self.rest) - 1].distance(self.rest[0]) }
+
+    // Las esquinas con su color, por si se dibuja de otra manera.
+    fn corners(self, color: window.Color = window.WHITE) -> list[window.Corner] {
+        var out: list[window.Corner] = []
+        let n = self.columns
+        for i in 0..len(self.points) {
+            let x = i % n
+            let a = if x > 0 { i - 1 } else { i }
+            let b = if x + 1 < n { i + 1 } else { i }
+            let long = self.rest[a].distance(self.rest[b])
+            // Una parte apretada es un pliegue: le llega menos luz.
+            let first = self.rest[0].distance(self.rest[n - 1])
+            let size = self.points[0].distance(self.points[n - 1]) / max(first, 0.001)
+            let open = math.clamp(self.points[a].distance(self.points[b]) / max(long * size, 0.001), 0, 1)
+            out.push(window.Corner(at: self.points[i], uv: self.uvs[i], color: color.shade(1.0 - self.folds * (1.0 - open))))
+        }
+        return out
+    }
+
+    fn draw(self, w: window.Window, picture: window.Image, color: window.Color = window.WHITE) {
+        if len(self.points) == 0 { return }
+        w.mesh(picture, self.corners(color), self.order)
+    }
+
+    // Lo mismo, visto por una cámara.
+    fn draw_from(self, w: window.Window, picture: window.Image, to_screen: fn(geometry.Vec2) -> geometry.Vec2, color: window.Color = window.WHITE) {
+        if len(self.points) == 0 { return }
+        let seen = self.corners(color).map((c) => window.Corner(at: to_screen(c.at), uv: c.uv, color: c.color))
+        w.mesh(picture, seen, self.order)
+    }
+}
+
+// Recorta una tela siguiendo la silueta del dibujo. `pivot` es el punto del dibujo del que
+// cuelga, y `from` la fila de puntos donde empieza a moverse: lo de más arriba va fijo.
+pub fn cut(drawing: image.Bitmap, columns: int, rows: int, pivot: geometry.Vec2, from: float = 0) -> Cloth {
+    var rest: list[geometry.Vec2] = []
+    var uvs: list[geometry.Vec2] = []
+    let wide = float(drawing.width)
+    let tall = float(drawing.height)
+    for y in 0..rows {
+        let v = if y == 0 { 0.0 } else { from + (tall - from) * float(y - (if from > 0 { 1 } else { 0 })) / float(rows - (if from > 0 { 2 } else { 1 })) }
+        let (a, b) = edges(drawing, v, tall / float(rows) / 2)
+        for x in 0..columns {
+            let u = a + (b - a) * float(x) / float(columns - 1)
+            rest.push(geometry.vec2(u, v) - pivot)
+            uvs.push(geometry.vec2(u / wide, v / tall))
+        }
+    }
+    var order: list[int] = []
+    for y in 0..rows - 1 {
+        for x in 0..columns - 1 {
+            let i = y * columns + x
+            for k in [i, i + 1, i + columns, i + 1, i + columns + 1, i + columns] { order.push(k) }
+        }
+    }
+    return Cloth(columns: columns, rows: rows, held: if from > 0 { 2 } else { 1 }, rest: rest, uvs: uvs, order: order)
+}
+
+// Dónde empieza y termina el dibujo a esa altura.
+fn edges(drawing: image.Bitmap, v: float, near: float) -> (float, float) {
+    var a = drawing.width
+    var b = 0
+    let low = max(math.floor(v - near), 0)
+    let high = min(math.ceil(v + near), drawing.height - 1)
+    for y in low..high + 1 {
+        for x in 0..drawing.width {
+            if drawing.get(x, y).a > 8 {
+                a = min(a, x)
+                b = max(b, x)
+            }
+        }
+    }
+    if a > b { return (0, float(drawing.width)) }
+    return (float(max(a - 1, 0)), float(min(b + 2, drawing.width)))
+}

@@ -10,10 +10,10 @@ Escribe un juego como lo pensarías.<br>Míralo cambiar mientras lo juegas. Publ
 
 [**Instalar**](#instalar-en-un-minuto) · [**Aprender**](docs/es/juegos.md) · [**Ejemplos**](examples) · [English](README.md)
 
-<img src="docs/img/cripta.gif" alt="Un caballero pelea contra el Rey de Hueso en una cripta iluminada por antorchas azules" width="100%">
+<img src="docs/img/molly.gif" alt="Molly, una vampira de capa roja, corre y vuela por un bosque de noche mientras amanece detrás de ella" width="100%">
 
-**La última cripta.** Combate con combos, enemigos que piensan, física, luces y sombras.<br>
-1.500 líneas de Vampire. Ningún motor debajo. [Mira el código →](examples/cripta)
+**Molly.** Junta sangre, vuélvete murciélago y llega a casa antes de que salga el sol.<br>
+Un juego completo en 2.300 líneas de Vampire. Ningún motor debajo. [Mira el código →](examples/molly)
 
 </div>
 
@@ -38,6 +38,12 @@ molly {
 
 Sin proyecto que configurar, sin clases que heredar, sin punto y coma. Se lee de arriba abajo y hace lo que dice.
 
+## También en 3D
+
+<img src="docs/img/cripta.gif" alt="Un caballero pelea contra el Rey de Hueso en una cripta iluminada por antorchas azules" width="100%">
+
+**La última cripta.** Combate con combos, enemigos que piensan, física, luces y sombras. El mismo lenguaje, 1.500 líneas. [Mira el código →](examples/cripta)
+
 ## Cambias el código. El juego no se detiene.
 
 ```bash
@@ -50,7 +56,7 @@ Probar una idea deja de costar. Por eso pruebas más, y por eso el juego sale me
 
 ## Trae todo. De verdad.
 
-**202 bibliotecas** vienen adentro. No buscas, no comparas, no instalas: escribes `import` y sigues.
+**203 bibliotecas** vienen adentro. No buscas, no comparas, no instalas: escribes `import` y sigues.
 
 - **Mundos** — 3D con luces y sombras, 2D, terrenos, mares, bosques, clima
 - **Acción** — física, animación, partículas, combate, vehículos, plataformas
@@ -58,7 +64,7 @@ Probar una idea deja de costar. Por eso pruebas más, y por eso el juego sale me
 - **Lo que nadie quiere hacer** — menús, mandos, partidas guardadas, idiomas, sonido
 - **Con amigos** — partidas en línea, salas, chat de voz, tu propio servidor
 
-[Ver las 202 →](docs/es/bibliotecas.md)
+[Ver las 203 →](docs/es/bibliotecas.md)
 
 ## Personajes que se acuerdan de ti
 

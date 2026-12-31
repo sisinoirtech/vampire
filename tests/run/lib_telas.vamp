@@ -1,0 +1,35 @@
+---
+use files
+import cloth2d, camera, geometry, image, window
+---
+fn capa() {
+    let b = image.build(40, 80, (x, y) => window.WHITE)
+    var c = cloth2d.cut(b, 5, 8, geometry.vec2(20, 0))
+    var x = 0.0
+    for i in 0..120 { c.update(cloth2d.Hanger(at: geometry.vec2(0, 0)), 1.0 / 60) }
+    let baja = c.points[37]
+    print(baja.y > 70 and baja.y < 90 and abs(baja.x) < 3)
+    for i in 0..60 {
+        x += 8
+        c.update(cloth2d.Hanger(at: geometry.vec2(x, 0)), 1.0 / 60) }
+    print(c.points[37].x < x - 30)
+    print(c.points[37].distance(geometry.vec2(x, 0)) < 95)
+}
+fn filma() {
+    var v = camera.Camera(view: geometry.vec2(1000, 600))
+    var o = camera.Operator()
+    v = o.cut_to(v, geometry.vec2(0, 0))
+    let y = v.center.y
+    var x = 0.0
+    for i in 0..120 {
+        x += 7
+        v = o.follow(v, geometry.vec2(x, if i % 40 < 20 { -50.0 } else { 0.0 }), geometry.vec2(420, 0), false, 1.0 / 60) }
+    print(v.center.x > x + 100)
+    print(abs(v.center.y - y) < 3)
+    print(v.zoom < 0.95)
+}
+
+molly {
+    capa()
+    filma()
+}

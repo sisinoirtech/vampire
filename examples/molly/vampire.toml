@@ -1,0 +1,5 @@
+name = "Molly"
+version = "1.0"
+id = "com.vampire.molly"
+files = ["arte", "sonidos", "letras"]
+orientation = "landscape"
