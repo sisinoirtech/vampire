@@ -1,0 +1,17 @@
+---
+use files
+import figuras
+---
+
+molly {
+    let p = figuras.origen().mas(figuras.Punto(x: 1, y: 2))
+    print(p)
+    let f: figuras.Forma = figuras.Forma.Linea(p, figuras.origen())
+    print(figuras.color(f))
+    print(figuras.color(figuras.Forma.Circulo(1)))
+    print(figuras.hay("/no/existe"))
+    match f {
+        Linea(a, _): print(a.y)
+        else: print("?")
+    }
+}

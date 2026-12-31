@@ -1,0 +1,11 @@
+fn saludar(nombre: text) -> text {
+    return "Hola, {nombre}"
+}
+
+test "saluda por el nombre" {
+    assert saludar("Luna") == "Hola, Luna"
+}
+
+molly {
+    print(saludar("Vampire"))
+}

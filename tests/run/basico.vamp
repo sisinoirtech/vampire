@@ -1,0 +1,74 @@
+// Variables, operadores, condiciones y ciclos.
+fn signo(n: int) -> text {
+    if n > 0 {
+        return "positivo"
+    } elif n < 0 {
+        return "negativo"
+    }
+    else {
+        return "cero"
+    }
+}
+
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+molly {
+    let nombre = "Punta Arenas"
+    var vida = 100
+    vida -= 30
+    vida *= 2
+    vida /= 3
+    vida += 1
+    print("Hola, {nombre}: {vida}")
+    print(signo(5)) 
+    print(signo(-5))
+    print(signo(0))
+    print(7 / 2)
+    print(-7 / 2)
+    print(-7 % 3)
+    print(7.5 % 2.0)
+    print(1.0 / 3.0)
+    print(0.1 + 0.2)
+    print(100.0)
+    print(1e300 * 10.0)
+    print(-9223372036854775808)
+    print(1 + 2 * 3 == 7 and not (1 > 2))
+    print(false and 1 / 0 == 0)
+    print(true or 1 / 0 == 0)
+    var suma = 0
+    for i in 0..10 {
+        if i == 3 { continue }
+        if i == 8 { break }
+        suma += i
+    }
+    print(suma)
+    var n = 3
+    while n > 0 {
+        n -= 1
+        if n == 1 { continue }
+        print("n = {n}")
+    }
+    while true {
+        break
+    }
+    print(fib(20))
+    print(max(3, 7) - min(3, 7))
+    print(max(2.5, 1))
+    print(abs(-4))
+    print(abs(-4.5))
+    let año = 2026
+    print("año {año}")
+    let x: float = 3
+    print(x * 2)
+    print(2 * x)
+    print(float(7) / 2)
+    print(int(3.99) ?? 0)
+    print(int(1e30) ?? -1)
+    let largo = 1 +
+        2 +
+        3
+    print(largo)
+}

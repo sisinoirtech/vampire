@@ -1,0 +1,6 @@
+molly {
+    var xs = [1, 2, 3]
+    var n = 0
+    print("antes")
+    print(xs[3 + n]) //! la posición 3 no existe en una lista de largo 3
+}

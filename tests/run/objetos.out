@@ -1,0 +1,26 @@
+Jugador(nombre: "Luna", x: 4.5, vida: 100, bolsa: ["linterna", "nota"])
+Jugador(nombre: "Luna", x: 0.0, vida: 100, bolsa: ["linterna"])
+false
+true
+9.0
+0.0
+lider Luna 9.0
+sin lider
+true
+true
+Nada()
+true
+Estado.Quieto: quieto
+Estado.Caminando(1.5): a 1.5
+Estado.Hablando("Ana", ["hola", "chao"]): con Ana
+true
+false
+10
+cero menos uno otro
+es b
+murio
+0
+2
+[1, none, 3]
+3
+2

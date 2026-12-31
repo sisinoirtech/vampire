@@ -1,0 +1,10 @@
+---
+import privado //! `privado` necesita el permiso `files`
+---
+fn f() -> text or Error { return files.read("x") } //! `files.read` necesita el permiso `files`
+molly {
+    print(f())
+    print(privado.oculta()) //! es privado de su archivo
+    print(privado.nada()) //! no tiene `nada`
+    print(privado.leer())
+}

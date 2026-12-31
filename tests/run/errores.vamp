@@ -1,0 +1,56 @@
+---
+use files, args
+---
+
+// Errores que se pasan con `try`, también a mitad de una expresión.
+fn mitad(n: int) -> int or Error {
+    if n % 2 != 0 { return Error("{n} es impar") }
+    return n / 2
+}
+
+fn cuarto(n: int) -> int or Error {
+    return try mitad(try mitad(n))
+}
+
+fn junta(a: text, n: int) -> list[text] or Error {
+    let previo = ["{a}!"]
+    for x in previo {
+        return [a, x, "{try cuarto(n)}"] + previo
+    }
+    return []
+}
+
+fn revisa(n: int) -> none or Error {
+    if n > 5 { return Error("muy grande") }
+    if n == 5 { return }
+    try mitad(n)
+}
+
+fn quizas(n: int) -> int? or Error {
+    if n == 0 { return none }
+    return try mitad(n)
+}
+
+molly {
+    print(cuarto(8))
+    print(cuarto(6))
+    print(cuarto(5) ?? -1)
+    print(junta("a", 12))
+    print(junta("a", 6))
+    print(revisa(4))
+    for n in [3, 5, 6] {
+        if let e = revisa(n).error() { print("fallo: {e.message}") } else { print("ok {n}") }
+    }
+    if let x = cuarto(16) { print(x) }
+    if let x = cuarto(3) { print(x) } else { print("no") }
+    print(quizas(0))
+    print(quizas(4))
+    let ruta = "/tmp/vampire-prueba-{len(args.list())}.txt"
+    try files.write(ruta, "línea 1\nlínea 2")
+    print(try files.read(ruta))
+    print(files.exists(ruta))
+    print(files.exists("/no/existe"))
+    print(files.read("/no/existe"))
+    print(files.write("/no/existe", "x").error())
+    print(files.read("/"))
+}

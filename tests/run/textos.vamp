@@ -1,0 +1,38 @@
+molly {
+    let t = "Ñandú 🦇"
+    print(len(t))
+    print(t.chars())
+    print("  hola \t".trim() + "|")
+    print("a,b,,c".split(","))
+    print(["x", "y", "z"].join("-"))
+    print("banana".replace("an", "[]"))
+    print("banana".contains("nan"))
+    print("banana".contains("xyz"))
+    print("banana".contains(""))
+    print("banana".starts_with("ban"))
+    print("banana".ends_with("nab"))
+    print("abc" < "abd")
+    print("ab" < "a")
+    print("llaves \{ \} y \"comillas\" \u{1F987}")
+    var s = ""
+    for i in 0..5 { s += "{i}" }
+    let copia = s
+    s += s
+    print("{s} {copia}")
+    print("dentro: {"otro {"más"} texto"}")
+    print(int(" 42 "))
+    print(int("-9223372036854775808"))
+    print(int("9223372036854775808"))
+    print(int("4x"))
+    print(int(""))
+    print(float("2.5e1"))
+    print(float("nan"))
+    print(float("."))
+    let largo = "uno dos"
+        .replace("uno", "1")
+        .replace("dos", "2")
+    print(largo)
+    // Dentro de una lista, los textos llevan comillas.
+    print(["a\"b\n"])
+    print("¿qué??/")
+}

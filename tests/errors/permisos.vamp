@@ -1,0 +1,6 @@
+---
+use red //! no existe el permiso `red`
+use camera //! todavía no está disponible
+use args //! se pide el permiso `args`, pero no se usa
+---
+molly { }

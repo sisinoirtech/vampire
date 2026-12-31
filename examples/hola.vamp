@@ -1,0 +1,12 @@
+fn saludar(nombre: text) -> text {
+    return "Hola, {nombre}"
+}
+
+test "saluda por el nombre" {
+    assert saludar("Luna") == "Hola, Luna"
+}
+
+molly {
+    let nombre = input("¿Cómo te llamas? ") ?? "Vampire"
+    print(saludar(nombre))
+}

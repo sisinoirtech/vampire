@@ -1,0 +1,3 @@
+molly {
+    let rex = 1 //! es una palabra reservada
+}

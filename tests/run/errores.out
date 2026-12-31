@@ -1,0 +1,20 @@
+2
+Error("3 es impar")
+-1
+["a", "a!", "3", "a!"]
+Error("3 es impar")
+none
+fallo: 3 es impar
+ok 5
+fallo: muy grande
+4
+no
+none
+2
+línea 1
+línea 2
+true
+false
+Error("no se pudo leer `/no/existe`: no existe")
+Error("no se pudo escribir `/no/existe`: no existe")
+Error("no se pudo leer `/`: es una carpeta")

@@ -1,0 +1,33 @@
+---
+use files
+import colores
+---
+
+pub struct Punto {
+    x: int
+    y: int
+
+    fn mas(self, otro: Punto) -> Punto {
+        return Punto(x: self.x + otro.x, y: self.y + otro.y)
+    }
+}
+
+pub enum Forma {
+    Circulo(radio: float)
+    Linea(a: Punto, b: Punto)
+}
+
+fn secreto() -> int { return 7 }
+
+pub fn origen() -> Punto { return Punto(x: 0, y: secreto()) }
+
+pub fn hay(ruta: text) -> bool { return files.exists(ruta) }
+
+pub fn color(f: Forma) -> colores.Color {
+    match f {
+        Circulo(_): return colores.Color.Rojo
+        Linea(_, _): return colores.Color.Azul
+    }
+}
+
+molly { print("esto no se ejecuta al importar") }

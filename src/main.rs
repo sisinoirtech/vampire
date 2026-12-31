@@ -1,0 +1,496 @@
+//! La herramienta `vampire`.
+
+mod arena;
+mod ast;
+mod cache;
+mod check;
+mod codegen;
+mod diag;
+mod lexer;
+mod parser;
+mod typed;
+
+use diag::{Diag, Source};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{exit, Command};
+
+#[global_allocator]
+static MEMORY: arena::Arena = arena::Arena;
+
+/// Pila de los hilos que revisan código: alcanza para código muy anidado.
+pub const STACK: usize = 256 << 20;
+
+const HELP: &str = "\
+Vampire, un lenguaje de programación.
+
+Uso:
+  vampire new <nombre>            crea un proyecto
+  vampire run [archivo] [...]     ejecuta un programa; el resto son sus argumentos
+  vampire build [archivo] [-o x]  crea un ejecutable optimizado
+  vampire check [archivo]         revisa el código sin ejecutarlo
+  vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
+  vampire test [archivo]          corre las pruebas del archivo
+  vampire map [archivo]           resume permisos, tipos y funciones
+  vampire guide                   muestra la guía del lenguaje
+  vampire emit-c [archivo]        muestra el código C generado
+  vampire clean                   borra los programas guardados para no recompilar
+
+Sin archivo se usa `main.vamp`.";
+
+fn fail(msg: impl std::fmt::Display) -> ! {
+    eprintln!("error: {msg}");
+    exit(1)
+}
+
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+fn main() {
+    let job = std::thread::Builder::new().stack_size(STACK).spawn(run).expect("no se pudo iniciar");
+    if job.join().is_err() {
+        exit(70);
+    }
+}
+
+fn run() {
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.is_empty() {
+        println!("{HELP}");
+        return;
+    }
+    let command = args.remove(0).to_string_lossy().into_owned();
+    match command.as_str() {
+        "new" => new(&args),
+        "run" => {
+            let is_file = args.first().is_some_and(|a| Path::new(a).extension().is_some_and(|e| e == "vamp"));
+            let file = if is_file { args.remove(0).into() } else { "main.vamp".into() };
+            let (sources, p) = load(file);
+            need_molly(&sources, &p);
+            let exe = compile(&codegen::generate(&p, &sources, false), false);
+            let status = Command::new(&exe.path).args(&args).status();
+            drop(exe);
+            exit(code(status.unwrap_or_else(|e| fail(format!("no se pudo ejecutar: {e}")))))
+        }
+        "build" => {
+            let mut out = None;
+            if let Some(i) = args.iter().position(|a| a == "-o") {
+                if i + 1 >= args.len() {
+                    fail("falta el nombre del ejecutable después de `-o`");
+                }
+                out = Some(PathBuf::from(args.remove(i + 1)));
+                args.remove(i);
+            }
+            let file = only_file(args);
+            let out = out.unwrap_or_else(|| default_output(&file));
+            let (sources, p) = load(file);
+            need_molly(&sources, &p);
+            let exe = compile(&codegen::generate(&p, &sources, false), true);
+            // Se borra antes el anterior: así se puede reemplazar aunque esté abierto.
+            let _ = std::fs::remove_file(&out);
+            if let Err(e) = std::fs::copy(&exe.path, &out) {
+                fail(format!("no se pudo crear `{}`: {e}", out.display()));
+            }
+            println!("Listo: {}", out.display());
+        }
+        "check" => {
+            let json = args.iter().position(|a| a == "--json").map(|i| args.remove(i)).is_some();
+            let file = only_file(args);
+            let start = std::time::Instant::now();
+            let (sources, checked) = analyze(file);
+            let time = start.elapsed();
+            report(&sources, &checked.diags, json);
+            if checked.program.is_none() {
+                exit(1);
+            }
+            if !json {
+                let lines: usize = sources.iter().map(|s| s.text.lines().count()).sum();
+                println!("Sin errores: {lines} líneas revisadas en {}.", human(time));
+            }
+        }
+        "test" => test(only_file(args)),
+        "map" => {
+            let (sources, checked) = analyze_with(only_file(args), true);
+            report(&sources, &checked.diags, false);
+            for (s, lines) in sources.iter().zip(&checked.outline) {
+                println!("// {}", s.name);
+                lines.iter().for_each(|l| println!("{l}"));
+                println!();
+            }
+            if checked.program.is_none() {
+                exit(1);
+            }
+        }
+        "emit-c" => {
+            let (sources, p) = load(only_file(args));
+            print!("{}", codegen::generate(&p, &sources, false));
+        }
+        "guide" => print!("{}", include_str!("../docs/lenguaje.md")),
+        "clean" => {
+            if let Some(dir) = cache::dir().filter(|d| d.exists()) {
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    fail(format!("no se pudo borrar `{}`: {e}", dir.display()));
+                }
+            }
+            println!("Listo: se borraron los programas guardados.");
+        }
+        "help" | "-h" | "--help" => println!("{HELP}"),
+        "version" | "-V" | "--version" => println!("vampire {}", env!("CARGO_PKG_VERSION")),
+        c => fail(format!("no existe el comando `{c}`; mira la lista con `vampire help`")),
+    }
+}
+
+fn human(t: std::time::Duration) -> String {
+    match t.as_micros() {
+        us if us < 10_000 => format!("{us} µs"),
+        us => format!("{} ms", us / 1000),
+    }
+}
+
+fn only_file(args: Vec<OsString>) -> PathBuf {
+    if args.len() > 1 {
+        fail("este comando recibe un solo archivo");
+    }
+    args.into_iter().next().map_or("main.vamp".into(), PathBuf::from)
+}
+
+fn need_molly(sources: &[Source], p: &typed::Program) {
+    if p.molly.is_none() {
+        fail(format!("`{}` no tiene un bloque `molly`, que es donde empieza un programa", sources[0].name));
+    }
+}
+
+fn default_output(file: &Path) -> PathBuf {
+    let mut name = file.file_stem().unwrap_or_default().to_os_string();
+    if name == "main" {
+        // Un proyecto lleva el nombre de su carpeta.
+        let full = std::fs::canonicalize(file).ok();
+        if let Some(dir) = full.as_ref().and_then(|f| f.parent()?.file_name()) {
+            name = dir.to_os_string();
+        }
+    }
+    name.push(std::env::consts::EXE_SUFFIX);
+    PathBuf::from(name)
+}
+
+// ---- Carga y revisión ----
+
+/// Un archivo por leer: su ruta y quién lo importa.
+type Pending = (PathBuf, Option<diag::Span>);
+
+/// Lee un archivo y lo convierte en un módulo.
+fn read(id: usize, (path, from): &Pending) -> (Source, Result<ast::Module, Diag>) {
+    let name = path.display().to_string();
+    let text = std::fs::read(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "no existe".to_string(),
+        _ => e.to_string(),
+    });
+    let text = text.and_then(|t| match t.len() < u32::MAX as usize {
+        true => Ok(t),
+        false => Err("pesa más de 4 GB".into()),
+    });
+    let text = text.and_then(|t| String::from_utf8(t).map_err(|_| "no es texto UTF-8".into()));
+    match (text, from) {
+        (Ok(text), _) => {
+            // Se usa hasta que el programa termina, así que no hace falta liberarlo.
+            let text: &'static str = text.leak();
+            (Source::new(name, text), lexer::lex(text, id).and_then(parser::parse))
+        }
+        (Err(e), None) => fail(format!("no se pudo leer `{name}`: {e}")),
+        (Err(e), Some(span)) => {
+            let d = Diag::error(format!("no se pudo leer `{name}`: {e}"), *span);
+            (Source::new(name, ""), Err(d))
+        }
+    }
+}
+
+/// Lee varios archivos a la vez, repartidos entre los núcleos.
+fn read_all(first: usize, files: &[Pending]) -> Vec<(Source, Result<ast::Module, Diag>)> {
+    let cores = if files.len() < 8 { 1 } else { cores() };
+    if cores == 1 {
+        return files.iter().enumerate().map(|(i, f)| read(first + i, f)).collect();
+    }
+    let size = files.len().div_ceil(cores);
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = files
+            .chunks(size)
+            .enumerate()
+            .map(|(n, part)| {
+                let job = move || {
+                    let ids = first + n * size..;
+                    ids.zip(part).map(|(id, f)| read(id, f)).collect::<Vec<_>>()
+                };
+                let thread = std::thread::Builder::new().stack_size(STACK);
+                thread.spawn_scoped(s, job).expect("no se pudo crear un hilo")
+            })
+            .collect();
+        jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+    })
+}
+
+fn analyze(file: PathBuf) -> (Vec<Source>, check::Checked) {
+    analyze_with(file, false)
+}
+
+/// `outline` pide además el resumen de cada archivo.
+fn analyze_with(file: PathBuf, outline: bool) -> (Vec<Source>, check::Checked) {
+    let mut sources = vec![];
+    let mut modules: Vec<ast::Module> = vec![];
+    let mut diags = vec![];
+    let mut queue: Vec<Pending> = vec![(file, None)];
+    // Archivos ya vistos, por su ruta real, para no leer ninguno dos veces.
+    let mut known: arena::HashMap<PathBuf, usize> = Default::default();
+
+    // El archivo principal, luego todo lo que importa, y así sucesivamente.
+    while modules.len() < queue.len() {
+        let first = modules.len();
+        for (i, (source, parsed)) in read_all(first, &queue[first..]).into_iter().enumerate() {
+            sources.push(source);
+            let mut module = parsed.unwrap_or_else(|d| {
+                diags.push(d);
+                ast::Module::default()
+            });
+            if !module.imports.is_empty() {
+                let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                if known.is_empty() {
+                    known.insert(real(&queue[0].0), 0);
+                }
+                let dir = queue[first + i].0.parent().unwrap_or(Path::new("")).to_path_buf();
+                for import in &mut module.imports {
+                    let path = dir.join(format!("{}.vamp", import.name.text));
+                    import.module = *known.entry(real(&path)).or_insert_with(|| {
+                        queue.push((path, Some(import.name.span)));
+                        queue.len() - 1
+                    });
+                }
+            }
+            modules.push(module);
+        }
+    }
+    if !diags.is_empty() {
+        let outline = vec![vec![]; modules.len()];
+        return (sources, check::Checked { program: None, diags, outline });
+    }
+    let checked = check::check(&modules, outline);
+    std::mem::forget(modules);
+    (sources, checked)
+}
+
+fn report(sources: &[Source], diags: &[Diag], json: bool) {
+    const LIMIT: usize = 30;
+    for d in diags.iter().take(if json { usize::MAX } else { LIMIT }) {
+        let s = &sources[d.span.file as usize];
+        if json {
+            println!("{}", s.json(d));
+        } else {
+            eprintln!("{}", s.render(d));
+        }
+    }
+    if !json && diags.len() > LIMIT {
+        eprintln!("... y {} mensajes más\n", diags.len() - LIMIT);
+    }
+}
+
+fn load(file: PathBuf) -> (Vec<Source>, typed::Program) {
+    let (sources, checked) = analyze(file);
+    report(&sources, &checked.diags, false);
+    match checked.program {
+        Some(p) => (sources, p),
+        None => exit(1),
+    }
+}
+
+// ---- Compilación ----
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> TempDir {
+        let base = std::env::temp_dir();
+        for n in 0..1000 {
+            let dir = base.join(format!("vampire-{}-{n}", std::process::id()));
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            // Falla si ya existe, así que nadie más pudo prepararla.
+            match b.create(&dir) {
+                Ok(()) => return TempDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => fail(format!("no se pudo crear una carpeta temporal: {e}")),
+            }
+        }
+        fail("no se pudo crear una carpeta temporal")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Un programa compilado. Vive en la carpeta de guardados o, si no se puede
+/// usar, en una temporal que se borra con él.
+struct Exe {
+    path: PathBuf,
+    /// Ya estaba compilado.
+    reused: bool,
+    _dir: Option<TempDir>,
+}
+
+/// `release` elige entre compilar rápido y crear un programa rápido.
+fn compile(code: &str, release: bool) -> Exe {
+    let cc = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+    let mut flags: Vec<String> = vec!["-std=gnu11".into(), "-w".into(), "-fno-strict-aliasing".into()];
+    let more: &[&str] = match release {
+        true if cfg!(target_os = "linux") => {
+            &["-O2", "-ffunction-sections", "-fdata-sections", "-s", "-Wl,--gc-sections"]
+        }
+        true => &["-O2"],
+        false => &["-O0"],
+    };
+    flags.extend(more.iter().map(|f| f.to_string()));
+    if let Ok(extra) = std::env::var("VAMPIRE_CFLAGS") {
+        flags.extend(extra.split_whitespace().map(String::from));
+    }
+
+    let store = cache::dir().filter(|d| cache::prepare(d));
+    let Some(store) = store else {
+        let dir = TempDir::new();
+        let path = compile_in(code, &cc, &flags, &dir);
+        return Exe { path, reused: false, _dir: Some(dir) };
+    };
+    let mut key = cache::Key::default();
+    key.add(code);
+    key.add_file(&find_program(&cc));
+    flags.iter().for_each(|f| key.add(f));
+    for name in ["CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX"] {
+        key.add(std::env::var_os(name).unwrap_or_default());
+    }
+    let path = store.join(format!("{}{}", key.finish(), std::env::consts::EXE_SUFFIX));
+    if path.is_file() {
+        cache::touch(&path);
+        return Exe { path, reused: true, _dir: None };
+    }
+    let dir = TempDir::new();
+    let built = compile_in(code, &cc, &flags, &dir);
+    // Se copia con otro nombre y luego se renombra: así nadie ve un archivo a medias.
+    let partial = store.join(format!("tmp-{}", std::process::id()));
+    if std::fs::copy(&built, &partial).and_then(|_| std::fs::rename(&partial, &path)).is_err() {
+        let _ = std::fs::remove_file(&partial);
+        return Exe { path: built, reused: false, _dir: Some(dir) };
+    }
+    cache::prune(&store);
+    Exe { path, reused: false, _dir: None }
+}
+
+/// Ruta completa de un programa del sistema, si se encuentra.
+fn find_program(name: &std::ffi::OsStr) -> PathBuf {
+    let direct = PathBuf::from(name);
+    if direct.components().count() > 1 {
+        return direct;
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file());
+    // `cc` suele ser un enlace: importa el compilador al que apunta.
+    found.and_then(|p| std::fs::canonicalize(p).ok()).unwrap_or(direct)
+}
+
+fn compile_in(code: &str, cc: &std::ffi::OsStr, flags: &[String], dir: &TempDir) -> PathBuf {
+    let source = dir.0.join("program.c");
+    let exe = dir.0.join(format!("program{}", std::env::consts::EXE_SUFFIX));
+    if let Err(e) = std::fs::write(&source, code) {
+        fail(format!("no se pudo escribir el código C: {e}"));
+    }
+    let out = Command::new(cc).args(flags).arg("-o").arg(&exe).arg(&source).arg("-lm").output();
+    let problem = match out {
+        Ok(o) if o.status.success() => return exe,
+        Ok(o) => format!(
+            "{}\nel compilador de C falló; esto es una falla de Vampire, no de tu programa",
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => format!(
+            "no se pudo abrir el compilador de C `{}`: {e}\n\
+             Instala gcc o clang, o indica cuál usar con la variable CC.",
+            cc.to_string_lossy()
+        ),
+    };
+    // `fail` cierra el programa sin ejecutar los destructores.
+    let _ = std::fs::remove_dir_all(&dir.0);
+    fail(problem)
+}
+
+fn code(status: std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    if let Some(s) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        return 128 + s;
+    }
+    status.code().unwrap_or(1)
+}
+
+fn test(file: PathBuf) {
+    let (sources, checked) = analyze(file);
+    report(&sources, &checked.diags, false);
+    let Some(p) = checked.program else { exit(1) };
+    let count = p.tests.len();
+    if count == 0 {
+        println!("`{}` no tiene pruebas.", sources[0].name);
+        return;
+    }
+    let exe = compile(&codegen::generate(&p, &sources, true), false);
+    // Sin permisos, un programa no puede ver nada de afuera: si no cambió, sus
+    // pruebas darán lo mismo.
+    let mark = exe.path.with_extension("ok");
+    if exe.reused && !p.has_permissions && mark.is_file() {
+        cache::touch(&mark);
+        println!("{count} bien, sin cambios desde la última vez");
+        return;
+    }
+    let mut failed = 0;
+    for (i, (name, _)) in p.tests.iter().enumerate() {
+        // Cada prueba corre en su propio proceso: si una falla, las demás siguen.
+        match Command::new(&exe.path).arg(i.to_string()).output() {
+            Ok(o) if o.status.success() => println!("bien   {name}"),
+            Ok(o) => {
+                failed += 1;
+                println!("FALLA  {name}");
+                for out in [&o.stdout, &o.stderr] {
+                    String::from_utf8_lossy(out).lines().for_each(|l| println!("       {l}"));
+                }
+            }
+            Err(e) => fail(format!("no se pudo ejecutar la prueba: {e}")),
+        }
+    }
+    if failed == 0 && exe._dir.is_none() && !p.has_permissions {
+        let _ = std::fs::write(&mark, "");
+    }
+    drop(exe);
+    println!("\n{} bien, {failed} con fallas", count - failed);
+    if failed > 0 {
+        exit(1);
+    }
+}
+
+// ---- Proyecto nuevo ----
+
+fn new(args: &[OsString]) {
+    let [name] = args else { fail("escribe el nombre del proyecto: `vampire new juego`") };
+    let dir = Path::new(name);
+    let title = dir.file_name().unwrap_or(name).to_string_lossy().into_owned();
+    if let Err(e) = std::fs::create_dir(dir) {
+        let why = match e.kind() {
+            std::io::ErrorKind::AlreadyExists => "ya existe".into(),
+            _ => e.to_string(),
+        };
+        fail(format!("no se pudo crear `{}`: {why}", dir.display()));
+    }
+    let files =
+        [("main.vamp", include_str!("template.vamp").to_string()), (".gitignore", format!("/{title}\n"))];
+    for (file, text) in files {
+        if let Err(e) = std::fs::write(dir.join(file), text) {
+            fail(format!("no se pudo escribir `{file}`: {e}"));
+        }
+    }
+    println!("Listo. Para probarlo:\n\n  cd {}\n  vampire run", dir.display());
+}

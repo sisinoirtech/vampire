@@ -1,0 +1,199 @@
+//! Pruebas de punta a punta: compilan programas Vampire y comparan resultados.
+//!
+//! - `run/`: el programa termina bien y muestra lo que dice su `.out`.
+//! - `errors/`: cada línea con `//! mensaje` debe producir ese mensaje, y
+//!   ninguna otra línea debe producir uno.
+//! - `panics/`: el programa se detiene con el mensaje de su `//!`.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+fn vampire(args: &[&str], file: &Path, input: &str, flags: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_vampire"))
+        .args(args)
+        .arg(file)
+        .env("VAMPIRE_CFLAGS", flags)
+        // Sin guardar resultados: cada prueba compila de verdad.
+        .env("VAMPIRE_CACHE_DIR", "")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // El programa puede terminar sin leer su entrada.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn files(dir: &str) -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+    out.retain(|p| p.extension().is_some_and(|e| e == "vamp"));
+    out.sort();
+    assert!(!out.is_empty());
+    out
+}
+
+fn text(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+/// Detectores de errores de memoria, si el compilador de C los tiene.
+fn sanitizers() -> &'static str {
+    const FLAGS: &str = "-fsanitize=address,undefined -fno-sanitize-recover=all";
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/run/entrada.vamp");
+    let ok = vampire(&["run"], &file, "", FLAGS).status.success();
+    if ok {
+        FLAGS
+    } else {
+        eprintln!("sin detectores de memoria");
+        ""
+    }
+}
+
+#[test]
+fn programs_print_what_is_expected() {
+    let flags = sanitizers();
+    for file in files("tests/run") {
+        // Los archivos sin `.out` solo existen para que otros los importen.
+        let Ok(expected) = std::fs::read_to_string(file.with_extension("out")) else { continue };
+        let input = std::fs::read_to_string(file.with_extension("in")).unwrap_or_default();
+        let o = vampire(&["run"], &file, &input, flags);
+        assert_eq!(text(&o.stderr), "", "{}", file.display());
+        assert_eq!(text(&o.stdout), expected, "{}", file.display());
+        assert!(o.status.success(), "{}", file.display());
+    }
+}
+
+#[test]
+fn optimized_programs_behave_the_same() {
+    let dir = std::env::temp_dir().join(format!("vampire-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["basico", "listas", "objetos", "textos"] {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/run/{name}.vamp"));
+        let exe = dir.join(name);
+        let o = vampire(&["build", "-o", exe.to_str().unwrap()], &file, "", "");
+        assert!(o.status.success(), "{}", text(&o.stderr));
+        let o = Command::new(&exe).output().unwrap();
+        let expected = std::fs::read_to_string(file.with_extension("out")).unwrap();
+        assert_eq!(text(&o.stdout), expected, "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Línea y mensaje de cada `//!`.
+fn marks(file: &Path) -> Vec<(usize, String)> {
+    let code = std::fs::read_to_string(file).unwrap();
+    let lines = code.lines().enumerate();
+    lines.filter_map(|(i, l)| Some((i + 1, l.split_once("//! ")?.1.to_string()))).collect()
+}
+
+#[test]
+fn errors_point_at_the_right_line() {
+    for file in files("tests/errors") {
+        let o = vampire(&["check", "--json"], &file, "", "");
+        let out = text(&o.stdout);
+        let marks = marks(&file);
+        let found: Vec<&str> = out.lines().collect();
+        for (line, message) in &marks {
+            let at = format!("\"line\":{line},");
+            let ok = found.iter().any(|f| f.contains(&at) && f.contains(message.as_str()));
+            assert!(ok, "{}:{line}: falta «{message}» en\n{out}", file.display());
+        }
+        assert_eq!(found.len(), marks.len(), "{}: sobran mensajes\n{out}", file.display());
+    }
+}
+
+#[test]
+fn panics_explain_what_happened() {
+    for file in files("tests/panics") {
+        let o = vampire(&["run"], &file, "", "");
+        let err = text(&o.stderr);
+        let (line, message) = marks(&file).remove(0);
+        assert_eq!(o.status.code(), Some(101), "{}: {err}", file.display());
+        assert!(err.contains(&message), "{}: {err}", file.display());
+        if !file.ends_with("recursion.vamp") {
+            assert!(err.contains(&format!(":{line}: ")), "{}: {err}", file.display());
+        }
+        assert_eq!(text(&o.stdout), "antes\n", "{}", file.display());
+    }
+}
+
+#[test]
+fn examples_pass_their_own_tests() {
+    for file in files("examples") {
+        let o = vampire(&["test"], &file, "", "");
+        assert!(o.status.success(), "{}\n{}{}", file.display(), text(&o.stdout), text(&o.stderr));
+    }
+}
+
+/// No mide la velocidad exacta, que depende del equipo: detecta si revisar un
+/// archivo grande pasa a tardar de más, por ejemplo cien veces más por línea.
+#[test]
+fn checking_a_large_file_stays_fast() {
+    let mut code = String::from("molly { print(f0(1)) }\n");
+    for i in 0..5000 {
+        code += &format!("fn f{i}(n: int) -> int {{\n    var t = n\n    for k in 0..9 {{ t += k * {i} }}\n    return t\n}}\n");
+    }
+    let file = std::env::temp_dir().join(format!("vampire-grande-{}.vamp", std::process::id()));
+    std::fs::write(&file, code).unwrap();
+    let start = std::time::Instant::now();
+    let o = vampire(&["check"], &file, "", "");
+    let time = start.elapsed();
+    std::fs::remove_file(&file).unwrap();
+    assert!(o.status.success(), "{}", text(&o.stderr));
+    assert!(time.as_secs() < 5, "25.000 líneas tardaron {time:?}");
+}
+
+/// Un programa guardado no debe usarse si el código cambió.
+#[test]
+fn saved_programs_follow_the_code() {
+    let dir = std::env::temp_dir().join(format!("vampire-cache-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.vamp");
+    let vampire = |command: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_vampire"));
+        let o = c.arg(command).arg(&file).env("VAMPIRE_CACHE_DIR", dir.join("cache")).output().unwrap();
+        text(&o.stdout)
+    };
+    let write = |n: i32| {
+        let code = format!("test \"t\" {{ assert {n} < 3 }}\nmolly {{ print({n}) }}\n");
+        std::fs::write(&file, code).unwrap();
+    };
+    write(1);
+    assert_eq!(vampire("run"), "1\n");
+    assert_eq!(vampire("run"), "1\n");
+    assert!(vampire("test").contains("1 bien, 0 con fallas"));
+    assert!(vampire("test").contains("sin cambios"));
+    write(5);
+    assert_eq!(vampire("run"), "5\n");
+    for _ in 0..2 {
+        assert!(vampire("test").contains("0 bien, 1 con fallas"));
+    }
+    write(1);
+    assert_eq!(vampire("run"), "1\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Todo bloque ```vampire de la documentación debe pasar la revisión.
+#[test]
+fn documentation_examples_are_valid() {
+    let dir = std::env::temp_dir().join(format!("vampire-docs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // El primer ejemplo de la guía importa este archivo.
+    std::fs::write(dir.join("tienda.vamp"), "pub fn precio(n: int) -> int { return n }\n").unwrap();
+    for doc in ["README.md", "docs/lenguaje.md"] {
+        let doc_text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(doc)).unwrap();
+        let blocks: Vec<&str> =
+            doc_text.split("```vampire\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+        assert!(!blocks.is_empty());
+        for code in blocks {
+            let file = dir.join("ejemplo.vamp");
+            std::fs::write(&file, code).unwrap();
+            let o = vampire(&["check"], &file, "", "");
+            assert!(o.status.success(), "{doc}:\n{code}\n{}", text(&o.stderr));
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

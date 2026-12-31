@@ -1,0 +1,6 @@
+molly {
+    var xs = [1, 2, 3]
+    var n = 0
+    print("antes")
+    print((-9223372036854775808 + n) / -1) //! no cabe en un `int`
+}

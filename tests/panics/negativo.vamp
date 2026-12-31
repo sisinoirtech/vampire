@@ -1,0 +1,6 @@
+molly {
+    var xs = [1, 2, 3]
+    var n = 0
+    print("antes")
+    xs[-1] = 0 //! la posición -1 no existe
+}

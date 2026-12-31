@@ -1,0 +1,66 @@
+struct Punto {
+    x: int
+    y: int = 0
+}
+
+fn agrega(xs: list[int]) -> list[int] {
+    var copia = xs
+    copia.push(99)
+    return copia
+}
+
+molly {
+    var a = [3, 1, 2]
+    let b = a
+    a.push(4)
+    a[0] = 30
+    print(a)
+    print(b)
+    print(agrega(b))
+    print(b)
+    print(a.sorted())
+    print(["b", "a"].sorted())
+    print([2.5, -1.0].sorted())
+    print(a.pop())
+    print(a.remove(0))
+    print(a)
+    print(a.contains(2))
+    print([1, 2, 3, 4].slice(1, 3))
+    print([1] + [2, 3])
+    var vacia: list[text] = []
+    print(vacia.pop())
+    print(len(vacia))
+
+    // Listas dentro de listas y de fichas, cada una independiente.
+    var mapa = [[1, 2], [3, 4]]
+    let fila = mapa[1]
+    mapa[1][0] = 33
+    mapa[0].push(5)
+    print(mapa)
+    print(fila)
+    var puntos = [Punto(x: 1), Punto(x: 2, y: 5)]
+    let antes = puntos
+    puntos[1].y += 10
+    print(puntos)
+    print(antes[1].y)
+    print(puntos == antes)
+    print(antes == [Punto(x: 1, y: 0), Punto(y: 5, x: 2)])
+
+    // Cambiar la lista mientras se recorre no afecta el recorrido.
+    var xs = [1, 2, 3]
+    for x in xs {
+        if x == 3 { break }
+        xs.push(x * 10)
+    }
+    print(xs)
+    xs += xs
+    print(len(xs))
+    xs[0] = xs.pop() ?? 0
+    var ys = [xs]
+    ys.push(ys[0])
+    ys[0][0] = -1
+    print(ys)
+    var zs = [0, 1]
+    zs[0] = zs.pop() ?? 9
+    print(zs)
+}

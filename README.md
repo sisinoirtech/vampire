@@ -1,0 +1,106 @@
+# Vampire
+
+Un lenguaje de programación rápido y fácil de leer.
+
+```vampire
+---
+use files
+---
+
+struct Jugador {
+    nombre: text
+    vida: int = 100
+
+    fn herir(var self, golpe: int) {
+        self.vida = max(self.vida - golpe, 0)
+    }
+}
+
+molly {
+    var luna = Jugador(nombre: "Luna")
+    luna.herir(30)
+    print("{luna.nombre} tiene {luna.vida} de vida")
+    try files.write("partida.txt", "{luna.vida}")
+}
+```
+
+- **Todo programa empieza en `molly`.** Lo que está dentro de ese bloque se ejecuta al abrirlo.
+- **Los permisos se ven.** Un programa que no declara `use files` en su cabecera no puede tocar archivos: el compilador lo rechaza.
+- **Revisión en microsegundos.** Un archivo de 100 líneas se revisa en menos de 0,2 milésimas de segundo.
+- **Programas rápidos y chicos.** Se compila a código nativo, sin intérprete ni recolector de basura. Un programa simple pesa unos 15 KB.
+- **Sin sorpresas.** No hay valores nulos, los errores no se pueden ignorar, y salirse de una lista o pasarse del número máximo detiene el programa con un mensaje claro.
+
+> Vampire está en su primera versión, la 0.1. La sintaxis todavía puede cambiar.
+
+## Instalar
+
+Necesitas [Rust](https://rustup.rs) 1.77 o más nuevo para compilar la herramienta, y `gcc` o `clang` para que Vampire cree programas. Se ha probado en Linux.
+
+```bash
+git clone https://github.com/sisinoirtech/vampire
+```
+
+```bash
+cargo install --path vampire
+```
+
+## Empezar
+
+```bash
+vampire new juego
+```
+
+```bash
+cd juego && vampire run
+```
+
+| Comando | Qué hace |
+|---|---|
+| `vampire run` | Ejecuta el programa |
+| `vampire check` | Revisa el código sin ejecutarlo |
+| `vampire test` | Corre las pruebas |
+| `vampire build` | Crea un ejecutable optimizado |
+| `vampire map` | Resume permisos, tipos y funciones |
+| `vampire guide` | Muestra la guía del lenguaje |
+
+Todos usan `main.vamp` si no indicas otro archivo.
+
+## Errores que ayudan
+
+```text
+error: `luna` no puede cambiar
+  --> main.vamp:12:5
+   |
+12 |     luna.herir(30)
+   |     ^^^^
+   = ayuda: créalo con `var luna` en vez de `let luna`
+```
+
+Con `vampire check --json` cada mensaje sale como un objeto JSON, para editores y otras herramientas.
+
+## Velocidad
+
+Medido en una máquina virtual Linux x86-64 de 4 núcleos, con gcc 13. Son medianas; en tu equipo serán distintas.
+
+| Revisar | Tiempo |
+|---|---|
+| 12 líneas | 0,06 ms |
+| 100 líneas | 0,17 ms |
+| 1.000 líneas | 0,7 ms |
+| 100.000 líneas | 72 ms |
+
+| `vampire run` en un programa chico | Tiempo |
+|---|---|
+| La primera vez | 111 ms |
+| Si el código no cambió | 3 ms |
+
+El programa [`benches/calculo.vamp`](benches/calculo.vamp) tarda unos 95 ms. El mismo cálculo toma unos 52 ms en C con `-O2`, sin las comprobaciones que hace Vampire, y 1.900 ms en Python.
+
+## Más
+
+- [Guía del lenguaje](docs/lenguaje.md)
+- [Ejemplos](examples)
+- [Qué falta](docs/plan.md)
+- [Cómo colaborar](CONTRIBUTING.md)
+
+Licencia [MIT](LICENSE).

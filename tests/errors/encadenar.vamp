@@ -1,0 +1,3 @@
+molly {
+    print(1 < 2 < 3) //! no se encadenan
+}

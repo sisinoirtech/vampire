@@ -1,0 +1,103 @@
+---
+use files, args
+---
+
+// Lista de tareas que se guarda en `tareas.txt`.
+//
+//   vampire run examples/tareas.vamp agregar "comprar pan"
+//   vampire run examples/tareas.vamp lista
+//   vampire run examples/tareas.vamp hecha 1
+
+struct Tarea {
+    texto: text
+    hecha: bool = false
+
+    fn linea(self) -> text {
+        if self.hecha { return "[x] {self.texto}" }
+        return "[ ] {self.texto}"
+    }
+}
+
+fn leer_lineas(contenido: text) -> list[Tarea] {
+    var tareas: list[Tarea] = []
+    for linea in contenido.split("\n") {
+        if linea.starts_with("[x] ") {
+            tareas.push(Tarea(texto: linea.replace("[x] ", ""), hecha: true))
+        } elif linea.starts_with("[ ] ") {
+            tareas.push(Tarea(texto: linea.replace("[ ] ", "")))
+        }
+    }
+    return tareas
+}
+
+fn escribir_lineas(tareas: list[Tarea]) -> text {
+    var contenido = ""
+    for t in tareas {
+        contenido += "{t.linea()}\n"
+    }
+    return contenido
+}
+
+fn cargar(ruta: text) -> list[Tarea] or Error {
+    if not files.exists(ruta) { return [] }
+    return leer_lineas(try files.read(ruta))
+}
+
+fn marcar(tareas: list[Tarea], numero: int) -> list[Tarea] or Error {
+    if numero < 1 or numero > len(tareas) {
+        return Error("no hay ninguna tarea número {numero}")
+    }
+    var nuevas = tareas
+    nuevas[numero - 1].hecha = true
+    return nuevas
+}
+
+fn mostrar(tareas: list[Tarea]) {
+    if len(tareas) == 0 { print("No hay tareas.") }
+    var numero = 0
+    for t in tareas {
+        numero += 1
+        print("{numero}. {t.linea()}")
+    }
+}
+
+test "guardar y leer conserva las tareas" {
+    let tareas = [Tarea(texto: "comprar pan"), Tarea(texto: "dormir", hecha: true)]
+    assert leer_lineas(escribir_lineas(tareas)) == tareas
+}
+
+test "marcar cambia solo la copia" {
+    let antes = [Tarea(texto: "leer")]
+    let despues = try marcar(antes, 1)
+    assert despues[0].hecha
+    assert not antes[0].hecha
+}
+
+test "marcar una tarea que no existe es un error" {
+    assert marcar([], 1).error() != none
+}
+
+molly {
+    let ruta = "tareas.txt"
+    let pedido = args.list()
+    var tareas = try cargar(ruta)
+    var accion = "lista"
+    if len(pedido) > 0 { accion = pedido[0] }
+
+    match accion {
+        "lista": mostrar(tareas)
+        "agregar": {
+            if len(pedido) < 2 { panic("falta el texto de la tarea") }
+            tareas.push(Tarea(texto: pedido[1]))
+            try files.write(ruta, escribir_lineas(tareas))
+            mostrar(tareas)
+        }
+        "hecha": {
+            if len(pedido) < 2 { panic("falta el número de la tarea") }
+            tareas = try marcar(tareas, int(pedido[1]) ?? 0)
+            try files.write(ruta, escribir_lineas(tareas))
+            mostrar(tareas)
+        }
+        else: print("Acciones: lista, agregar, hecha")
+    }
+}

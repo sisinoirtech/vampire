@@ -1,0 +1,281 @@
+# Guía de Vampire
+
+Todo lo que el lenguaje tiene en la versión 0.1. También se ve con `vampire guide`.
+
+## Un archivo
+
+```vampire
+---
+use files, args
+import tienda
+---
+
+// Un comentario.
+molly {
+    print("Hola")
+}
+```
+
+- La cabecera, entre dos líneas `---`, lleva los permisos (`use`) y los archivos importados (`import`). Si no hay ninguno, se omite.
+- `molly { ... }` es donde empieza el programa.
+- Cada instrucción termina con la línea. Dentro de `( )` y `[ ]`, y después de un operador, la línea continúa.
+
+## Variables y tipos
+
+```vampire
+molly {
+    let nombre = "Luna"       // no cambia
+    var vida = 100            // puede cambiar
+    let velocidad: float = 2  // con el tipo escrito
+    vida -= 10
+    print("{nombre}: {vida}, {velocidad}")
+}
+```
+
+| Tipo | Ejemplo |
+|---|---|
+| `int` | `42`, `1_000_000` |
+| `float` | `3.14`, `1e-3` |
+| `text` | `"hola {nombre}"` |
+| `bool` | `true`, `false` |
+| `list[int]` | `[1, 2, 3]` |
+| `int?` | un `int`, o `none` si falta |
+
+Los tipos se deducen, salvo en los parámetros y resultados de las funciones y en los campos. No se mezclan solos: para sumar un `int` y un `float` se usa `float(n)`. Un número entero escrito directamente sí sirve como `float`.
+
+Copiar una lista o un `struct` siempre da un valor independiente. Cambiar la copia no cambia el original.
+
+## Operadores
+
+| | |
+|---|---|
+| Cálculo | `+` `-` `*` `/` `%` |
+| Comparación | `==` `!=` `<` `<=` `>` `>=` |
+| Lógica | `and` `or` `not` |
+| Alternativa si falta el valor | `??` |
+| Cambiar una variable | `=` `+=` `-=` `*=` `/=` |
+
+Entre dos `int`, `/` descarta los decimales: `7 / 2` es `3`. `+` también une textos y listas.
+
+## Decisiones y ciclos
+
+```vampire
+molly {
+    let vida = 40
+    if vida > 50 {
+        print("bien")
+    } elif vida > 0 {
+        print("en peligro")
+    } else {
+        print("fin")
+    }
+
+    for i in 0..3 { print(i) }              // 0, 1 y 2
+    for color in ["rojo", "azul"] { print(color) }
+
+    var n = 3
+    while n > 0 {
+        n -= 1
+        if n == 1 { continue }
+        if n == 0 { break }
+    }
+}
+```
+
+## Funciones
+
+```vampire
+fn sumar(a: int, b: int) -> int {
+    return a + b
+}
+
+fn avisar(mensaje: text) {
+    print("Aviso: {mensaje}")
+}
+
+molly {
+    avisar("{sumar(2, 3)}")
+}
+```
+
+## Fichas de datos: `struct`
+
+```vampire
+struct Jugador {
+    nombre: text
+    x: float = 0          // valor inicial
+    bolsa: list[text] = []
+
+    fn describir(self) -> text {
+        return "{self.nombre} en {self.x}"
+    }
+
+    fn mover(var self, paso: float) {
+        self.x += paso
+    }
+}
+
+molly {
+    var j = Jugador(nombre: "Luna")
+    j.mover(2.5)
+    j.bolsa.push("linterna")
+    print(j.describir())
+}
+```
+
+`self` lee el objeto y `var self` puede cambiarlo.
+
+## Opciones: `enum` y `match`
+
+```vampire
+enum Estado {
+    Quieto
+    Caminando(velocidad: float)
+}
+
+fn describir(e: Estado) -> text {
+    match e {
+        Quieto: return "espera"
+        Caminando(v): {
+            let rapido = v > 3
+            return "camina a {v}, rápido: {rapido}"
+        }
+    }
+}
+
+molly {
+    print(describir(Estado.Caminando(1.5)))
+    match 7 {
+        1: print("uno")
+        else: print("otro")
+    }
+}
+```
+
+`match` obliga a cubrir todos los casos. `_` descarta un dato que no se necesita. También sirve con `int`, `text` y `bool`.
+
+## Valores que pueden faltar
+
+```vampire
+fn buscar(nombres: list[text], letra: text) -> text? {
+    for n in nombres {
+        if n.starts_with(letra) { return n }
+    }
+    return none
+}
+
+molly {
+    let nombres = ["Ana", "Luna"]
+    if let n = buscar(nombres, "L") {
+        print("Encontré a {n}")
+    }
+    print(buscar(nombres, "Z") ?? "nadie")
+}
+```
+
+## Cosas que pueden fallar
+
+```vampire
+fn dividir(a: int, b: int) -> int or Error {
+    if b == 0 { return Error("no se puede dividir por cero") }
+    return a / b
+}
+
+fn mitad_de(a: int, b: int) -> int or Error {
+    return try dividir(a, b) / 2     // si falla, pasa el error a quien llamó
+}
+
+molly {
+    print(dividir(1, 0) ?? -1)       // una alternativa
+    if let e = mitad_de(1, 0).error() {
+        print("Falló: {e.message}")
+    }
+    print(try mitad_de(8, 2))        // en `molly`, un error cierra el programa
+}
+```
+
+Una función que no entrega nada pero puede fallar termina en `-> none or Error`. Vampire no deja ignorar un resultado que puede ser un error.
+
+`panic("mensaje")` detiene el programa de inmediato.
+
+## Permisos
+
+| Permiso | Funciones |
+|---|---|
+| `files` | `files.read(ruta) -> text or Error`, `files.write(ruta, contenido) -> none or Error`, `files.exists(ruta) -> bool` |
+| `args` | `args.list() -> list[text]` |
+
+Quien importa un archivo que usa un permiso también tiene que declararlo. Así, la cabecera del archivo principal muestra todo lo que el programa puede hacer.
+
+Los permisos los revisa el compilador. El sistema operativo todavía no los vigila mientras el programa corre.
+
+## Varios archivos
+
+`import tienda` carga `tienda.vamp`, que debe estar en la misma carpeta. Se puede usar lo que ese archivo marca con `pub`: `tienda.precio(3)`, `tienda.Producto(...)`.
+
+```vampire
+pub struct Producto {
+    nombre: text
+    precio: int
+}
+
+pub fn precio(cantidad: int) -> int {
+    return cantidad * precio_base()
+}
+
+fn precio_base() -> int { return 100 }   // privada de este archivo
+```
+
+## Pruebas
+
+```vampire
+fn doble(n: int) -> int { return n * 2 }
+
+test "doble de un número" {
+    assert doble(4) == 8
+}
+```
+
+Se corren con `vampire test`. Si un `assert` falla, muestra los dos valores.
+
+## Funciones incluidas
+
+| Función | Resultado |
+|---|---|
+| `print(x)` | Muestra cualquier valor |
+| `input()`, `input("Nombre: ")` | Lee una línea: `text?`, `none` si no hay más |
+| `len(x)` | Letras de un texto o elementos de una lista |
+| `max(a, b)`, `min(a, b)`, `abs(n)` | Con `int` o `float` |
+| `int(x)` | De `text` o `float` a `int?` |
+| `float(x)` | De `int` a `float`, o de `text` a `float?` |
+
+**Textos:** `.contains(t)` `.starts_with(t)` `.ends_with(t)` `.trim()` `.replace(a, b)` `.split(sep)` `.chars()`
+
+**Listas:** `.push(x)` `.pop()` `.remove(i)` `.contains(x)` `.slice(desde, hasta)` `.sorted()` `.join(sep)`
+
+`.pop()` entrega `none` si la lista está vacía. `.sorted()` funciona con `int`, `float` y `text`, y `.join()` con `list[text]`.
+
+En un texto, `{ }` inserta un valor. Las combinaciones especiales son `\n` `\t` `\r` `\"` `\\` `\{` `\}` y `\u{1F987}`.
+
+## Escribe esto, no esto
+
+| Vampire | No existe |
+|---|---|
+| `molly { }` | `fn main()` |
+| `elif` | `else if` |
+| `and`, `or`, `not` | `&&`, `\|\|`, `!` |
+| `"total: {n}"` | `"total: " + n` |
+| `len(xs)` | `xs.len()`, `xs.length` |
+| `xs.push(x)` | `xs.append(x)` |
+| `none` | `null`, `nil`, `None` |
+| `for i in 0..10` | `for (i = 0; ...)`, `range(10)` |
+| `Jugador(nombre: "Luna")` | `new Jugador("Luna")` |
+| `Estado.Quieto` | `Quieto`, fuera de un `match` |
+| `texto.chars()[0]` | `texto[0]` |
+| `// comentario` | `# comentario` |
+
+## Palabras reservadas
+
+`molly` `let` `var` `fn` `return` `true` `false` `none` `import` `pub` `use` `test` `assert` `if` `elif` `else` `match` `for` `in` `while` `break` `continue` `struct` `enum` `self` `and` `or` `not` `try`
+
+`sisi`, `noir`, `rex`, `vampire`, `module` y `unsafe` están guardadas para el futuro: todavía no hacen nada y no se pueden usar como nombre.

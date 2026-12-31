@@ -1,0 +1,124 @@
+struct Jugador {
+    nombre: text
+    x: float = 0
+    vida: int = 100
+    bolsa: list[text] = ["linterna"]
+
+    fn mover(var self, paso: float) {
+        self.x += paso
+    }
+
+    fn herir(var self, golpe: int) -> bool {
+        self.vida = max(self.vida - golpe, 0)
+        return self.muerto()
+    }
+
+    fn muerto(self) -> bool {
+        return self.vida == 0
+    }
+
+    fn doble(var self) {
+        self.mover(1)
+        self.mover(1)
+        self.bolsa.push("nota")
+    }
+}
+
+struct Equipo { jugadores: list[Jugador], lider: Jugador? }
+
+struct Nada {}
+
+enum Estado {
+    Quieto
+    Caminando(velocidad: float)
+    Hablando(con: text, frases: list[text])
+}
+
+enum Arbol {
+    Hoja
+    Rama(valor: int, hijos: list[Arbol])
+}
+
+fn suma(a: Arbol) -> int {
+    match a {
+        Hoja: return 0
+        Rama(valor, hijos): {
+            var total = valor
+            for h in hijos { total += suma(h) }
+            return total
+        }
+    }
+}
+
+fn describe(e: Estado) -> text {
+    match e {
+        Quieto: return "quieto"
+        Caminando(v): return "a {v}"
+        Hablando(con, _): return "con {con}"
+    }
+}
+
+fn numero(n: int) -> text {
+    match n {
+        0: return "cero"
+        -1: return "menos uno"
+        else: return "otro"
+    }
+}
+
+molly {
+    var j = Jugador(nombre: "Luna")
+    let copia = j
+    j.mover(2.5)
+    j.doble()
+    print(j)
+    print(copia)
+    print(j.herir(40))
+    print(j.herir(70))
+    var e = Equipo(jugadores: [j, copia], lider: none)
+    let viejo = e
+    e.jugadores[1].mover(9)
+    e.lider = e.jugadores[1]
+    print(e.jugadores[1].x)
+    print(viejo.jugadores[1].x)
+    if let l = e.lider {
+        print("lider {l.nombre} {l.x}")
+    }
+    if let l = viejo.lider { print(l) } else { print("sin lider") }
+    print(viejo.lider == none)
+    print(none != e.lider)
+    print(Nada())
+    print(Nada() == Nada())
+
+    for s in [Estado.Quieto, Estado.Caminando(1.5), Estado.Hablando("Ana", ["hola", "chao"])] {
+        print("{s}: {describe(s)}")
+    }
+    print(Estado.Caminando(1) == Estado.Caminando(1.0))
+    print(Estado.Quieto == Estado.Caminando(1))
+    print(suma(Arbol.Rama(1, [Arbol.Rama(2, []), Arbol.Hoja, Arbol.Rama(3, [Arbol.Rama(4, [])])])))
+    print("{numero(0)} {numero(-1)} {numero(7)}")
+    match "b" {
+        "a": print("es a")
+        "b": {
+            print("es b")
+        }
+        else: print("otra")
+    }
+    match j.muerto() {
+        true: print("murio")
+        false: print("vive")
+    }
+    for i in 0..3 {
+        match i {
+            1: continue
+            else: print(i)
+        }
+    }
+    let opciones: list[int?] = [1, none, 3]
+    print(opciones)
+    var pila = [1, 2, 3]
+    while let n = pila.pop() {
+        if n == 1 { break }
+        print(n)
+    }
+}

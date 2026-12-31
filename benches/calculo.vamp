@@ -1,0 +1,47 @@
+// Cálculo puro: llamadas, enteros con control de desborde y listas.
+fn fib(n: int) -> int {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn primos(limite: int) -> int {
+    var compuesto: list[bool] = []
+    for i in 0..limite { compuesto.push(false) }
+    var total = 0
+    for i in 2..limite {
+        if not compuesto[i] {
+            total += 1
+            var j = i * i
+            while j < limite {
+                compuesto[j] = true
+                j += i
+            }
+        }
+    }
+    return total
+}
+
+struct Particula {
+    x: float
+    v: float
+
+    fn avanzar(var self, dt: float) {
+        self.x += self.v * dt
+        if self.x > 100.0 { self.v = -self.v }
+    }
+}
+
+fn particulas(pasos: int) -> float {
+    var ps: list[Particula] = []
+    for i in 0..1000 { ps.push(Particula(x: 0, v: float(i))) }
+    for p in 0..pasos {
+        for i in 0..len(ps) { ps[i].avanzar(0.016) }
+    }
+    return ps[999].x
+}
+
+molly {
+    print(fib(35))
+    print(primos(5000000))
+    print(particulas(5000))
+}

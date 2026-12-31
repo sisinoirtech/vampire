@@ -1,0 +1,13 @@
+[package]
+name = "vampire"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+description = "Compilador y herramienta del lenguaje de programación Vampire"
+license = "MIT"
+repository = "https://github.com/sisinoirtech/vampire"
+
+[dependencies]
+
+[profile.release]
+strip = true

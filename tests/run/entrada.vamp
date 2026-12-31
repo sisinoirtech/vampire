@@ -1,0 +1,10 @@
+molly {
+    let nombre = input("Nombre: ") ?? "nadie"
+    print("Hola {nombre}")
+    var suma = 0
+    while let l = input() {
+        suma += int(l) ?? 0
+    }
+    print(suma)
+    print(input())
+}

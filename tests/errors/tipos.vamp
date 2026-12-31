@@ -1,0 +1,74 @@
+struct P { x: int, y: int = "a" } //! se esperaba `int`, pero esto es `text`
+struct Q { q: Q } //! se contiene a sí mismo
+struct A { b: B? } //! se contiene a sí mismo
+enum B { C(a: A) } //! se contiene a sí mismo
+enum Color { Rojo, Verde }
+
+fn sin_final(n: int) -> int { //! debe entregar `int` en todos los caminos
+    if n > 0 { return 1 }
+}
+fn todos(c: Color) -> int {
+    match c {
+        Rojo: return 1
+        Verde: return 2
+    }
+}
+fn eterno() -> int {
+    while true { }
+}
+fn falla() -> int or Error { return Error("x") }
+fn nada() { }
+fn no_puede() -> int {
+    return try falla() //! esta función no puede fallar
+}
+fn cambia(n: int) {
+    n = 3 //! `n` no puede cambiar
+}
+
+molly {
+    let a = 1
+    a = 2 //! `a` no puede cambiar
+    let a = 3 //! ya existe en este bloque
+    let b: int = "x" //! se esperaba `int`, pero esto es `text`
+    let c: float = a //! se esperaba `float`, pero esto es `int`
+    let d = none //! no se sabe de qué tipo es este `none`
+    let e = [] //! no se sabe qué contiene
+    let f: int = none //! nunca es `none`
+    print("a" + 1) //! no se puede sumar `text` con `int`
+    print(1 + 2.5)
+    print(a.x) //! no tiene el campo `x`
+    print(nope) //! no existe `nope`
+    nope() //! no existe la función `nope`
+    let g = nada() //! no entrega ningún valor
+    falla() //! nadie revisa el error
+    print(falla() + 1) //! `+` no funciona con `int or Error`
+    print(try a) //! `try` sobra
+    if a { } //! se esperaba `bool`, pero esto es `int`
+    if let x = a { } //! no hay nada que revisar
+    for i in "abc" { } //! `for` no puede recorrer `text`
+    for i in 10 { } //! `for` no puede recorrer `int`
+    match Color.Rojo { //! a este `match` le falta `Verde`
+        Rojo: print(1)
+        Azul: print(2) //! no tiene el caso `Azul`
+    }
+    match 3 { 1: print(1) } //! le falta `else`
+    match true { true: print(1), true: print(2), false: print(3) } //! está repetido
+    print(P(x: 1).z) //! no tiene el campo `z`
+    print(P(y: 1)) //! le falta `x`
+    print(P(1)) //! cada valor lleva el nombre de su campo
+    print(P(x: 1, w: 2)) //! no tiene el campo `w`
+    print("abc"[0]) //! no se lee con `[ ]`
+    let xs = [1]
+    xs.push(2) //! `xs` no puede cambiar
+    [1].push(2) //! no se puede cambiar
+    let o: int? = 3
+    print(o + 1) //! `+` no funciona con `int?`
+    print(a ?? 1) //! siempre tiene un valor
+    print(sin_final()) //! recibe 1 valor, pero aquí hay 0
+    break //! solo funciona dentro de un ciclo
+    return 3 //! no entrega ningún valor
+    print(str(3)) //! no existe la función `str`
+    xs.append(3) //! no tiene la función `append`
+    let y: string = "" //! no existe el tipo `string`
+    print(Color.Rojo()) //! quita los paréntesis
+}

@@ -1,0 +1,6 @@
+molly {
+    var xs = [1, 2, 3]
+    var n = 0
+    print("antes")
+    print(1 % n) //! no se puede dividir por cero
+}
