@@ -350,6 +350,10 @@ double vw_next_frame(void) {
 #ifdef __EMSCRIPTEN__
         vw_browser_frame();
 #endif
+#if WHOLE_SCREEN
+        /* Lo que sobra a los lados queda negro, y no con lo del cuadro anterior. */
+        sdl.SetRenderDrawColor(renderer, 0, 0, 0, 255), sdl.RenderClear(renderer);
+#endif
         uint64_t used = sdl.GetTicksNS() - last_frame;
         double most = most_frames > 0 ? most_frames : vsync ? 0 : 60;
         uint64_t frame = most > 0 ? (uint64_t)(1e9 / most) : 0;
