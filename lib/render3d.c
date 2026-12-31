@@ -50,7 +50,9 @@ typedef unsigned int U;
     F(void, GenFramebuffers, (int, U *)) F(void, BindFramebuffer, (U, U)) F(void, FramebufferTexture2D, (U, U, U, U, int)) \
     F(U, CheckFramebufferStatus, (U)) F(void, GenRenderbuffers, (int, U *)) F(void, BindRenderbuffer, (U, U)) \
     F(void, RenderbufferStorage, (U, U, int, int)) F(void, FramebufferRenderbuffer, (U, U, U, U)) \
-    F(void, DeleteFramebuffers, (int, const U *)) F(void, DeleteRenderbuffers, (int, const U *))
+    F(void, DeleteFramebuffers, (int, const U *)) F(void, DeleteRenderbuffers, (int, const U *)) \
+    F(void, TexSubImage2D, (U, int, int, int, int, int, U, U, const void *)) F(void, CopyTexSubImage2D, (U, int, int, int, int, int, int, int)) \
+    F(void, ReadPixels, (int, int, int, int, U, U, void *)) F(int, GetAttribLocation, (U, const char *))
 #define F(ret, name, params) ret (GLAPI *name) params;
 static struct { GL_FUNCTIONS(F) } gl;
 #undef F
@@ -58,12 +60,17 @@ static struct { GL_FUNCTIONS(F) } gl;
  * dibujan de a una. */
 static void (GLAPI *draw_copies)(U, int, U, const void *, int);
 static void (GLAPI *per_copy)(U, U);
+/* Suavizar bordes con varias muestras por punto. Tampoco es obligatorio. */
+static void (GLAPI *many_samples)(U, int, U, int, int);
+static void (GLAPI *blit)(int, int, int, int, int, int, int, int, U, U);
 
 enum {
     TEX2D = 0x0DE1, FRAMEBUFFER = 0x8D40, RENDERBUFFER = 0x8D41, COLOR0 = 0x8CE0, DEPTH_AT = 0x8D00, ARRAY = 0x8892, ELEMENTS = 0x8893,
     DEPTH = 0x0B71, CULL = 0x0B44, BLENDING = 0x0BE2, SCISSOR = 0x0C11, OFFSET = 0x8037, FLOATS = 0x1406, INDEX = 0x1405, BYTES = 0x1401, RGBA = 0x1908,
     TEX0 = 0x84C0, LINEAR_ = 0x2601, NEAREST_ = 0x2600, MIPMAPS = 0x2703, MIN = 0x2801, MAG = 0x2800, WRAP_S = 0x2802, WRAP_T = 0x2803,
-    CLAMP_ = 0x812F, REPEAT = 0x2901, LIGHTS = 8, SHADOW = 2048, BONES = 96, STRIDE = 12, SKIN = 8, COPY = 16, CUBE = 0x8513, CUBE_FACE = 0x8515, PROBES = 8
+    CLAMP_ = 0x812F, REPEAT = 0x2901, LIGHTS = 256, LIGHT_ROW = 24, TILES_X = 32, TILES_Y = 18, PER_TILE = 32,
+    SHADOW = 2048, LAMP = 512, LAMP_ROWS = 4, BONES = 96, STRIDE = 12, SKIN = 8, COPY = 16, CUBE = 0x8513, CUBE_FACE = 0x8515, PROBES = 64, VIEWS = 32,
+    BASIC = 29, FULL = 70, KINDS = 256, LOOKS = 128, KNOBS = 16
 };
 
 void *vw_renderer(void);
@@ -73,17 +80,34 @@ int64_t vw_generation(void);
 
 /* Cada esquina: lugar, normal, dibujo y color. */
 typedef struct { U vertices, order, skin; int count; float low[3], high[3]; bool used; } Mesh;
+/* Lo que solo llevan los materiales con más cosas que color y aspereza. */
+typedef struct {
+    int64_t maps[4], mirror, extra[5];
+    float bump, height, triplanar, coat[4], under[4], glass[3], grow, bounce[12];
+    int layer, look, knobs, knob_at; /* los valores del código propio, en `given` */
+    bool front, bounced;
+} More;
 typedef struct {
     float model[16], color[4], glow[3], rough, metal, cut, tile[2];
     int64_t image;
-    int mesh, bones;
+    int mesh, bones, kind, more; /* `kind`: qué programa usa; `more`: su lugar en `mores`, o -1 */
     float sway;
     int copies, copy_at; /* en `crowd`, si son muchas */
     bool unlit, see_through, two_sided, casts, receives, wires;
     float away;
 } Item;
-typedef struct { U program; int where[48]; } Program;
-typedef struct { U color, frame, depth; int width, height; int64_t image; bool used; } View;
+typedef struct { U program; int key, where[80], knobs[KNOBS]; } Program;
+typedef struct {
+    U color, frame, depth;
+    U many, many_color, many_depth; /* con varias muestras por punto */
+    U behind, behind_depth; /* una copia de lo ya pintado, para vidrios y agua */
+    int width, height, samples;
+    int64_t image;
+    bool used, wide, seen;
+    float now[16], before[16], eye[3], lens[2];
+} View;
+/* Código propio de un juego para los materiales. */
+typedef struct { char *vertex, *surface, *names; } Look;
 
 static bool ready;
 static int64_t generation;
@@ -94,24 +118,31 @@ static Item *items;
 static int item_count, item_cap;
 static float *bones;
 static int bone_count, bone_cap;
-static View views[16];
-static Program lit, sky, dark, lit_many, dark_many;
+static View views[VIEWS];
+static More *mores;
+static int more_count, more_cap;
+static float *given;
+static int given_count, given_cap;
+static Program sky, kinds[KINDS];
+static int kind_count;
+static Look looks[LOOKS];
+static int look_count;
 typedef struct { U cube, frame, depth; int size; } Probe;
 static Probe probes[PROBES];
 static int probe_count;
 static float *crowd, *near_ones;
 static int crowd_count, crowd_cap, near_cap;
 static U copies_buffer;
-static U square, shadow_map, shadow_frame, white;
+static U square, shadow_map, shadow_frame, lamp_map, lamp_frame, light_data, light_tiles, white;
 
 static struct {
     float view[16], projection[16], eye[3];
     float sun_way[3], sun_color[3], ambient[3], ground[3], fog[3], sky_top[3], sky_low[3];
     float fog_density, shadow_size, shadow_strength, exposure;
-    float lights[LIGHTS][4], light_color[LIGHTS][4], light_way[LIGHTS][4];
-    int light_count;
-    float light_size[LIGHTS][4]; /* la otra punta, y el grosor */
-    float fog_top, time;
+    float lights[LIGHTS][LIGHT_ROW];
+    int light_count, cascades;
+    int64_t cookies[2];
+    float fog_top, time, lens[2], shadow_soft, air, clouds, stars, moon[3], cloud_color[3], spots[4][16];
     int64_t panorama, probe;
     bool sky;
 } scene;
@@ -120,101 +151,19 @@ const char *r3_problem(void) { return problem; }
 
 static bool fail(const char *what) { return snprintf(problem, sizeof problem, "%s", what), false; }
 
-static const char *LIT_VERTEX =
-    "attribute vec3 at; attribute vec3 normal; attribute vec2 uv; attribute vec4 color; attribute vec4 joints; attribute vec4 weights;\n"
-    "uniform mat4 model, view, projection, shadow; uniform vec4 bones[288]; uniform float skinned, sway, time; uniform vec2 tile;\n"
-    "#ifdef MANY\n"
-    "attribute vec4 row0, row1, row2, tint;\n"
-    "#endif\n"
-    "varying vec3 place, face; varying vec2 image_at; varying vec4 paint, shade; varying float far;\n"
-    "vec4 row(float j, int k) { return bones[int(j) * 3 + k]; }\n"
-    "void main() {\n"
-    "  vec4 p = vec4(at, 1.0); vec3 n = normal;\n"
-    "  if (skinned > 0.5) {\n"
-    "    vec4 a = vec4(0.0), b = vec4(0.0), c = vec4(0.0);\n"
-    "    for (int i = 0; i < 4; i++) { a += row(joints[i], 0) * weights[i]; b += row(joints[i], 1) * weights[i]; c += row(joints[i], 2) * weights[i]; }\n"
-    "    p = vec4(dot(a, p), dot(b, p), dot(c, p), 1.0); n = vec3(dot(a.xyz, n), dot(b.xyz, n), dot(c.xyz, n));\n"
-    "  }\n"
-    "  mat4 full = model; vec4 dye = color;\n"
-    "#ifdef MANY\n"
-    "  full = mat4(row0.x, row1.x, row2.x, 0.0, row0.y, row1.y, row2.y, 0.0, row0.z, row1.z, row2.z, 0.0, row0.w, row1.w, row2.w, 1.0); dye *= tint;\n"
-    "#endif\n"
-    "  vec4 w = full * p;\n"
-    /* El viento mueve más lo que está más alto. */
-    "  if (sway > 0.0) { float b = max(p.y, 0.0) * sway, q = time * 1.7 + w.x * 0.35 + w.z * 0.27; w.xz += vec2(sin(q) + 0.35 * sin(q * 2.7), cos(q * 0.8) * 0.5) * b; }\n"
-    "  place = w.xyz;\n"
-    /* Con escalas distintas la normal no gira como el resto: se corrige con los
-     * productos cruzados de los ejes. */
-    "  mat3 m = mat3(cross(full[1].xyz, full[2].xyz), cross(full[2].xyz, full[0].xyz), cross(full[0].xyz, full[1].xyz));\n"
-    "  face = m * n; image_at = uv * tile; paint = dye; shade = shadow * w;\n"
-    "  vec4 v = view * w; far = -v.z; gl_Position = projection * v;\n"
-    "}\n";
+#include "render3d_shaders.h"
 
-static const char *LIT_FRAGMENT =
-    "varying vec3 place, face; varying vec2 image_at; varying vec4 paint, shade; varying float far;\n"
-    "uniform vec3 eye, sun_way, sun_color, ambient, ground, fog, glow; uniform float fog_density, rough, metal, unlit, cut, shadow_strength, exposure;\n"
-    "uniform vec4 color; uniform sampler2D image; uniform sampler2DShadow shadow_map; uniform int light_count;\n"
-    "uniform vec4 lights[8], light_color[8], light_way[8], light_size[8]; uniform samplerCube around_us; uniform float has_probe, fog_top;\n"
-    "vec3 linear(vec3 c) { return c * c; }\n"
-    "vec3 lamp(vec3 base, vec3 n, vec3 v, vec3 l, vec3 power, float rough) {\n"
-    "  float nl = max(dot(n, l), 0.0); if (nl <= 0.0) return vec3(0.0);\n"
-    "  vec3 h = normalize(l + v); float nv = max(dot(n, v), 0.001), nh = max(dot(n, h), 0.0), vh = max(dot(v, h), 0.0);\n"
-    "  float a = rough * rough, a2 = a * a, d = nh * nh * (a2 - 1.0) + 1.0, k = (rough + 1.0) * (rough + 1.0) / 8.0;\n"
-    "  vec3 f0 = mix(vec3(0.04), base, metal), f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);\n"
-    "  vec3 shine = f * (a2 / (3.14159 * d * d)) / (4.0 * (nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));\n"
-    "  return ((1.0 - f) * (1.0 - metal) * base / 3.14159 + shine) * power * nl * 3.14159;\n"
-    "}\n"
-    "float lit_by_sun(vec3 n) {\n"
-    "  if (shadow_strength <= 0.0) return 1.0;\n"
-    "  vec3 s = shade.xyz; if (s.x < 0.0 || s.x > 1.0 || s.y < 0.0 || s.y > 1.0 || s.z > 1.0) return 1.0;\n"
-    "  s.z -= 0.0008 + 0.002 * (1.0 - max(dot(n, sun_way), 0.0)); float sum = 0.0;\n"
-    "  for (int x = 0; x < 3; x++) for (int y = 0; y < 3; y++) sum += shadow2D(shadow_map, s + vec3(float(x) - 1.0, float(y) - 1.0, 0.0) / 2048.0).r;\n"
-    "  vec2 e = abs(s.xy * 2.0 - 1.0); float edge = clamp((1.0 - max(e.x, e.y)) * 10.0, 0.0, 1.0);\n"
-    "  return mix(1.0, sum / 9.0, shadow_strength * edge);\n"
-    "}\n"
-    "void main() {\n"
-    "  vec4 t = texture2D(image, image_at) * color * paint; if (t.a < cut) discard;\n"
-    "  vec3 base = linear(t.rgb), sum;\n"
-    "  if (unlit > 0.5) sum = base; else {\n"
-    "    vec3 n = normalize(face); if (!gl_FrontFacing) n = -n; vec3 v = normalize(eye - place);\n"
-    "    sum = lamp(base, n, v, sun_way, linear(sun_color), rough) * lit_by_sun(n);\n"
-    "    vec3 around = mix(linear(ground), linear(ambient), n.y * 0.5 + 0.5);\n"
-    "    vec3 r = reflect(-v, n); vec3 mirror = mix(linear(ground), linear(ambient), clamp(r.y * 0.5 + 0.5, 0.0, 1.0));\n"
-    "    if (has_probe > 0.5) mirror = linear(textureCube(around_us, r, rough * 6.0).rgb);\n"
-    "    float edge = pow(1.0 - max(dot(n, v), 0.0), 5.0);\n"
-    "    sum += around * base * (1.0 - metal) + mirror * mix(vec3(0.04 + edge * 0.3 * (1.0 - rough)), base, metal);\n"
-    "    for (int i = 0; i < 8; i++) if (i < light_count) {\n"
-    /* Una luz con tamaño alumbra desde su punto más cercano al reflejo. */
-    "      vec3 from = lights[i].xyz, bar = light_size[i].xyz - from; float long_ = dot(bar, bar), soft = rough;\n"
-    "      if (long_ > 0.0001) { vec3 q = from - place; float a = dot(r, bar), t = (dot(r, q) * a - dot(bar, q)) / max(long_ - a * a, 0.0001);\n"
-    "        from += bar * mix(clamp(-dot(q, bar) / long_, 0.0, 1.0), clamp(t, 0.0, 1.0), 0.5); }\n"
-    "      if (light_size[i].w > 0.0) soft = clamp(rough + light_size[i].w / (3.0 * length(from - place) + 0.001), 0.0, 1.0);\n"
-    "      vec3 d = from - place; float far_ = length(d); vec3 l = d / max(far_, 0.0001);\n"
-    "      float x = clamp(1.0 - pow(far_ / lights[i].w, 4.0), 0.0, 1.0), fall = x * x / (1.0 + far_ * far_ * 0.25);\n"
-    "      float cone = light_way[i].w > -1.0 ? smoothstep(light_way[i].w, mix(light_way[i].w, 1.0, 0.25), dot(-l, light_way[i].xyz)) : 1.0;\n"
-    "      sum += lamp(base, n, v, l, linear(light_color[i].rgb) * light_color[i].a, soft) * fall * cone;\n"
-    "    }\n"
-    "  }\n"
-    "  sum += linear(glow);\n"
-    "  float mist = 1.0 - exp(-far * far * fog_density * fog_density); if (fog_top < 9000.0) mist *= clamp(exp((fog_top - place.y) * 0.8), 0.0, 1.0); sum = mix(sum, linear(fog), mist);\n"
-    /* Lo muy brillante se aplasta de a poco en vez de quedar blanco de golpe. */
-    "  sum *= exposure; if (unlit < 0.5) sum = clamp(sum * (2.51 * sum + 0.03) / (sum * (2.43 * sum + 0.59) + 0.14) * 1.18, 0.0, 1.0);\n"
-    "  gl_FragColor = vec4(sqrt(sum), t.a);\n"
-    "}\n";
-
-static const char *DARK_FRAGMENT =
-    "varying vec2 image_at; varying vec4 paint; uniform vec4 color; uniform sampler2D image; uniform float cut;\n"
-    "void main() { if (texture2D(image, image_at).a * color.a * paint.a < max(cut, 0.1)) discard; gl_FragColor = vec4(1.0); }\n";
-
-static const char *SKY_VERTEX =
-    "#version 120\nattribute vec3 at; varying vec2 spot; void main() { spot = at.xy; gl_Position = vec4(at.xy, 0.9999, 1.0); }\n";
-static const char *SKY_FRAGMENT =
-    "#version 120\n"
-    "varying vec2 spot; uniform mat4 back; uniform vec3 top, low, sun_way, sun_color; uniform sampler2D image; uniform float has_image;\n"
-    "void main() { vec4 a = back * vec4(spot, 1.0, 1.0), b = back * vec4(spot, -1.0, 1.0); vec3 d = normalize(a.xyz / a.w - b.xyz / b.w);\n"
-    "  if (has_image > 0.5) { gl_FragColor = vec4(texture2D(image, vec2(atan(d.x, -d.z) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.14159265)).rgb, 1.0); return; }\n"
-    "  vec3 c = mix(low, top, pow(clamp(d.y, 0.0, 1.0), 0.55)); c = mix(c, low * 0.45, clamp(-d.y * 4.0, 0.0, 1.0));\n"
-    "  float s = max(dot(d, sun_way), 0.0); c += sun_color * (smoothstep(0.9990, 0.9996, s) + pow(s, 60.0) * 0.25); gl_FragColor = vec4(min(c, 1.0), 1.0); }\n";
+/* Una copia de `code` con `hook` cambiado por `with`. */
+static char *hooked(const char *code, const char *hook, const char *with) {
+    const char *at = with ? strstr(code, hook) : NULL;
+    size_t len = strlen(code), h = strlen(hook), w = at ? strlen(with) : 0;
+    char *out = malloc(len + w + 1);
+    if (!out) return NULL;
+    if (!at) return memcpy(out, code, len + 1), out;
+    size_t first = (size_t)(at - code);
+    memcpy(out, code, first), memcpy(out + first, with, w), memcpy(out + first + w, at + h, len - first - h + 1);
+    return out;
+}
 
 static U build(const char *start, const char *vertex, const char *fragment) {
     U program = gl.CreateProgram(), parts[2];
@@ -238,19 +187,76 @@ static U build(const char *start, const char *vertex, const char *fragment) {
     return program;
 }
 
-/* Los nombres de lo que recibe cada programa, en el orden de `where`. */
-enum { MODEL, VIEW, PROJECTION, SHADOW_AT, BONE_LIST, SKINNED, TILE, EYE, SUN_WAY, SUN_COLOR, AMBIENT, GROUND, FOG, GLOW, FOG_DENSITY, ROUGH, METAL, UNLIT, CUT,
-    SHADOW_STRENGTH, EXPOSURE, COLOR, IMAGE, SHADOW_MAP, LIGHT_COUNT, LIGHT_AT, LIGHT_COLOR, LIGHT_WAY, BACK, TOP, LOW,
-    SWAY, TIME, HAS_PROBE, AROUND, FOG_TOP, LIGHT_SIZE, HAS_IMAGE, WHERE };
-static const char *const NAMES[WHERE] = {"model", "view", "projection", "shadow", "bones", "skinned", "tile", "eye", "sun_way", "sun_color", "ambient", "ground", "fog",
-    "glow", "fog_density", "rough", "metal", "unlit", "cut", "shadow_strength", "exposure", "color", "image", "shadow_map", "light_count", "lights",
-    "light_color", "light_way", "back", "top", "low", "sway", "time", "has_probe", "around_us", "fog_top", "light_size", "has_image"};
+/* Los nombres de lo que recibe cada programa, en el orden de `where`. Los primeros son
+ * imágenes, y su número es el lugar donde se ponen. */
+#define PLACES(F) \
+    F(image) F(shadow_map) F(around_us) F(normal_map) F(surface_map) F(glow_map) F(height_map) F(mirror) F(behind) F(behind_depth) \
+    F(lamp_shadow) F(light_data) F(light_tiles) F(cookie_a) F(cookie_b) F(extra) F(extra1) F(extra2) F(extra3) F(extra4) \
+    F(model) F(view) F(projection) F(shadow) F(bones) F(skinned) F(tile) F(eye) F(sun_way) F(sun_color) F(ambient) F(ground) F(fog) F(glow) \
+    F(fog_density) F(rough) F(metal) F(unlit) F(cut) F(shadow_strength) F(exposure) F(color) F(back) F(top) F(low) F(sway) F(time) F(has_probe) \
+    F(fog_top) F(has_image) F(grow) F(raw) F(shadow_count) F(shadow_soft) F(light_any) F(layer) F(has_bounce) F(bounce) F(lens) F(screen) \
+    F(has_maps) F(bump) F(height_amount) F(triplanar) F(coat) F(under) F(glass) F(moon) F(cloud_color) F(mode)
+#define F(name) at_##name,
+enum { PLACES(F) WHERE };
+#undef F
+#define F(name) #name,
+static const char *const NAMES[WHERE] = {PLACES(F)};
+#undef F
+enum { MANY = 1, DARK = 2, MAPS = 4, EXTRA = 8, CUSTOM = 16, LOOK = 5 }; /* desde el bit 5, el número del código propio */
 
 static bool make(Program *p, const char *start, const char *vertex, const char *fragment) {
     p->program = build(start, vertex, fragment);
-    for (int i = 0; p->program && i < WHERE; i++) p->where[i] = gl.GetUniformLocation(p->program, NAMES[i]);
-    return p->program != 0;
+    if (!p->program) return false;
+    for (int i = 0; i < WHERE; i++) p->where[i] = gl.GetUniformLocation(p->program, NAMES[i]);
+    gl.UseProgram(p->program);
+    for (int i = 0; i < at_model; i++) gl.Uniform1i(p->where[i], i <= at_extra ? i : 3 + i - at_extra1);
+    return true;
 }
+
+/* El programa que hace falta, y si no existe, lo arma. */
+static Program *kind_of(int key) {
+    static int last;
+    if (last < kind_count && kinds[last].key == key) return &kinds[last];
+    for (int i = 0; i < kind_count; i++)
+        if (kinds[i].key == key) return last = i, &kinds[i];
+    if (kind_count == KINDS) return fail("hay demasiadas clases de materiales a la vez"), NULL;
+    const Look *l = key & CUSTOM ? &looks[key >> LOOK] : NULL;
+    char start[160];
+    snprintf(start, sizeof start, "#version 120\n%s%s%s%s", key & MANY ? "#define MANY\n" : "", key & MAPS ? "#define MAPS\n" : "", key & EXTRA ? "#define EXTRA\n" : "", l ? "#define CUSTOM\n" : "");
+    char *vertex = hooked(LIT_VERTEX, "HOOK_VERTEX", l ? *l->vertex ? l->vertex : "void move(inout vec3 p, inout vec3 n, inout vec2 at, inout vec4 dye, mat4 full) {}" : NULL);
+    char *middle = hooked(key & DARK ? DARK_FRAGMENT : LIT_FRAGMENT, "HOOK_SURFACE", l ? *l->surface ? l->surface : "void surface(inout Surface s) {}" : NULL);
+    size_t room = middle ? strlen(SURFACE) + strlen(middle) + 1 : 0;
+    char *fragment = room ? malloc(room) : NULL;
+    Program p = {.key = key};
+    bool ok = vertex && fragment;
+    if (ok) {
+        strcpy(fragment, SURFACE), strcat(fragment, middle);
+        ok = make(&p, start, vertex, fragment);
+    } else fail("no queda memoria");
+    free(vertex), free(middle), free(fragment);
+    if (!ok) return NULL;
+    const char *names = l ? l->names : "";
+    for (int i = 0; i < KNOBS; i++) {
+        char name[64];
+        size_t n = strcspn(names, " ");
+        p.knobs[i] = -1;
+        if (n && n < sizeof name) memcpy(name, names, n), name[n] = 0, p.knobs[i] = gl.GetUniformLocation(p.program, name);
+        names += n;
+        while (*names == ' ') names++;
+    }
+    kinds[kind_count] = p;
+    return last = kind_count++, &kinds[last];
+}
+
+/* Un valor propio de uno a cuatro números. No se sabe de cuántos es: el que no calza
+ * da un error que se descarta. */
+static void give(int where, const float *q) {
+    if (where < 0) return;
+    gl.Uniform1f(where, q[0]), gl.Uniform2f(where, q[0], q[1]), gl.Uniform3f(where, q[0], q[1], q[2]), gl.Uniform4f(where, q[0], q[1], q[2], q[3]);
+    while (gl.GetError()) {}
+}
+
+static void put_image(U unit, U kind, U texture) { gl.ActiveTexture(TEX0 + unit), gl.BindTexture(kind, texture); }
 
 /* Deja todo como lo espera el dibujante de SDL. */
 static void hand_back(void) {
@@ -258,10 +264,9 @@ static void hand_back(void) {
     gl.UseProgram(0);
     for (U i = 0; i < 10; i++) gl.DisableVertexAttribArray(i);
     gl.BindBuffer(ARRAY, 0), gl.BindBuffer(ELEMENTS, 0);
-    gl.ActiveTexture(TEX0 + 2), gl.BindTexture(CUBE, 0);
-    gl.ActiveTexture(TEX0 + 1), gl.BindTexture(TEX2D, 0), gl.ActiveTexture(TEX0), gl.BindTexture(TEX2D, 0);
+    for (U i = 15; i < 16; i--) put_image(i, i == 2 ? CUBE : TEX2D, 0);
     gl.Disable(DEPTH), gl.Disable(CULL), gl.Disable(OFFSET);
-    gl.FrontFace(0x0901), gl.DepthMask(1), gl.ColorMask(1, 1, 1, 1);
+    gl.FrontFace(0x0901), gl.CullFace(0x0405), gl.DepthMask(1), gl.ColorMask(1, 1, 1, 1);
     /* SDL no vuelve a pedir el lugar donde dibuja si cree que no cambió. */
     void *r = vw_renderer(), *target = sdl.GetRenderTarget(r);
     sdl.FlushRenderer(r);
@@ -280,14 +285,31 @@ static void hand_back(void) {
     sdl.SetRenderTarget(r, target);
 }
 
-static U new_texture(int width, int height, const void *pixels) {
+enum { PLAIN = 0x8058, HALF = 0x881A, WHOLE = 0x8814, DISTANCE = 0x81A6 };
+static U texture_as(int kind, int width, int height, const void *pixels) {
     U t;
     gl.GenTextures(1, &t);
     gl.BindTexture(TEX2D, t);
-    gl.TexImage2D(TEX2D, 0, 0x8058, width, height, 0, RGBA, BYTES, pixels);
-    gl.TexParameteri(TEX2D, MIN, LINEAR_), gl.TexParameteri(TEX2D, MAG, LINEAR_);
+    gl.TexImage2D(TEX2D, 0, kind, width, height, 0, kind == DISTANCE ? 0x1902 : RGBA, kind == PLAIN ? BYTES : kind == DISTANCE ? INDEX : FLOATS, pixels);
+    int soft = kind == DISTANCE || kind == WHOLE ? NEAREST_ : LINEAR_;
+    gl.TexParameteri(TEX2D, MIN, soft), gl.TexParameteri(TEX2D, MAG, soft);
     gl.TexParameteri(TEX2D, WRAP_S, CLAMP_), gl.TexParameteri(TEX2D, WRAP_T, CLAMP_);
     return t;
+}
+
+static U new_texture(int width, int height, const void *pixels) { return texture_as(PLAIN, width, height, pixels); }
+
+/* Una imagen que guarda distancias y contesta si algo queda en la sombra. */
+static bool shadow_canvas(U *map, U *frame, int width, int height) {
+    *map = texture_as(DISTANCE, width, height, NULL);
+    gl.TexParameteri(TEX2D, MIN, LINEAR_), gl.TexParameteri(TEX2D, MAG, LINEAR_);
+    gl.TexParameteri(TEX2D, 0x884C, 0x884E), gl.TexParameteri(TEX2D, 0x884D, 0x0203);
+    /* Algunos equipos exigen un color aunque solo interese la profundidad. */
+    U color = new_texture(width, height, NULL);
+    gl.GenFramebuffers(1, frame), gl.BindFramebuffer(FRAMEBUFFER, *frame);
+    gl.FramebufferTexture2D(FRAMEBUFFER, COLOR0, TEX2D, color, 0);
+    gl.FramebufferTexture2D(FRAMEBUFFER, DEPTH_AT, TEX2D, *map, 0);
+    return gl.CheckFramebufferStatus(FRAMEBUFFER) == 0x8CD5;
 }
 
 /* Prepara todo para la ventana actual. Lo creado para una anterior ya no sirve. */
@@ -312,32 +334,32 @@ static bool begin(void) {
         if (!draw_copies) *(void **)&draw_copies = sdl.GL_GetProcAddress(full);
         snprintf(full, sizeof full, "glVertexAttribDivisor%s", ends[i]);
         if (!per_copy) *(void **)&per_copy = sdl.GL_GetProcAddress(full);
+        snprintf(full, sizeof full, "glRenderbufferStorageMultisample%s", ends[i]);
+        if (!many_samples) *(void **)&many_samples = sdl.GL_GetProcAddress(full);
+        snprintf(full, sizeof full, "glBlitFramebuffer%s", ends[i]);
+        if (!blit) *(void **)&blit = sdl.GL_GetProcAddress(full);
     }
     sdl.FlushRenderer(r);
     generation = vw_generation(), ready = false;
-    mesh_count = item_count = bone_count = crowd_count = probe_count = 0;
+    mesh_count = item_count = bone_count = crowd_count = probe_count = kind_count = look_count = more_count = given_count = 0;
     memset(views, 0, sizeof views);
-    if (!make(&lit, "#version 120\n", LIT_VERTEX, LIT_FRAGMENT) || !make(&sky, "", SKY_VERTEX, SKY_FRAGMENT) ||
-        !make(&dark, "#version 120\n", LIT_VERTEX, DARK_FRAGMENT) || !make(&lit_many, "#version 120\n#define MANY\n", LIT_VERTEX, LIT_FRAGMENT) ||
-        !make(&dark_many, "#version 120\n#define MANY\n", LIT_VERTEX, DARK_FRAGMENT)) return false;
+    size_t room = strlen(SURFACE) + strlen(SKY_FRAGMENT) + 32;
+    char *all = malloc(room);
+    if (!all) return fail("no queda memoria");
+    snprintf(all, room, "#version 120\n%s%s", SURFACE, SKY_FRAGMENT);
+    bool made = make(&sky, "", SKY_VERTEX, all);
+    free(all);
+    if (!made || !kind_of(0) || !kind_of(DARK)) return false;
     static const float corners[] = {-1, -1, 0, 3, -1, 0, -1, 3, 0};
     gl.GenBuffers(1, &square), gl.BindBuffer(ARRAY, square), gl.BufferData(ARRAY, sizeof corners, corners, 0x88E4);
     gl.GenBuffers(1, &copies_buffer);
     white = new_texture(1, 1, "\xFF\xFF\xFF\xFF");
-    gl.GenTextures(1, &shadow_map), gl.BindTexture(TEX2D, shadow_map);
-    gl.TexImage2D(TEX2D, 0, 0x81A6, SHADOW, SHADOW, 0, 0x1902, INDEX, NULL);
-    gl.TexParameteri(TEX2D, MIN, LINEAR_), gl.TexParameteri(TEX2D, MAG, LINEAR_);
-    gl.TexParameteri(TEX2D, WRAP_S, CLAMP_), gl.TexParameteri(TEX2D, WRAP_T, CLAMP_);
-    gl.TexParameteri(TEX2D, 0x884C, 0x884E), gl.TexParameteri(TEX2D, 0x884D, 0x0203);
     int before;
     gl.GetIntegerv(0x8CA6, &before);
-    /* Algunos equipos exigen un color aunque solo interese la profundidad. */
-    U color = new_texture(SHADOW, SHADOW, NULL);
-    gl.GenFramebuffers(1, &shadow_frame), gl.BindFramebuffer(FRAMEBUFFER, shadow_frame);
-    gl.FramebufferTexture2D(FRAMEBUFFER, COLOR0, TEX2D, color, 0);
-    gl.FramebufferTexture2D(FRAMEBUFFER, DEPTH_AT, TEX2D, shadow_map, 0);
-    bool ok = gl.CheckFramebufferStatus(FRAMEBUFFER) == 0x8CD5;
+    bool ok = shadow_canvas(&shadow_map, &shadow_frame, SHADOW * 2, SHADOW * 2) && shadow_canvas(&lamp_map, &lamp_frame, LAMP * 6, LAMP * LAMP_ROWS);
     gl.BindFramebuffer(FRAMEBUFFER, (U)before);
+    light_data = texture_as(WHOLE, LIGHTS, 8, NULL), light_tiles = texture_as(WHOLE, TILES_X * PER_TILE / 4, TILES_Y, NULL);
+    if (gl.GetError()) return fail("a este equipo le falta guardar decimales en imágenes; actualiza el controlador de video");
     ready = ok;
     return ok || fail("este equipo no puede dibujar sombras");
 }
@@ -413,22 +435,33 @@ void r3_free_mesh(int64_t id) {
 /* ---- Vistas ---- */
 
 static bool make_view(View *v) {
-    int before;
+    int before, color = v->wide ? HALF : PLAIN;
     gl.GetIntegerv(0x8CA6, &before);
-    v->color = new_texture(v->width, v->height, NULL);
-    gl.GenRenderbuffers(1, &v->depth), gl.BindRenderbuffer(RENDERBUFFER, v->depth);
-    gl.RenderbufferStorage(RENDERBUFFER, 0x81A6, v->width, v->height);
+    v->color = texture_as(color, v->width, v->height, NULL), v->depth = texture_as(DISTANCE, v->width, v->height, NULL);
     gl.GenFramebuffers(1, &v->frame), gl.BindFramebuffer(FRAMEBUFFER, v->frame);
     gl.FramebufferTexture2D(FRAMEBUFFER, COLOR0, TEX2D, v->color, 0);
-    gl.FramebufferRenderbuffer(FRAMEBUFFER, DEPTH_AT, RENDERBUFFER, v->depth);
+    gl.FramebufferTexture2D(FRAMEBUFFER, DEPTH_AT, TEX2D, v->depth, 0);
     bool ok = gl.CheckFramebufferStatus(FRAMEBUFFER) == 0x8CD5;
+    if (ok && v->samples > 1 && many_samples && blit) {
+        int most = 0;
+        gl.GetIntegerv(0x8D57, &most);
+        if (v->samples > most) v->samples = most;
+        gl.GenRenderbuffers(1, &v->many_color), gl.BindRenderbuffer(RENDERBUFFER, v->many_color), many_samples(RENDERBUFFER, v->samples, (U)color, v->width, v->height);
+        gl.GenRenderbuffers(1, &v->many_depth), gl.BindRenderbuffer(RENDERBUFFER, v->many_depth), many_samples(RENDERBUFFER, v->samples, DISTANCE, v->width, v->height);
+        gl.GenFramebuffers(1, &v->many), gl.BindFramebuffer(FRAMEBUFFER, v->many);
+        gl.FramebufferRenderbuffer(FRAMEBUFFER, COLOR0, RENDERBUFFER, v->many_color), gl.FramebufferRenderbuffer(FRAMEBUFFER, DEPTH_AT, RENDERBUFFER, v->many_depth);
+        /* Si no se puede, se dibuja como siempre. */
+        if (gl.CheckFramebufferStatus(FRAMEBUFFER) != 0x8CD5) gl.DeleteFramebuffers(1, &v->many), v->many = 0;
+    }
+    while (gl.GetError()) {}
     gl.BindFramebuffer(FRAMEBUFFER, (U)before);
     return ok;
 }
 
 /* Una imagen de la ventana que en realidad es una pintura de OpenGL. */
-static int64_t adopt(U texture, int width, int height) {
+static int64_t adopt(U texture, int width, int height, bool wide) {
     uint32_t set = sdl.CreateProperties();
+    (void)wide; /* SDL solo la dibuja: le da lo mismo cuánto guarda cada punto */
     sdl.SetNumberProperty(set, "SDL.texture.create.format", 0x16762004);
     sdl.SetNumberProperty(set, "SDL.texture.create.width", width);
     sdl.SetNumberProperty(set, "SDL.texture.create.height", height);
@@ -439,18 +472,19 @@ static int64_t adopt(U texture, int width, int height) {
     return vw_adopt(t);
 }
 
-/* Entrega el número de la vista, o 0. */
-int64_t r3_view(int64_t width, int64_t height) {
+/* Entrega el número de la vista, o 0. `wide` guarda más luz de la que muestra una
+ * pantalla, y `samples` suaviza los bordes. */
+int64_t r3_view(int64_t width, int64_t height, bool wide, int64_t samples) {
     if (width < 1 || height < 1 || width > 8192 || height > 8192) return fail("el tamaño de una vista va de 1 a 8192"), 0;
     if (!begin()) return 0;
     int i = 0;
-    while (i < 16 && views[i].used) i++;
-    if (i == 16) return fail("hay demasiadas vistas; caben 16"), 0;
+    while (i < VIEWS && views[i].used) i++;
+    if (i == VIEWS) return fail("hay demasiadas vistas; caben 32"), 0;
     View *v = &views[i];
-    *v = (View){.width = (int)width, .height = (int)height};
+    *v = (View){.width = (int)width, .height = (int)height, .wide = wide, .samples = (int)samples};
     bool ok = make_view(v);
     hand_back();
-    v->image = ok ? adopt(v->color, v->width, v->height) : 0;
+    v->image = ok ? adopt(v->color, v->width, v->height, wide) : 0;
     if (!ok) fail("este equipo no puede dibujar en una imagen");
     v->used = v->image != 0;
     return v->used ? generation << 32 | (i + 1) : 0;
@@ -458,9 +492,32 @@ int64_t r3_view(int64_t width, int64_t height) {
 
 static View *view_at(int64_t id) {
     int i = (int)(id & 0xFFFFFFFF) - 1;
-    return ready && id >> 32 == generation && i >= 0 && i < 16 && views[i].used ? &views[i] : NULL;
+    return ready && id >> 32 == generation && i >= 0 && i < VIEWS && views[i].used ? &views[i] : NULL;
 }
 int64_t r3_view_image(int64_t id) { return view_at(id) ? view_at(id)->image : 0; }
+
+/* La devuelve. La imagen de SDL queda, pero vacía. */
+void r3_free_view(int64_t id) {
+    View *v = view_at(id);
+    if (!v || !begin()) return;
+    gl.DeleteFramebuffers(1, &v->frame), gl.DeleteTextures(1, &v->depth);
+    if (v->many) gl.DeleteFramebuffers(1, &v->many), gl.DeleteRenderbuffers(1, &v->many_color), gl.DeleteRenderbuffers(1, &v->many_depth);
+    if (v->behind) gl.DeleteTextures(1, &v->behind), gl.DeleteTextures(1, &v->behind_depth);
+    v->used = false;
+    hand_back();
+}
+
+/* Código propio para los materiales. Entrega su número, o 0. */
+int64_t r3_look(const char *vertex, const char *surface, const char *names) {
+    if (!begin()) return 0;
+    if (look_count == LOOKS) return fail("hay demasiados materiales con código propio; caben 128"), 0;
+    Look l = {strdup(vertex), strdup(surface), strdup(names)};
+    if (!l.vertex || !l.surface || !l.names) return fail("no queda memoria"), 0;
+    looks[look_count] = l;
+    bool ok = kind_of(CUSTOM | look_count << LOOK) != NULL;
+    hand_back();
+    return ok ? ++look_count : 0;
+}
 
 /* ---- La escena ---- */
 
@@ -470,34 +527,82 @@ static void turn(float *to, const double *from) {
 }
 
 void r3_camera(const double *v, int64_t n) {
-    if (n != 35) return;
+    if (n != 37) return;
     turn(scene.view, v), turn(scene.projection, v + 16);
     /* La primera fila de una imagen es la de arriba. */
     for (int i = 0; i < 4; i++) scene.projection[i * 4 + 1] *= -1;
     for (int i = 0; i < 3; i++) scene.eye[i] = (float)v[32 + i];
-    item_count = bone_count = crowd_count = 0;
-    scene.light_count = 0;
+    scene.lens[0] = (float)v[35], scene.lens[1] = (float)v[36];
+    item_count = bone_count = crowd_count = more_count = given_count = 0;
+    scene.light_count = 0, scene.cookies[0] = scene.cookies[1] = 0;
 }
 
 void r3_world(const double *v, int64_t n) {
-    if (n != 30) return;
+    if (n != 41) return;
     float *to[8] = {scene.sun_way, scene.sun_color, scene.ambient, scene.ground, scene.fog, scene.sky_top, scene.sky_low};
     for (int k = 0; k < 7; k++)
         for (int i = 0; i < 3; i++) to[k][i] = (float)v[k * 3 + i];
     scene.fog_density = (float)v[21], scene.shadow_size = (float)v[22], scene.shadow_strength = (float)v[23], scene.exposure = (float)v[24], scene.sky = v[25] != 0;
     scene.fog_top = (float)v[26], scene.time = (float)v[27], scene.panorama = (int64_t)v[28], scene.probe = (int64_t)v[29];
+    scene.cascades = (int)v[30], scene.shadow_soft = (float)v[31], scene.air = (float)v[32], scene.clouds = (float)v[33], scene.stars = (float)v[34];
+    for (int i = 0; i < 3; i++) scene.moon[i] = (float)v[35 + i], scene.cloud_color[i] = (float)v[38 + i];
 }
 
+/* `v`: lugar y alcance; color y fuerza; hacia dónde y su borde; la otra punta y su
+ * grosor; sombra, dibujo, capas y alto del panel; su derecha y su ancho. */
 void r3_light(const double *v, int64_t n) {
-    if (n != 16 || scene.light_count >= LIGHTS) return;
-    int i = scene.light_count++;
-    for (int k = 0; k < 4; k++) scene.lights[i][k] = (float)v[k], scene.light_color[i][k] = (float)v[4 + k], scene.light_way[i][k] = (float)v[8 + k], scene.light_size[i][k] = (float)v[12 + k];
+    if (n != LIGHT_ROW || scene.light_count >= LIGHTS) return;
+    float *l = scene.lights[scene.light_count];
+    for (int k = 0; k < LIGHT_ROW; k++) l[k] = (float)v[k];
+    /* Las que tienen sombra ocupan una fila cada una; las que no caben, van sin ella. */
+    int row = 0;
+    for (int i = 0; i < scene.light_count; i++) row += scene.lights[i][16] >= 0;
+    l[16] = v[16] > 0 && row < LAMP_ROWS ? (float)row : -1;
+    int64_t image = (int64_t)v[17];
+    l[17] = 0;
+    for (int i = 0; i < 2 && image && !l[17]; i++)
+        if (!scene.cookies[i] || scene.cookies[i] == image) scene.cookies[i] = image, l[17] = (float)(i + 1);
+    scene.light_count++;
 }
 
-/* `v`: matriz, color, brillo propio, aspereza, metal, corte y repetición. */
+/* Hace lugar en una lista que crece. */
+static bool grow_to(void **list, int *cap, int want, size_t each) {
+    if (want <= *cap) return true;
+    int more = *cap ? *cap : 64;
+    while (more < want) more *= 2;
+    void *p = realloc(*list, (size_t)more * each);
+    if (!p) return false;
+    *list = p, *cap = more;
+    return true;
+}
+
+static int more_of(Item *it, const double *v, int64_t n) {
+    int knobs = (int)(n - FULL) / 4;
+    if (knobs > KNOBS) knobs = KNOBS;
+    if (!grow_to((void **)&mores, &more_cap, more_count + 1, sizeof *mores) || !grow_to((void **)&given, &given_cap, given_count + knobs * 4, sizeof *given)) return -1;
+    More *m = &mores[more_count];
+    for (int i = 0; i < 4; i++) m->maps[i] = (int64_t)v[29 + i], m->coat[i] = (float)v[36 + i], m->under[i] = (float)v[40 + i];
+    m->bump = (float)v[33], m->height = (float)v[34], m->triplanar = (float)v[35];
+    for (int i = 0; i < 3; i++) m->glass[i] = (float)v[44 + i];
+    m->mirror = (int64_t)v[47], m->grow = (float)v[48], m->layer = (int)v[49], m->front = v[50] != 0;
+    int look = (int)v[51];
+    m->look = look >= 1 && look <= look_count ? look : 0;
+    for (int i = 0; i < 5; i++) m->extra[i] = (int64_t)v[52 + i];
+    m->bounced = v[57] != 0;
+    for (int i = 0; i < 12; i++) m->bounce[i] = (float)v[58 + i];
+    m->knobs = knobs, m->knob_at = given_count;
+    for (int i = 0; i < knobs * 4; i++) given[given_count++] = (float)v[FULL + i];
+    if (m->maps[0] || m->maps[1] || m->maps[2] || m->maps[3] || m->triplanar > 0) it->kind |= MAPS;
+    if (m->coat[0] > 0 || m->coat[2] > 0 || m->coat[3] > 0 || m->under[3] > 0 || m->glass[0] > 0 || m->mirror) it->kind |= EXTRA;
+    if (m->look) it->kind |= CUSTOM | (m->look - 1) << LOOK;
+    return more_count++;
+}
+
+/* `v`: matriz, color, brillo propio, aspereza, metal, corte, repetición y viento; y si
+ * trae más, lo que lee `more_of`. */
 void r3_draw(int64_t mesh, int64_t image, const double *v, int64_t n, const double *pose, int64_t pose_len, int64_t flags) {
     Mesh *m = mesh_at(mesh);
-    if (!m || n != 29) return;
+    if (!m || (n != BASIC && n < FULL)) return;
     if (item_count == item_cap) {
         int cap = item_cap ? item_cap * 2 : 256;
         Item *more = realloc(items, (size_t)cap * sizeof *more);
@@ -509,7 +614,8 @@ void r3_draw(int64_t mesh, int64_t image, const double *v, int64_t n, const doub
     for (int i = 0; i < 4; i++) it->color[i] = (float)v[16 + i];
     for (int i = 0; i < 3; i++) it->glow[i] = (float)v[20 + i];
     it->rough = (float)v[23], it->metal = (float)v[24], it->cut = (float)v[25], it->tile[0] = (float)v[26], it->tile[1] = (float)v[27], it->sway = (float)v[28], it->copies = 0;
-    it->image = image, it->mesh = (int)(m - meshes), it->bones = -1;
+    it->image = image, it->mesh = (int)(m - meshes), it->bones = -1, it->kind = 0;
+    it->more = n >= FULL ? more_of(it, v, n) : -1;
     it->unlit = flags & 1, it->see_through = flags & 2, it->two_sided = flags & 4, it->casts = flags & 8, it->receives = flags & 16, it->wires = flags & 32;
     float d[3];
     for (int k = 0; k < 3; k++) d[k] = it->model[12 + k] - scene.eye[k];
@@ -543,6 +649,7 @@ void r3_draw_many(int64_t mesh, int64_t image, const double *v, int64_t n, const
     if (item_count == before) return;
     Item *it = &items[item_count - 1];
     it->copies = count, it->copy_at = crowd_count;
+    if (draw_copies && per_copy) it->kind |= MANY;
     for (int i = 0; i < count * COPY; i++) crowd[crowd_count * COPY + i] = (float)all[i];
     crowd_count += count;
 }
@@ -578,7 +685,7 @@ static bool invert(float *o, const float *m) {
 }
 
 /* La matriz con que el sol ve la escena, y otra que da lugares de 0 a 1. */
-static void sun_camera(float *see, float *spot) {
+static void sun_camera(float size, float *see, float *spot) {
     float z[3] = {scene.sun_way[0], scene.sun_way[1], scene.sun_way[2]}, up[3] = {0, 1, 0}, x[3], y[3];
     if (fabsf(z[1]) > 0.99f) up[1] = 0, up[2] = 1;
     x[0] = up[1] * z[2] - up[2] * z[1], x[1] = up[2] * z[0] - up[0] * z[2], x[2] = up[0] * z[1] - up[1] * z[0];
@@ -586,12 +693,12 @@ static void sun_camera(float *see, float *spot) {
     for (int i = 0; i < 3; i++) x[i] /= l;
     y[0] = z[1] * x[2] - z[2] * x[1], y[1] = z[2] * x[0] - z[0] * x[2], y[2] = z[0] * x[1] - z[1] * x[0];
     /* Sigue a la cámara de a pasos enteros, para que el borde no tiemble. */
-    float size = scene.shadow_size, step = 2 * size / SHADOW, c[3];
+    float step = 2 * size / SHADOW, c[3];
     float forward[3] = {-scene.view[2], -scene.view[6], -scene.view[10]};
     for (int i = 0; i < 3; i++) c[i] = scene.eye[i] + forward[i] * size * 0.7f;
     float cx = x[0] * c[0] + x[1] * c[1] + x[2] * c[2], cy = y[0] * c[0] + y[1] * c[1] + y[2] * c[2], cz = z[0] * c[0] + z[1] * c[1] + z[2] * c[2];
     cx = floorf(cx / step) * step, cy = floorf(cy / step) * step;
-    float depth = size * 4;
+    float depth = scene.shadow_size * 4 + 60;
     float m[16] = {x[0] / size, y[0] / size, -z[0] / depth, 0, x[1] / size, y[1] / size, -z[1] / depth, 0, x[2] / size, y[2] / size, -z[2] / depth, 0,
         -cx / size, -cy / size, cz / depth, 1};
     memcpy(see, m, sizeof m);
@@ -599,10 +706,80 @@ static void sun_camera(float *see, float *spot) {
     multiply(spot, half, m);
 }
 
+/* Lo que ve una lámpara hacia un lado, con `t` de abertura. */
+static void lamp_camera(const float *l, const float *f, const float *up, float t, float *see) {
+    float r[3] = {f[1] * up[2] - f[2] * up[1], f[2] * up[0] - f[0] * up[2], f[0] * up[1] - f[1] * up[0]}, k = sqrtf(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
+    for (int i = 0; i < 3; i++) r[i] /= k > 0 ? k : 1;
+    float u[3] = {r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]}, n = 0.05f, e = fmaxf(l[3], 0.1f);
+    float a[3] = {0};
+    for (int i = 0; i < 3; i++) a[0] -= r[i] * l[i], a[1] -= u[i] * l[i], a[2] += f[i] * l[i];
+    float look[16] = {r[0], u[0], -f[0], 0, r[1], u[1], -f[1], 0, r[2], u[2], -f[2], 0, a[0], a[1], a[2], 1};
+    float lens[16] = {1 / t, 0, 0, 0, 0, 1 / t, 0, 0, 0, 0, -(e + n) / (e - n), -1, 0, 0, -2 * e * n / (e - n), 0};
+    multiply(see, lens, look);
+}
+
+/* Reparte las luces por zonas de la pantalla: cada punto mira solo las que le llegan. */
+static void share_lights(const float *see, bool cube) {
+    /* Los costados de cada columna y de cada fila de zonas, vistos desde la cámara. */
+    float edge_x[TILES_X + 1][2], edge_y[TILES_Y + 1][2];
+    bool deep = scene.projection[11] < -0.5f && !cube; /* con perspectiva */
+    for (int i = 0; i <= TILES_X; i++) {
+        float t = ((float)i / TILES_X * 2 - 1) / scene.projection[0], l = sqrtf(1 + t * t);
+        edge_x[i][0] = 1 / l, edge_x[i][1] = t / l;
+    }
+    for (int i = 0; i <= TILES_Y; i++) {
+        float t = ((float)i / TILES_Y * 2 - 1) / scene.projection[5], l = sqrtf(1 + t * t);
+        edge_y[i][0] = 1 / l, edge_y[i][1] = t / l;
+    }
+    static float rows[8][LIGHTS][4], tiles[TILES_Y][TILES_X][PER_TILE];
+    for (int i = 0; i < scene.light_count; i++)
+        for (int k = 0; k < LIGHT_ROW; k++) rows[k / 4][i][k % 4] = scene.lights[i][k];
+    for (int y = 0; y < TILES_Y; y++)
+        for (int x = 0; x < TILES_X; x++)
+            for (int k = 0; k < PER_TILE; k++) tiles[y][x][k] = -1;
+    for (int i = 0; i < scene.light_count; i++) {
+        const float *l = scene.lights[i];
+        float low[2] = {1, 1}, high[2] = {-1, -1};
+        /* El recuadro de una caja que rodea la luz; si pasa por detrás de la cámara,
+         * toda la pantalla. */
+        for (int k = 0; k < 8; k++) {
+            float p[3], c[4];
+            for (int j = 0; j < 3; j++) {
+                float a = fminf(l[j], l[12 + j]) - l[3], b = fmaxf(l[j], l[12 + j]) + l[3];
+                p[j] = k >> j & 1 ? b : a;
+            }
+            for (int j = 0; j < 4; j++) c[j] = see[j] * p[0] + see[4 + j] * p[1] + see[8 + j] * p[2] + see[12 + j];
+            if (c[3] < 0.05f) { low[0] = low[1] = -1, high[0] = high[1] = 1; break; }
+            for (int j = 0; j < 2; j++) low[j] = fminf(low[j], c[j] / c[3]), high[j] = fmaxf(high[j], c[j] / c[3]);
+        }
+        if (low[0] > 1 || low[1] > 1 || high[0] < -1 || high[1] < -1) continue;
+        int x0 = (int)fmaxf((low[0] + 1) / 2 * TILES_X, 0), x1 = (int)fminf((high[0] + 1) / 2 * TILES_X, TILES_X - 1);
+        int y0 = (int)fmaxf((low[1] + 1) / 2 * TILES_Y, 0), y1 = (int)fminf((high[1] + 1) / 2 * TILES_Y, TILES_Y - 1);
+        /* Con el recuadro solo, una luz redonda ocuparía zonas a las que no llega. */
+        float c[3], r = l[3], flip = scene.projection[5] < 0 ? -1.0f : 1.0f;
+        for (int j = 0; j < 3; j++) {
+            c[j] = scene.view[12 + j];
+            for (int k = 0; k < 3; k++) c[j] += scene.view[k * 4 + j] * (l[k] + l[12 + k]) / 2;
+        }
+        for (int k = 0; k < 3; k++) r = fmaxf(r, l[3] + fabsf(l[k] - l[12 + k]));
+        for (int y = y0; y <= y1; y++)
+            for (int x = x0; x <= x1; x++) {
+                if (deep && (c[0] * edge_x[x][0] + c[2] * edge_x[x][1] < -r || c[0] * edge_x[x + 1][0] + c[2] * edge_x[x + 1][1] > r ||
+                    (c[1] * edge_y[y][0] + c[2] * edge_y[y][1]) * flip < -r || (c[1] * edge_y[y + 1][0] + c[2] * edge_y[y + 1][1]) * flip > r)) continue;
+                for (int k = 0; k < PER_TILE; k++)
+                    if (tiles[y][x][k] < 0) { tiles[y][x][k] = (float)i; break; }
+            }
+    }
+    gl.ActiveTexture(TEX0);
+    gl.BindTexture(TEX2D, light_data), gl.TexSubImage2D(TEX2D, 0, 0, 0, LIGHTS, 8, RGBA, FLOATS, rows);
+    gl.BindTexture(TEX2D, light_tiles), gl.TexSubImage2D(TEX2D, 0, 0, 0, TILES_X * PER_TILE / 4, TILES_Y, RGBA, FLOATS, tiles);
+}
+
 /* Si la malla cae fuera de lo que se ve. */
 static bool outside(const Item *it, const float *see) {
     const Mesh *m = &meshes[it->mesh];
-    if (it->bones >= 0 || it->copies) return false;
+    /* El código propio puede mover las esquinas a cualquier lado. */
+    if (it->bones >= 0 || it->copies || (it->kind & CUSTOM && *looks[it->kind >> LOOK].vertex)) return false;
     float all[16];
     multiply(all, see, it->model);
     int out[6] = {0};
@@ -623,19 +800,56 @@ static U image_of(int64_t id) {
 static void draw_item(const Program *p, const Item *it, int *mesh) {
     const Mesh *m = &meshes[it->mesh];
     const int *w = p->where;
-    gl.UniformMatrix4fv(w[MODEL], 1, 0, it->model);
-    gl.Uniform4fv(w[COLOR], 1, it->color);
-    gl.Uniform2f(w[TILE], it->tile[0], it->tile[1]);
-    gl.Uniform1f(w[CUT], it->cut), gl.Uniform1f(w[SWAY], it->sway);
-    if (p == &lit || p == &lit_many) {
-        gl.Uniform3f(w[GLOW], it->glow[0], it->glow[1], it->glow[2]);
-        gl.Uniform1f(w[ROUGH], it->rough), gl.Uniform1f(w[METAL], it->metal), gl.Uniform1f(w[UNLIT], it->unlit);
-        gl.Uniform1f(w[SHADOW_STRENGTH], it->receives ? scene.shadow_strength : 0);
+    gl.UniformMatrix4fv(w[at_model], 1, 0, it->model);
+    gl.Uniform4fv(w[at_color], 1, it->color);
+    gl.Uniform2f(w[at_tile], it->tile[0], it->tile[1]);
+    gl.Uniform1f(w[at_cut], it->cut), gl.Uniform1f(w[at_sway], it->sway);
+    const More *more = it->more >= 0 ? &mores[it->more] : NULL;
+    gl.Uniform1f(w[at_grow], more ? more->grow : 0);
+    gl.CullFace(more && more->front ? 0x0404 : 0x0405);
+    if (more && more->look) {
+        for (int i = 0; i < more->knobs; i++) give(p->knobs[i], given + more->knob_at + i * 4);
+        for (U i = 0; i < 5; i++) {
+            U t = image_of(more->extra[i]);
+            if (!t) continue;
+            put_image(i ? 2 + i : 15, TEX2D, t);
+            gl.TexParameteri(TEX2D, WRAP_S, REPEAT), gl.TexParameteri(TEX2D, WRAP_T, REPEAT);
+        }
     }
-    gl.Uniform1f(w[SKINNED], it->bones >= 0);
-    if (it->bones >= 0) gl.Uniform4fv(w[BONE_LIST], BONES * 3, bones + it->bones);
+    if (!(p->key & DARK)) {
+        gl.Uniform1f(w[at_layer], more ? (float)more->layer : 0);
+        bool bounced = more && more->bounced;
+        gl.Uniform1f(w[at_has_bounce], bounced);
+        if (bounced)
+            for (int i = 0; i < 4; i++) {
+                char name[16];
+                snprintf(name, sizeof name, "bounce[%d]", i);
+                gl.Uniform3f(gl.GetUniformLocation(p->program, name), more->bounce[i * 3], more->bounce[i * 3 + 1], more->bounce[i * 3 + 2]);
+            }
+        if (p->key & MAPS) {
+            float has[4];
+            for (U i = 0; i < 4; i++) {
+                U t = image_of(more->maps[i]);
+                has[i] = t != 0;
+                if (t) put_image(3 + i, TEX2D, t), gl.TexParameteri(TEX2D, WRAP_S, REPEAT), gl.TexParameteri(TEX2D, WRAP_T, REPEAT);
+            }
+            gl.Uniform4fv(w[at_has_maps], 1, has);
+            gl.Uniform1f(w[at_bump], more->bump), gl.Uniform1f(w[at_height_amount], more->height), gl.Uniform1f(w[at_triplanar], more->triplanar);
+        }
+        if (p->key & EXTRA) {
+            U t = image_of(more->mirror);
+            if (t) put_image(7, TEX2D, t);
+            gl.Uniform4fv(w[at_coat], 1, more->coat), gl.Uniform4fv(w[at_under], 1, more->under);
+            gl.Uniform4f(w[at_glass], more->glass[0], more->glass[1], more->glass[2], t != 0);
+        }
+        gl.Uniform3f(w[at_glow], it->glow[0], it->glow[1], it->glow[2]);
+        gl.Uniform1f(w[at_rough], it->rough), gl.Uniform1f(w[at_metal], it->metal), gl.Uniform1f(w[at_unlit], it->unlit);
+        gl.Uniform1f(w[at_shadow_strength], it->receives ? scene.shadow_strength : 0);
+    }
+    gl.Uniform1f(w[at_skinned], it->bones >= 0);
+    if (it->bones >= 0) gl.Uniform4fv(w[at_bones], BONES * 3, bones + it->bones);
     U image = image_of(it->image);
-    gl.BindTexture(TEX2D, image ? image : white);
+    put_image(0, TEX2D, image ? image : white);
     if (image) gl.TexParameteri(TEX2D, WRAP_S, REPEAT), gl.TexParameteri(TEX2D, WRAP_T, REPEAT);
     it->two_sided ? gl.Disable(CULL) : gl.Enable(CULL);
     if (*mesh != it->mesh) {
@@ -657,7 +871,7 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
     if (it->wires) gl.PolygonMode(0x0408, 0x1B01);
     if (!it->copies) {
         gl.DrawElements(4, m->count, INDEX, NULL);
-    } else if (p == &lit_many || p == &dark_many) {
+    } else if (p->key & MANY) {
         gl.BindBuffer(ARRAY, copies_buffer);
         gl.BufferData(ARRAY, (ptrdiff_t)it->copies * COPY * 4, near_ones, 0x88E0);
         for (U i = 0; i < 4; i++) gl.EnableVertexAttribArray(6 + i), gl.VertexAttribPointer(6 + i, 4, FLOATS, 0, COPY * 4, (void *)(uintptr_t)(i * 16)), per_copy(6 + i, 1);
@@ -667,8 +881,8 @@ static void draw_item(const Program *p, const Item *it, int *mesh) {
         for (int i = 0; i < it->copies; i++) {
             const float *c = near_ones + i * COPY;
             float full[16] = {c[0], c[4], c[8], 0, c[1], c[5], c[9], 0, c[2], c[6], c[10], 0, c[3], c[7], c[11], 1};
-            gl.UniformMatrix4fv(w[MODEL], 1, 0, full);
-            gl.Uniform4f(w[COLOR], it->color[0] * c[12], it->color[1] * c[13], it->color[2] * c[14], it->color[3] * c[15]);
+            gl.UniformMatrix4fv(w[at_model], 1, 0, full);
+            gl.Uniform4f(w[at_color], it->color[0] * c[12], it->color[1] * c[13], it->color[2] * c[14], it->color[3] * c[15]);
             gl.DrawElements(4, m->count, INDEX, NULL);
         }
     }
@@ -712,43 +926,77 @@ static int by_order(const void *a, const void *b) {
     if (x->see_through != y->see_through) return x->see_through ? 1 : -1;
     /* Lo transparente, de atrás hacia adelante; el resto, junto por malla. */
     if (x->see_through) return x->away < y->away ? 1 : x->away > y->away ? -1 : 0;
+    if (x->kind != y->kind) return x->kind - y->kind;
     if (x->mesh != y->mesh) return x->mesh - y->mesh;
     return x->away < y->away ? -1 : x->away > y->away ? 1 : 0;
 }
 
 static const float STILL[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
+/* Lo que cambia de una pasada a otra. */
+typedef struct {
+    const float *view, *projection, *see;
+    bool shadows, clear; /* si guarda sombras, y si pinta lo transparente */
+    int width, height;
+    float raw;
+    View *canvas;
+} Pass;
+
 /* Todo lo que comparten los objetos de una pasada. */
-static void prepare(const Program *p, const float *view, const float *projection, const float *spot) {
+static void prepare(const Program *p, const Pass *q) {
     const int *w = p->where;
     gl.UseProgram(p->program);
-    gl.UniformMatrix4fv(w[VIEW], 1, 0, view), gl.UniformMatrix4fv(w[PROJECTION], 1, 0, projection);
-    gl.Uniform1i(w[IMAGE], 0), gl.Uniform1f(w[TIME], scene.time);
-    if (!spot) return;
-    gl.UniformMatrix4fv(w[SHADOW_AT], 1, 0, spot);
-    gl.Uniform3f(w[EYE], scene.eye[0], scene.eye[1], scene.eye[2]);
-    gl.Uniform3f(w[SUN_WAY], scene.sun_way[0], scene.sun_way[1], scene.sun_way[2]), gl.Uniform3f(w[SUN_COLOR], scene.sun_color[0], scene.sun_color[1], scene.sun_color[2]);
-    gl.Uniform3f(w[AMBIENT], scene.ambient[0], scene.ambient[1], scene.ambient[2]), gl.Uniform3f(w[GROUND], scene.ground[0], scene.ground[1], scene.ground[2]);
-    gl.Uniform3f(w[FOG], scene.fog[0], scene.fog[1], scene.fog[2]), gl.Uniform1f(w[FOG_DENSITY], scene.fog_density), gl.Uniform1f(w[EXPOSURE], scene.exposure);
-    gl.Uniform1f(w[FOG_TOP], scene.fog_top), gl.Uniform1i(w[LIGHT_COUNT], scene.light_count);
-    gl.Uniform4fv(w[LIGHT_AT], LIGHTS, scene.lights[0]), gl.Uniform4fv(w[LIGHT_COLOR], LIGHTS, scene.light_color[0]);
-    gl.Uniform4fv(w[LIGHT_WAY], LIGHTS, scene.light_way[0]), gl.Uniform4fv(w[LIGHT_SIZE], LIGHTS, scene.light_size[0]);
-    gl.Uniform1i(w[SHADOW_MAP], 1), gl.Uniform1i(w[AROUND], 2), gl.Uniform1f(w[HAS_PROBE], scene.probe > 0);
+    gl.UniformMatrix4fv(w[at_view], 1, 0, q->view), gl.UniformMatrix4fv(w[at_projection], 1, 0, q->projection);
+    gl.Uniform1f(w[at_time], scene.time), gl.Uniform3f(w[at_eye], scene.eye[0], scene.eye[1], scene.eye[2]);
+    if (q->shadows) return;
+    gl.UniformMatrix4fv(w[at_shadow], 4, 0, scene.spots[0]);
+    gl.Uniform1f(w[at_shadow_count], (float)scene.cascades), gl.Uniform1f(w[at_shadow_soft], scene.shadow_soft);
+    gl.Uniform3f(w[at_sun_way], scene.sun_way[0], scene.sun_way[1], scene.sun_way[2]), gl.Uniform3f(w[at_sun_color], scene.sun_color[0], scene.sun_color[1], scene.sun_color[2]);
+    gl.Uniform3f(w[at_ambient], scene.ambient[0], scene.ambient[1], scene.ambient[2]), gl.Uniform3f(w[at_ground], scene.ground[0], scene.ground[1], scene.ground[2]);
+    gl.Uniform3f(w[at_fog], scene.fog[0], scene.fog[1], scene.fog[2]), gl.Uniform1f(w[at_fog_density], scene.fog_density), gl.Uniform1f(w[at_exposure], scene.exposure);
+    gl.Uniform1f(w[at_fog_top], scene.fog_top), gl.Uniform1f(w[at_light_any], scene.light_count > 0), gl.Uniform1f(w[at_has_probe], scene.probe > 0);
+    gl.Uniform1f(w[at_raw], q->raw), gl.Uniform2f(w[at_lens], scene.lens[0], scene.lens[1]), gl.Uniform2f(w[at_screen], (float)q->width, (float)q->height);
 }
 
-/* Dibuja una lista en orden, cambiando de programa cuando hace falta. */
-static int64_t pass(const Program *one, const Program *many, const float *see, bool shadows) {
+/* Copia lo pintado hasta ahora, para que se vea a través del vidrio. */
+static void keep_behind(View *v) {
+    if (!v->behind) v->behind = texture_as(v->wide ? HALF : PLAIN, v->width, v->height, NULL), v->behind_depth = texture_as(DISTANCE, v->width, v->height, NULL);
+    if (v->many) {
+        gl.BindFramebuffer(0x8CA8, v->many), gl.BindFramebuffer(0x8CA9, v->frame);
+        blit(0, 0, v->width, v->height, 0, 0, v->width, v->height, 0x4100, NEAREST_);
+        gl.BindFramebuffer(FRAMEBUFFER, v->frame);
+    }
+    put_image(8, TEX2D, v->behind), gl.CopyTexSubImage2D(TEX2D, 0, 0, 0, 0, 0, v->width, v->height);
+    put_image(9, TEX2D, v->behind_depth), gl.CopyTexSubImage2D(TEX2D, 0, 0, 0, 0, 0, v->width, v->height);
+    if (v->many) gl.BindFramebuffer(FRAMEBUFFER, v->many);
+}
+
+/* Dibuja la lista en orden, cambiando de programa cuando hace falta. */
+static int64_t pass(const Pass *q) {
     int64_t seen = 0;
     int mesh = -1;
-    bool blending = false, copies = draw_copies && per_copy;
-    const Program *now = one;
+    bool blending = false;
+    const Program *now = NULL;
+    static int ready_kinds[KINDS], turn_;
+    turn_++;
     for (int i = 0; i < item_count; i++) {
         Item it = items[i];
-        if (shadows && !it.casts) continue;
-        if (it.copies ? !(it.copies = visible_copies(&it, see)) : outside(&it, see)) continue;
-        if (!shadows && it.see_through && !blending) blending = true, gl.Enable(BLENDING), gl.BlendFunc(0x0302, 0x0303), gl.DepthMask(0);
-        const Program *want = it.copies && copies ? many : one;
-        if (want != now) now = want, gl.UseProgram(now->program);
+        if (q->shadows && !it.casts) continue;
+        if (it.copies ? !(it.copies = visible_copies(&it, q->see)) : outside(&it, q->see)) continue;
+        if (!q->shadows && it.see_through && !blending) {
+            blending = true;
+            if (q->canvas) keep_behind(q->canvas);
+            gl.Enable(BLENDING), gl.BlendFunc(0x0302, 0x0303), gl.DepthMask(0);
+        }
+        int key = q->shadows ? (it.kind & ~(MAPS | EXTRA)) | DARK : it.kind;
+        if (!now || now->key != key) {
+            const Program *want = kind_of(key);
+            if (!want) continue;
+            now = want;
+            int n = (int)(now - kinds);
+            if (ready_kinds[n] != turn_) ready_kinds[n] = turn_, prepare(now, q);
+            else gl.UseProgram(now->program);
+        }
         draw_item(now, &it, &mesh);
         seen += it.copies ? it.copies : 1;
     }
@@ -756,44 +1004,83 @@ static int64_t pass(const Program *one, const Program *many, const float *see, b
 }
 
 static bool ordered;
+
+/* Guarda qué tapa la luz del sol y la de las lámparas. */
+static void cast_shadows(void) {
+    static const float ways[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    static const float part[4][4] = {{1}, {0.3f, 1}, {0.14f, 0.4f, 1}, {0.07f, 0.2f, 0.48f, 1}};
+    int count = scene.cascades < 1 ? 1 : scene.cascades > 4 ? 4 : scene.cascades;
+    scene.cascades = count;
+    float see[16];
+    gl.Enable(OFFSET), gl.PolygonOffset(1.5f, 2);
+    if (scene.shadow_strength > 0) {
+        gl.BindFramebuffer(FRAMEBUFFER, shadow_frame), gl.Clear(0x4100);
+        for (int i = 0; i < count; i++) {
+            sun_camera(scene.shadow_size * part[count - 1][i], see, scene.spots[i]);
+            gl.Viewport(i % 2 * SHADOW, i / 2 * SHADOW, SHADOW, SHADOW);
+            pass(&(Pass){.view = STILL, .projection = see, .see = see, .shadows = true});
+        }
+    }
+    bool clean = false;
+    for (int i = 0; i < scene.light_count; i++) {
+        const float *l = scene.lights[i];
+        if (l[16] < 0) continue;
+        if (!clean) clean = true, gl.BindFramebuffer(FRAMEBUFFER, lamp_frame), gl.Clear(0x4100);
+        bool one = l[11] > -1 || l[23] > 0;
+        float edge = l[23] > 0 ? 0.35f : l[11], t = one ? sqrtf(fmaxf(1 - edge * edge, 0.0001f)) / fmaxf(edge, 0.05f) * 1.02f : 1.02f;
+        for (int k = 0; k < (one ? 1 : 6); k++) {
+            const float *f = one ? l + 8 : ways[k], up[3] = {0, 1, 0}, side[3] = {0, 0, 1};
+            lamp_camera(l, f, (one ? fabsf(f[1]) > 0.99f : k == 2 || k == 3) ? side : up, t, see);
+            gl.Viewport(k * LAMP, (int)l[16] * LAMP, LAMP, LAMP);
+            pass(&(Pass){.view = STILL, .projection = see, .see = see, .shadows = true});
+        }
+    }
+    gl.Disable(OFFSET);
+}
+
 /* Pinta la escena en un lugar. Los cubos de reflejo no van dados vuelta. */
-static int64_t paint(U frame, int width, int height, bool cube) {
+static int64_t paint(View *v, U frame, int width, int height, bool cube) {
     if (!ordered) qsort(items, (size_t)item_count, sizeof *items, by_order), ordered = true;
-    float see[16], sun[16], spot[16], back[16];
+    float see[16], back[16], raw = cube ? 2 : v && v->wide;
     multiply(see, scene.projection, scene.view);
-    sun_camera(sun, spot);
     gl.Disable(SCISSOR), gl.Disable(BLENDING), gl.Enable(DEPTH), gl.DepthFunc(0x0203), gl.DepthMask(1), gl.ColorMask(1, 1, 1, 1);
     gl.Enable(CULL), gl.CullFace(0x0405), gl.FrontFace(0x0901);
     for (U i = 0; i < 4; i++) gl.EnableVertexAttribArray(i);
     gl.ActiveTexture(TEX0);
-    if (scene.shadow_strength > 0) {
-        gl.BindFramebuffer(FRAMEBUFFER, shadow_frame), gl.Viewport(0, 0, SHADOW, SHADOW), gl.Clear(0x4100);
-        prepare(&dark_many, STILL, sun, NULL), prepare(&dark, STILL, sun, NULL);
-        gl.Enable(OFFSET), gl.PolygonOffset(1.5f, 2);
-        pass(&dark, &dark_many, sun, true);
-        gl.Disable(OFFSET);
-    }
-    if (!cube) gl.FrontFace(0x0900);
+    cast_shadows();
+    gl.CullFace(0x0405);
+    if (scene.light_count) share_lights(see, cube);
+    /* Un espejo ya viene dado vuelta: su matriz tiene el giro al revés. */
+    float *a = scene.view, turned_ = a[0] * (a[5] * a[10] - a[6] * a[9]) - a[4] * (a[1] * a[10] - a[2] * a[9]) + a[8] * (a[1] * a[6] - a[2] * a[5]);
+    gl.FrontFace(cube != (turned_ < 0) ? 0x0901 : 0x0900);
     gl.BindFramebuffer(FRAMEBUFFER, frame), gl.Viewport(0, 0, width, height);
-    gl.ClearColor(scene.fog[0], scene.fog[1], scene.fog[2], 1), gl.Clear(0x4100), gl.ColorMask(1, 1, 1, 0);
+    const float *f = scene.fog;
+    raw == 1 ? gl.ClearColor(f[0] * f[0], f[1] * f[1], f[2] * f[2], 1) : gl.ClearColor(f[0], f[1], f[2], 1);
+    gl.Clear(0x4100), gl.ColorMask(1, 1, 1, 0);
     if (scene.sky && invert(back, see)) {
         const int *w = sky.where;
         gl.UseProgram(sky.program), gl.DepthMask(0), gl.Disable(CULL);
         gl.BindBuffer(ARRAY, square), gl.VertexAttribPointer(0, 3, FLOATS, 0, 12, NULL);
         for (U i = 1; i < 4; i++) gl.DisableVertexAttribArray(i);
         U image = image_of(scene.panorama);
-        gl.BindTexture(TEX2D, image ? image : white), gl.Uniform1i(w[IMAGE], 0), gl.Uniform1f(w[HAS_IMAGE], image != 0);
-        gl.UniformMatrix4fv(w[BACK], 1, 0, back);
-        gl.Uniform3f(w[TOP], scene.sky_top[0], scene.sky_top[1], scene.sky_top[2]), gl.Uniform3f(w[LOW], scene.sky_low[0], scene.sky_low[1], scene.sky_low[2]);
-        gl.Uniform3f(w[SUN_WAY], scene.sun_way[0], scene.sun_way[1], scene.sun_way[2]), gl.Uniform3f(w[SUN_COLOR], scene.sun_color[0], scene.sun_color[1], scene.sun_color[2]);
+        put_image(0, TEX2D, image ? image : white), gl.Uniform1f(w[at_has_image], image != 0);
+        gl.UniformMatrix4fv(w[at_back], 1, 0, back), gl.Uniform1f(w[at_time], scene.time);
+        gl.Uniform3f(w[at_top], scene.sky_top[0], scene.sky_top[1], scene.sky_top[2]), gl.Uniform3f(w[at_low], scene.sky_low[0], scene.sky_low[1], scene.sky_low[2]);
+        gl.Uniform3f(w[at_sun_way], scene.sun_way[0], scene.sun_way[1], scene.sun_way[2]), gl.Uniform3f(w[at_sun_color], scene.sun_color[0], scene.sun_color[1], scene.sun_color[2]);
+        gl.Uniform3f(w[at_moon], scene.moon[0], scene.moon[1], scene.moon[2]), gl.Uniform3f(w[at_cloud_color], scene.cloud_color[0], scene.cloud_color[1], scene.cloud_color[2]);
+        gl.Uniform4f(w[at_mode], scene.air, scene.clouds, scene.stars, raw == 1);
         gl.DrawArrays(4, 0, 3);
         for (U i = 1; i < 4; i++) gl.EnableVertexAttribArray(i);
         gl.DepthMask(1), gl.Enable(CULL);
     }
-    gl.ActiveTexture(TEX0 + 2), gl.BindTexture(CUBE, scene.probe > 0 && scene.probe <= probe_count ? probes[scene.probe - 1].cube : 0);
-    gl.ActiveTexture(TEX0 + 1), gl.BindTexture(TEX2D, shadow_map), gl.ActiveTexture(TEX0);
-    prepare(&lit_many, scene.view, scene.projection, spot), prepare(&lit, scene.view, scene.projection, spot);
-    return pass(&lit, &lit_many, see, false);
+    put_image(1, TEX2D, shadow_map), put_image(2, CUBE, scene.probe > 0 && scene.probe <= probe_count ? probes[scene.probe - 1].cube : 0);
+    put_image(8, TEX2D, white), put_image(9, TEX2D, white), put_image(10, TEX2D, lamp_map), put_image(11, TEX2D, light_data), put_image(12, TEX2D, light_tiles);
+    for (U i = 0; i < 2; i++) {
+        U t = image_of(scene.cookies[i]);
+        put_image(13 + i, TEX2D, t ? t : white);
+    }
+    gl.ActiveTexture(TEX0);
+    return pass(&(Pass){.view = scene.view, .projection = scene.projection, .see = see, .width = width, .height = height, .raw = raw, .canvas = v});
 }
 
 /* Pinta todo lo pedido desde `r3_camera`. Entrega cuántas mallas se vieron. */
@@ -801,7 +1088,16 @@ int64_t r3_render(int64_t id) {
     View *v = view_at(id);
     if (!v || !begin()) return -1;
     ordered = false;
-    int64_t seen = paint(v->frame, v->width, v->height, false);
+    memcpy(v->before, v->now, sizeof v->now);
+    multiply(v->now, scene.projection, scene.view);
+    if (!v->seen) memcpy(v->before, v->now, sizeof v->now), v->seen = true;
+    memcpy(v->eye, scene.eye, sizeof v->eye), memcpy(v->lens, scene.lens, sizeof v->lens);
+    int64_t seen = paint(v, v->many ? v->many : v->frame, v->width, v->height, false);
+    if (v->many) {
+        gl.ColorMask(1, 1, 1, 1), gl.DepthMask(1);
+        gl.BindFramebuffer(0x8CA8, v->many), gl.BindFramebuffer(0x8CA9, v->frame);
+        blit(0, 0, v->width, v->height, 0, 0, v->width, v->height, 0x4100, NEAREST_);
+    }
     hand_back();
     return seen;
 }
@@ -809,11 +1105,11 @@ int64_t r3_render(int64_t id) {
 /* Un cubo que guarda lo que se ve alrededor de un lugar. */
 int64_t r3_probe(int64_t size) {
     if (!begin()) return 0;
-    if (probe_count == PROBES || size < 16 || size > 2048) return fail("hay demasiados reflejos, o su tamaño no va de 16 a 2048"), 0;
+    if (probe_count == PROBES || size < 8 || size > 2048) return fail("hay demasiados reflejos, o su tamaño no va de 8 a 2048"), 0;
     Probe *p = &probes[probe_count];
     *p = (Probe){.size = (int)size};
     gl.GenTextures(1, &p->cube), gl.BindTexture(CUBE, p->cube);
-    for (U i = 0; i < 6; i++) gl.TexImage2D(CUBE_FACE + i, 0, 0x8058, p->size, p->size, 0, RGBA, BYTES, NULL);
+    for (U i = 0; i < 6; i++) gl.TexImage2D(CUBE_FACE + i, 0, HALF, p->size, p->size, 0, RGBA, FLOATS, NULL);
     gl.TexParameteri(CUBE, MIN, MIPMAPS), gl.TexParameteri(CUBE, MAG, LINEAR_);
     gl.TexParameteri(CUBE, WRAP_S, CLAMP_), gl.TexParameteri(CUBE, WRAP_T, CLAMP_), gl.TexParameteri(CUBE, 0x8072, CLAMP_);
     gl.GenRenderbuffers(1, &p->depth), gl.BindRenderbuffer(RENDERBUFFER, p->depth);
@@ -834,14 +1130,45 @@ void r3_face(int64_t id, int64_t face) {
     gl.BindFramebuffer(FRAMEBUFFER, p->frame);
     gl.FramebufferTexture2D(FRAMEBUFFER, COLOR0, CUBE_FACE + (U)face, p->cube, 0);
     ordered = false;
-    paint(p->frame, p->size, p->size, true);
+    paint(NULL, p->frame, p->size, p->size, true);
     if (face == 5) gl.BindTexture(CUBE, p->cube), gl.GenerateMipmap(CUBE), gl.BindTexture(CUBE, 0);
     hand_back();
 }
 
+/* Cuánta luz llega a ese lugar desde cada lado: tres colores por cada uno de cuatro
+ * números, que suman la luz para cualquier dirección. */
+static double around[12];
+bool r3_gather(int64_t id) {
+    if (id < 1 || id > probe_count || !begin()) return false;
+    Probe *p = &probes[id - 1];
+    size_t count = (size_t)p->size * (size_t)p->size;
+    float *pixels = malloc(count * 16);
+    if (!pixels) return false;
+    /* Hacia dónde mira cada cara, y para dónde crecen sus columnas y filas. */
+    static const float f[6][9] = {{1, 0, 0, 0, 0, -1, 0, -1, 0}, {-1, 0, 0, 0, 0, 1, 0, -1, 0}, {0, 1, 0, 1, 0, 0, 0, 0, 1}, {0, -1, 0, 1, 0, 0, 0, 0, -1}, {0, 0, 1, 1, 0, 0, 0, -1, 0}, {0, 0, -1, -1, 0, 0, 0, -1, 0}};
+    double sum[12] = {0}, all = 0;
+    gl.BindFramebuffer(FRAMEBUFFER, p->frame);
+    for (int k = 0; k < 6; k++) {
+        gl.FramebufferTexture2D(FRAMEBUFFER, COLOR0, CUBE_FACE + (U)k, p->cube, 0);
+        gl.ReadPixels(0, 0, p->size, p->size, RGBA, FLOATS, pixels);
+        for (int y = 0; y < p->size; y++)
+            for (int x = 0; x < p->size; x++) {
+                double a = (x + 0.5) / p->size * 2 - 1, b = (y + 0.5) / p->size * 2 - 1, l = sqrt(1 + a * a + b * b), solid = 1 / (l * l * l), d[4] = {1};
+                for (int i = 0; i < 3; i++) d[1 + i] = (f[k][i] + a * f[k][3 + i] + b * f[k][6 + i]) / l;
+                const float *c = pixels + ((size_t)y * (size_t)p->size + (size_t)x) * 4;
+                for (int i = 0; i < 12; i++) sum[i] += (double)c[i % 3] * c[i % 3] * d[i / 3] * solid;
+                all += solid;
+            }
+    }
+    free(pixels), hand_back();
+    for (int i = 0; i < 12; i++) around[i] = sum[i] / all * (i < 3 ? 1 : 2);
+    return true;
+}
+double r3_gathered(int64_t i) { return i >= 0 && i < 12 ? around[i] : 0; }
+
 /* ---- Efectos ---- */
 
-static U effects[64];
+static U effects[256];
 static int effect_count;
 static int64_t effect_generation;
 
@@ -850,7 +1177,7 @@ static const char *EFFECT_VERTEX = "#version 120\nattribute vec3 at; varying vec
 int64_t r3_effect(const char *code) {
     if (!begin()) return 0;
     if (effect_generation != generation) effect_count = 0, effect_generation = generation;
-    if (effect_count == 64) return fail("hay demasiados efectos; caben 64"), 0;
+    if (effect_count == 256) return fail("hay demasiados efectos; caben 256"), 0;
     U program = build("", EFFECT_VERTEX, code);
     hand_back();
     if (!program) return 0;
@@ -858,38 +1185,111 @@ int64_t r3_effect(const char *code) {
     return generation << 32 | ++effect_count;
 }
 
-/* Pinta en la vista `to` la imagen `from` pasada por el efecto. `names` trae los
- * nombres de los valores, separados por espacios, y `values` cuatro números por
- * cada uno. */
-bool r3_apply(int64_t id, int64_t from, int64_t second, int64_t to, const char *names, const double *values, int64_t count) {
-    View *v = view_at(to);
+/* Los valores de un efecto: `names` trae sus nombres separados por espacios, y `values`
+ * cuatro números por cada uno. */
+static void give_all(U p, const char *names, const double *values, int64_t count) {
+    char name[64];
+    for (int64_t k = 0; k * 4 + 3 < count; k++) {
+        size_t n = strcspn(names, " ");
+        if (n && n < sizeof name) {
+            memcpy(name, names, n), name[n] = 0;
+            float q[4];
+            for (int i = 0; i < 4; i++) q[i] = (float)values[k * 4 + i];
+            give(gl.GetUniformLocation(p, name), q);
+        }
+        names += n;
+        while (*names == ' ') names++;
+    }
+}
+
+/* Pinta en la vista `to` la imagen `from` pasada por el efecto. `scene_id` es la vista de
+ * donde salen la distancia de cada punto y la cámara, o 0. */
+bool r3_apply(int64_t id, int64_t from, int64_t second, int64_t to, const char *names, const double *values, int64_t count, int64_t scene_id) {
+    View *v = view_at(to), *s = view_at(scene_id);
     int i = (int)(id & 0xFFFFFFFF) - 1;
     if (!v || id >> 32 != generation || i < 0 || i >= effect_count || !begin()) return fail("ese efecto o esa vista ya no existe");
     U image = image_of(from), other = image_of(second), p = effects[i];
     gl.Disable(SCISSOR), gl.Disable(BLENDING), gl.Disable(DEPTH), gl.Disable(CULL);
     gl.BindFramebuffer(FRAMEBUFFER, v->frame), gl.Viewport(0, 0, v->width, v->height);
     gl.UseProgram(p);
-    gl.ActiveTexture(TEX0 + 1), gl.BindTexture(TEX2D, other ? other : white), gl.ActiveTexture(TEX0), gl.BindTexture(TEX2D, image ? image : white);
-    gl.Uniform1i(gl.GetUniformLocation(p, "image"), 0), gl.Uniform1i(gl.GetUniformLocation(p, "other"), 1);
-    gl.Uniform2f(gl.GetUniformLocation(p, "size"), (float)v->width, (float)v->height);
-    char name[64];
-    for (int64_t k = 0; k * 4 + 3 < count; k++) {
-        size_t n = strcspn(names, " ");
-        if (n && n < sizeof name) {
-            memcpy(name, names, n), name[n] = 0;
-            const double *q = values + k * 4;
-            int where = gl.GetUniformLocation(p, name);
-            /* No se sabe de cuántos números es: el que no calza da un error que se
-             * descarta. */
-            gl.Uniform1f(where, (float)q[0]), gl.Uniform2f(where, (float)q[0], (float)q[1]);
-            gl.Uniform3f(where, (float)q[0], (float)q[1], (float)q[2]), gl.Uniform4f(where, (float)q[0], (float)q[1], (float)q[2], (float)q[3]);
-        }
-        names += n;
-        while (*names == ' ') names++;
+    put_image(3, TEX2D, shadow_map), put_image(2, TEX2D, s ? s->depth : white), put_image(1, TEX2D, other ? other : white), put_image(0, TEX2D, image ? image : white);
+#define U_(name) gl.GetUniformLocation(p, name)
+    gl.Uniform1i(U_("image"), 0), gl.Uniform1i(U_("other"), 1), gl.Uniform1i(U_("depth"), 2), gl.Uniform1i(U_("shadow_map"), 3);
+    gl.Uniform2f(U_("size"), (float)v->width, (float)v->height), gl.Uniform1f(U_("time"), scene.time);
+    if (s) {
+        float back[16];
+        if (invert(back, s->now)) gl.UniformMatrix4fv(U_("back"), 1, 0, back);
+        gl.UniformMatrix4fv(U_("now"), 1, 0, s->now), gl.UniformMatrix4fv(U_("before"), 1, 0, s->before), gl.UniformMatrix4fv(U_("shadow"), 4, 0, scene.spots[0]);
+        gl.Uniform1f(U_("shadow_count"), scene.shadow_strength > 0 ? (float)scene.cascades : 0), gl.Uniform2f(U_("lens"), s->lens[0], s->lens[1]);
+        gl.Uniform3f(U_("eye"), s->eye[0], s->eye[1], s->eye[2]), gl.Uniform3f(U_("sun_way"), scene.sun_way[0], scene.sun_way[1], scene.sun_way[2]);
+        gl.Uniform3f(U_("sun_color"), scene.sun_color[0], scene.sun_color[1], scene.sun_color[2]);
     }
+    give_all(p, names, values, count);
     while (gl.GetError()) {}
     gl.EnableVertexAttribArray(0), gl.BindBuffer(ARRAY, square), gl.VertexAttribPointer(0, 3, FLOATS, 0, 12, NULL);
     gl.DrawArrays(4, 0, 3);
     hand_back();
     return true;
 }
+
+/* ---- Efectos en dibujos 2D ---- */
+
+static const char *SPRITE_VERTEX = "#version 120\nattribute vec3 at; attribute vec2 uv_; varying vec2 uv; void main() { uv = uv_; gl_Position = vec4(at, 1.0); }\n";
+
+int64_t r3_sprite_effect(const char *code) {
+    if (!begin()) return 0;
+    if (effect_generation != generation) effect_count = 0, effect_generation = generation;
+    if (effect_count == 256) return fail("hay demasiados efectos; caben 256"), 0;
+    U program = build("", SPRITE_VERTEX, code);
+    hand_back();
+    if (!program) return 0;
+    effects[effect_count] = program;
+    return generation << 32 | ++effect_count;
+}
+
+/* Dibuja una imagen en la ventana, o en el lienzo donde se esté dibujando. `corners` trae
+ * `x y u v` de cuatro esquinas, en los puntos que usa la ventana (`width` por `height`). */
+bool r3_sprite(int64_t id, int64_t from, int64_t second, const double *corners, int64_t corner_len, double width, double height, const char *names, const double *values, int64_t count, bool add) {
+    int i = (int)(id & 0xFFFFFFFF) - 1;
+    if (corner_len != 16 || id >> 32 != generation || i < 0 || i >= effect_count || !begin()) return fail("ese efecto ya no existe");
+    void *r = vw_renderer();
+    sdl.FlushRenderer(r);
+    U image = image_of(from), other = image_of(second), p = effects[i];
+    /* El lugar y la parte donde dibuja SDL ahora mismo. */
+    int area[4], frame;
+    gl.GetIntegerv(0x8CA6, &frame), gl.GetIntegerv(0x0BA2, area);
+    bool canvas = sdl.GetRenderTarget(r) != NULL;
+    float v[4 * 5];
+    static const int order[4] = {0, 1, 3, 2};
+    for (int k = 0; k < 4; k++) {
+        const double *c = corners + order[k] * 4;
+        float y = (float)(c[1] / height * 2 - 1);
+        v[k * 5] = (float)(c[0] / width * 2 - 1), v[k * 5 + 1] = canvas ? y : -y, v[k * 5 + 2] = 0, v[k * 5 + 3] = (float)c[2], v[k * 5 + 4] = (float)c[3];
+    }
+    gl.Disable(DEPTH), gl.Disable(CULL), gl.Enable(BLENDING), gl.BlendFunc(0x0302, add ? 1 : 0x0303);
+    gl.UseProgram(p);
+    put_image(1, TEX2D, other ? other : white), put_image(0, TEX2D, image ? image : white);
+    gl.Uniform1i(U_("image"), 0), gl.Uniform1i(U_("other"), 1), gl.Uniform1f(U_("time"), scene.time);
+    void *t = from ? vw_texture(from) : NULL;
+    float w = 1, h = 1;
+    if (t) {
+        uint32_t set = sdl.GetTextureProperties(t);
+        w = (float)sdl.GetNumberProperty(set, "SDL.texture.width", 1), h = (float)sdl.GetNumberProperty(set, "SDL.texture.height", 1);
+    }
+    gl.Uniform2f(U_("size"), w, h);
+    give_all(p, names, values, count);
+    static U buffer;
+    static int64_t made;
+    if (made != generation) gl.GenBuffers(1, &buffer), made = generation;
+    gl.BindBuffer(ARRAY, buffer), gl.BufferData(ARRAY, sizeof v, v, 0x88E0);
+    int uv = gl.GetAttribLocation(p, "uv_");
+    gl.EnableVertexAttribArray(0), gl.VertexAttribPointer(0, 3, FLOATS, 0, 20, NULL);
+    if (uv >= 0) gl.EnableVertexAttribArray((U)uv), gl.VertexAttribPointer((U)uv, 2, FLOATS, 0, 20, (void *)12);
+    gl.DrawArrays(5, 0, 4);
+    if (uv >= 0) gl.DisableVertexAttribArray((U)uv);
+    while (gl.GetError()) {}
+    (void)area, (void)frame;
+    hand_back();
+    return true;
+}
+#undef U_

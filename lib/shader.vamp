@@ -14,7 +14,7 @@ import geometry, render3d, window
 extern "render3d.c", "window.c" {
     fn r3_problem() -> text
     fn r3_effect(code: text) -> int
-    fn r3_apply(id: int, from: int, second: int, to: int, names: text, values: list[float]) -> bool
+    fn r3_apply(id: int, from: int, second: int, to: int, names: text, values: list[float], scene: int) -> bool
 }
 
 pub struct Shader {
@@ -31,7 +31,7 @@ pub struct Shader {
         if from.id == to.image().id or other.id == to.image().id { return Error("un efecto no puede leer y escribir la misma imagen; usa otra vista") }
         var numbers: list[float] = []
         for name, v in values { for k in 0..4 { if k < len(v) { numbers.push(v[k]) } else { numbers.push(0) } } }
-        unsafe { if not r3_apply(self.id, from.id, other.id, to.id, values.keys().join(" "), numbers) { return Error(r3_problem()) } }
+        unsafe { if not r3_apply(self.id, from.id, other.id, to.id, values.keys().join(" "), numbers, 0) { return Error(r3_problem()) } }
     }
 }
 

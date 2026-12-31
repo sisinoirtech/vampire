@@ -1,0 +1,131 @@
+---
+import color, geometry, math, render3d, window
+---
+
+// El día y la noche: dónde está el sol, de qué color es la luz y qué se ve en el cielo.
+//
+//   var day = sky.Day(hour: 7, minutes: 20)
+//   day.update(w.dt)
+//   frame.world = day.world()
+
+pub struct Day {
+    // De 0 a 24.
+    hour: float = 12
+    // Cuántos minutos de verdad dura un día entero. 0 detiene el tiempo.
+    minutes: float = 0
+    // Cuántos días han pasado.
+    days: int = 0
+    // Qué tan inclinado va el sol: 0 pasa justo por arriba.
+    tilt: float = 0.45
+    clouds: float = 0.35
+    // La niebla que pone la distancia.
+    haze: float = 0.0015
+
+    fn update(var self, dt: float) {
+        if self.minutes <= 0 { return }
+        self.hour += dt * 24 / (self.minutes * 60)
+        while self.hour >= 24 {
+            self.hour -= 24
+            self.days += 1
+        }
+    }
+    // Hacia dónde está el sol. Sale por `x` positivo.
+    fn sun(self) -> geometry.Vec3 {
+        let a = (self.hour - 6) / 12 * math.PI
+        return geometry.vec3(math.cos(a), math.sin(a) * math.cos(self.tilt), math.sin(a) * math.sin(self.tilt)).normalized()
+    }
+    fn is_night(self) -> bool { return self.sun().y < -0.05 }
+    // "14:30".
+    fn clock(self) -> text {
+        let m = math.floor(self.hour * 60)
+        return "{"{m / 60}".pad_left(2, "0")}:{"{m % 60}".pad_left(2, "0")}"
+    }
+
+    // La luz, el cielo y la niebla de esta hora.
+    fn world(self) -> render3d.World {
+        let s = self.sun()
+        // De noche alumbra la luna, al otro lado del sol.
+        let night = math.clamp(-s.y * 8 + 0.2, 0, 1)
+        let up = math.clamp(s.y * 4, 0, 1)
+        let low = math.clamp(1 - abs(s.y) * 4, 0, 1)
+        let mix = (dark: window.Color, dawn: window.Color, noon: window.Color) => color.lerp(color.lerp(noon, dark, night), dawn, low * (1 - night * 0.6))
+        let horizon = mix(window.rgb(22, 24, 44), window.rgb(235, 150, 100), window.rgb(185, 212, 240))
+        let is_moon = s.y < -0.02
+        let light = if is_moon { s } else { s * -1 }
+        return render3d.World(
+            sun: light,
+            sun_color: if is_moon { window.rgb(140, 160, 215) } else { color.lerp(window.rgb(255, 150, 80), window.rgb(255, 246, 232), up) },
+            sun_power: if is_moon { 0.35 * night } else { math.lerp(0.25, 1, up) * math.clamp((s.y + 0.03) * 20, 0, 1) * (1 - self.clouds * 0.35) },
+            ambient: mix(window.rgb(46, 54, 88), window.rgb(140, 120, 135), window.rgb(140, 165, 200)),
+            ground: mix(window.rgb(24, 26, 38), window.rgb(90, 72, 66), window.rgb(96, 90, 80)),
+            sky_top: mix(window.rgb(6, 8, 24), window.rgb(70, 80, 140), window.rgb(62, 116, 205)),
+            sky_low: horizon,
+            fog: horizon, fog_density: self.haze,
+            atmosphere: s.y > -0.12, clouds: self.clouds, stars: night,
+            moon: if s.y < 0.15 { s * -1 } else { none },
+            exposure: math.lerp(0.8, 1.1, night),
+        )
+    }
+}
+
+// La luz de una hora fija.
+pub fn at_hour(hour: float, clouds: float = 0.35) -> render3d.World { return Day(hour: hour, clouds: clouds).world() }
+
+pub enum Weather { Clear, Cloudy, Rain, Storm, Snow, Fog }
+
+// Cambia el tiempo de a poco: nubes, niebla y luz. La lluvia y la nieve se dibujan con
+// `particles3d`, según `rain` y `snow`.
+pub struct Climate {
+    now: Weather = Weather.Clear
+    // Segundos que demora en cambiar.
+    time: float = 12
+    clouds: float = 0.2
+    haze: float = 0.0012
+    // De 0 a 1.
+    rain: float = 0
+    snow: float = 0
+    wind: float = 0.2
+    // Lo mojado que está todo: baja la aspereza de los materiales. Demora en secarse.
+    wet: float = 0
+    // 1 en el momento de un rayo.
+    flash: float = 0
+    private until: float = 6
+    private seed: float = 0.37
+
+    fn update(var self, dt: float) {
+        let (clouds, haze, rain, snow, wind) = match self.now {
+            Clear: (0.2, 0.0012, 0.0, 0.0, 0.2)
+            Cloudy: (0.75, 0.003, 0.0, 0.0, 0.35)
+            Rain: (0.95, 0.008, 0.7, 0.0, 0.5)
+            Storm: (1.0, 0.012, 1.0, 0.0, 1.0)
+            Snow: (0.85, 0.012, 0.0, 1.0, 0.25)
+            Fog: (0.6, 0.045, 0.0, 0.0, 0.05)
+        }
+        let k = dt / max(self.time, 0.01)
+        self.clouds = math.approach(self.clouds, clouds, k)
+        self.haze = math.approach(self.haze, haze, k * 0.05)
+        self.rain = math.approach(self.rain, rain, k)
+        self.snow = math.approach(self.snow, snow, k)
+        self.wind = math.approach(self.wind, wind, k)
+        self.wet = math.approach(self.wet, if self.rain > 0.1 { 1 } else { 0 }, if self.rain > 0.1 { dt * 0.15 } else { dt * 0.02 })
+        self.flash = max(self.flash - dt * 5, 0.0)
+        if self.now == Weather.Storm {
+            self.until -= dt
+            if self.until <= 0 {
+                self.flash = 1
+                self.seed = math.wrap(self.seed * 7.13 + 0.31, 0, 1)
+                self.until = 3 + self.seed * 9
+            }
+        }
+    }
+    // Le pone el tiempo que hace a un día.
+    fn apply(self, day: Day) -> render3d.World {
+        var d = day
+        d.clouds = self.clouds
+        d.haze = self.haze
+        var w = d.world()
+        w.sun_power *= 1 - self.rain * 0.55
+        if self.flash > 0 { w.ambient = color.lerp(w.ambient, window.rgb(235, 240, 255), self.flash * 0.8) }
+        return w
+    }
+}
