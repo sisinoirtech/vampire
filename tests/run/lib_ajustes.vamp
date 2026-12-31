@@ -1,0 +1,44 @@
+---
+use files
+import settings, savegame, serialize, json
+---
+struct Opciones { volumen: float = 0.8
+    pantalla: bool = true
+    teclas: dict[text, text] = ["saltar": "space"] }
+struct Vieja { volumen: float = 0.8 }
+struct Partida { nombre: text
+    oro: int = 0
+    mapa: text = "aldea" }
+
+molly {
+    let lugar = savegame.Shelf(folder: "prueba_ajustes")
+    var o = settings.open_in(lugar, Opciones())
+    print("{o.value.volumen} {o.is_normal()} {o.update(1)}")
+    o.value.volumen = 0.3
+    print("{o.update(0.1)} {o.update(0.3)} {o.update(0.3)} {o.update(1)} [{o.problem}]")
+    o.value.teclas["saltar"] = "w"
+    print(o.save())
+    var otra = settings.open_in(lugar, Opciones())
+    print("{otra.value} {otra.is_normal()}")
+    otra.reset()
+    print("{otra.is_normal()}")
+
+    // Partidas con versión.
+    try lugar.save_value("uno", Partida(nombre: "Ana", oro: 5), 2)
+    let p: Partida = try lugar.load_value("uno")
+    print("{p} {lugar.saved_at("uno") > 1000000} {lugar.saved_at("nada")}")
+    try lugar.save("antigua", json.parse("\{\"name\": \"Bo\"\}") ?? json.null())
+    let arregla = (d: json.Json, version: int) => {
+        if version >= 1 { return d }
+        return json.from_fields(["nombre": d.get("name") ?? json.null(), "oro": json.from_int(100)])
+    }
+    let q: Partida = try lugar.load_value("antigua", arregla)
+    print(q)
+
+    // Guardado automático en tres lugares.
+    var auto = savegame.AutoSave(shelf: lugar, every: 10, name: "auto")
+    var veces = 0
+    for i in 0..45 { if auto.update(1, () => json.from_int(i)) { veces += 1 } }
+    print("{veces} {len(lugar.list().filter((n) => n.starts_with("auto")))} {auto.latest()?.int() != none} [{auto.problem}]")
+    for n in files.list("prueba_ajustes") ?? [] { try files.delete("prueba_ajustes/{n}") }
+}

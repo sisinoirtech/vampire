@@ -1,0 +1,17 @@
+{"nombre":"Ana \"la\" ñandú\n\u0009🦇","vida":1.5,"clase":{"Mago":[7,"fuego"]},"lugar":{"x":3.0,"y":-4.25},"cosas":[{"nombre":"espada","cuenta":2,"nivel":3},{"nombre":"","cuenta":1,"nivel":3}],"precios":{"pan":3,"té":-1},"mapa":[[[1,2],true],[[3,4],false]],"apodo":"A","raro":null,"color":[1,2,3],"cadena":{"valor":1,"sigue":{"valor":2,"sigue":null}},"par":[9,"z"]}
+true Clase.Mago(7, "fuego") Vec2(x: 3.0, y: -4.25) true ["pan": 3, "té": -1] [(1, 2): true, (3, 4): false] "A" none [1, 2, 3] Nodo(valor: 1, sigue: Nodo(valor: 2, sigue: none)) (9, "z")
+chao
+Bo 7.0 Clase.Nada [Objeto(nombre: "arco", cuenta: 1, nivel: 3)]
+falta el campo `nombre` de `Jugador`
+se esperaba un texto
+`Clase` no tiene el caso `Rey`
+faltan valores
+se esperaba `{`
+falta `,` o `}`
+sobra algo al final
+un `byte` va de 0 a 255
+se esperaba `{`
+[1, none, 3]
+true [0.1,-2.0,1e+300] ["\u0001/"]
+Caja(adentro: Caja(adentro: "ñ🦇"))
+5.0 Vec2(x: 1.0, y: -4.25) true

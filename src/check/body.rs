@@ -1474,7 +1474,7 @@ impl<'d> Body<'d> {
                 }
             }
             ExprKind::Not(e) => make(Kind::Not(Box::new(self.want(e, &Ty::Bool))), Ty::Bool),
-            ExprKind::Try(e) => self.try_expr(e, span),
+            ExprKind::Try(e) => self.try_expr(e, expected, span),
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, expected, span),
         }
     }
@@ -1794,8 +1794,8 @@ impl<'d> Body<'d> {
         Expr { kind: Kind::Dict(out), ty: Ty::Dict(Box::new(k), Box::new(v)), span }
     }
 
-    fn try_expr(&mut self, e: &ast::Expr, span: Span) -> Expr {
-        let v = self.expr(e, None);
+    fn try_expr(&mut self, e: &ast::Expr, expected: Option<&Ty>, span: Span) -> Expr {
+        let v = self.expr(e, asked(e, expected));
         let ty = match &v.ty {
             Ty::Result(t) => (**t).clone(),
             Ty::Bad => return v,
@@ -1833,7 +1833,7 @@ impl<'d> Body<'d> {
                 make(l, r, Ty::Bool)
             }
             BinOp::Default => {
-                let l = self.value(left, None);
+                let l = self.value(left, asked(left, expected));
                 let ty = match &l.ty {
                     Ty::Opt(t) | Ty::Result(t) if **t != Ty::Unit => (**t).clone(),
                     t => {
@@ -2243,6 +2243,24 @@ impl<'d> Body<'d> {
         }
         if let ("native_channel", Some(ty), true) = (text, expected, d.scopes[self.module].bundled) {
             return make(Kind::Builtin("native.channel", vec![]), ty.clone());
+        }
+        // Guardar y leer cualquier valor: el tipo decide cómo.
+        if d.scopes[self.module].bundled {
+            match (text, args) {
+                ("native_write", [a]) => {
+                    let v = self.value(&a.value, None);
+                    return make(Kind::Builtin("native.write", vec![v]), Ty::Text);
+                }
+                ("native_read", _) => {
+                    let args = self.args(text, args, &[Some(Ty::Text)], span);
+                    let ty = match expected.cloned().unwrap_or(Ty::Bad) {
+                        t @ (Ty::Result(_) | Ty::Bad) => t,
+                        t => Ty::Result(Box::new(t)),
+                    };
+                    return make(Kind::Builtin("native.read", args), ty);
+                }
+                _ => {}
+            }
         }
         if let Some((id, params, ret)) = native(text).filter(|_| d.scopes[self.module].bundled) {
             let params: Vec<_> = params.into_iter().map(Some).collect();
@@ -2858,6 +2876,12 @@ fn needs_hint(e: &ast::Expr) -> bool {
 
 /// Compara un tipo con partes por elegir contra uno real, y anota en `types`
 /// las partes que aún no se conocen.
+/// Lo que se espera de un valor sirve para elegir el tipo de la función que lo
+/// entrega, aunque lo entregue opcional o pueda fallar.
+fn asked<'t>(e: &ast::Expr, expected: Option<&'t Ty>) -> Option<&'t Ty> {
+    expected.filter(|_| matches!(e.kind, ExprKind::Call(..) | ExprKind::Method(..)))
+}
+
 fn unify(pattern: &Ty, t: &Ty, types: &mut [Ty]) {
     match (pattern, t) {
         (Ty::Param(i, ..), _) => {

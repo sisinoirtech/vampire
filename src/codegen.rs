@@ -35,6 +35,9 @@ struct Gen<'a> {
     plain: HashMap<Ty, bool>,
     /// Los que se usan como clave de un diccionario.
     keys: BTreeSet<Ty>,
+    /// Funciones para guardar y para leer cada tipo, ya escritas.
+    saved: BTreeSet<(bool, Ty)>,
+    saves: [String; 2],
     temps: usize,
     /// Copias de cada función, una por combinación de tipos, y su número.
     copies: HashMap<(usize, Vec<Ty>), usize>,
@@ -153,6 +156,8 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         types: BTreeSet::new(),
         plain: HashMap::default(),
         keys: BTreeSet::new(),
+        saved: BTreeSet::new(),
+        saves: [String::new(), String::new()],
         temps: 0,
         copies: HashMap::default(),
         queue: vec![],
@@ -190,7 +195,12 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         true => include_str!("../runtime/int_list.c"),
         false => "",
     };
-    let code = format!("{base}\n{types}\n{list}\n{ints}\n{}\n{}\n{}\n{}", g.texts, g.protos, g.lifted, g.out);
+    // Las funciones que guardan valores usan las de los campos, así que van después.
+    let data = match g.saved.is_empty() && !g.out.contains("struct VpRead") && !g.out.contains("wr_") {
+        true => String::new(),
+        false => format!("{}\n{}{}", include_str!("../runtime/data.c"), g.saves[0], g.saves[1]),
+    };
+    let code = format!("{base}\n{types}\n{list}\n{ints}\n{}\n{}\n{data}\n{}\n{}", g.texts, g.protos, g.lifted, g.out);
     let own = |names: &mut dyn Iterator<Item = &'static str>| names.map(c_name).collect();
     // Dos funciones pueden llamarse igual si están en archivos distintos.
     let mut seen: HashMap<&str, usize> = HashMap::default();
@@ -493,6 +503,209 @@ impl Gen<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Escribe las funciones que guardan (`write`) o leen un tipo, y todo lo que
+    /// lleva dentro.
+    fn save(&mut self, t: &Ty, write: bool) {
+        if tag(t).len() == 1 && !matches!(t, Ty::Pointer | Ty::Error) || !self.saved.insert((write, t.clone())) {
+            return;
+        }
+        self.need(t);
+        let (g, c) = (tag(t), c_type(t));
+        let can = |t: &Ty| !matches!(t, Ty::Fn(..) | Ty::Interface(_) | Ty::Pointer);
+        let head = match write {
+            true => format!("static void wr_{g}(VpText **out, {c} v)"),
+            false => format!("static bool rd_{g}(struct VpRead *r, {c} *v)"),
+        };
+        self.saves[0] += &format!("{head};\n");
+        let mut s = String::new();
+        // Un valor tras otro entre corchetes: tuplas y datos de un caso.
+        let row = |types: &[Ty], at: &str| -> (String, String) {
+            let (mut w, mut r) = (String::from("vp_puts(out, \"[\");"), String::new());
+            r += &format!("int got = 0; bool first = true; if (vd_open(r, '[')) {{ do {{ ");
+            for (j, t) in types.iter().enumerate() {
+                let v = tag(t);
+                w += &format!(" {} wr_{v}(out, v.{at}m{j});", if j > 0 { "vp_puts(out, \",\");" } else { "" });
+                r += &format!("if (!vd_more(r, &first, ']') || !rd_{v}(r, &v->{at}m{j})) break; got++; ");
+            }
+            w += " vp_puts(out, \"]\");";
+            r += "if (vd_more(r, &first, ']')) vd_bad(r, \"sobran valores\", \"\", \"\"); if (r->problem) break; ok = true; } while (0); } ";
+            r += "if (!ok) { if (!r->problem) vd_bad(r, \"faltan valores\", \"\", \"\"); ";
+            for (j, t) in types.iter().enumerate() {
+                r += &format!("if (got > {j}) drop_{}(v->{at}m{j}); ", tag(t));
+            }
+            (w, r + "} ")
+        };
+        match t {
+            Ty::List(e) | Ty::Array(e, _) => {
+                self.save(e, write);
+                let (x, xc) = (tag(e), c_type(e));
+                let fixed = if let Ty::Array(_, n) = t { Some(*n) } else { None };
+                match (write, fixed) {
+                    (true, None) => s += &format!("vp_puts(out, \"[\"); for (int64_t i = 0; i < v->len; i++) {{ if (i) vp_puts(out, \",\"); wr_{x}(out, v->data[i]); }} vp_puts(out, \"]\");"),
+                    (true, Some(n)) => s += &format!("vp_puts(out, \"[\"); for (int i = 0; i < {n}; i++) {{ if (i) vp_puts(out, \",\"); wr_{x}(out, v.v[i]); }} vp_puts(out, \"]\");"),
+                    (false, None) => s += &format!(
+                        "if (!vd_open(r, '[')) return false; struct {g} *l = new_{g}(0); bool first = true; \
+                         while (vd_more(r, &first, ']')) {{ {xc} x; if (!rd_{x}(r, &x)) break; add_{g}(l, x); }} \
+                         if (r->problem) return drop_{g}(l), false; return *v = l, true;"
+                    ),
+                    (false, Some(n)) => s += &format!(
+                        "if (!vd_open(r, '[')) return false; int n = 0; bool first = true; \
+                         while (vd_more(r, &first, ']')) {{ if (n == {n}) {{ vd_bad(r, \"sobran valores en un array\", \"\", \"\"); break; }} if (!rd_{x}(r, &v->v[n])) break; n++; }} \
+                         if (!r->problem && n == {n}) return true; while (n) drop_{x}(v->v[--n]); return vd_bad(r, \"faltan valores en un array\", \"\", \"\");"
+                    ),
+                }
+            }
+            Ty::Dict(k, e) => {
+                self.save(k, write);
+                self.save(e, write);
+                let (kt, x, kc, xc) = (tag(k), tag(e), c_type(k), c_type(e));
+                // Con claves de texto es un objeto; con otras, una lista de pares.
+                let named = **k == Ty::Text;
+                let (open, close) = if named { ('{', '}') } else { ('[', ']') };
+                if write {
+                    let pair = match named {
+                        true => format!("wr_t(out, v->items[i].k); vp_puts(out, \":\"); wr_{x}(out, v->items[i].v);"),
+                        false => format!("vp_puts(out, \"[\"); wr_{kt}(out, v->items[i].k); vp_puts(out, \",\"); wr_{x}(out, v->items[i].v); vp_puts(out, \"]\");"),
+                    };
+                    s += &format!("vp_puts(out, \"{open}\"); bool first = true; for (int64_t i = 0; i < v->used; i++) {{ if (!v->items[i].live) continue; if (!first) vp_puts(out, \",\"); first = false; {pair} }} vp_puts(out, \"{close}\");");
+                } else {
+                    let pair = match named {
+                        true => format!("if (!vd_key(r, &k)) break; if (!rd_{x}(r, &x)) {{ drop_t(k); break; }}"),
+                        false => format!(
+                            "bool one = true; if (!vd_open(r, '[') || !vd_more(r, &one, ']') || !rd_{kt}(r, &k)) break; \
+                             if (!vd_more(r, &one, ']') || !rd_{x}(r, &x)) {{ drop_{kt}(k); break; }} \
+                             if (vd_more(r, &one, ']') || r->problem) {{ vd_bad(r, \"un par lleva dos valores\", \"\", \"\"); drop_{kt}(k); drop_{x}(x); break; }}"
+                        ),
+                    };
+                    s += &format!(
+                        "if (!vd_open(r, '{open}')) return false; struct {g} *d = new_{g}(0); bool first = true; \
+                         while (vd_more(r, &first, '{close}')) {{ {kc} k; {xc} x; {pair} put_{g}(&d, k, x); }} \
+                         if (r->problem) return drop_{g}(d), false; return *v = d, true;"
+                    );
+                }
+            }
+            Ty::Opt(e) if can(e) => {
+                self.save(e, write);
+                let x = tag(e);
+                // Un opcional dentro de otro va entre corchetes, para distinguirlos.
+                let twice = matches!(**e, Ty::Opt(_));
+                s += &match (write, twice) {
+                    (true, false) => format!("if (v.has) wr_{x}(out, v.v); else vp_puts(out, \"null\");"),
+                    (true, true) => format!("if (v.has) {{ vp_puts(out, \"[\"); wr_{x}(out, v.v); vp_puts(out, \"]\"); }} else vp_puts(out, \"null\");"),
+                    (false, false) => format!("memset(v, 0, sizeof *v); if (vd_word(r, \"null\")) return true; return v->has = rd_{x}(r, &v->v);"),
+                    (false, true) => format!("memset(v, 0, sizeof *v); if (vd_word(r, \"null\")) return true; if (!vd_open(r, '[') || !rd_{x}(r, &v->v)) return false; r->depth--; return v->has = vd_eat(r, ']') || vd_bad(r, \"falta `]`\", \"\", \"\");"),
+                };
+            }
+            Ty::Boxed(e) => {
+                self.save(e, write);
+                let (x, xc) = (tag(e), c_type(e));
+                s += &match write {
+                    true => format!("wr_{x}(out, *peek_{g}(v));"),
+                    false => format!("{xc} x; return rd_{x}(r, &x) ? (*v = box_{g}(x), true) : false;"),
+                };
+            }
+            Ty::Struct(i, args) => {
+                let p = self.p;
+                let def = &p.structs[*i];
+                let fields = self.fields(t);
+                for (_, t) in fields.iter().filter(|f| can(&f.1)) {
+                    self.save(t, write);
+                }
+                if def.tuple {
+                    let types: Vec<Ty> = fields.iter().map(|f| f.1.clone()).collect();
+                    let (w, r) = row(&types, "");
+                    s += &if write { w } else { format!("bool ok = false; {r} return ok;") };
+                } else if write {
+                    s += "vp_puts(out, \"{\"); ";
+                    for (n, (j, (name, t))) in fields.iter().enumerate().filter(|f| can(&f.1 .1)).enumerate() {
+                        let label = format!("{}\"{name}\":", if n > 0 { "," } else { "" });
+                        s += &format!("vp_puts(out, {}); wr_{}(out, v.m{j}); ", c_string(&label), tag(t));
+                    }
+                    s += "vp_puts(out, \"}\");";
+                } else {
+                    let n = fields.len().max(1);
+                    s += &format!("bool got[{n}]; memset(got, 0, sizeof got); bool first = true; if (!vd_open(r, '{{')) return false; ");
+                    s += "while (vd_more(r, &first, '}')) { VpText *k; if (!vd_key(r, &k)) break; int j = -1; ";
+                    for (j, (name, _)) in fields.iter().enumerate().filter(|f| can(&f.1 .1)) {
+                        s += &format!("if (vd_is(k, {})) j = {j}; else ", c_string(name));
+                    }
+                    s += "{} drop_t(k); switch (j) { ";
+                    for (j, (_, t)) in fields.iter().enumerate().filter(|f| can(&f.1 .1)) {
+                        let x = tag(t);
+                        s += &format!("case {j}: if (got[{j}]) drop_{x}(v->m{j}); got[{j}] = rd_{x}(r, &v->m{j}); break; ");
+                    }
+                    s += "default: vd_skip(r); } } ";
+                    // Lo que falta toma su valor inicial, como al crear uno nuevo.
+                    for (j, (name, t)) in fields.iter().enumerate() {
+                        let field = &def.fields[j];
+                        let value = match (field.default, t) {
+                            (Some(f), _) => format!("{}()", self.func_name(f, args)),
+                            (None, Ty::Opt(_)) => "0".into(),
+                            _ => {
+                                let of = format!("` de `{}`", def.name);
+                                s += &format!("if (!r->problem && !got[{j}]) vd_bad(r, \"falta el campo `\", {}, {}); ", c_string(name), c_string(&of));
+                                continue;
+                            }
+                        };
+                        let set = match (t, value.as_str()) {
+                            (Ty::Boxed(_), _) => format!("v->m{j} = box_{}({value})", tag(t)),
+                            (_, "0") => format!("memset(&v->m{j}, 0, sizeof v->m{j})"),
+                            _ => format!("v->m{j} = {value}"),
+                        };
+                        s += &format!("if (!r->problem && !got[{j}]) {set}, got[{j}] = true; ");
+                    }
+                    s += "if (!r->problem) return true; ";
+                    for (j, (_, t)) in fields.iter().enumerate() {
+                        s += &format!("if (got[{j}]) drop_{}(v->m{j}); ", tag(t));
+                    }
+                    s += "return false;";
+                }
+            }
+            Ty::Enum(i, _) => {
+                let name = self.p.enums[*i].name;
+                let cases = self.cases(t);
+                for t in cases.iter().flat_map(|c| &c.1) {
+                    self.save(t, write);
+                }
+                if write {
+                    s += "switch (v.tag) { ";
+                    for (k, (name, data)) in cases.iter().enumerate() {
+                        s += &match data.is_empty() {
+                            true => format!("case {k}: vp_puts(out, {}); break; ", c_string(&format!("\"{name}\""))),
+                            false => {
+                                let w = row(data, &format!("u.c{k}.")).0;
+                                format!("case {k}: vp_puts(out, {}); {w} vp_puts(out, \"}}\"); break; ", c_string(&format!("{{\"{name}\":")))
+                            }
+                        };
+                    }
+                    s += "}";
+                } else {
+                    s += "memset(v, 0, sizeof *v); VpText *k; bool ok = false, data = vd_peek(r) == '{'; ";
+                    s += "if (data ? !vd_open(r, '{') || !vd_key(r, &k) : !rd_t(r, &k)) return false; int c = -1; ";
+                    for (k, (name, _)) in cases.iter().enumerate() {
+                        s += &format!("if (vd_is(k, {})) c = {k}; else ", c_string(name));
+                    }
+                    s += &format!("vd_bad(r, \"`{name}` no tiene el caso `\", k->data ? \"\" : \"\", \"\"), vp_put(&r->problem, k->data, k->len), vp_puts(&r->problem, \"`\"); drop_t(k); v->tag = c; switch (c) {{ ");
+                    for (k, (_, data)) in cases.iter().enumerate() {
+                        s += &match data.is_empty() {
+                            true => format!("case {k}: ok = !data || vd_bad(r, \"ese caso no lleva datos\", \"\", \"\"); break; "),
+                            false => {
+                                let r = row(data, &format!("u.c{k}.")).1;
+                                format!("case {k}: if (!data) {{ vd_bad(r, \"a ese caso le faltan sus datos\", \"\", \"\"); break; }} {{ {r} }} break; ")
+                            }
+                        };
+                    }
+                    s += "} if (ok && data) { r->depth--; ok = vd_eat(r, '}'); if (!ok) drop_";
+                    s += &format!("{g}(*v), vd_bad(r, \"falta `}}`\", \"\", \"\"); }} return ok;");
+                }
+            }
+            // Una función o un puntero no se pueden guardar.
+            _ if write => s += "(void)v, vp_puts(out, \"null\");",
+            _ => s += "(void)v; return vd_bad(r, \"una función o un puntero no se pueden leer\", \"\", \"\");",
+        }
+        self.saves[1] += &format!("{head} {{ {s} }}\n");
     }
 
     /// Una plantilla sin su comentario, y sin las copias si no hay tareas.
@@ -2349,6 +2562,30 @@ static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g
                 self.release(owned);
                 return n;
             }
+        }
+        if let ("native.write", [x]) = (name, args) {
+            self.save(&x.ty, true);
+            let out = self.temp(&Ty::Text, "vp_text_new(\"\", 0)");
+            self.pending.push((out.clone(), Ty::Text));
+            let (v, owned) = self.lend(&[x]);
+            put!(self, "wr_{}(&{out}, {});", tag(&x.ty), v[0]);
+            self.release(owned);
+            self.pending.pop();
+            return out;
+        }
+        if let ("native.read", [x]) = (name, args) {
+            let Ty::Result(t) = &e.ty else { unreachable!() };
+            self.save(t, false);
+            let (v, owned) = self.lend(&[x]);
+            let c = self.ty(&e.ty);
+            self.temps += 1;
+            let out = format!("t{}", self.temps);
+            put!(self, "{c} {out};\n{{ struct VpRead r = {{ {0}->data, {0}->data + {0}->len, NULL, 0 }};", v[0]);
+            put!(self, "{out}.ok = rd_{}(&r, &{out}.v);", tag(t));
+            put!(self, "if ({out}.ok && vd_peek(&r)) {{ drop_{}({out}.v); {out}.ok = vd_bad(&r, \"sobra algo al final\", \"\", \"\"); }}", tag(t));
+            put!(self, "if (!{out}.ok) {out}.err = r.problem; }}");
+            self.release(owned);
+            return out;
         }
         if let ("print", [x]) = (name, args) {
             if x.ty != Ty::Text {

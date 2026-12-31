@@ -1,0 +1,61 @@
+---
+import serialize, json, geometry
+---
+enum Clase { Guerrero, Mago(mana: int, escuela: text), Nada }
+struct Objeto {
+    nombre: text
+    cuenta: int = 1
+    nivel: int = 3
+}
+struct Nodo {
+    valor: int
+    sigue: Nodo? = none
+}
+struct Jugador {
+    nombre: text
+    vida: float = 100
+    clase: Clase = Clase.Nada
+    lugar: geometry.Vec2 = geometry.Vec2()
+    cosas: list[Objeto] = []
+    precios: dict[text, int] = []
+    mapa: dict[(int, int), bool] = []
+    apodo: text? = none
+    raro: int? = none
+    color: array[byte, 3] = [1, 2, 3]
+    cadena: Nodo? = none
+    al_morir: fn() = () => print("chao")
+    par: (int, text) = (1, "a")
+}
+fn lee(s: text) -> Jugador or Error { return serialize.from_text(s) }
+struct Caja[T] { adentro: T }
+
+molly {
+    let j = Jugador(
+        nombre: "Ana \"la\" ñandú\n\t🦇", vida: 1.5, clase: Clase.Mago(7, "fuego"), lugar: geometry.vec2(3, -4.25), cosas: [Objeto(nombre: "espada", cuenta: 2), Objeto(nombre: "")],
+        precios: ["pan": 3, "té": -1], mapa: [(1, 2): true, (3, 4): false], apodo: "A", cadena: Nodo(valor: 1, sigue: Nodo(valor: 2)), par: (9, "z"),
+    )
+    let t = serialize.to_text(j)
+    print(t)
+    let k: Jugador = serialize.from_text(t) ?? panic("no se leyó")
+    print("{k.nombre == j.nombre} {k.clase} {k.lugar} {k.cosas == j.cosas} {k.precios} {k.mapa} {k.apodo} {k.raro} {k.color} {k.cadena} {k.par}")
+    k.al_morir()
+
+    // Una partida vieja: faltan campos, sobran otros y hay espacios.
+    let vieja: Jugador = serialize.from_text(" \{ \"nombre\" : \"Bo\", \"ya_no\": [1, \{\"a\": null\}], \"cosas\": [\{\"nombre\": \"arco\"\}], \"vida\": 7 \} ") ?? panic("no se leyó")
+    print("{vieja.nombre} {vieja.vida} {vieja.clase} {vieja.cosas}")
+
+    // Los errores dicen qué pasó.
+    for s in ["\{\}", "\{\"nombre\": 3\}", "\{\"nombre\": \"a\", \"clase\": \"Rey\"\}", "\{\"nombre\": \"a\", \"clase\": \{\"Mago\": [1]\}\}", "\{\"nombre\": \"a\", \"cosas\": [1]\}", "\{\"nombre\": \"a\"", "\{\"nombre\": \"a\"\} x", "\{\"nombre\": \"a\", \"color\": [1, 2, 300]\}", ""] { print(lee(s).error()?.message ?? "bien") }
+
+    // Tipos sueltos.
+    let n: list[int?] = serialize.from_text("[1, null, 3.0]") ?? []
+    print(n)
+    let raro: float = serialize.from_text(serialize.to_text(1.0 / 0.0)) ?? 0
+    print("{raro > 1} {serialize.to_text([0.1, -2, 1e300])} {serialize.to_text(["\u{1}/"])}")
+    let c: Caja[Caja[text]] = serialize.from_text("\{\"adentro\": \{\"adentro\": \"\\u00f1\\ud83e\\udd87\"\}\}") ?? panic("no")
+    print(c)
+
+    // Cambiar algunos campos.
+    let otro = serialize.patched(j, json.parse("\{\"vida\": 5, \"lugar\": \{\"x\": 1\}\}") ?? json.null()) ?? j
+    print("{otro.vida} {otro.lugar} {otro.nombre == j.nombre}")
+}

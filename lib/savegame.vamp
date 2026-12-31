@@ -1,6 +1,6 @@
 ---
 use files
-import json
+import json, serialize
 ---
 
 // Guarda y carga partidas y preferencias, en la carpeta que el sistema tiene
@@ -41,6 +41,25 @@ pub struct Shelf {
         return read(path)
     }
 
+    // Guarda un `struct` cualquiera, con la versión del juego.
+    fn save_value[T](self, name: text, value: T, version: int = 1) -> none or Error {
+        try self.save(name, json.from_fields(["version": json.from_int(version), "data": serialize.to_json(value)]))
+    }
+    // Lo lee. Los campos nuevos toman su valor inicial. Si algo cambió de verdad, `upgrade`
+    // recibe los datos y la versión con que se guardaron, y entrega los datos arreglados.
+    //   let p: Player = try shelf.load_value("partida 1", (data, version) => ...)
+    fn load_value[T](self, name: text, upgrade: (fn(json.Json, int) -> json.Json)? = none) -> T or Error {
+        let j = try self.load(name)
+        var data = j.get("data") ?? j
+        if let fix = upgrade { data = fix(data, j.get("version")?.int() ?? 0) }
+        return serialize.from_json(data)
+    }
+    // Cuándo se guardó, en segundos desde 1970; 0 si no se sabe.
+    fn saved_at(self, name: text) -> float {
+        if let path = self.file(name) { return files.modified(path) ?? 0 }
+        return 0
+    }
+
     fn has(self, name: text) -> bool { return files.exists((self.file(name)) ?? "") }
 
     // Los nombres de las guardadas, la más nueva primero.
@@ -65,5 +84,40 @@ pub fn new(game: text) -> Shelf {
         let base = sys_data_folder()
         if base == "" { return Shelf(folder: game) }
         return Shelf(folder: base + "/" + game)
+    }
+}
+
+// Guarda solo cada cierto tiempo, en varios lugares que se turnan: si uno sale mal, quedan
+// los otros.
+//   var auto = savegame.AutoSave(shelf: shelf, every: 120)
+//   if auto.update(w.dt, () => serialize.to_json(game)) { toast.show("Guardado") }
+pub struct AutoSave {
+    shelf: Shelf
+    every: float = 180
+    slots: int = 3
+    name: text = "automática"
+    // Por qué no se pudo la última vez, o "".
+    problem: text = ""
+    private left: float = -1
+    private next: int = 0
+
+    // `data` se pide solo cuando toca guardar. `true` si guardó.
+    fn update(var self, dt: float, data: fn() -> json.Json) -> bool {
+        if self.left < 0 { self.left = self.every }
+        self.left -= dt
+        if self.left > 0 { return false }
+        return self.now(data())
+    }
+    // Guarda ahora: al cambiar de zona o antes de un jefe.
+    fn now(var self, data: json.Json) -> bool {
+        self.left = self.every
+        self.next = self.next % self.slots + 1
+        self.problem = self.shelf.save("{self.name} {self.next}", data).error()?.message ?? ""
+        return self.problem == ""
+    }
+    // La más nueva que se pueda leer.
+    fn latest(self) -> json.Json? {
+        for n in self.shelf.list() { if n.starts_with(self.name) { if let j = self.shelf.load(n) { return j } } }
+        return none
     }
 }

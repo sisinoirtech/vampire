@@ -1,0 +1,63 @@
+---
+use files
+import json, savegame, serialize
+---
+
+// Los ajustes del jugador: gráficos, sonido, teclas. Son un `struct` cualquiera, y se guardan
+// solos cuando cambian.
+//
+//   struct Options { volume: float = 0.8  fullscreen: bool = true  controls: json.Json = json.null() }
+//   var options = settings.open("Mi Juego", Options())
+//   options.value.volume = 0.5
+//   options.update(w.dt)          // guarda medio segundo después del último cambio
+//   options.reset()               // vuelve a los de fábrica
+
+pub struct Settings[T] {
+    value: T
+    // Los de fábrica.
+    normal: T
+    // Si no se pudo guardar, por qué.
+    problem: text = ""
+    private shelf: savegame.Shelf
+    private name: text
+    private saved: text
+    private seen: text
+    private wait: float = 0
+
+    // Va en cada cuadro. `true` cuando guarda.
+    fn update(var self, dt: float) -> bool {
+        self.wait -= dt
+        let now = serialize.to_text(self.value)
+        if now != self.seen {
+            self.seen = now
+            self.wait = 0.5
+        }
+        if now == self.saved or self.wait > 0 { return false }
+        return self.save()
+    }
+    // Guarda ahora mismo: al cerrar el juego.
+    fn save(var self) -> bool {
+        let now = serialize.to_text(self.value)
+        if let e = self.shelf.save(self.name, serialize.to_json(self.value)).error() {
+            self.problem = e.message
+            self.saved = now
+            return false
+        }
+        self.problem = ""
+        self.saved = now
+        self.seen = now
+        return true
+    }
+    fn reset(var self) { self.value = self.normal }
+    fn is_normal(self) -> bool { return serialize.to_text(self.value) == serialize.to_text(self.normal) }
+}
+
+// `normal` son los ajustes de fábrica. Los que se agreguen después aparecen con su valor
+// inicial, y si el archivo está dañado se empieza de nuevo.
+pub fn open[T](game: text, normal: T, name: text = "ajustes") -> Settings[T] { return open_in(savegame.new(game), normal, name) }
+pub fn open_in[T](shelf: savegame.Shelf, normal: T, name: text = "ajustes") -> Settings[T] {
+    var value = normal
+    if let data = shelf.load(name) { if let v = serialize.patched(normal, data) { value = v } }
+    let now = serialize.to_text(value)
+    return Settings(value: value, normal: normal, shelf: shelf, name: name, saved: now, seen: now)
+}

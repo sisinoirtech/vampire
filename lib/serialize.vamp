@@ -1,0 +1,35 @@
+---
+import json
+---
+
+// Guarda cualquier valor como texto y lo vuelve a leer, sin escribir cómo: un `struct` con
+// listas, diccionarios, opcionales y `enum` adentro. Es JSON, así que se puede abrir y
+// corregir a mano.
+//
+//   let content = serialize.to_text(player)
+//   let again: Player = try serialize.from_text(content)
+//
+// Si al leer falta un campo toma su valor inicial, y si sobra se ignora: así las partidas
+// viejas siguen sirviendo cuando el juego cambia. Las funciones y los punteros no se guardan.
+
+pub fn to_text[T](value: T) -> text { return native_write(value) }
+pub fn from_text[T](content: text) -> T or Error { return native_read(content) }
+
+// Pasando por `json.Json`, para mirar o cambiar los datos antes de leerlos.
+pub fn to_json[T](value: T) -> json.Json { return json.parse(native_write(value)) ?? json.null() }
+pub fn from_json[T](data: json.Json) -> T or Error { return native_read(data.write()) }
+
+// Con sangría, para archivos que alguien va a leer.
+pub fn to_pretty[T](value: T) -> text { return to_json(value).pretty() }
+
+// Otro valor igual con algunos campos cambiados, a partir de JSON: ["vida": 50]. Para
+// consolas, editores y ajustes.
+pub fn patched[T](value: T, changes: json.Json) -> T or Error { return native_read(merge(to_json(value), changes).write()) }
+fn merge(a: json.Json, b: json.Json) -> json.Json {
+    let x = a.fields()
+    let y = b.fields()
+    if len(x) == 0 or len(y) == 0 { return b }
+    var out = x
+    for name, v in y { out[name] = if let old = x[name] { merge(old, v) } else { v } }
+    return json.from_fields(out)
+}

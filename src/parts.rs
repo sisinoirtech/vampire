@@ -194,6 +194,11 @@ fn table(name: &str, funcs: &[&str], is_new: impl Fn(&str) -> bool) -> String {
     out + "{0}};\n"
 }
 
+/// Una función que guarda o lee valores de un tipo.
+fn is_data(name: &str) -> bool {
+    ["rd_", "wr_", "vd_"].iter().any(|p| name.starts_with(p))
+}
+
 impl Parts {
     /// Todas las partes del programa. La primera es la biblioteca de ejecución y
     /// la última, la tabla que dice dónde está cada función.
@@ -273,7 +278,7 @@ impl Parts {
                 for &j in self.index.get(w.as_str()).into_iter().flatten() {
                     match self.items[j].kind {
                         Kind::Inner => todo.push(j),
-                        Kind::Copy if w.starts_with("text$") => todo.push(j),
+                        Kind::Copy if w.starts_with("text$") || is_data(w) => todo.push(j),
                         Kind::Func => drop(names.insert(w.clone())),
                         // `wrap$f` también usa `f`.
                         Kind::Wrap => drop(names.insert(w[w.find('$').unwrap() + 1..].to_string())),
@@ -348,7 +353,10 @@ impl Parts {
             code += &runtime(self.tasks).items[b].1;
             code.push('\n');
         }
-        copies.iter().for_each(|i| put(&mut code, &self.items[*i]));
+        // Las que leen valores llaman a funciones del programa: van después de
+        // declararlas.
+        let (late, early): (Vec<usize>, Vec<usize>) = copies.iter().partition(|i| is_data(&self.items[**i].name));
+        early.iter().for_each(|i| put(&mut code, &self.items[*i]));
         for &i in &decls {
             let t = &self.items[i];
             if t.kind == Kind::Func {
@@ -359,6 +367,7 @@ impl Parts {
                 writeln!(code, "extern VpFn {};", t.name).unwrap();
             }
         }
+        late.iter().for_each(|i| put(&mut code, &self.items[*i]));
         // Las funciones guardadas como valor van después de la que las crea.
         for &i in &inner {
             let t = &self.items[i];

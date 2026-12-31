@@ -1,0 +1,8 @@
+0.8 true false
+false false true false []
+true
+Opciones(volumen: 0.3, pantalla: true, teclas: ["saltar": "w"]) false
+true
+Partida(nombre: "Ana", oro: 5, mapa: "aldea") true 0.0
+Partida(nombre: "Bo", oro: 100, mapa: "aldea")
+4 3 true []
