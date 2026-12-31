@@ -626,7 +626,8 @@ impl Build {
     fn new(flags: &[&str]) -> Build {
         let extra = std::env::var("VAMPIRE_CFLAGS").unwrap_or_default();
         let extra: Vec<String> = extra.split_whitespace().map(String::from).collect();
-        let basic = ["-std=gnu11", "-w", "-fno-strict-aliasing"];
+        // Sin juntar cuentas: cada procesador las redondearía distinto.
+        let basic = ["-std=gnu11", "-w", "-fno-strict-aliasing", "-ffp-contract=off"];
         let flags = basic.iter().chain(flags).map(|f| f.to_string()).chain(extra.iter().cloned()).collect();
         Build { cc: c_compiler(), flags, extra, store: cache::dir().filter(|d| cache::prepare(d)), dir: None }
     }

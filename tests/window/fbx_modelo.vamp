@@ -3,7 +3,10 @@ use files
 import render3d, fbx
 ---
 molly {
-    if let w = render3d.open("Prueba", 100, 80) { w.next_frame() } else {
+    if let abierta = render3d.open("Prueba", 100, 80) {
+        var w = abierta
+        w.next_frame()
+    } else {
         print("sin OpenGL")
         return
     }

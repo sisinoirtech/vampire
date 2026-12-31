@@ -123,9 +123,10 @@ fn uses_tasks(sources: &[Source]) -> bool {
 /// algo en los programas con tareas.
 pub fn runtime(tasks: bool) -> String {
     let base = include_str!("../runtime/base.c");
+    let math = include_str!("../runtime/math.c");
     match tasks {
-        true => base.replace("VP_LOCAL ", "_Thread_local ") + include_str!("../runtime/tasks.c"),
-        false => base.replace("VP_LOCAL ", ""),
+        true => base.replace("VP_LOCAL ", "_Thread_local ") + math + include_str!("../runtime/tasks.c"),
+        false => base.replace("VP_LOCAL ", "") + math,
     }
 }
 
@@ -2718,6 +2719,9 @@ static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g
                 return self.channel(item);
             }
             "native.cores" => "vp_cores()".into(),
+            "native.sin" | "native.cos" | "native.pow" | "native.atan2" | "native.log" => {
+                format!("vm_{}({})", &name[7..], v.join(", "))
+            }
             _ if name.starts_with("native.") => format!("{}({})", &name[7..], v.join(", ")),
             // Las demás funciones de `text` se llaman igual en la biblioteca.
             _ => format!("vp_{}({})", name.replace('.', "_"), v.join(", ")),
