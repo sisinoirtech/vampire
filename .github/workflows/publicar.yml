@@ -1,0 +1,157 @@
+name: Publicar
+
+# Arma los instaladores y los prueba en equipos limpios. Con una etiqueta `v1.2.3`,
+# además los publica.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths: [install.sh, install.ps1, .github/workflows/publicar.yml]
+
+permissions:
+  contents: read
+
+env:
+  SDL: 3.4.0
+
+jobs:
+  sdl-linux:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, name: linux-x64 }
+          - { runner: ubuntu-22.04-arm, name: linux-arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      # Con todo lo que SDL sabe usar; al ejecutarse toma solo lo que haya en el equipo.
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq cmake ninja-build libasound2-dev libpulse-dev libpipewire-0.3-dev libjack-dev libsndio-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libdrm-dev libgbm-dev libgl1-mesa-dev libgles2-mesa-dev libegl1-mesa-dev libdbus-1-dev libibus-1.0-dev libudev-dev \
+            libwayland-dev libdecor-0-dev libusb-1.0-0-dev liburing-dev
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-$SDL.tar.gz | tar -xz
+          cmake -S SDL3-$SDL -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF
+          cmake --build build
+          mkdir -p "sdl/${{ matrix.name }}"
+          cp -L build/libSDL3.so.0 "sdl/${{ matrix.name }}/"
+          strip --strip-unneeded "sdl/${{ matrix.name }}/libSDL3.so.0"
+      - uses: actions/upload-artifact@v4
+        with: { name: "sdl-${{ matrix.name }}", path: sdl }
+
+  armar:
+    needs: sdl-linux
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, name: linux-x64, rust: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-24.04-arm, name: linux-arm64, rust: aarch64-unknown-linux-musl }
+          - { runner: macos-latest, name: macos-arm64, rust: aarch64-apple-darwin }
+          - { runner: macos-latest, name: macos-x64, rust: x86_64-apple-darwin }
+          - { runner: windows-latest, name: windows-x64, rust: x86_64-pc-windows-msvc }
+          - { runner: windows-latest, name: windows-arm64, rust: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      # Sin depender de nada más en el equipo de quien lo instala.
+      RUSTFLAGS: ${{ startsWith(matrix.name, 'windows') && '-C target-feature=+crt-static' || '' }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.rust }} && cargo build --release --locked --target ${{ matrix.rust }}
+      - uses: actions/download-artifact@v4
+        with: { pattern: sdl-*, merge-multiple: true, path: paquete/sdl }
+      - run: |
+          mkdir -p paquete/bin listo
+          cp target/${{ matrix.rust }}/release/vampire paquete/bin/ 2>/dev/null || cp target/${{ matrix.rust }}/release/vampire.exe paquete/bin/
+          cp LICENSE paquete/LICENSE.txt
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd paquete && 7z a -tzip ../listo/vampire-${{ matrix.name }}.zip . > /dev/null)
+          else
+            tar -czf listo/vampire-${{ matrix.name }}.tar.gz -C paquete .
+          fi
+          ls -la listo
+      - uses: actions/upload-artifact@v4
+        with: { name: "vampire-${{ matrix.name }}", path: listo }
+
+  juntar:
+    needs: armar
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: vampire-*, merge-multiple: true, path: todo }
+      # La extensión de VS Code, para instalarla con «Install from VSIX».
+      - run: |
+          cd editors/vscode
+          npm ci
+          npx --yes @vscode/vsce package --out ../../todo/vampire-vscode.vsix
+      - run: cd todo && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: { name: publicar, path: todo }
+
+  # En un Linux recién instalado, sin Rust, sin gcc y sin SDL.
+  probar-linux:
+    needs: juntar
+    runs-on: ubuntu-latest
+    container: debian:12-slim
+    timeout-minutes: 15
+    steps:
+      - run: apt-get update -q && apt-get install -yq curl ca-certificates
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: publicar, path: todo }
+      - run: |
+          export HOME=/root
+          VAMPIRE_FROM="$PWD/todo" sh install.sh
+          . /root/.profile
+          ! command -v gcc
+          sh tests/instalado.sh
+
+  probar-mac:
+    needs: juntar
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: publicar, path: todo }
+      - run: |
+          VAMPIRE_FROM="$PWD/todo" sh install.sh
+          . ~/.profile
+          sh tests/instalado.sh
+
+  probar-windows:
+    needs: juntar
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: publicar, path: todo }
+      # Sin gcc ni clang en el PATH, como un Windows cualquiera.
+      - shell: powershell
+        run: |
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:VAMPIRE_FROM = "$PWD\todo"
+          Get-Content -Raw -Encoding UTF8 install.ps1 | Invoke-Expression
+          if (Get-Command gcc, clang -ErrorAction SilentlyContinue) { throw 'quedó un compilador en el PATH' }
+          & "C:\Program Files\Git\bin\sh.exe" tests/instalado.sh
+          if ($LASTEXITCODE) { exit 1 }
+
+  publicar:
+    needs: [probar-linux, probar-mac, probar-windows]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: publicar, path: todo }
+      - run: gh release create "$GITHUB_REF_NAME" todo/* --repo "$GITHUB_REPOSITORY" --title "Vampire ${GITHUB_REF_NAME#v}" --generate-notes
+        env: { GH_TOKEN: "${{ github.token }}" }

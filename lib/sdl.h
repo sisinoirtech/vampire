@@ -36,7 +36,11 @@ static char message[512];
 #ifndef SDL_INSIDE
 static void *sdl_library(void) {
 #ifdef _WIN32
-    return (void *)LoadLibraryW(L"SDL3.dll");
+    /* La que trajo Vampire, al ejecutar desde el código. */
+    static wchar_t own[1024];
+    DWORD n = GetEnvironmentVariableW(L"VAMPIRE_SDL", own, 1024);
+    HMODULE found = n && n < 1024 ? LoadLibraryW(own) : NULL;
+    return (void *)(found ? found : LoadLibraryW(L"SDL3.dll"));
 #else
     static const char *const names[] = {
 #ifdef __APPLE__
@@ -56,6 +60,10 @@ static void *sdl_library(void) {
         if (lib) return lib;
     }
 #endif
+    /* La que trajo Vampire, al ejecutar desde el código. */
+    const char *own = getenv("VAMPIRE_SDL");
+    void *brought = own && *own ? dlopen(own, RTLD_NOW | RTLD_LOCAL) : NULL;
+    if (brought) return brought;
     for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
         void *lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
         if (lib) return lib;
@@ -77,11 +85,11 @@ static bool sdl_load(void) {
     if (!lib) {
         snprintf(message, sizeof message, "no se encontró SDL 3, que Vampire usa para la ventana y el sonido; "
 #if defined(_WIN32)
-            "descarga SDL3.dll de https://github.com/libsdl-org/SDL/releases y déjala junto a tu programa");
+            "tráela con `vampire setup`, o deja SDL3.dll junto a tu programa");
 #elif defined(__APPLE__)
-            "instálalo con: brew install sdl3");
+            "tráela con `vampire setup`, o con: brew install sdl3");
 #else
-            "instala el paquete libsdl3 de tu sistema (en algunos se llama sdl3 o SDL3)");
+            "viene con el instalador de Vampire, o en el paquete libsdl3 de tu sistema");
 #endif
         return false;
     }

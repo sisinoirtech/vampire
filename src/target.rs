@@ -270,8 +270,12 @@ pub fn setup(args: Vec<OsString>) {
         zip::make_executable(&place.join("zig"));
         println!("Listo: {}", place.display());
     }
-    for (name, ..) in SDL {
-        match sdl(*TARGETS.iter().find(|t| t.name == *name).unwrap()) {
+    let mut names: Vec<&str> = SDL.iter().map(|s| s.0).collect();
+    if !names.contains(&own.name) {
+        names.push(own.name);
+    }
+    for name in names {
+        match sdl(*TARGETS.iter().find(|t| t.name == name).unwrap_or(&own)) {
             Ok(_) => println!("SDL para {name}: listo."),
             Err(e) => println!("SDL para {name}: {e}"),
         }
@@ -279,21 +283,30 @@ pub fn setup(args: Vec<OsString>) {
 }
 
 /// La biblioteca de ventanas que acompaña a un juego.
-pub fn sdl(t: Target) -> Result<PathBuf, String> {
-    let file = match t.os {
+fn sdl_file(t: Target) -> &'static str {
+    match t.os {
         "windows" => "SDL3.dll",
         "macos" => "libSDL3.0.dylib",
         _ => "libSDL3.so.0",
-    };
-    let own = home().map(|h| h.join("sdl").join(t.name).join(file));
-    let beside =
-        std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("sdl").join(t.name).join(file)));
-    if let Some(p) = own.iter().chain(&beside).find(|p| p.is_file()) {
-        return Ok(p.clone());
     }
+}
+
+/// La SDL que vino con Vampire o que trajo `vampire setup`, si está.
+pub fn sdl_brought(t: Target) -> Option<PathBuf> {
+    let part = Path::new("sdl").join(t.name).join(sdl_file(t));
+    let exe = std::env::current_exe().ok();
+    // Al lado del programa, o un nivel más arriba si está en `bin`.
+    let near = exe.iter().flat_map(|e| e.ancestors().skip(1).take(2)).map(|d| d.join(&part));
     // La que trae `vampire setup ios` sirve también para macOS.
     let apple = home().map(|h| h.join("sdl/apple/macos-arm64_x86_64/SDL3.framework/Versions/A/SDL3"));
-    if let Some(p) = apple.filter(|p| t.os == "macos" && p.is_file()) {
+    let own = home().map(|h| h.join(&part));
+    own.into_iter().chain(near).chain(apple.filter(|_| t.os == "macos")).find(|p| p.is_file())
+}
+
+pub fn sdl(t: Target) -> Result<PathBuf, String> {
+    let file = sdl_file(t);
+    let own = home().map(|h| h.join("sdl").join(t.name).join(file));
+    if let Some(p) = sdl_brought(t) {
         return Ok(p);
     }
     if t == host() {

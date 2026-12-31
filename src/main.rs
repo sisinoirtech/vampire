@@ -103,6 +103,12 @@ fn run() {
             args.remove(i);
         }
     }
+    // Los programas que se ejecutan desde aquí usan la SDL que vino con Vampire.
+    if std::env::var_os("VAMPIRE_SDL").is_none() {
+        if let Some(p) = target::sdl_brought(target::host()) {
+            std::env::set_var("VAMPIRE_SDL", p);
+        }
+    }
     // Este elige su destino después, cuando sabe cuál es.
     if command == "export" {
         return export::export(args);
