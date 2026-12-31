@@ -1,6 +1,6 @@
 # Hacia dónde va Vampire
 
-La meta es que cualquiera pueda hacer un videojuego rápido en un lenguaje fácil de leer. Se avanza por módulos, y cada uno termina con una prueba concreta: si no la pasa, no se sigue con el próximo. Las librerías van aparte y crecen con ellos: [aquí](bibliotecas.md) está cuáles hay y cuáles faltan.
+La meta es que cualquiera pueda hacer un videojuego rápido en un lenguaje fácil de leer. Se avanza por módulos, y cada uno termina con una prueba concreta: si no la pasa, no se sigue con el próximo. Las librerías van aparte y crecen con ellos: [aquí](bibliotecas.md) está cuáles hay y cuáles faltan. La [lista completa](lista.md) junta todo lo que se quiere agregar para juegos, numerado.
 
 Dos reglas valen para todos:
 

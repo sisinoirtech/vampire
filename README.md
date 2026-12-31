@@ -146,6 +146,7 @@ Los programas de Rust son equivalentes, compilados con `-O` y con control de des
 - [Guía del lenguaje](docs/lenguaje.md)
 - [Ejemplos](examples)
 - [Hacia dónde va](docs/plan.md)
+- [Todo lo que se quiere agregar](docs/lista.md)
 - [Cómo colaborar](CONTRIBUTING.md)
 
 Licencia [MIT](LICENSE).
