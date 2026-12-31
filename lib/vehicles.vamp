@@ -81,7 +81,7 @@ pub struct Bike {
     car: physics3d.Car
     // Cuánto se inclina como máximo, y con cuánta fuerza se endereza.
     lean: float = 0.75
-    balance: float = 60
+    balance: float = 260
 
     fn drive(var self, world: physics3d.World, gas: float, wheel: float, brake: float, dt: float) -> physics3d.Body {
         var b = self.car.drive(world, gas, wheel, brake, dt)
@@ -93,7 +93,7 @@ pub struct Bike {
         let up = b.rotation.up()
         let now = math.atan2(up.dot(flat), max(up.y, 0.01))
         let spin = b.spin.dot(front)
-        b.spin += front * (((want - now) * self.balance - spin * 10) * dt)
+        b.spin += front * (((want - now) * self.balance - spin * 26) * dt)
         return b
     }
 }

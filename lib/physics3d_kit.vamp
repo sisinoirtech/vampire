@@ -59,18 +59,17 @@ pub fn decompose(m: mesh.Mesh, detail: int = 12) -> physics3d.Shape {
         for x in 0..nx {
             let from = area.low + geometry.vec3((float(x) + 0.5) * cell * 0.9999, -1, (float(z) + 0.5) * cell * 0.9999)
             let ray = geometry.Ray(origin: from, direction: geometry.vec3(0, 1, 0))
-            var hits: list[float] = []
+            // Dónde entra y dónde sale. Con dos figuras encimadas entra dos veces.
+            var hits: list[(float, int)] = []
             for f in m.order.chunks(3) {
-                // Se mira por los dos lados: interesa entrar y salir.
-                if let d = ray.hit_triangle(m.points[f[0]], m.points[f[1]], m.points[f[2]]) { hits.push(d) }
-                elif let d = ray.hit_triangle(m.points[f[0]], m.points[f[2]], m.points[f[1]]) { hits.push(d) }
+                let a = m.points[f[0]]
+                let b = m.points[f[1]]
+                let c = m.points[f[2]]
+                if let d = ray.hit_triangle(a, b, c) { hits.push((d, if (b - a).cross(c - a).y < 0 { 1 } else { -1 })) }
             }
-            hits = joined(hits.sorted())
-            for k in 0..len(hits) / 2 {
-                for y in 0..ny {
-                    let h = 1 + (float(y) + 0.5) * cell
-                    if h > hits[k * 2] and h < hits[k * 2 + 1] { solid[at(x, y, z)] = true }
-                }
+            for y in 0..ny {
+                let h = 1 + (float(y) + 0.5) * cell
+                if hits.filter((k) => k.0 < h).map((k) => k.1).sum() > 0 { solid[at(x, y, z)] = true }
             }
         }
     }
@@ -100,13 +99,6 @@ pub fn decompose(m: mesh.Mesh, detail: int = 12) -> physics3d.Shape {
     // El centro queda en el de la malla, para que se dibuje donde choca.
     return physics3d.compound(parts, geometry.Vec3())
 }
-// Dos caras en el mismo lugar cuentan como una.
-fn joined(xs: list[float]) -> list[float] {
-    var out: list[float] = []
-    for x in xs { if len(out) == 0 or x - out[len(out) - 1] > 0.00001 { out.push(x) } }
-    return out
-}
-
 // ---- Romper ----
 
 // Parte una caja en pedazos alrededor de un golpe. El cuerpo viejo queda apagado.
