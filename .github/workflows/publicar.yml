@@ -171,5 +171,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: publicar, path: todo }
-      - run: gh release create "$GITHUB_REF_NAME" todo/* --repo "$GITHUB_REPOSITORY" --title "Vampire ${GITHUB_REF_NAME#v}" --generate-notes
+      # Si la versión se creó desde la página de GitHub, ya existe: solo le faltan los archivos.
+      - run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" todo/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" todo/* --repo "$GITHUB_REPOSITORY" --title "Vampire ${GITHUB_REF_NAME#v}" --generate-notes
+          fi
         env: { GH_TOKEN: "${{ github.token }}" }
