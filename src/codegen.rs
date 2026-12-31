@@ -1652,10 +1652,7 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
         for id in self.seen.clone().into_iter().rev() {
             let (name, t) = self.cur.locals[id].clone();
             // Una variable puede tapar a otra con el mismo nombre.
-            if !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
-                || names.contains(&name)
-                || !shows(self.p, &t, 0)
-            {
+            if !name.starts_with(char::is_alphabetic) || names.contains(&name) || !shows(self.p, &t, 0) {
                 continue;
             }
             names.push(name);

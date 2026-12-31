@@ -368,6 +368,7 @@ pub const GROUPS: &[Group] = &[
             ("analytics", "telemetry metrics", "cómo se juega, con permiso y sin nombres"),
             ("reminders", "push local notifications", "avisos en el escritorio"),
             ("splash", "logo intro boot", "los logos del comienzo"),
+            ("crash_report", "crash sentry bugsnag", "qué pasó cuando el juego se cerró solo"),
         ],
     ),
     (
