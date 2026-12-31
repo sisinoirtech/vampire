@@ -64,6 +64,62 @@ static const char *asset_dir(void) {
     return dir;
 }
 
+/* Los archivos que van dentro del ejecutable, puestos por `vampire build --with`.
+ * Al final del programa hay una lista de nombres, y su lugar en los últimos 16 bytes. */
+static uint64_t asset_number(const uint8_t *p) {
+    uint64_t n = 0;
+    for (int i = 0; i < 8; i++) n |= (uint64_t)p[i] << i * 8;
+    return n;
+}
+static uint8_t *asset_inside(const char *path, size_t *size) {
+    static _Thread_local uint8_t *index;
+    static _Thread_local uint64_t length;
+    static _Thread_local bool looked;
+    static _Thread_local char self[ASSET_PATH];
+    if (!looked) {
+        looked = true;
+#ifdef _WIN32
+        static _Thread_local wchar_t wide[ASSET_PATH];
+        if (!GetModuleFileNameW(NULL, wide, ASSET_PATH) || !WideCharToMultiByte(CP_UTF8, 0, wide, -1, self, ASSET_PATH, NULL, NULL)) return NULL;
+#elif defined(__APPLE__)
+        uint32_t room = sizeof self;
+        if (_NSGetExecutablePath(self, &room)) return NULL;
+#else
+        ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+        if (n <= 0) return NULL;
+        self[n] = 0;
+#endif
+        uint8_t end[24];
+        FILE *f = asset_open(self);
+        if (!f) return NULL;
+        /* Últimos bytes: dónde empieza la lista, cuánto mide y una marca. */
+        if (!fseek(f, -24, SEEK_END) && fread(end, 1, 24, f) == 24 && !memcmp(end + 16, "VAMPPACK", 8)) {
+            uint64_t from = asset_number(end);
+            length = asset_number(end + 8);
+            index = length < ASSET_MAX ? malloc((size_t)length + 1) : NULL;
+            if (index && (fseek(f, (long)from, SEEK_SET) || fread(index, 1, (size_t)length, f) != length)) free(index), index = NULL;
+        }
+        fclose(f);
+    }
+    if (!index) return NULL;
+    while (path[0] == '.' && path[1] == '/') path += 2;
+    /* Cada uno: dónde está, cuánto mide, el largo de su nombre y el nombre. */
+    size_t want = strlen(path);
+    for (uint64_t at = 0; at + 24 <= length;) {
+        uint64_t from = asset_number(index + at), bytes = asset_number(index + at + 8), name = asset_number(index + at + 16);
+        if (name > length - at - 24) break;
+        if (name == want && !memcmp(index + at + 24, path, want)) {
+            FILE *f = asset_open(self);
+            uint8_t *data = f && bytes < ASSET_MAX ? malloc((size_t)bytes + 1) : NULL;
+            if (data && (fseek(f, (long)from, SEEK_SET) || fread(data, 1, (size_t)bytes, f) != bytes)) free(data), data = NULL;
+            if (f) fclose(f);
+            return *size = (size_t)bytes, data;
+        }
+        at += 24 + name;
+    }
+    return NULL;
+}
+
 /* Lee un archivo completo, que se libera con `free`. Entrega NULL si no puede. */
 static uint8_t *asset_read(const char *path, size_t *size) {
     FILE *f = NULL;
@@ -75,7 +131,7 @@ static uint8_t *asset_read(const char *path, size_t *size) {
         if (n > 0 && (size_t)n < sizeof full) f = asset_open(full);
     }
     if (!f) f = asset_open(path);
-    if (!f) return NULL;
+    if (!f) return absolute ? NULL : asset_inside(path, size);
     size_t len = 0, cap = 1 << 16;
     uint8_t *data = malloc(cap);
     while (data) {

@@ -32,6 +32,7 @@
 #define isatty _isatty
 #else
 #include <dirent.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #endif
 
@@ -82,6 +83,9 @@ extern const char *vp_where(const char *at);
 #define vp_where(at) (at)
 #endif
 
+/* A quién avisarle antes de cerrar por un error. Lo pone `crash_report`. */
+void (*vp_crash)(const char *text) __attribute__((common));
+
 static void vp_fail(const char *at, const char *format, ...) {
     vp_flush();
     /* De una sola vez, para que no se mezcle con lo que escriba otro programa. */
@@ -94,6 +98,7 @@ static void vp_fail(const char *at, const char *format, ...) {
     if (size >= 0 && size < room - 1) {
         line[start + size] = '\n';
         fwrite(line, 1, (size_t)(start + size + 1), stderr);
+        line[start + size] = 0;
     } else {
         fprintf(stderr, "error en %s: ", vp_where(at));
         va_start(args, format);
@@ -101,6 +106,7 @@ static void vp_fail(const char *at, const char *format, ...) {
         va_end(args);
         fputc('\n', stderr);
     }
+    if (vp_crash) vp_crash(line);
     /* Desde una tarea no se puede cerrar con calma: los demás hilos siguen. */
     if (vp_in_task) _exit(101);
     exit(101);
@@ -1173,16 +1179,37 @@ static void vp_overflow(void) {
     static const char m[] = "error: demasiadas llamadas una dentro de otra; "
                             "¿hay una función que se llama a sí misma sin parar?\n";
     if (write(2, m, sizeof m - 1)) {}
+    if (vp_crash) vp_crash(m + sizeof "error: " - 1);
+    _exit(101);
+}
+
+/* Tocó memoria que no es suya. Vampire no lo permite, así que fue código en C. */
+__attribute__((noinline, noreturn)) static void vp_fault(void) {
+    static const char message[] = "error: una biblioteca en C tocó memoria que no es suya\n";
+    vp_flush();
+    (void)!write(2, message, sizeof message - 1);
+    if (vp_crash) vp_crash("una biblioteca en C tocó memoria que no es suya");
     _exit(101);
 }
 
 #ifdef _WIN32
 static LONG WINAPI vp_on_exception(EXCEPTION_POINTERS *e) {
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) vp_overflow();
+    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) vp_fault();
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
-static void vp_on_signal(int sig) { (void)sig, vp_overflow(); }
+/* Hasta dónde llega la pila del programa. */
+static char *vp_stack_end;
+
+static void vp_on_signal(int sig, siginfo_t *info, void *unused) {
+    (void)sig, (void)unused;
+    /* Si tocó cerca del final de la pila, se agotó. En las tareas no se sabe dónde
+     * termina, y es lo más probable. */
+    char *at = info->si_addr;
+    if (vp_in_task || !vp_stack_end || (at > vp_stack_end - (1 << 20) && at < vp_stack_end + (1 << 20))) vp_overflow();
+    vp_fault();
+}
 #endif
 
 #ifdef _WIN32
@@ -1231,7 +1258,9 @@ static void vp_start(int argc, char **argv) {
     s.ss_sp = stack, s.ss_size = sizeof stack;
     struct sigaction a;
     memset(&a, 0, sizeof a);
-    a.sa_handler = vp_on_signal, a.sa_flags = SA_ONSTACK;
+    a.sa_sigaction = vp_on_signal, a.sa_flags = SA_ONSTACK | SA_SIGINFO;
+    struct rlimit limit;
+    if (!getrlimit(RLIMIT_STACK, &limit) && limit.rlim_cur != RLIM_INFINITY) vp_stack_end = (char *)&argc - limit.rlim_cur;
     sigaltstack(&s, NULL);
     sigaction(SIGSEGV, &a, NULL);
     sigaction(SIGBUS, &a, NULL);

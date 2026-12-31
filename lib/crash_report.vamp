@@ -1,0 +1,51 @@
+---
+use files
+---
+
+// Qué pasó cuando el juego se cerró solo. Al caer queda un archivo con el error, la línea, el
+// sistema del jugador, lo que tú anotaste y lo último que ocurrió; la próxima vez se le puede
+// ofrecer mandarlo.
+//
+//   try crash_report.enable("caidas", "La cueva", "1.2")
+//   for r in crash_report.pending("caidas") {
+//       if ask("El juego se cerró la última vez. ¿Mandar el aviso?") { send(r.content) }
+//       r.forget()
+//   }
+//   crash_report.note("nivel", "3")          // va en el aviso
+//   crash_report.step("abrió el cofre")      // las últimas 40
+
+extern "crash_report.c" {
+    fn cr_enable(path: text, game: text, version: text)
+    fn cr_note(name: text, value: text)
+    fn cr_step(content: text)
+}
+
+pub struct Report {
+    path: text
+    content: text
+
+    // La primera línea: qué falló y dónde.
+    fn title(self) -> text { return self.content.lines().first() ?? "" }
+    fn forget(self) { files.delete(self.path).error() }
+}
+
+// Desde ahora, si el juego cae queda anotado en esa carpeta. Va al principio del todo.
+pub fn enable(folder: text, game: text, version: text) -> none or Error {
+    if not files.is_folder(folder) { try files.make_folder(folder) }
+    // Un número libre: así no se pisa uno que aún no se manda.
+    var n = 1
+    while files.exists("{folder}/caida-{n}.txt") { n += 1 }
+    unsafe { cr_enable("{folder}/caida-{n}.txt", game, version) }
+}
+// Algo que ayude a entender, por nombre: el nivel, la calidad gráfica.
+pub fn note(name: text, value: text) { unsafe { cr_note(name, value) } }
+// Algo que pasó.
+pub fn step(content: text) { unsafe { cr_step(content) } }
+// Los avisos de las veces anteriores.
+pub fn pending(folder: text) -> list[Report] {
+    var out: list[Report] = []
+    for f in (files.list(folder) ?? []).sorted() {
+        if f.starts_with("caida-") { if let t = files.read("{folder}/{f}") { out.push(Report(path: "{folder}/{f}", content: t)) } }
+    }
+    return out
+}

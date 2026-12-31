@@ -12,6 +12,7 @@ mod ide;
 mod lexer;
 mod live;
 mod names;
+mod pack;
 mod parser;
 mod parts;
 mod typed;
@@ -34,7 +35,8 @@ Uso:
   vampire new <nombre>            crea un proyecto
   vampire run [archivo] [...]     ejecuta un programa; el resto son sus argumentos
   vampire live [archivo] [...]    lo ejecuta y aplica tus cambios sin cerrarlo
-  vampire build [archivo] [-o x]  crea un ejecutable optimizado
+  vampire build [archivo] [-o x]  crea un ejecutable optimizado; con --with carpeta lleva
+                                  adentro los dibujos y sonidos
   vampire check [archivo]         revisa el código sin ejecutarlo
   vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
   vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
@@ -107,8 +109,17 @@ fn run() {
                 out = Some(PathBuf::from(args.remove(i + 1)));
                 args.remove(i);
             }
+            let mut with = vec![];
+            while let Some(i) = args.iter().position(|a| a == "--with") {
+                if i + 1 >= args.len() {
+                    fail("falta el archivo o la carpeta después de `--with`");
+                }
+                with.push(PathBuf::from(args.remove(i + 1)));
+                args.remove(i);
+            }
             let file = only_file(args);
             let out = out.unwrap_or_else(|| default_output(&file));
+            let inside = pack::collect(file.parent().unwrap_or(Path::new("")), &with);
             let (sources, p) = load(file);
             need_molly(&sources, &p);
             let exe = compile(&to_c(&p, &sources, false, false), &sources);
@@ -116,6 +127,9 @@ fn run() {
             let _ = std::fs::remove_file(&out);
             if let Err(e) = std::fs::copy(&exe.path, &out) {
                 fail(format!("no se pudo crear `{}`: {e}", out.display()));
+            }
+            if !inside.is_empty() {
+                pack::append(&out, &inside).unwrap_or_else(|e| fail(e));
             }
             println!("Listo: {}", out.display());
         }
