@@ -11,6 +11,7 @@ for i in $(seq 90); do
 done
 sleep 3
 xcrun simctl io "$id" screenshot pantalla.png
+sh tests/phone/foto.sh
 tr -d '\r' < salida.txt | grep -v "^com.vampire.prueba:" > limpia.txt
 grep -vE "^[0-9]{4}-|^$" limpia.txt > solo.txt
 diff solo.txt tests/phone/esperado.txt || { cat salida.txt; xcrun simctl spawn "$id" log show --last 3m --predicate 'process == "juego"' | tail -60; exit 1; }

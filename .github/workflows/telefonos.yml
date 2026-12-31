@@ -37,7 +37,6 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          target: google_apis
           script: sh tests/phone/android.sh
       - if: always()
         uses: actions/upload-artifact@v4
