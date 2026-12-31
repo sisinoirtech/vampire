@@ -13,8 +13,10 @@ mod lexer;
 mod live;
 mod names;
 mod pack;
+mod packages;
 mod parser;
 mod parts;
+mod project;
 mod typed;
 
 use diag::{Diag, Source};
@@ -43,6 +45,8 @@ Uso:
   vampire test [archivo]          corre las pruebas del archivo
   vampire format [archivos]       ordena espacios y sangrías; con --check solo avisa
   vampire map [archivo]           resume permisos, tipos y funciones
+  vampire add <autor/nombre>      trae una biblioteca de otra persona, desde GitHub
+  vampire install                 baja las que faltan; también hay update y remove
   vampire doc [archivo] [-o x]    crea páginas con la documentación del código
   vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
   vampire guide                   muestra la guía del lenguaje
@@ -179,6 +183,10 @@ fn run() {
             print!("{}", to_c(&p, &sources, false, false).code);
         }
         "format" => format_files(args),
+        "add" => packages::add(args),
+        "install" => packages::install(),
+        "remove" => packages::remove(args),
+        "update" => packages::update(),
         "doc" => doc::doc(args),
         "lsp" => ide::serve(),
         "ask" => ide::ask(args),
@@ -367,7 +375,9 @@ fn parse(id: usize, (path, from): &Pending, text: Result<Vec<u8>, String>) -> Pa
         (Err(e), Some(span)) => {
             let mut d = Diag::error(format!("no se pudo leer `{name}`: {e}"), *span);
             let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
-            if let Some(library) = names::find(stem) {
+            if packages::is_missing(path.parent().unwrap_or(Path::new("")), stem) {
+                d = d.help("está en `vampire.toml` pero falta bajarla: corre `vampire install`");
+            } else if let Some(library) = names::find(stem) {
                 d = d.help(format!(
                     "la biblioteca de Vampire para eso se llama `{library}`; mira todas con `vampire libs`"
                 ));
@@ -452,6 +462,9 @@ fn analyze_with(
                     // Un archivo del proyecto tiene prioridad sobre la biblioteca.
                     if is_library(import.path.text) && !path.is_file() {
                         path = Path::new(LIBRARY_DIR).join(format!("{}.vamp", import.path.text));
+                    }
+                    if !path.is_file() && !path.starts_with(LIBRARY_DIR) {
+                        path = packages::find(&dir, import.path.text).unwrap_or(path);
                     }
                     import.module = *known.entry(real(&path)).or_insert_with(|| {
                         queue.push((path, Some(import.path.span)));
@@ -1077,8 +1090,11 @@ fn new(args: &[OsString]) {
         };
         fail(format!("no se pudo crear `{}`: {why}", dir.display()));
     }
-    let files =
-        [("main.vamp", include_str!("template.vamp").to_string()), (".gitignore", format!("/{title}\n"))];
+    let files = [
+        ("main.vamp", include_str!("template.vamp").to_string()),
+        (".gitignore", format!("/{title}\n/packages\n/export\n")),
+        (project::FILE, format!("name = {}\nversion = \"0.1\"\n", diag::quote(&title))),
+    ];
     for (file, text) in files {
         if let Err(e) = std::fs::write(dir.join(file), text) {
             fail(format!("no se pudo escribir `{file}`: {e}"));
