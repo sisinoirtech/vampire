@@ -2,6 +2,7 @@
 #ifdef __clang__
 #pragma clang diagnostic ignored "-Wunused-function"
 #endif
+#include "asset.h"
 #define UFBX_NO_SUBDIVISION
 #define UFBX_NO_TESSELLATION
 #define UFBX_NO_SCENE_EVALUATION
@@ -43,8 +44,13 @@ void *fbx_open(const char *path) {
     o.geometry_transform_handling = UFBX_GEOMETRY_TRANSFORM_HANDLING_HELPER_NODES;
     o.inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_HELPER_NODES;
     o.clean_skin_weights = true;
-    ufbx_scene *s = ufbx_load_file(path, &o, &e);
-    if (!s) return snprintf(problem, sizeof problem, "no se pudo leer `%s`: %s", path, e.type == UFBX_ERROR_FILE_NOT_FOUND ? "no existe" : e.description.data), NULL;
+    o.filename.data = path, o.filename.length = strlen(path);
+    size_t len = 0;
+    uint8_t *data = asset_read(path, &len);
+    if (!data) return snprintf(problem, sizeof problem, "no se pudo leer `%s`: no existe", path), NULL;
+    ufbx_scene *s = ufbx_load_memory(data, len, &o, &e);
+    free(data);
+    if (!s) return snprintf(problem, sizeof problem, "no se pudo leer `%s`: %s", path, e.description.data), NULL;
     File *f = calloc(1, sizeof *f);
     size_t count = 0;
     for (size_t i = 0; i < s->meshes.count; i++) count += s->meshes.data[i]->material_parts.count;

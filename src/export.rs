@@ -73,7 +73,7 @@ impl Game {
             p.starts_with(|c: char| c.is_ascii_alphabetic())
                 && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         };
-        if parts.len() < 2 || !parts.iter().all(|p| ok(&p)) {
+        if parts.len() < 2 || !parts.iter().all(ok) {
             fail(format!("`id = \"{id}\"` no sirve; va como `com.ana.cueva`, con letras sin tildes"));
         }
         let picture = match get("icon") {

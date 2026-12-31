@@ -1,2 +1,1 @@
-["", "hoja"] Box3(low: Vec3(x: 1.0, y: 2.0, z: 3.0), high: Vec3(x: 3.0, y: 3.0, z: 3.0)) 2 4 Color(r: 255, g: 0, b: 0, a: 255)
-"no se pudo leer `nada.fbx`: no existe" true
+sin OpenGL

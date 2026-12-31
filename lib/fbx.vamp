@@ -170,7 +170,7 @@ fn picture(f: pointer, path: text, material: int, relief: bool) -> window.Image?
         if name == "" { return none }
         let folder = path.slice(0, len(path) - len(path.split("/").last() ?? ""))
         // Suelen llevar la ruta del equipo donde se hicieron: se prueba también solo el nombre.
-        for p in [folder + name, folder + (name.split("/").last() ?? ""), folder + "textures/" + (name.split("/").last() ?? "")] { if files.exists(p) { if let b = image.read(p) { return soft(b) } } }
+        for p in [folder + name, folder + (name.split("/").last() ?? ""), folder + "textures/" + (name.split("/").last() ?? "")] { if let b = image.read(p) { return soft(b) } }
         return none
     }
 }

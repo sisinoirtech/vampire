@@ -582,7 +582,7 @@ impl Gen<'_> {
         // Un valor tras otro entre corchetes: tuplas y datos de un caso.
         let row = |types: &[Ty], at: &str| -> (String, String) {
             let (mut w, mut r) = (String::from("vp_puts(out, \"[\");"), String::new());
-            r += &format!("int got = 0; bool first = true; if (vd_open(r, '[')) {{ do {{ ");
+            r += "int got = 0; bool first = true; if (vd_open(r, '[')) { do { ";
             for (j, t) in types.iter().enumerate() {
                 let v = tag(t);
                 w +=

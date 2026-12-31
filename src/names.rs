@@ -403,7 +403,7 @@ pub fn list() -> String {
     for (group, libraries) in GROUPS {
         out += &format!("\n{group}\n");
         for (name, _, about) in *libraries {
-            out += &format!("  {name:<16}{about}\n");
+            out += &format!("  {name:<20}{about}\n");
         }
     }
     out

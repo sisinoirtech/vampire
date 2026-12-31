@@ -213,11 +213,11 @@ impl Picture {
             out.extend((at as u32 | DEEP).to_le_bytes());
         }
         out.extend(folder(icons));
-        for i in 0..n {
+        for (i, e) in entries.iter().enumerate() {
             if i == icons {
                 out.extend(folder(1));
             }
-            out.extend(entries[i].1.to_le_bytes());
+            out.extend(e.1.to_le_bytes());
             out.extend(((langs_at + i * 24) as u32 | DEEP).to_le_bytes());
         }
         for i in 0..n {

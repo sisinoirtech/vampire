@@ -48,6 +48,7 @@ Song *mid_load(const char *path) {
             if (open[c][k] >= 0) s->rows[open[c][k] * 6 + 4] = last / 1000.0 - s->rows[open[c][k] * 6 + 3];
     return s;
 }
+void mid_free(Song *s) { tml_free(s->first), free(s->rows), free(s); }
 int64_t mid_count(Song *s) { return s->count; }
 double mid_at(Song *s, int64_t i, int64_t what) { return i >= 0 && i < s->count && what >= 0 && what < 6 ? s->rows[i * 6 + what] : 0; }
 double mid_length(Song *s) { unsigned l = 0; tml_get_info(s->first, NULL, NULL, NULL, NULL, &l); return l / 1000.0; }

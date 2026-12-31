@@ -14,6 +14,7 @@ import audio, math
 extern "midi.c", "sound.c" {
     fn mid_error() -> text
     fn mid_load(path: text) -> pointer?
+    fn mid_free(song: pointer)
     fn mid_count(song: pointer) -> int
     fn mid_at(song: pointer, i: int, what: int) -> float
     fn mid_length(song: pointer) -> float
@@ -228,6 +229,8 @@ pub struct Midi {
             return Error(mid_error())
         }
     }
+    // La suelta de la memoria. Sus notas siguen ahí, pero `render` ya no se puede usar.
+    fn free(self) { unsafe { mid_free(self.data) } }
     // Sin SoundFont, con los instrumentos de aquí. Suena a consola vieja.
     fn to_song(self) -> Song {
         // Un pulso por segundo: así los tiempos quedan iguales.

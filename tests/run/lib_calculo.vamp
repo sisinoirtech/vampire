@@ -40,8 +40,10 @@ molly {
     y.abs()
     y.sqrt()
     print("{x.to_list()} {y.to_list().map((n) => math.snap(n, 0.001))}")
-    print("{simd.near(simd.from_list([0, 1, 5, 2, 9, 0.5]), simd.from_list([0, 1, 5, 0, 9, 0]), 0, 0, 2)}")
-    for q in [x, y, v] { q.free() }
+    let px = simd.from_list([0, 1, 5, 2, 9, 0.5])
+    let py = simd.from_list([0, 1, 5, 0, 9, 0])
+    print("{simd.near(px, py, 0, 0, 2)}")
+    for q in [x, y, v, px, py] { q.free() }
 
     // Un GIF de tres cuadros y un MP4.
     for nombre in ["prueba_video.gif", "prueba_video.mp4"] {

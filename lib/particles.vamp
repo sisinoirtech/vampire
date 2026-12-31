@@ -349,7 +349,7 @@ pub fn dust() -> Emitter {
 pub fn magic(center: geometry.Vec2, inner: window.Color) -> Emitter {
     return Emitter(at: center, rate: 50, life: 1.4, speed: 20, source: Source.Ring(46), forces: [Force.Vortex(center, 160, 420), Force.Attract(center, 160, 90)], size: 6, end_size: 1, trail: 5, additive: true, light: 70, colors: color.Gradient(colors: [inner.fade(0), inner, window.WHITE.fade(0)]))
 }
-pub fn blood(way: float) -> Emitter {
+pub fn splatter(way: float) -> Emitter {
     return Emitter(life: 0.6, speed: 260, variety: 0.7, angle: way, spread: 0.9, gravity: geometry.vec2(0, 700), size: 6, end_size: 3, stretch: 0.8, colors: color.Gradient(colors: [tint(190, 20, 30, 255), tint(120, 10, 20, 255)]))
 }
 pub fn bubbles() -> Emitter {

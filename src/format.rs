@@ -135,9 +135,9 @@ fn split(line: &str) -> (Vec<Piece<'_>>, bool) {
         let kind;
         if rest.starts_with("//") {
             (i, kind) = (b.len(), Kind::Comment);
-        } else if rest.starts_with("\"\"\"") {
+        } else if let Some(inner) = rest.strip_prefix("\"\"\"") {
             kind = Kind::Text;
-            match rest[3..].find("\"\"\"") {
+            match inner.find("\"\"\"") {
                 Some(n) => i += n + 6,
                 None => {
                     pieces.push(Piece { text: rest, gap, kind });
@@ -211,7 +211,7 @@ fn write(out: &mut String, pieces: &[Piece], before: Option<&str>) {
     for (i, p) in pieces.iter().enumerate() {
         let next_unary = p.kind == Kind::Sign
             && matches!(p.text, "-" | "~" | "&" | "*")
-            && last.is_none_or(|(t, k)| match k {
+            && last.map_or(true, |(t, k)| match k {
                 Kind::Sign => !matches!(t, ")" | "]" | "}" | "?"),
                 // `step -1` y `step - 1` son cosas distintas: manda cómo está escrito.
                 Kind::Word if t == "step" => {
@@ -306,7 +306,7 @@ mod tests {
                     lex(new.clone().leak(), 0).unwrap_or_else(|e| panic!("{}: {}", p.display(), e.msg));
                 let (a, b) = (meaning(before), meaning(after));
                 if let Some(i) = (0..a.len()).find(|i| b.get(*i) != Some(&a[*i])) {
-                    panic!("cambia {}: {:?} por {:?}", p.display(), &a[i], b.get(i));
+                    panic!("cambia {}: {:?} por {:?}", p.display(), a[i], b.get(i));
                 }
                 assert_eq!(a.len(), b.len());
                 assert!(new == format(&new), "no queda igual {}", p.display());

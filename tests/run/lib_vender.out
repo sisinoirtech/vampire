@@ -1,10 +1,3 @@
-aviso: este `unsafe` sobra
-  --> <vampire>/desktop.vamp:78:35
-   |
-78 |             let v = (k: int) => { unsafe { return dk_screen(i, k) } }
-   |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = ayuda: solo hace falta para llamar funciones de `extern`
-
 false true [] false none
 false "ese código no sirve" true castillo true false
 true x

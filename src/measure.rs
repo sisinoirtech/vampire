@@ -174,8 +174,8 @@ fn show_memory(text: &str) {
     for l in lines {
         let parts: Vec<&str> = l.splitn(6, ' ').collect();
         let row = all.entry(readable(parts.get(5).unwrap_or(&""))).or_default();
-        for i in 0..5 {
-            row[i] += number(parts.get(i).unwrap_or(&""));
+        for (i, sum) in row.iter_mut().enumerate() {
+            *sum += number(parts.get(i).unwrap_or(&""));
         }
     }
     let mut rows: Vec<(String, [f64; 5])> = all.into_iter().collect();

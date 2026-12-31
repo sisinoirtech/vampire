@@ -36,6 +36,7 @@ molly {
     let midi = try sequencer.load_midi("prueba.mid")
     print("{len(midi.notes)} {midi.notes[0].key} {midi.notes[0].program} {midi.notes[0].length} {midi.notes[1].at} {midi.seconds}")
     print("{len(midi.to_song().tracks)} {sequencer.load_midi("nada.mid").error() != none}")
+    midi.free()
     try files.delete("prueba.mid")
 
     // Una voz inventada.
