@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="es">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>{title}</title>
+<style>
+:root { color-scheme: light dark; --back: light-dark(#fbf9f8, #16121a); --card: light-dark(#fff, #201a26); --ink: light-dark(#231c28, #ebe4ee); --soft: light-dark(#6d6274, #a89bb0); --line: light-dark(#e4dce3, #362c3e); --red: light-dark(#b3163a, #ff6b86); }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--back); color: var(--ink); font: 16px/1.6 system-ui, sans-serif; display: grid; grid-template-columns: 250px minmax(0, 1fr) }
+nav { position: sticky; top: 0; height: 100vh; overflow: auto; padding: 18px; border-right: 1px solid var(--line) }
+nav a { display: block; color: inherit; text-decoration: none; padding: 1px 8px; border-radius: 6px; font: 14px/1.7 ui-monospace, monospace }
+nav a:hover, nav a:target { background: var(--line) }
+nav h2 { font-size: 12px; margin: 18px 0 4px; color: var(--soft); text-transform: uppercase; letter-spacing: .05em }
+input { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: inherit; font: inherit }
+#found a { font-size: 13px; padding: 4px 8px } #found small { display: block; color: var(--soft); font-family: system-ui; line-height: 1.3 }
+main { padding: 10px clamp(16px, 4vw, 56px) 80px; max-width: 980px }
+section { padding: 24px 0 40px; border-bottom: 1px solid var(--line) }
+h1 { font: 700 28px/1.3 ui-monospace, monospace; margin: 0; color: var(--red) }
+.short { color: var(--soft); margin: 4px 0 16px }
+article { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; margin: 14px 0 }
+article:target, dt:target { outline: 2px solid var(--red) }
+pre { overflow: auto; background: var(--back); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; font: 14px/1.55 ui-monospace, monospace }
+.sign { background: none; border: 0; padding: 0; margin: 0 0 6px; font-weight: 600; white-space: pre-wrap }
+code { font: .92em ui-monospace, monospace } p { margin: 8px 0 }
+dl { margin: 10px 0 0; border-top: 1px solid var(--line) } dt { padding-top: 8px; overflow-wrap: anywhere } dd { margin: 0 0 0 18px; color: var(--soft) } dd p { margin: 0 }
+i { font-style: normal } .k { color: var(--red) } .s { color: light-dark(#19703c, #7ddc9c) } .n { color: light-dark(#8a4b00, #ffb765) } .c { color: var(--soft) }
+@media (max-width: 760px) { body { display: block } nav { position: static; height: auto; max-height: 45vh; border: 0 } }
+</style>
+<nav><input id="q" type="search" placeholder="Buscar" aria-label="Buscar"><div id="found"></div><div id="menu">{menu}</div></nav>
+<main>{body}</main>
+<script>
+const all = [{index}], q = document.getElementById("q"), found = document.getElementById("found"), menu = document.getElementById("menu");
+const plain = (t) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+q.oninput = () => {
+    const words = plain(q.value).split(/\s+/).filter(Boolean);
+    menu.hidden = words.length > 0;
+    const fits = words.length ? all.filter(([, n, a]) => words.every((w) => plain(n + " " + a).includes(w))) : [];
+    fits.sort((a, b) => plain(b[1]).includes(words[0]) - plain(a[1]).includes(words[0]) || a[1].length - b[1].length);
+    found.replaceChildren(...fits.slice(0, 60).map(([id, name, about]) => {
+        const a = document.createElement("a"), s = document.createElement("small");
+        a.href = "#" + id; a.textContent = name; s.textContent = about; a.append(s);
+        return a;
+    }));
+};
+</script>
+</html>

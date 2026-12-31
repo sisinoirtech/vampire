@@ -6,6 +6,7 @@ mod cache;
 mod check;
 mod codegen;
 mod diag;
+mod doc;
 mod format;
 mod ide;
 mod lexer;
@@ -40,6 +41,7 @@ Uso:
   vampire test [archivo]          corre las pruebas del archivo
   vampire format [archivos]       ordena espacios y sangrías; con --check solo avisa
   vampire map [archivo]           resume permisos, tipos y funciones
+  vampire doc [archivo] [-o x]    crea páginas con la documentación del código
   vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
   vampire guide                   muestra la guía del lenguaje
   vampire libs                    muestra las bibliotecas incluidas
@@ -163,6 +165,7 @@ fn run() {
             print!("{}", to_c(&p, &sources, false, false).code);
         }
         "format" => format_files(args),
+        "doc" => doc::doc(args),
         "lsp" => ide::serve(),
         "ask" => ide::ask(args),
         "libs" => print!("{}", names::list()),
