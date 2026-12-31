@@ -41,8 +41,26 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "sdl-${{ matrix.name }}", path: sdl }
 
+  # Va en todos los paquetes, así cualquiera puede preparar su juego para Mac.
+  sdl-mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - run: |
+          curl -fsSLO https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-$SDL.dmg
+          echo "adf14bde6258b9f4a8775bec093f26797f1679aeb60ecb832cb34f9df5c85812  SDL3-$SDL.dmg" | shasum -a 256 -c
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint disco SDL3-$SDL.dmg
+          for cpu in arm64:arm64 x64:x86_64; do
+            mkdir -p "sdl/macos-${cpu%%:*}"
+            lipo disco/SDL3.xcframework/macos-arm64_x86_64/SDL3.framework/Versions/A/SDL3 -thin "${cpu##*:}" -output "sdl/macos-${cpu%%:*}/libSDL3.0.dylib"
+            codesign --force --sign - "sdl/macos-${cpu%%:*}/libSDL3.0.dylib"
+          done
+          ls -laR sdl
+      - uses: actions/upload-artifact@v4
+        with: { name: sdl-macos, path: sdl }
+
   armar:
-    needs: sdl-linux
+    needs: [sdl-linux, sdl-mac]
     strategy:
       fail-fast: false
       matrix:

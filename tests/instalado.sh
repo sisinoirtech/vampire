@@ -25,5 +25,5 @@ echo "$said"
 cp ventana.vamp main.vamp
 # Para crear juegos de otros sistemas.
 vampire setup
-vampire export --target windows-x64,linux-x64,linux-arm64
+vampire export --target windows-x64,linux-x64,linux-arm64,macos-arm64,macos-x64
 ls export
