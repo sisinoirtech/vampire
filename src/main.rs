@@ -5,6 +5,7 @@ mod ast;
 mod cache;
 mod check;
 mod codegen;
+mod debug;
 mod diag;
 mod doc;
 mod format;
@@ -45,6 +46,7 @@ Uso:
   vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
   vampire test [archivo]          corre las pruebas del archivo
   vampire format [archivos]       ordena espacios y sangrías; con --check solo avisa
+  vampire debug [archivo] [...]   lo ejecuta de a una línea, mostrando las variables
   vampire profile [archivo] [...] ejecuta y muestra qué función tarda más
   vampire memory [archivo] [...]  ejecuta y muestra quién usa la memoria
   vampire map [archivo]           resume permisos, tipos y funciones
@@ -186,6 +188,7 @@ fn run() {
             print!("{}", to_c(&p, &sources, false, false).code);
         }
         "format" => format_files(args),
+        "debug" => debug::debug(args),
         "profile" => measure::measure(false, args),
         "memory" => measure::measure(true, args),
         "add" => packages::add(args),
@@ -621,9 +624,13 @@ struct Exe {
 /// `release` elige entre compilar rápido y crear un programa rápido.
 /// Compila el programa como un solo código, lo más rápido y chico posible.
 fn compile(program: &codegen::Output, sources: &[Source]) -> Exe {
+    compile_with(program, sources, &["-O2", "-finline-limit=400"])
+}
+
+fn compile_with(program: &codegen::Output, sources: &[Source], how: &[&str]) -> Exe {
     // Las funciones chicas se insertan donde se usan: pesa algo más y corre
     // bastante más rápido.
-    let mut build = Build::new(&["-O2", "-finline-limit=400", "-ffunction-sections", "-fdata-sections"]);
+    let mut build = Build::new(&[how, &["-ffunction-sections", "-fdata-sections"]].concat());
     let mut link: Vec<OsString> = vec![];
     if cfg!(target_os = "linux") {
         link.extend(["-s".into(), "-Wl,--gc-sections".into()]);

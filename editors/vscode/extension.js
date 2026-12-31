@@ -354,6 +354,28 @@ async function execute(command, title, uri) {
     await vscode.tasks.executeTask(task);
 }
 
+// ---- Depurar ----
+
+/** `vampire debug --dap` habla el idioma de los depuradores de VS Code. */
+const debugAdapter = {
+    createDebugAdapterDescriptor: () => new vscode.DebugAdapterExecutable(tool(), ["debug", "--dap"], { cwd: os.homedir() }),
+};
+const debugSettings = {
+    /** Sin configuración, depura el archivo abierto. */
+    resolveDebugConfiguration(_folder, config) {
+        if (config.program) return config;
+        const doc = vscode.window.activeTextEditor?.document;
+        if (!doc || !isVampire(doc)) return undefined;
+        return { type: "vampire", request: "launch", name: "Depurar", program: doc.fileName, args: [] };
+    },
+};
+async function debug(uri) {
+    const doc = uri ? await vscode.workspace.openTextDocument(uri) : vscode.window.activeTextEditor?.document;
+    if (!doc || !isVampire(doc) || doc.isUntitled || !(await doc.save())) return;
+    const config = { type: "vampire", request: "launch", name: "Depurar", program: doc.fileName, args: [] };
+    await vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(doc.uri), config);
+}
+
 // ---- Botones y esquema ----
 
 const LENSES = /^\s*(?:(molly)\s*\{|test\s*")/;
@@ -455,6 +477,11 @@ function activate(context) {
         const action = (uri) => execute(command, title, uri instanceof vscode.Uri ? uri : undefined);
         context.subscriptions.push(vscode.commands.registerCommand(`vampire.${command}`, action));
     }
+    context.subscriptions.push(
+        vscode.commands.registerCommand("vampire.debug", (uri) => debug(uri instanceof vscode.Uri ? uri : undefined)),
+        vscode.debug.registerDebugAdapterDescriptorFactory("vampire", debugAdapter),
+        vscode.debug.registerDebugConfigurationProvider("vampire", debugSettings),
+    );
     all(0);
 }
 

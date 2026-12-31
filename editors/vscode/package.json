@@ -34,21 +34,45 @@
     "snippets": [{ "language": "vampire", "path": "./snippets/vampire.json" }],
     "commands": [
       { "command": "vampire.run", "title": "Ejecutar programa", "category": "Vampire", "icon": "$(play)" },
+      { "command": "vampire.debug", "title": "Depurar programa", "category": "Vampire", "icon": "$(debug-alt)" },
       { "command": "vampire.test", "title": "Correr pruebas", "category": "Vampire", "icon": "$(beaker)" },
       { "command": "vampire.build", "title": "Crear ejecutable", "category": "Vampire", "icon": "$(package)" }
     ],
     "menus": {
       "editor/title/run": [
         { "command": "vampire.run", "when": "resourceLangId == vampire", "group": "navigation@1" },
-        { "command": "vampire.test", "when": "resourceLangId == vampire", "group": "navigation@2" },
-        { "command": "vampire.build", "when": "resourceLangId == vampire", "group": "navigation@3" }
+        { "command": "vampire.debug", "when": "resourceLangId == vampire", "group": "navigation@2" },
+        { "command": "vampire.test", "when": "resourceLangId == vampire", "group": "navigation@3" },
+        { "command": "vampire.build", "when": "resourceLangId == vampire", "group": "navigation@4" }
       ],
       "commandPalette": [
         { "command": "vampire.run", "when": "editorLangId == vampire" },
+        { "command": "vampire.debug", "when": "editorLangId == vampire" },
         { "command": "vampire.test", "when": "editorLangId == vampire" },
         { "command": "vampire.build", "when": "editorLangId == vampire" }
       ]
     },
+    "breakpoints": [{ "language": "vampire" }],
+    "debuggers": [
+      {
+        "type": "vampire",
+        "label": "Vampire",
+        "languages": ["vampire"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": { "type": "string", "description": "El archivo que tiene `molly`.", "default": "${workspaceFolder}/main.vamp" },
+              "args": { "type": "array", "items": { "type": "string" }, "description": "Los argumentos del programa." },
+              "stopOnEntry": { "type": "boolean", "description": "Parar en la primera línea.", "default": false }
+            }
+          }
+        },
+        "initialConfigurations": [
+          { "type": "vampire", "request": "launch", "name": "Depurar", "program": "${workspaceFolder}/main.vamp" }
+        ]
+      }
+    ],
     "configuration": {
       "title": "Vampire",
       "properties": {

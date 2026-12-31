@@ -135,6 +135,16 @@ const vscode = {
         onDidCloseTextDocument: on("close"),
         onDidChangeConfiguration: on("config"),
     },
+    DebugAdapterExecutable: class {
+        constructor(command, args) {
+            Object.assign(this, { command, args });
+        }
+    },
+    debug: {
+        startDebugging: async (_, c) => void (events.debugged = c),
+        registerDebugAdapterDescriptorFactory: (_, f) => ((providers.adapter = f), disposable),
+        registerDebugConfigurationProvider: (_, p) => ((providers.settings = p), disposable),
+    },
     tasks: { executeTask: async (t) => void tasks.push(t) },
     commands: { registerCommand: (n, f) => ((events[n] = f), disposable) },
 };
@@ -217,6 +227,15 @@ test("sugiere, muestra tipos, salta y ordena", async () => {
     assert.deepEqual(help.signatures[0].parameters.map((p) => p.label), ["veces: int"]);
     const [edit] = await providers.format.provideDocumentFormattingEdits(doc);
     assert.ok(edit.text.includes("    print(g.miau(2))\n"));
+});
+
+test("depura el archivo abierto", async () => {
+    const doc = open("depura.vamp", "molly { }\n");
+    await events["vampire.debug"](doc.uri);
+    assert.equal(events.debugged.program, doc.fileName);
+    const adapter = providers.adapter.createDebugAdapterDescriptor();
+    assert.deepEqual([adapter.command, adapter.args], [tool, ["debug", "--dap"]]);
+    assert.equal(providers.settings.resolveDebugConfiguration(null, { program: "x" }).program, "x");
 });
 
 test("escribir rápido deja solo el último resultado", async () => {

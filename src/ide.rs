@@ -541,15 +541,14 @@ struct Server {
     quiet: bool,
 }
 
-pub fn serve() {
-    let mut input = std::io::stdin().lock();
-    let mut s = Server { docs: HashMap::new(), marked: HashMap::new(), quiet: false };
+/// El siguiente mensaje: su largo, una línea vacía y el JSON. `None` al terminar.
+pub fn read_message(input: &mut impl BufRead) -> Option<Json> {
     loop {
         let mut size = 0;
         loop {
             let mut line = String::new();
             if input.read_line(&mut line).unwrap_or(0) == 0 {
-                return;
+                return None;
             }
             if line.trim().is_empty() {
                 break;
@@ -559,10 +558,18 @@ pub fn serve() {
             }
         }
         let mut body = vec![0; size];
-        if input.read_exact(&mut body).is_err() {
-            return;
+        input.read_exact(&mut body).ok()?;
+        // Uno mal hecho se salta.
+        if let Some(m) = std::str::from_utf8(&body).ok().and_then(Json::parse) {
+            return Some(m);
         }
-        let Some(m) = std::str::from_utf8(&body).ok().and_then(Json::parse) else { continue };
+    }
+}
+
+pub fn serve() {
+    let mut input = std::io::stdin().lock();
+    let mut s = Server { docs: HashMap::new(), marked: HashMap::new(), quiet: false };
+    while let Some(m) = read_message(&mut input) {
         if m.get("method").text() == "exit" {
             return;
         }

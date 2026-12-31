@@ -23,6 +23,12 @@ struct Gen<'a> {
     sources: &'a [Source],
     /// Se compilará por partes, para probarlo.
     parts: bool,
+    /// Con una pregunta antes de cada instrucción, para `vampire debug`.
+    debug: bool,
+    /// Las variables a la vista en este punto; solo se anotan al depurar.
+    seen: Vec<usize>,
+    /// Está a medio calcular un valor: ahí una variable puede estar vacía.
+    halfway: usize,
     /// Usa tareas en paralelo.
     tasks: bool,
     /// Tipos con sus funciones para tareas y canales ya escritas.
@@ -87,6 +93,8 @@ struct Block {
     loop_id: Option<usize>,
     /// Cuántos valores esperaban al abrirlo.
     pending: usize,
+    /// Cuántas variables estaban a la vista.
+    seen: usize,
 }
 
 /// Lo que se hace al salir de un bloque, de lo último a lo primero.
@@ -130,6 +138,9 @@ pub fn runtime(tasks: bool) -> String {
     }
 }
 
+/// Si el código es para depurarlo.
+pub static DEBUG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `tests` elige qué hace el programa: abrir `molly` o correr una prueba. Falla
 /// si el programa necesita infinitas copias de una función. Con `parts`, el
 /// código sirve para dividirlo con `parts::split`.
@@ -150,6 +161,9 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         p,
         sources,
         parts,
+        debug: DEBUG.load(std::sync::atomic::Ordering::Relaxed),
+        seen: vec![],
+        halfway: 0,
         tasks: uses_tasks(sources),
         jobs: BTreeSet::new(),
         out: String::new(),
@@ -191,7 +205,11 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
     }
     let types = g.type_definitions();
     let list = include_str!("../runtime/text_list.c");
-    let base = if parts { String::new() } else { runtime(g.tasks) };
+    let mut base = if parts { String::new() } else { runtime(g.tasks) };
+    if g.debug {
+        let local = if g.tasks { "_Thread_local " } else { "" };
+        base += &include_str!("../runtime/debug.c").replace("VP_LOCAL ", local);
+    }
     let ints = match g.types.contains(&Ty::List(Box::new(Ty::Int))) {
         true => include_str!("../runtime/int_list.c"),
         false => "",
@@ -294,6 +312,41 @@ fn c_type(t: &Ty) -> String {
         Ty::Fn(..) => "VpFn *".into(),
         Ty::List(_) | Ty::Dict(..) => format!("struct {} *", tag(t)),
         _ => format!("struct {}", tag(t)),
+    }
+}
+
+/// En qué parte del código está una instrucción. Las que no tienen valores no lo
+/// saben.
+fn span_of(s: &Stmt) -> Option<Span> {
+    let cond = |c: &Cond| match c {
+        Cond::Bool(e) | Cond::Let(_, e) => e.span,
+    };
+    Some(match s {
+        Stmt::Let(_, e) | Stmt::Set(_, e) | Stmt::Yield(e) | Stmt::Assert(e, _) | Stmt::Expr(e) => e.span,
+        Stmt::Assign { value, .. } | Stmt::AssignCall { value, .. } | Stmt::Match { value, .. } => value.span,
+        Stmt::If { cond: c, .. } | Stmt::While { cond: c, .. } => cond(c),
+        Stmt::Range { from, .. } => from.span,
+        Stmt::Each { list, .. } => list.span,
+        Stmt::Pairs { dict, .. } => dict.span,
+        Stmt::Return(e) => e.as_ref()?.span,
+        Stmt::Block(_) | Stmt::Break(_) | Stmt::Continue(_) | Stmt::Defer(_) => return None,
+    })
+}
+
+/// Si un valor de este tipo se puede escribir.
+fn shows(p: &Program, t: &Ty, deep: usize) -> bool {
+    match t {
+        _ if deep > 20 => true,
+        Ty::Fn(..) | Ty::Pointer | Ty::Interface(_) | Ty::Result(_) | Ty::Unit | Ty::Bad | Ty::Param(..) => {
+            false
+        }
+        Ty::List(t) | Ty::Opt(t) | Ty::Array(t, _) | Ty::Boxed(t) => shows(p, t, deep + 1),
+        Ty::Dict(k, v) => shows(p, k, deep + 1) && shows(p, v, deep + 1),
+        Ty::Struct(i, ts) => p.structs[*i].fields.iter().all(|f| shows(p, &f.ty.with(ts), deep + 1)),
+        Ty::Enum(i, ts) => {
+            p.enums[*i].cases.iter().flat_map(|c| &c.1).all(|d| shows(p, &d.1.with(ts), deep + 1))
+        }
+        _ => true,
     }
 }
 
@@ -1162,7 +1215,7 @@ return &r->base;
         f.locals.iter().map(|l| &l.1).chain([&f.ret]).for_each(|t| self.need(t));
         let make = std::mem::take(&mut self.out);
         self.steps = Some(Steps::default());
-        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0 }];
+        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0, seen: 0 }];
         let mut sets = String::new();
         for (id, (name, t)) in f.locals[..f.params].iter().enumerate() {
             let name = format!("v{id}_{}", c_name(name));
@@ -1211,8 +1264,20 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
         for (_, t) in &f.locals {
             self.need(t);
         }
-        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0 }];
+        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0, seen: 0 }];
         self.out += before;
+        self.seen.clear();
+        if self.debug_here() {
+            let file = self.p.files[f.module];
+            let name = if matches!(f.name, "" | "fn") { "(función)" } else { f.name };
+            put!(
+                self,
+                "VdFrame vd_f; VdFrame *vd_p __attribute__((cleanup(vd_leave))) = vd_enter(&vd_f, {}, {}, 0);",
+                c_string(name),
+                c_string(&self.sources[file].name)
+            );
+            self.seen = (0..f.params).collect();
+        }
         self.block(&f.body, None);
         match &f.ret {
             Ty::Unit => self.leave(0),
@@ -1505,7 +1570,11 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
     }
 
     fn main(&mut self, tests: bool) {
-        put!(self, "int main(int argc, char **argv) {{\nvp_start(argc, argv);");
+        put!(
+            self,
+            "int main(int argc, char **argv) {{\nvp_start(argc, argv);{}",
+            if self.debug { "\nvd_start();" } else { "" }
+        );
         if tests {
             // El primer argumento es el número de la prueba.
             put!(self, "int test = argc > 1 ? atoi(argv[1]) : -1;\nvp_argc = 0;\nswitch (test) {{");
@@ -1553,13 +1622,76 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
     fn block(&mut self, b: &[Stmt], loop_id: Option<usize>) {
         self.open(loop_id);
         for s in b {
+            if self.debug {
+                self.ask_debugger(s);
+            }
+            let before = self.seen.len();
             self.stmt(s);
+            // Las variables de un ciclo terminan con él.
+            if !matches!(s, Stmt::Let(..)) {
+                self.seen.truncate(before);
+            }
         }
         self.close();
     }
 
+    /// Solo se para en el código de quien programa, no en las bibliotecas.
+    fn debug_here(&self) -> bool {
+        self.debug && self.steps.is_none() && {
+            let name = &self.sources[self.p.files[self.cur.module]].name;
+            !name.starts_with(crate::LIBRARY_DIR)
+        }
+    }
+
+    /// Antes de una instrucción, muestra las variables si hay que parar.
+    fn ask_debugger(&mut self, s: &Stmt) {
+        let Some(span) = span_of(s).filter(|_| self.halfway == 0 && self.debug_here()) else { return };
+        let line = self.sources[span.file as usize].position(span.start).0;
+        put!(self, "if (vd_here({line})) {{ VpText *vd = vp_text_new(\"\", 0); int64_t vn;");
+        let mut names: Vec<&str> = vec![];
+        for id in self.seen.clone().into_iter().rev() {
+            let (name, t) = self.cur.locals[id].clone();
+            // Una variable puede tapar a otra con el mismo nombre.
+            if !name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+                || names.contains(&name)
+                || !shows(self.p, &t, 0)
+            {
+                continue;
+            }
+            names.push(name);
+            self.need(&t);
+            put!(self, "vn = vd_variable(&vd, {}, {});", c_string(name), c_string(&self.type_name(&t)));
+            let v = self.local(id);
+            self.show("vd", &v, &t);
+            put!(self, "vd_value_end(&vd, vn);");
+        }
+        put!(self, "vd_done(vd); }}");
+    }
+
+    /// El nombre de un tipo, para quien depura.
+    fn type_name(&self, t: &Ty) -> String {
+        let all = |ts: &[Ty]| ts.iter().map(|t| self.type_name(t)).collect::<Vec<_>>().join(", ");
+        match t {
+            Ty::List(t) => format!("list[{}]", self.type_name(t)),
+            Ty::Array(t, n) => format!("array[{}, {n}]", self.type_name(t)),
+            Ty::Dict(k, v) => format!("dict[{}, {}]", self.type_name(k), self.type_name(v)),
+            Ty::Opt(t) => format!("{}?", self.type_name(t)),
+            Ty::Boxed(t) => self.type_name(t),
+            Ty::Struct(i, ts) if self.p.structs[*i].tuple => format!("({})", all(ts)),
+            Ty::Struct(i, _) => self.p.structs[*i].name.into(),
+            Ty::Enum(i, _) => self.p.enums[*i].name.into(),
+            Ty::Interface(i) => self.p.interfaces[*i].name.into(),
+            t => format!("{t:?}").to_lowercase(),
+        }
+    }
+
     fn open(&mut self, loop_id: Option<usize>) {
-        self.scopes.push(Block { owned: vec![], loop_id, pending: self.pending.len() });
+        self.scopes.push(Block {
+            owned: vec![],
+            loop_id,
+            pending: self.pending.len(),
+            seen: self.seen.len(),
+        });
     }
 
     fn new_loop(&mut self) -> usize {
@@ -1577,7 +1709,8 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
 
     fn close(&mut self) {
         self.leave(self.scopes.len() - 1);
-        self.scopes.pop();
+        let b = self.scopes.pop().unwrap();
+        self.seen.truncate(b.seen);
     }
 
     fn declare(&mut self, id: usize, value: &str) {
@@ -1590,6 +1723,9 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
 
     fn variable(&mut self, id: usize, c: &str) -> (String, String) {
         let name = format!("v{id}_{}", c_name(self.cur.locals[id].0));
+        if self.debug {
+            self.seen.push(id);
+        }
         self.place_for(&name, c)
     }
 
@@ -2154,7 +2290,9 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
                     name
                 });
                 put!(self, "{{");
+                self.halfway += 1;
                 self.block(stmts, None);
+                self.halfway -= 1;
                 put!(self, "}}");
                 name.unwrap_or("0".into())
             }
@@ -2729,7 +2867,11 @@ static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g
             "list.sorted" => {
                 let l = self.temp(&t, &v[0]);
                 let Ty::List(item) = &t else { unreachable!() };
-                put!(self, "qsort(own_{g}(&{l})->data, {l}->len, sizeof *{l}->data, vp_sort_{});", tag(item));
+                put!(
+                    self,
+                    "if ({l}->len > 1) qsort(own_{g}(&{l})->data, {l}->len, sizeof *{l}->data, vp_sort_{});",
+                    tag(item)
+                );
                 return l;
             }
             "native.start" => {
