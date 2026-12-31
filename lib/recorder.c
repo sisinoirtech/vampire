@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Corre números negativos hacia la izquierda, que aquí siempre da lo que espera. */
+#ifdef __clang__
+#pragma clang attribute push(__attribute__((no_sanitize("undefined"))), apply_to = function)
+#endif
 #define MINIH264_IMPLEMENTATION
 #include "third_party/minih264e.h"
 /* Las dos traen partes con el mismo nombre. */
@@ -12,6 +16,9 @@
 #define nal_put_esc mp4_put_esc
 #define MINIMP4_IMPLEMENTATION
 #include "third_party/minimp4.h"
+#ifdef __clang__
+#pragma clang attribute pop
+#endif
 #undef bs_t
 #undef nal_put_esc
 

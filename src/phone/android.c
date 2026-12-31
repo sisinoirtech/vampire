@@ -23,7 +23,8 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) {
     pthread_t t;
     if (!pipe(ends) && !pthread_create(&t, NULL, reads, (void *)(long)ends[0])) dup2(ends[1], 1), dup2(ends[1], 2);
     const char *home = SDL_GetAndroidInternalStoragePath();
-    if (home) setenv("HOME", home, 1);
+    /* La única carpeta donde el juego puede escribir. */
+    if (home) setenv("HOME", home, 1), (void)!chdir(home);
     int code = vampire_main(argc, argv);
     usleep(50000); /* que alcance a salir lo último que se escribió */
     return code;

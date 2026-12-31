@@ -1210,10 +1210,11 @@ static void vp_overflow(void) {
 }
 
 /* Tocó memoria que no es suya. Vampire no lo permite, así que fue código en C. */
-__attribute__((noinline, noreturn)) static void vp_fault(void) {
-    static const char message[] = "error: una biblioteca en C tocó memoria que no es suya\n";
+__attribute__((noinline, noreturn)) static void vp_fault(const char *where) {
+    static char message[512];
+    snprintf(message, sizeof message, "error: una biblioteca en C tocó memoria que no es suya%s\n", where);
     vp_flush();
-    (void)!write(2, message, sizeof message - 1);
+    (void)!write(2, message, strlen(message));
     if (vp_crash) vp_crash("una biblioteca en C tocó memoria que no es suya");
     _exit(101);
 }
@@ -1221,7 +1222,15 @@ __attribute__((noinline, noreturn)) static void vp_fault(void) {
 #ifdef _WIN32
 static LONG WINAPI vp_on_exception(EXCEPTION_POINTERS *e) {
     if (e->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW) vp_overflow();
-    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) vp_fault();
+    if (e->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+        /* En cuál, y en qué lugar de ella. */
+        static char where[400], name[MAX_PATH];
+        char *at = e->ExceptionRecord->ExceptionAddress;
+        MEMORY_BASIC_INFORMATION m;
+        if (VirtualQuery(at, &m, sizeof m) && m.AllocationBase && GetModuleFileNameA(m.AllocationBase, name, sizeof name))
+            snprintf(where, sizeof where, " (%s +0x%llx)", name, (unsigned long long)(at - (char *)m.AllocationBase));
+        vp_fault(where);
+    }
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
@@ -1234,7 +1243,7 @@ static void vp_on_signal(int sig, siginfo_t *info, void *unused) {
      * termina, y es lo más probable. */
     char *at = info->si_addr;
     if (vp_in_task || !vp_stack_end || (at > vp_stack_end - (1 << 20) && at < vp_stack_end + (1 << 20))) vp_overflow();
-    vp_fault();
+    vp_fault("");
 }
 #endif
 
