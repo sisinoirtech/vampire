@@ -2,7 +2,7 @@
 import geometry, math, physics2d, platformer
 ---
 
-// Las reglas de «Luna», sin nada de dibujo. Así las pruebas y el robot la juegan sin
+// Las reglas de «Molly», sin nada de dibujo. Así las pruebas y el robot la juegan sin
 // abrir una ventana.
 
 // El bosque, por tramos de 20 casillas de 60 puntos.
@@ -181,7 +181,7 @@ pub let MEDIO = geometry.vec2(17, 31)
 pub struct Juego {
     mundo: physics2d.World
     yo: int
-    luna: platformer.Hero
+    heroina: platformer.Hero
     gotas: list[geometry.Vec2]
     faroles: list[geometry.Vec2]
     hongos: list[geometry.Vec2]
@@ -229,7 +229,7 @@ pub struct Juego {
 
     fn volver(var self) {
         self.mundo.bodies[self.yo].position = self.vuelve
-        self.luna.velocity = geometry.Vec2()
+        self.heroina.velocity = geometry.Vec2()
         self.muerta = -1
         self.quema = 0
         self.alas = 1
@@ -254,29 +254,29 @@ pub struct Juego {
             // Entra caminando al castillo.
             var solo = platformer.Buttons()
             solo.move = if self.lugar().x < self.puerta.x + 20 { 0.45 } else { 0.0 }
-            (self.mundo, self.luna) = platformer.step(self.mundo, self.yo, self.luna, solo, dt)
+            (self.mundo, self.heroina) = platformer.step(self.mundo, self.yo, self.heroina, solo, dt)
             return
         }
 
-        let cayendo = self.luna.velocity.y
-        let estaba = self.luna.is_dashing
-        let muro = self.luna.wall
-        (self.mundo, self.luna) = platformer.step(self.mundo, self.yo, self.luna, b, dt)
+        let cayendo = self.heroina.velocity.y
+        let estaba = self.heroina.is_dashing
+        let muro = self.heroina.wall
+        (self.mundo, self.heroina) = platformer.step(self.mundo, self.yo, self.heroina, b, dt)
         let p = self.lugar()
-        if self.luna.jumped { self.avisos.push(if muro != 0 and not self.luna.on_floor { Aviso.Muro(p + geometry.vec2(float(muro) * 17, 0)) } else { Aviso.Salto(p + geometry.vec2(0, MEDIO.y), self.luna.jumps() == 0) }) }
-        if self.luna.landed and cayendo > 260 { self.avisos.push(Aviso.Cae(p + geometry.vec2(0, MEDIO.y), cayendo)) }
-        if self.luna.is_dashing and not estaba { self.avisos.push(Aviso.Embiste(p)) }
+        if self.heroina.jumped { self.avisos.push(if muro != 0 and not self.heroina.on_floor { Aviso.Muro(p + geometry.vec2(float(muro) * 17, 0)) } else { Aviso.Salto(p + geometry.vec2(0, MEDIO.y), self.heroina.jumps() == 0) }) }
+        if self.heroina.landed and cayendo > 260 { self.avisos.push(Aviso.Cae(p + geometry.vec2(0, MEDIO.y), cayendo)) }
+        if self.heroina.is_dashing and not estaba { self.avisos.push(Aviso.Embiste(p)) }
 
         // Con el salto apretado mientras cae, se vuelve murciélago y planea.
-        let quiere = b.jump and self.luna.velocity.y > 60 and not self.luna.on_floor and self.luna.wall == 0 and self.alas > 0 and not self.luna.is_dashing
+        let quiere = b.jump and self.heroina.velocity.y > 60 and not self.heroina.on_floor and self.heroina.wall == 0 and self.alas > 0 and not self.heroina.is_dashing
         if quiere != self.vuela {
             self.vuela = quiere
             self.avisos.push(Aviso.Murcielago(p, quiere))
         }
         if self.vuela {
             self.alas = max(self.alas - dt / 1.5, 0.0)
-            self.luna.velocity.y = min(self.luna.velocity.y, 125.0)
-        } elif self.luna.on_floor { self.alas = min(self.alas + dt * 3, 1.0) }
+            self.heroina.velocity.y = min(self.heroina.velocity.y, 125.0)
+        } elif self.heroina.on_floor { self.alas = min(self.alas + dt * 3, 1.0) }
 
         let caja = self.caja()
         for g in self.gotas {
@@ -294,10 +294,10 @@ pub struct Juego {
             }
         }
         for h in self.hongos {
-            if abs(p.x - h.x) < 46 and abs(p.y + MEDIO.y - h.y) < 22 and self.luna.velocity.y >= 0 and self.tiempo - self.toque > 0.25 {
+            if abs(p.x - h.x) < 46 and abs(p.y + MEDIO.y - h.y) < 22 and self.heroina.velocity.y >= 0 and self.tiempo - self.toque > 0.25 {
                 self.toque = self.tiempo
-                self.luna.launch(geometry.vec2(self.luna.velocity.x, -1740), 0)
-                self.luna.refill()
+                self.heroina.launch(geometry.vec2(self.heroina.velocity.x, -1740), 0)
+                self.heroina.refill()
                 self.alas = 1
                 self.avisos.push(Aviso.Rebota(h))
             }
@@ -308,7 +308,7 @@ pub struct Juego {
         for i in 0..len(self.fragiles) {
             if self.fragiles[i].t < 0 {
                 let f = self.fragiles[i].lugar
-                if self.luna.on_floor and abs(p.x - f.x) < 60 and abs(p.y + MEDIO.y - f.y + 8) < 12 { self.fragiles[i].t = 0 }
+                if self.heroina.on_floor and abs(p.x - f.x) < 60 and abs(p.y + MEDIO.y - f.y + 8) < 12 { self.fragiles[i].t = 0 }
             } else {
                 let t = self.fragiles[i].t
                 self.fragiles[i].t += dt
@@ -331,10 +331,10 @@ pub struct Juego {
             let d = self.sombras[i].lugar - p
             if abs(d.x) > 44 or abs(d.y) > 54 { continue }
             // Con la embestida, o cayéndole encima, se deshace.
-            if self.luna.is_dashing or cayendo > 200 and d.y > 26 {
+            if self.heroina.is_dashing or cayendo > 200 and d.y > 26 {
                 self.sombras[i].vive = false
                 self.avisos.push(Aviso.Vence(self.sombras[i].lugar))
-                if not self.luna.is_dashing { self.luna.velocity.y = -620 }
+                if not self.heroina.is_dashing { self.heroina.velocity.y = -620 }
             } else { self.morir() }
         }
 
@@ -343,7 +343,7 @@ pub struct Juego {
         self.quema = if al_sol > 0.3 { self.quema + dt * al_sol * 2.4 } else { max(self.quema - dt * 1.4, 0.0) }
         if self.quema >= 1 { self.morir() }
 
-        if abs(p.x - self.puerta.x) < 40 and self.luna.on_floor {
+        if abs(p.x - self.puerta.x) < 40 and self.heroina.on_floor {
             self.ganada = 0
             self.avisos.push(Aviso.Gana)
         }
@@ -356,7 +356,7 @@ pub struct Juego {
             self.mundo.bodies[m.cuerpo].position = ahora
             // Lleva a quien está parada encima.
             let p = self.lugar()
-            if self.luna.on_floor and abs(p.x - antes.x) < m.ancho / 2 + MEDIO.x and abs(p.y + MEDIO.y - antes.y + 9) < 8 { self.mundo.bodies[self.yo].position += ahora - antes }
+            if self.heroina.on_floor and abs(p.x - antes.x) < m.ancho / 2 + MEDIO.x and abs(p.y + MEDIO.y - antes.y + 9) < 8 { self.mundo.bodies[self.yo].position += ahora - antes }
         }
     }
 }
@@ -440,8 +440,8 @@ pub fn crear() -> Juego {
         }
     }
     let yo = mundo.add(physics2d.Body(position: inicio, shape: physics2d.box(MEDIO.x * 2, MEDIO.y * 2), mass: 0, fixed_rotation: true))
-    let luna = platformer.Hero(speed: 430, acceleration: 3600, braking: 4200, jump_height: 195, jump_time: 0.36, most_fall: 1150, extra_jumps: 1, wall_slide: 150, wall_push: 460, dash_speed: 1180, dash_time: 0.17, dash_wait: 0.45)
-    return Juego(mundo: mundo, yo: yo, luna: luna, gotas: gotas, faroles: faroles, hongos: hongos, espinas: espinas, moviles: moviles, fragiles: fragiles, sombras: sombras, rayos: rayos, puerta: puerta, vuelve: inicio, todas: len(gotas))
+    let heroina = platformer.Hero(speed: 430, acceleration: 3600, braking: 4200, jump_height: 195, jump_time: 0.36, most_fall: 1150, extra_jumps: 1, wall_slide: 150, wall_push: 460, dash_speed: 1180, dash_time: 0.17, dash_wait: 0.45)
+    return Juego(mundo: mundo, yo: yo, heroina: heroina, gotas: gotas, faroles: faroles, hongos: hongos, espinas: espinas, moviles: moviles, fragiles: fragiles, sombras: sombras, rayos: rayos, puerta: puerta, vuelve: inicio, todas: len(gotas))
 }
 
 // Hasta dónde camina una sombra: el borde del piso, un muro, o cinco casillas.

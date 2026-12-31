@@ -3,7 +3,7 @@ import geometry, platformer
 import juego, robot
 ---
 
-// Las mecánicas de «Luna», una por una, y el bosque entero jugado por un robot.
+// Las mecánicas de «Molly», una por una, y el bosque entero jugado por un robot.
 //
 //   vampire test pruebas.vamp
 
@@ -46,19 +46,19 @@ test "alcanza a saltar un instante después de caer del borde" {
     // El primer pozo empieza en la casilla 8.
     j.mundo.bodies[j.yo].position = geometry.vec2(8 * 60.0 + 10, j.lugar().y)
     j = pasar(j, platformer.Buttons(move: 1), 4)
-    assert not j.luna.on_floor
+    assert not j.heroina.on_floor
     j.avanzar(platformer.Buttons(move: 1, jump: true), DT)
-    assert j.luna.velocity.y < -500 and j.luna.jumps() == 1
+    assert j.heroina.velocity.y < -500 and j.heroina.jumps() == 1
 }
 
 test "resbala por el muro y salta desde él" {
     // El muro alto del tercer tramo.
     var j = en(50 * 60.0 - 18, 480)
     j = pasar(j, platformer.Buttons(move: 1), 40)
-    assert j.luna.wall == 1
-    assert j.luna.velocity.y <= 151
+    assert j.heroina.wall == 1
+    assert j.heroina.velocity.y <= 151
     j.avanzar(platformer.Buttons(move: 1, jump: true), DT)
-    assert j.luna.velocity.y < -500 and j.luna.velocity.x < 0
+    assert j.heroina.velocity.y < -500 and j.heroina.velocity.x < 0
 }
 
 test "la embestida cruza de golpe y deshace a las sombras" {
@@ -78,7 +78,7 @@ test "la embestida cruza de golpe y deshace a las sombras" {
 
 test "con el salto apretado planea como murciélago, y las alas se cansan" {
     var j = en(65 * 60.0, 100)
-    j.luna.velocity = geometry.vec2(0, 0)
+    j.heroina.velocity = geometry.vec2(0, 0)
     j = pasar(j, platformer.Buttons(), 14)
     j = pasar(j, platformer.Buttons(jump: true), 3)
     // Primero gasta el doble salto.
@@ -87,11 +87,11 @@ test "con el salto apretado planea como murciélago, y las alas se cansan" {
         j.avanzar(platformer.Buttons(jump: true), DT)
         if j.vuela {
             volo += 1
-            assert j.luna.velocity.y <= 125
+            assert j.heroina.velocity.y <= 125
         }
     }
     assert volo > 80 and volo < 95
-    assert j.alas == 0 or j.luna.on_floor
+    assert j.alas == 0 or j.heroina.on_floor
 }
 
 test "el hongo la lanza más alto que cualquier salto" {
@@ -129,10 +129,10 @@ test "la plataforma que se mueve la lleva encima" {
     let q = j.mundo.bodies[m.cuerpo].position
     j.mundo.bodies[j.yo].position = geometry.vec2(q.x, q.y - 60)
     j = pasar(j, platformer.Buttons(), 30)
-    assert j.luna.on_floor
+    assert j.heroina.on_floor
     let corre = j.lugar().x - j.mundo.bodies[m.cuerpo].position.x
     j = pasar(j, platformer.Buttons(), 90)
-    assert j.luna.on_floor
+    assert j.heroina.on_floor
     assert abs(j.lugar().x - j.mundo.bodies[m.cuerpo].position.x - corre) < 3
 }
 
@@ -141,9 +141,9 @@ test "la rama frágil avisa, se cae y vuelve" {
     let f = j.fragiles[0]
     j.mundo.bodies[j.yo].position = geometry.vec2(f.lugar.x, f.lugar.y - 42)
     j = pasar(j, platformer.Buttons(), 12)
-    assert j.luna.on_floor and j.fragiles[0].t >= 0
+    assert j.heroina.on_floor and j.fragiles[0].t >= 0
     j = pasar(j, platformer.Buttons(), 40)
-    assert not j.luna.on_floor
+    assert not j.heroina.on_floor
     assert not j.mundo.bodies[f.cuerpo].active
 }
 

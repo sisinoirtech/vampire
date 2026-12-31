@@ -3,7 +3,7 @@ import geometry, math, platformer
 import juego
 ---
 
-// Alguien que sabe jugar «Luna»: corre a la derecha y resuelve lo que encuentra. Las
+// Alguien que sabe jugar «Molly»: corre a la derecha y resuelve lo que encuentra. Las
 // pruebas lo usan para comprobar que el bosque se puede terminar.
 
 let C = juego.CASILLA
@@ -18,7 +18,7 @@ pub struct Robot {
     fn pensar(var self, j: juego.Juego, dt: float) -> platformer.Buttons {
         var b = platformer.Buttons(move: 1)
         let p = j.lugar()
-        let h = j.luna
+        let h = j.heroina
         let pies = p.y + juego.MEDIO.y
         self.salta -= dt
         self.suelta -= dt
