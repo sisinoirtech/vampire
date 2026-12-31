@@ -1,0 +1,67 @@
+---
+use files
+import image, window
+---
+
+// Pruebas con fotos: compara la pantalla con cómo se veía cuando estaba bien.
+//
+//   let r = try image_compare.check(try image.screenshot(), "tests/menu.png")
+//   if not r.is_same { print("cambió {r.part * 100}%, mira {r.picture}") }
+//
+// La primera vez guarda la foto. Después, si cambia, deja al lado otra con lo distinto en rojo.
+
+pub struct Difference {
+    is_same: bool
+    // Qué parte de los puntos cambió, de 0 a 1, y cuánto cambió el peor, de 0 a 255.
+    part: float
+    worst: int
+    // La foto con lo distinto marcado, o "".
+    picture: text = ""
+}
+// `near` es cuánto puede variar un color sin que cuente: las tarjetas de video no dibujan igual.
+// `allowed` es qué parte puede cambiar.
+pub fn compare(a: image.Bitmap, b: image.Bitmap, near: int = 6, allowed: float = 0.0005) -> Difference {
+    if a.width != b.width or a.height != b.height { return Difference(is_same: false, part: 1, worst: 255) }
+    var count = 0
+    var worst = 0
+    for y in 0..a.height {
+        for x in 0..a.width {
+            let d = distance(a.get(x, y), b.get(x, y))
+            if d > worst { worst = d }
+            // El borde de una letra se puede correr un punto: se perdona si calza con un vecino.
+            if d > near and not (has_twin(a.get(x, y), b, x, y, near) and has_twin(b.get(x, y), a, x, y, near)) { count += 1 }
+        }
+    }
+    let part = float(count) / float(max(a.width * a.height, 1))
+    return Difference(is_same: part <= allowed, part: part, worst: worst)
+}
+fn distance(a: window.Color, b: window.Color) -> int { return max(max(abs(a.r - b.r), abs(a.g - b.g)), max(abs(a.b - b.b), abs(a.a - b.a))) }
+fn has_twin(c: window.Color, b: image.Bitmap, x: int, y: int, near: int) -> bool {
+    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] { if b.contains(x + dx, y + dy) and distance(c, b.get(x + dx, y + dy)) <= near { return true } }
+    return false
+}
+// Lo distinto en rojo, sobre la foto apagada.
+pub fn picture(a: image.Bitmap, b: image.Bitmap, near: int = 6) -> image.Bitmap {
+    return image.build(max(a.width, b.width), max(a.height, b.height), (x, y) => {
+        if not a.contains(x, y) or not b.contains(x, y) { return window.rgb(255, 0, 255) }
+        let c = b.get(x, y)
+        if distance(a.get(x, y), c) > near { return window.rgb(255, 40, 40) }
+        let g = (c.r + c.g + c.b) / 9 + 20
+        return window.rgb(g, g, g)
+    })
+}
+pub fn check(now: image.Bitmap, path: text, near: int = 6, allowed: float = 0.0005) -> Difference or Error {
+    if not files.exists(path) {
+        try now.save_png(path)
+        return Difference(is_same: true, part: 0, worst: 0)
+    }
+    let good = try image.read(path)
+    var d = compare(good, now, near, allowed)
+    if not d.is_same {
+        let base = path.slice(0, len(path) - 4)
+        d.picture = "{base}.distinto.png"
+        try picture(good, now, near).save_png(d.picture)
+        try now.save_png("{base}.ahora.png")
+    }
+    return d
+}

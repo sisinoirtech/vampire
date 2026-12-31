@@ -1,0 +1,83 @@
+---
+use time
+import window, geometry, debug_draw, console, profiler, inspector, ui
+---
+struct Jugador { vida: int = 5
+    rapidez: float = 2.5
+    vivo: bool = true
+    nombre: text = "Ana"
+    lugar: geometry.Vec2 = geometry.vec2(1, 2)
+    color: window.Color = window.rgb(200, 40, 40)
+    cosas: list[text] = ["pan"] }
+
+molly {
+    var w = window.Window(width: 1, height: 1)
+    if let abierta = window.open("Prueba", 400, 300) { w = abierta } else {
+        print("sin SDL")
+        return
+    }
+    w.next_frame()
+    var d = debug_draw.Debug()
+    d.line(geometry.vec2(10, 10), geometry.vec2(100, 10), window.rgb(255, 0, 0))
+    d.circle(geometry.vec2(200, 200), 30, window.rgb(0, 255, 0), 1)
+    d.arrow(geometry.vec2(10, 40), geometry.vec2(100, 40))
+    d.path([geometry.vec2(1, 1), geometry.vec2(5, 5)])
+    d.label(geometry.vec2(200, 20), "hola\nchao")
+    w.clear(window.BLACK)
+    d.draw(w)
+    let p = w.pixel(50, 10)
+    print("{p?.r} {w.pixel(230, 200)?.g} {d.count()}")
+    d.update(0.1)
+    print(d.count())
+    d.draw(w, (p) => p * 0.5)
+
+    var c = console.Console()
+    c.command("crear", "crea algo", ["rata", "rana"])
+    c.command("dios", "no muere")
+    let o = c.run("crear \"rata gris\" 5")
+    print("{o?.name} {o?.word(0)} {o?.int(1)} {o?.bool(2)}")
+    print("{c.run("nada") == none} {c.run("help") == none} {len(c.lines)}")
+    print("[{c.complete("cr")}] [{c.complete("crear ra")}] [{c.complete("crear rat")}] [{c.complete("x")}]")
+    c.is_open = true
+    for _ in 0..12 {
+        w.next_frame()
+        w.clear(window.BLACK)
+        c.update(w)
+        c.draw(w)
+    }
+    print(w.pixel(399, 5)?.b)
+
+    var perf = profiler.Profiler()
+    for i in 0..10 {
+        perf.begin("mundo")
+        perf.begin("física")
+        time.wait(0.004)
+        perf.end()
+        perf.end()
+        perf.begin("dibujo")
+        perf.end()
+        perf.next_frame()
+    }
+    print("{perf.of("física") > 3.5} {perf.of("mundo") >= perf.of("física")} {perf.heaviest()[0].0} {perf.fps() > 50} {len(perf.report().lines())}")
+    perf.draw(w, geometry.vec2(10, 10))
+    var cuenta = profiler.Counter()
+    for _ in 0..60 { cuenta.update(0.01) }
+    cuenta.draw(w)
+    print(cuenta.fps)
+
+    var mira = inspector.Inspector(limits: ["rapidez": (0.0, 10.0)], hidden: ["cosas"])
+    var menu = ui.Ui()
+    var j = Jugador()
+    for _ in 0..3 {
+        w.next_frame()
+        w.clear(window.BLACK)
+        menu.begin(w)
+        menu.panel(geometry.Rect(x: 0, y: 0, width: 300, height: 300), "Jugador")
+        let (a, b, x) = inspector.show(mira, menu, j)
+        mira = a
+        menu = b
+        j = x
+        menu.finish()
+    }
+    print(j == Jugador())
+}

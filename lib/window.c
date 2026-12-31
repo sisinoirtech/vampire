@@ -555,7 +555,13 @@ void vw_pad_rumble(int64_t i, double strength, double seconds) {
 
 /* Número de una tecla por su nombre, o 0 si no existe. */
 const char *vw_last_key(void) { return window && last_key && pressed[last_key] ? sdl.GetScancodeName(last_key) : ""; }
-int64_t vw_key(const char *name) { return window ? sdl.GetScancodeFromName(name) : 0; }
+int64_t vw_key(const char *name) {
+    /* Los nombres que uno escribe sin pensar. */
+    static const char *const also[][2] = {{"enter", "return"}, {"esc", "escape"}, {"shift", "left shift"}, {"ctrl", "left ctrl"}, {"control", "left ctrl"}, {"alt", "left alt"}, {"del", "delete"}, {"page up", "pageup"}, {"page down", "pagedown"}};
+    if (!window) return 0;
+    for (size_t i = 0; i < sizeof also / sizeof *also; i++) if (!strcmp(name, also[i][0])) name = also[i][1];
+    return sdl.GetScancodeFromName(name);
+}
 
 bool vw_key_down(int64_t key) { return key > 0 && key < KEYS && (down[key] || pressed[key]); }
 bool vw_key_pressed(int64_t key) { return key > 0 && key < KEYS && pressed[key]; }

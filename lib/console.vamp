@@ -1,0 +1,162 @@
+---
+import geometry, math, window
+---
+
+// Una consola dentro del juego para escribir órdenes: `god`, `spawn rat 5`, `level 3`. Se abre
+// con F1.
+//
+//   var c = console.Console()
+//   c.command("spawn", "crea enemigos: spawn <tipo> <cuántos>")
+//   ...
+//   c.draw(w)
+//   if let order = c.update(w) {
+//       match order.name {
+//           "spawn": spawn(order.word(0), order.int(1) ?? 1)
+//           else: {}
+//       }
+//   }
+
+pub struct Order {
+    name: text
+    words: list[text] = []
+
+    fn word(self, i: int) -> text { return if i < len(self.words) { self.words[i] } else { "" } }
+    fn int(self, i: int) -> int? { return int(self.word(i)) }
+    fn float(self, i: int) -> float? { return float(self.word(i)) }
+    // "on", "1", "yes" y nada son que sí; "off", "0" y "no" son que no.
+    fn bool(self, i: int) -> bool { return not ["off", "0", "no", "false"].contains(self.word(i).lower()) }
+}
+struct Command {
+    help: text
+    // Lo que se sugiere con el tabulador para lo que sigue.
+    options: list[text]
+}
+pub struct Console {
+    is_open: bool = false
+    key: text = "f1"
+    lines: list[(text, window.Color)] = []
+    // Cuántas líneas guarda.
+    most: int = 500
+    text_size: float = 16
+    private typing: text = ""
+    private commands: dict[text, Command] = []
+    private past: list[text] = []
+    private at: int = 0
+    private up: int = 0
+    private shown: float = 0
+
+    // `options` son palabras posibles para el primer dato: se completan con el tabulador.
+    fn command(var self, name: text, help: text = "", options: list[text] = []) { self.commands[name] = Command(help: help, options: options) }
+    fn print(var self, content: text, color: window.Color = window.rgb(220, 220, 220)) {
+        for l in content.split("\n") { self.lines.push((l, color)) }
+        if len(self.lines) > self.most { self.lines = self.lines.skip(len(self.lines) - self.most) }
+    }
+    fn problem(var self, content: text) { self.print(content, window.rgb(255, 120, 110)) }
+
+    // Entrega la orden que se acaba de escribir. Mientras está abierta el juego no debería mirar
+    // el teclado: `is_open` lo dice.
+    fn update(var self, w: window.Window) -> Order? {
+        self.shown = math.approach(self.shown, if self.is_open { 1 } else { 0 }, w.dt * 6)
+        if w.was_pressed(self.key) {
+            self.is_open = not self.is_open
+            w.type_text(self.is_open)
+            return none
+        }
+        if not self.is_open { return none }
+        self.typing += w.typed()
+        if w.was_pressed("backspace") { self.typing = self.typing.slice(0, max(len(self.typing) - 1, 0)) }
+        if w.was_pressed("up") and self.at > 0 {
+            self.at -= 1
+            self.typing = self.past[self.at]
+        }
+        if w.was_pressed("down") and self.at < len(self.past) {
+            self.at += 1
+            self.typing = if self.at < len(self.past) { self.past[self.at] } else { "" }
+        }
+        if w.was_pressed("tab") { self.typing = self.complete(self.typing) }
+        self.up = math.clamp(self.up + math.round(w.wheel().y * 3), 0, max(len(self.lines) - 3, 0))
+        if w.was_pressed("enter") {
+            let t = self.typing.trim()
+            self.typing = ""
+            if t != "" { return self.run(t) }
+        }
+        return none
+    }
+    // Lo mismo que escribirlo y apretar enter.
+    fn run(var self, line: text) -> Order? {
+        self.print("> {line}", window.rgb(150, 190, 255))
+        self.past.push(line)
+        self.at = len(self.past)
+        self.up = 0
+        let all = split_words(line)
+        if len(all) == 0 { return none }
+        if all[0] == "help" and not self.commands.contains("help") {
+            for name, c in self.commands { self.print("{name.pad_right(14, " ")} {c.help}") }
+            return none
+        }
+        if all[0] == "clear" and not self.commands.contains("clear") {
+            self.lines = []
+            return none
+        }
+        if not self.commands.contains(all[0]) {
+            let near = self.commands.keys().filter((c) => c.starts_with(all[0].slice(0, 1))).join(", ")
+            self.problem("no existe `{all[0]}`" + if near == "" { "; escribe help" } else { "; ¿{near}?" })
+            return none
+        }
+        return Order(name: all[0], words: all.skip(1))
+    }
+    // Termina la palabra que se está escribiendo, hasta donde no haya dudas.
+    fn complete(var self, line: text) -> text {
+        let all = line.split(" ")
+        let last = all[len(all) - 1]
+        let from = if len(all) == 1 { self.commands.keys() + ["help", "clear"] } else { self.commands[all[0]]?.options ?? [] }
+        let fit = from.filter((o) => o.starts_with(last))
+        if len(fit) == 0 { return line }
+        var common = fit[0]
+        for o in fit { while not o.starts_with(common) { common = common.slice(0, len(common) - 1) } }
+        if len(fit) > 1 and common == last { self.print(fit.join("   "), window.rgb(150, 150, 150)) }
+        return (all.take(len(all) - 1) + [common]).join(" ") + if len(fit) == 1 { " " } else { "" }
+    }
+
+    // Ocupa la parte de arriba de la pantalla.
+    fn draw(self, w: window.Window) {
+        if self.shown <= 0 { return }
+        let size = w.size()
+        let high = size.y * 0.45
+        let top = (self.shown - 1) * high
+        let row = self.text_size * 1.35
+        w.rect(0, top, size.x, high, window.rgb(12, 14, 20).fade(225))
+        w.rect(0, top + high - row - 8, size.x, 1, window.rgb(80, 90, 110))
+        let mark = if math.floor(w.time * 2) % 2 == 0 { "_" } else { "" }
+        w.text(8, top + high - row - 1, "> {self.typing}{mark}", self.text_size, window.WHITE)
+        var y = top + high - row * 2 - 10
+        var i = len(self.lines) - 1 - self.up
+        while i >= 0 and y > top - row {
+            w.text(8, y, self.lines[i].0, self.text_size, self.lines[i].1)
+            y -= row
+            i -= 1
+        }
+    }
+}
+// Separa por espacios, menos lo que va entre comillas.
+fn split_words(line: text) -> list[text] {
+    var out: list[text] = []
+    var word = ""
+    var quoted = false
+    var any = false
+    for c in line.chars() {
+        if c == "\"" {
+            quoted = not quoted
+            any = true
+        } elif c == " " and not quoted {
+            if any { out.push(word) }
+            word = ""
+            any = false
+        } else {
+            word += c
+            any = true
+        }
+    }
+    if any { out.push(word) }
+    return out
+}

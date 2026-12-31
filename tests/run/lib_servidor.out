@@ -17,10 +17,12 @@ resume: true false 0
 save: false true 0
 save: true false 0
 load: true false 7
+"no existe la cuenta `nadie`" true
 Beto=1200 Ana=900
 Beto=55 Ana=70
 ana oye {"from":"Ana","room":"todos","text":"hola qué *** día"}
 ana oye {"from":"Beto","room":"@Beto","text":"secreto"}
+aviso Torneo
 beto oye {"from":"Ana","room":"todos","text":"hola qué *** día"}
 lugar 1
 lugar 1

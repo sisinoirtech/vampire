@@ -1,0 +1,67 @@
+---
+import parallel
+---
+
+// Tareas en varios núcleos que esperan unas a otras: primero la física, después lo que la usa.
+//
+//   var jobs: job_graph.Graph[World] = job_graph.Graph()
+//   jobs.add("mover", (done) => ...)
+//   jobs.add("chocar", (done) => ..., ["mover"])
+//   jobs.add("ver", (done) => ..., ["mover"])         // va a la vez que "chocar"
+//   let all = try jobs.run()
+//
+// Cada una recibe lo que entregaron las que esperaba, por nombre.
+
+struct Job[T] {
+    name: text
+    work: fn(dict[text, T]) -> T
+    after: list[text]
+}
+pub struct Graph[T] {
+    private jobs: list[Job[T]] = []
+    // Cuántas a la vez; 0 usa todos los núcleos.
+    most: int = 0
+
+    fn add(var self, name: text, work: fn(dict[text, T]) -> T, after: list[text] = []) { self.jobs.push(Job(name: name, work: work, after: after)) }
+    // En qué orden se podrían hacer, o por qué no se puede.
+    fn order(self) -> list[text] or Error {
+        var out: list[text] = []
+        var left = self.jobs
+        for j in self.jobs {
+            for a in j.after { if not self.jobs.any((o) => o.name == a) { return Error("`{j.name}` espera a `{a}`, que no existe") } }
+            if self.jobs.count((o) => o.name == j.name) > 1 { return Error("hay dos tareas `{j.name}`") }
+        }
+        while len(left) > 0 {
+            let ready = left.filter((j) => j.after.all((a) => out.contains(a)))
+            if len(ready) == 0 { return Error("se esperan en círculo: {left.map((j) => j.name).join(", ")}") }
+            out += ready.map((j) => j.name)
+            left = left.filter((j) => not out.contains(j.name))
+        }
+        return out
+    }
+    fn run(self) -> dict[text, T] or Error {
+        try self.order()
+        let limit = if self.most > 0 { self.most } else { parallel.cores() }
+        var done: dict[text, T] = []
+        var left = self.jobs
+        var going: list[(text, parallel.Task[T])] = []
+        while len(left) > 0 or len(going) > 0 {
+            for j in left {
+                if len(going) >= limit { break }
+                if not j.after.all((a) => done.contains(a)) { continue }
+                var needs: dict[text, T] = []
+                for a in j.after { if let v = done[a] { needs[a] = v } }
+                let work = j.work
+                going.push((j.name, parallel.start(() => work(needs))))
+                left = left.filter((o) => o.name != j.name)
+            }
+            // Espera a la primera de la fila, y recoge todas las que ya terminaron.
+            let (name, task) = going[0]
+            done[name] = task.wait()
+            var still: list[(text, parallel.Task[T])] = []
+            for (n, t) in going.skip(1) { if let v = t.get() { done[n] = v } else { still.push((n, t)) } }
+            going = still
+        }
+        return done
+    }
+}

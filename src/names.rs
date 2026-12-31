@@ -306,6 +306,42 @@ pub const GROUPS: &[Group] = &[
             ("lip_sync", "visemes", "bocas que siguen la voz"),
         ],
     ),
+    (
+        "En línea",
+        &[
+            ("reliable", "udp enet reliable transport netcode", "mensajes rápidos que igual llegan, y probar con mala red"),
+            ("remote_calls", "rpc remote procedure call", "llamar funciones en otro equipo"),
+            ("state_sync", "networkvariable multiplayersynchronizer replication", "que el estado de la partida se copie solo"),
+            ("rollback", "ggpo netcode prediction", "volver atrás y repetir, para juegos de pelea"),
+            ("lag_compensation", "hit rewind", "que cuente el tiro que el jugador vio"),
+            ("lobby", "matchmaking rooms lan discovery elo", "salas, rivales parejos y partidas en la misma casa"),
+            ("relay", "nat punch hole punching stun turn", "conectar jugadores detrás de sus routers"),
+            ("online", "playfab accounts leaderboards cloud chat", "el servidor propio: cuentas, récords, nube y chat"),
+        ],
+    ),
+    (
+        "Vender",
+        &[
+            ("steam", "steamworks achievements dlc", "logros, nube y expansiones de Steam"),
+            ("purchases", "iap store license keys", "lo que el jugador compró, y códigos firmados"),
+            ("ads", "advertisement banners rewarded", "anuncios propios y premios por mirarlos"),
+            ("analytics", "telemetry metrics", "cómo se juega, con permiso y sin nombres"),
+            ("reminders", "push local notifications", "avisos en el escritorio"),
+            ("splash", "logo intro boot", "los logos del comienzo"),
+        ],
+    ),
+    (
+        "Revisar",
+        &[
+            ("debug_draw", "gizmos handles drawline", "dibujos para ver qué pasa por dentro"),
+            ("console", "cheats commands terminal", "una consola de órdenes dentro del juego"),
+            ("profiler", "fps performance", "en qué se va el tiempo de cada cuadro"),
+            ("inspector", "editor properties watch", "ver y cambiar valores mientras se juega"),
+            ("image_compare", "screenshot golden test", "probar que la pantalla se ve igual"),
+            ("playtest", "bot monkey heatmap balance", "jugar solo miles de veces"),
+            ("job_graph", "jobs dependencies tasks", "tareas en varios núcleos que se esperan"),
+        ],
+    ),
 ];
 
 /// La biblioteca que se suele llamar `common` en otros lenguajes.

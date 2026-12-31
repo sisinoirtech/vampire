@@ -1,0 +1,143 @@
+---
+use time
+import geometry, math, window
+---
+
+// En qué se va el tiempo de cada cuadro, visto dentro del juego.
+//
+//   var perf = profiler.Profiler()
+//   perf.begin("física")
+//   world.step(dt)
+//   perf.end()
+//   ...
+//   perf.next_frame()
+//   perf.draw(w, geometry.vec2(10, 10))
+//
+// Una parte puede ir dentro de otra: se dibuja con sangría.
+
+struct Part {
+    name: text
+    depth: int
+    // Milisegundos en este cuadro, el promedio y el peor reciente.
+    now: float = 0
+    average: float = 0
+    worst: float = 0
+    calls: int = 0
+}
+pub struct Profiler {
+    on: bool = true
+    // Lo que debería durar un cuadro, en milisegundos: 16.6 son 60 por segundo.
+    goal: float = 16.6
+    // Los últimos cuadros, para el dibujo.
+    frames: list[float] = []
+    private parts: list[Part] = []
+    private open: list[(int, float)] = []
+    private started: float = 0
+
+    fn begin(var self, name: text) {
+        if not self.on { return }
+        let depth = len(self.open)
+        var i = -1
+        for k, p in self.parts { if p.name == name and p.depth == depth { i = k } }
+        if i < 0 {
+            // Va justo después de la que la contiene y de sus hermanas.
+            i = len(self.parts)
+            if depth > 0 {
+                i = self.open[depth - 1].0 + 1
+                while i < len(self.parts) and self.parts[i].depth >= depth { i += 1 }
+            }
+            self.parts.insert(i, Part(name: name, depth: depth))
+        }
+        self.open.push((i, time.now()))
+    }
+    fn end(var self) {
+        if not self.on or len(self.open) == 0 { return }
+        let (i, from) = self.open[len(self.open) - 1]
+        self.open.remove(len(self.open) - 1)
+        self.parts[i].now += (time.now() - from) * 1000
+        self.parts[i].calls += 1
+    }
+    // Una vez por cuadro.
+    fn next_frame(var self) {
+        let now = time.now()
+        if self.started > 0 {
+            self.frames.push((now - self.started) * 1000)
+            if len(self.frames) > 240 { self.frames.remove(0) }
+        }
+        self.started = now
+        self.open = []
+        for i in 0..len(self.parts) {
+            let p = self.parts[i]
+            self.parts[i].average = if p.average == 0 { p.now } else { math.lerp(p.average, p.now, 0.08) }
+            self.parts[i].worst = max(p.worst * 0.995, p.now)
+            self.parts[i].now = 0
+            self.parts[i].calls = 0
+        }
+    }
+    // Cuadros por segundo, y los que se sienten: el peor de cada cien.
+    fn fps(self) -> float { return if len(self.frames) == 0 { 0 } else { 1000 / max(mean(self.frames), 0.001) } }
+    fn low_fps(self) -> float {
+        if len(self.frames) == 0 { return 0 }
+        let sorted = self.frames.sorted_by((f) => -f)
+        return 1000 / max(sorted[len(sorted) / 100], 0.001)
+    }
+    // El promedio en milisegundos de una parte.
+    fn of(self, name: text) -> float { return self.parts.find((p) => p.name == name)?.average ?? 0 }
+    // Las partes que más pesan, primero la peor.
+    fn heaviest(self) -> list[(text, float)] { return self.parts.sorted_by((p) => -p.average).map((p) => (p.name, p.average)) }
+    fn report(self) -> text {
+        var out = "{format_ms(mean(self.frames))} por cuadro, {math.round(self.fps())} por segundo, {math.round(self.low_fps())} en los peores\n"
+        for p in self.parts { out += "{"  ".repeat(p.depth)}{p.name.pad_right(24 - p.depth * 2, " ")} {format_ms(p.average)}  peor {format_ms(p.worst)}\n" }
+        return out
+    }
+
+    fn draw(self, w: window.Window, at: geometry.Vec2, width: float = 260) {
+        if not self.on { return }
+        let row = 17.0
+        let high = 74 + row * float(len(self.parts))
+        w.rect(at.x, at.y, width, high, window.rgb(12, 14, 20).fade(210))
+        w.text(at.x + 8, at.y + 5, "{math.round(self.fps())} fps   peor {math.round(self.low_fps())}   {w.draw_calls()} dibujos", 14, window.WHITE)
+        // Una barra por cuadro; la línea es la meta.
+        let base = at.y + 62
+        let scale = 18 / self.goal
+        let step = (width - 16) / 240
+        for i, f in self.frames {
+            let c = if f <= self.goal * 1.05 { window.rgb(90, 210, 130) } elif f <= self.goal * 2 { window.rgb(240, 190, 80) } else { window.rgb(240, 90, 80) }
+            let h = min(f * scale, 38.0)
+            w.rect(at.x + 8 + float(i) * step, base - h, max(step, 1.0), h, c)
+        }
+        w.rect(at.x + 8, base - 18, width - 16, 1, window.WHITE.fade(120))
+        var y = base + 8
+        for p in self.parts {
+            let part = math.clamp(p.average / self.goal, 0, 1)
+            w.rect(at.x + 8, y, (width - 16) * part, row - 3, window.rgb(70, 110, 190).fade(150))
+            w.text(at.x + 10 + float(p.depth) * 12, y, p.name, 13, window.WHITE)
+            let t = format_ms(p.average)
+            w.text(at.x + width - 10 - w.text_width(t, 13), y, t, 13, window.WHITE)
+            y += row
+        }
+    }
+}
+fn format_ms(x: float) -> text { return "{math.snap(x, 0.01)} ms" }
+
+// Solo el contador, en una esquina.
+pub struct Counter {
+    private frames: int = 0
+    private since: float = 0
+    fps: int = 0
+
+    fn update(var self, dt: float) {
+        self.frames += 1
+        self.since += dt
+        if self.since >= 0.5 {
+            self.fps = math.round(float(self.frames) / self.since)
+            self.frames = 0
+            self.since = 0
+        }
+    }
+    fn draw(self, w: window.Window) {
+        let t = "{self.fps}"
+        w.text(w.size().x - w.text_width(t, 18) - 8, 6, t, 18, if self.fps >= 55 { window.rgb(90, 210, 130) } elif self.fps >= 28 { window.rgb(240, 190, 80) } else { window.rgb(240, 90, 80) })
+    }
+}
+fn mean(xs: list[float]) -> float { return if len(xs) == 0 { 0 } else { xs.sum() / float(len(xs)) } }

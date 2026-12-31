@@ -78,6 +78,8 @@ pub struct Server {
         var out: dict[text, json.Json] = ["n": json.from_int(ask), "do": json.from_text(name)]
         if let d = r { out["data"] = d } else { out["problem"] = json.from_text(r.error()?.message ?? "") }
         self.net.send(id, json.from_fields(out).write())
+        // Los avisos pendientes van después de contestar que entró.
+        if r.error() == none and ["login", "resume", "register"].contains(name) { self.deliver(id, self.people[id]?.user ?? 0, now) }
     }
     private fn work(var self, id: int, name: text, d: json.Json, now: float) -> json.Json or Error {
         let word = (k: text) => d.get(k)?.text() ?? ""
@@ -234,6 +236,28 @@ pub struct Server {
         try self.db.run("insert into passes values (?, ?, ?)", [database.word(pass_mark(pass)), database.whole(user), database.real(time.now() + 7776000)])
         return json.from_fields(["name": json.from_text(name), "id": json.from_int(user), "pass": json.from_text(pass)])
     }
+    // Un aviso para una persona, o para todas con "". Al que no está le llega cuando vuelva, si
+    // vuelve antes de `days` días.
+    fn post(var self, to: text, title: text, content: text, days: float = 30) -> none or Error {
+        let now = time.now()
+        var who = 0
+        if to != "" {
+            let rows = try self.db.query("select id from people where low = ?", [database.word(to.lower())])
+            if len(rows) == 0 { return Error("no existe la cuenta `{to}`") }
+            who = rows[0].get("id")?.int() ?? 0
+        }
+        try self.db.run("insert into notices (person, title, content, at, until) values (?, ?, ?, ?, ?)", [database.whole(who), database.word(title), database.word(content), database.real(now), database.real(now + days * 86400)])
+        for id, p in self.people { if p.user > 0 and (who == 0 or p.user == who) { self.deliver(id, p.user, now) } }
+    }
+    // Lo que una persona aún no ha visto.
+    private fn deliver(var self, id: int, user: int, now: float) {
+        let me = database.whole(user)
+        let rows = self.db.query("select id, title, content, at from notices where (person = 0 or person = ?) and until > ? and id > (select seen from people where id = ?) order by id limit 50", [me, database.real(now), me]) ?? []
+        for r in rows {
+            self.net.send(id, json.from_fields(["do": json.from_text("notice"), "data": r]).write())
+            self.db.run("update people set seen = ? where id = ?", [database.whole(r.get("id")?.int() ?? 0), me]).error()
+        }
+    }
     // Cuántas veces pasó cada cosa en los últimos `days` días.
     fn events(self, days: float = 7) -> dict[text, int] {
         var out: dict[text, int] = []
@@ -271,7 +295,7 @@ pub fn clean_message(t: text, banned: list[text], most: int = 300) -> text {
 // Abre el servidor. La base y la identidad quedan en el disco, en el mismo lugar.
 pub fn serve(path: text, port: int) -> Server or Error {
     let db = try database.open(path)
-    let schema = ["create table if not exists people (id integer primary key autoincrement, name text, low text unique, secret text, born real)", "create table if not exists passes (pass text primary key, person int, until real)", "create table if not exists scores (board text, person int, score int, data text, at real)", "create index if not exists by_board on scores (board, score)", "create table if not exists saves (person int, slot text, version int, data text, at real, primary key (person, slot))", "create table if not exists events (at real, what text, detail text)", "create table if not exists identity (secret text)"]
+    let schema = ["create table if not exists people (id integer primary key autoincrement, name text, low text unique, secret text, born real, seen int default 0)", "create table if not exists notices (id integer primary key autoincrement, person int, title text, content text, at real, until real)", "create table if not exists passes (pass text primary key, person int, until real)", "create table if not exists scores (board text, person int, score int, data text, at real)", "create index if not exists by_board on scores (board, score)", "create table if not exists saves (person int, slot text, version int, data text, at real, primary key (person, slot))", "create table if not exists events (at real, what text, detail text)", "create table if not exists identity (secret text)"]
     for s in schema { try db.run(s) }
     if path != ":memory:" { try db.query("pragma journal_mode = wal") }
     let rows = try db.query("select secret from identity")
@@ -356,6 +380,7 @@ pub struct Me {
     // Anota algo que pasó, sin decir quién. Pídele permiso al jugador antes de usarlo.
     fn track(var self, event: text, detail: json.Json = json.null()) -> int { return self.ask("track", ["event": json.from_text(event), "detail": detail]) }
 
+    // Los avisos del servidor llegan solos, con el nombre "notice" y `title` y `content`.
     // Los mensajes llegan como respuestas con el nombre "message". "@ana" le habla solo a Ana.
     fn join_room(var self, room: text) -> int { return self.ask("join_room", ["room": json.from_text(room)]) }
     fn leave_room(var self, room: text) -> int { return self.ask("leave_room", ["room": json.from_text(room)]) }

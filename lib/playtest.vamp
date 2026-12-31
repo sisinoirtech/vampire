@@ -1,0 +1,83 @@
+---
+import geometry, math, random
+---
+
+// Jugar solo, miles de veces, para encontrar fallas y saber si un nivel es muy difícil. El juego
+// se escribe como una función que avanza un paso; aquí van quienes juegan.
+//
+//   let r = playtest.run(200, 3600, (n) => new_game(n), (g, keys) => g.step(keys), (g) => g.is_over(),
+//       (g, bot) => bot.press(["left", "right", "jump"]))
+//   print("ganan {r.count((x) => x.game.won)} de 200")
+
+// Alguien que aprieta botones al azar, pero con mañas de persona: mantiene lo que aprieta.
+pub struct Monkey {
+    dice: random.Random
+    // Cuántos pasos mantiene un botón, más o menos.
+    patience: int = 20
+    private held: dict[text, int] = []
+
+    fn press(var self, keys: list[text]) -> list[text] {
+        for k in self.held.keys() {
+            let left = (self.held[k] ?? 0) - 1
+            if left <= 0 { self.held.remove(k) } else { self.held[k] = left }
+        }
+        if len(self.held) == 0 or self.dice.int(0, self.patience) == 0 {
+            self.held[self.dice.pick(keys) ?? ""] = 1 + self.dice.int(0, self.patience * 2)
+        }
+        return self.held.keys()
+    }
+    fn point(var self, r: geometry.Rect) -> geometry.Vec2 { return geometry.vec2(r.x + self.dice.float() * r.width, r.y + self.dice.float() * r.height) }
+}
+pub struct Run[G] {
+    // Con este número se repite la misma partida.
+    seed: int
+    game: G
+    steps: int
+    // Se acabó el tiempo sin terminar: puede ser un lugar sin salida.
+    is_stuck: bool
+    // Lo que se apretó, para volver a verla.
+    keys: list[list[text]]
+}
+
+// Juega `times` partidas de hasta `steps` pasos. `play` decide qué apretar; sin él, juega al
+// azar con `keys`.
+pub fn run[G](times: int, steps: int, start: fn(int) -> G, step: fn(G, list[text]) -> G, over: fn(G) -> bool, keys: list[text], play: (fn(G) -> list[text])? = none) -> list[Run[G]] {
+    var out: list[Run[G]] = []
+    for n in 0..times {
+        var bot = Monkey(dice: random.from_seed(n + 1))
+        var g = start(n)
+        var log: list[list[text]] = []
+        while len(log) < steps and not over(g) {
+            // El jugador experto manda, con algún error de vez en cuando.
+            var pressed: list[text] = []
+            if let f = play { pressed = if bot.dice.int(0, 25) == 0 { bot.press(keys) } else { f(g) } } else { pressed = bot.press(keys) }
+            log.push(pressed)
+            g = step(g, pressed)
+        }
+        out.push(Run(seed: n, game: g, steps: len(log), is_stuck: not over(g), keys: log))
+    }
+    return out
+}
+// Repite una partida anterior, paso a paso.
+pub fn replay[G](r: Run[G], start: fn(int) -> G, step: fn(G, list[text]) -> G) -> G {
+    var g = start(r.seed)
+    for k in r.keys { g = step(g, k) }
+    return g
+}
+
+// Un mapa de dónde pasan más cosas: muertes, vueltas atrás. Cada casilla va de 0 a 1.
+pub struct HeatMap {
+    cell: float = 32
+    private counts: dict[(int, int), int] = []
+
+    fn add(var self, p: geometry.Vec2) {
+        let k = (math.floor(p.x / self.cell), math.floor(p.y / self.cell))
+        self.counts[k] = (self.counts[k] ?? 0) + 1
+    }
+    fn at(self, p: geometry.Vec2) -> float { return self.part(math.floor(p.x / self.cell), math.floor(p.y / self.cell)) }
+    private fn part(self, x: int, y: int) -> float { return float(self.counts[(x, y)] ?? 0) / float(max(self.counts.values().max_by((n) => n) ?? 1, 1)) }
+    // Las casillas, para dibujarlas encima del nivel, desde la más caliente.
+    fn cells(self) -> list[(geometry.Rect, float)] {
+        return self.counts.keys().map((k) => (geometry.Rect(x: float(k.0) * self.cell, y: float(k.1) * self.cell, width: self.cell, height: self.cell), self.part(k.0, k.1))).sorted_by((c) => -c.1)
+    }
+}

@@ -1,0 +1,65 @@
+// Steam: logros, estadísticas, partidas en la nube, expansiones y amigos.
+//
+//   if steam.open() { print("Hola, {steam.name()}") }
+//   steam.unlock("FIRST_WIN")
+//   steam.update()          // en cada cuadro
+//   steam.close()           // al salir
+//
+// Hace falta una cuenta de desarrollador, y dejar junto al juego el archivo que Valve entrega
+// (`steam_api64.dll` o `libsteam_api.so`). Sin él, `open` entrega `false` y lo demás no hace
+// nada: el mismo juego sirve dentro y fuera de Steam.
+
+extern "steam.c" {
+    fn st_problem() -> text
+    fn st_open() -> bool
+    fn st_update()
+    fn st_close()
+    fn st_name() -> text
+    fn st_id() -> int
+    fn st_language() -> text
+    fn st_owns(app: int) -> bool
+    fn st_deck() -> bool
+    fn st_unlock(name: text) -> bool
+    fn st_lock(name: text) -> bool
+    fn st_unlocked(name: text) -> bool
+    fn st_set(name: text, v: int) -> bool
+    fn st_get(name: text) -> int
+    fn st_overlay(what: text)
+    fn st_store_page(app: int)
+    fn st_presence(key: text, value: text) -> bool
+    fn st_write(name: text, data: text) -> bool
+    fn st_read(name: text) -> text?
+}
+
+pub fn open() -> bool { unsafe { return st_open() } }
+// Por qué no se pudo abrir.
+pub fn problem() -> text { unsafe { return st_problem() } }
+pub fn update() { unsafe { st_update() } }
+pub fn close() { unsafe { st_close() } }
+
+// Quién juega. `id` no cambia nunca; el nombre sí.
+pub fn name() -> text { unsafe { return st_name() } }
+pub fn id() -> int { unsafe { return st_id() } }
+// "spanish", "english"...
+pub fn language() -> text { unsafe { return st_language() } }
+pub fn is_deck() -> bool { unsafe { return st_deck() } }
+// Si tiene una expansión, por su número en Steam.
+pub fn owns(app: int) -> bool { unsafe { return st_owns(app) } }
+
+// Los logros se crean antes en la página de Steam, con el mismo nombre.
+pub fn unlock(achievement: text) -> bool { unsafe { return st_unlock(achievement) } }
+pub fn is_unlocked(achievement: text) -> bool { unsafe { return st_unlocked(achievement) } }
+// Solo para probar: se lo quita.
+pub fn lock(achievement: text) -> bool { unsafe { return st_lock(achievement) } }
+pub fn set_stat(stat: text, value: int) -> bool { unsafe { return st_set(stat, value) } }
+pub fn stat(stat: text) -> int { unsafe { return st_get(stat) } }
+
+// Abre el panel de Steam: "friends", "achievements", "settings".
+pub fn show(panel: text) { unsafe { st_overlay(panel) } }
+pub fn show_store(app: int) { unsafe { st_store_page(app) } }
+// Lo que ven los amigos: "En la cueva, nivel 3".
+pub fn set_status(content: text) -> bool { unsafe { return st_presence("status", content) } }
+
+// Partidas en la nube de Steam.
+pub fn cloud_save(name: text, data: text) -> bool { unsafe { return st_write(name, data) } }
+pub fn cloud_load(name: text) -> text? { unsafe { return st_read(name) } }

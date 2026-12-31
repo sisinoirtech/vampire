@@ -1,0 +1,49 @@
+---
+use files, time
+import playtest, job_graph, image_compare, image, window, geometry, profiler
+---
+struct Juego { x: int = 0
+    pasos: int = 0
+    vivo: bool = true }
+fn paso(g: Juego, t: list[text]) -> Juego {
+    let dx = (if t.contains("d") { 1 } else { 0 }) - (if t.contains("i") { 1 } else { 0 })
+    let x = g.x + dx
+    // Un hoyo a la izquierda.
+    return Juego(x: x, pasos: g.pasos + 1, vivo: x > -10)
+}
+
+molly {
+    let empieza = (n: int) => Juego()
+    let termina = (g: Juego) => g.x >= 30 or not g.vivo
+    let azar = playtest.run(60, 600, empieza, paso, termina, ["i", "d"])
+    let bueno = playtest.run(60, 600, empieza, paso, termina, ["i", "d"], (g) => ["d"])
+    let ganan = (r: list[playtest.Run[Juego]]) => r.count((x) => x.game.x >= 30)
+    print("{ganan(azar) < ganan(bueno)} {ganan(bueno)} {azar.count((x) => x.is_stuck) < 60}")
+    print(azar.all((r) => playtest.replay(r, empieza, paso) == r.game))
+    var calor = playtest.HeatMap(cell: 10)
+    for i in 0..4 { calor.add(geometry.vec2(5, 5)) }
+    calor.add(geometry.vec2(-5, 5))
+    print("{calor.at(geometry.vec2(1, 9))} {calor.at(geometry.vec2(-1, 1))} {calor.cells()[0].0.x} {len(calor.cells())}")
+
+    var g: job_graph.Graph[int] = job_graph.Graph()
+    g.add("fin", (d) => (d["a"] ?? 0) * 100 + (d["b"] ?? 0), ["a", "b"])
+    g.add("base", (d) => 3)
+    g.add("a", (d) => (d["base"] ?? 0) + 1, ["base"])
+    g.add("b", (d) => (d["base"] ?? 0) + 2, ["base"])
+    print("{try g.order()} {(try g.run())["fin"]}")
+    g.add("c", (d) => 0, ["z"])
+    print(g.run().error()?.message)
+    var v: job_graph.Graph[int] = job_graph.Graph()
+    v.add("x", (d) => 0, ["y"])
+    v.add("y", (d) => 0, ["x"])
+    print(v.run().error()?.message)
+
+    var foto = image.blank(20, 20)
+    foto.fill_rect(5, 5, 10, 10, window.rgb(200, 0, 0))
+    print("{(try image_compare.check(foto, "prueba_foto.png")).is_same} {(try image_compare.check(foto, "prueba_foto.png")).is_same}")
+    foto.set(1, 1, window.WHITE)
+    let d = try image_compare.check(foto, "prueba_foto.png")
+    print("{d.is_same} {d.part} {d.worst} {d.picture}")
+    print("{image_compare.compare(foto, image.blank(3, 3)).part} {(try image.read(d.picture)).get(1, 1)}")
+    for f in ["prueba_foto.png", "prueba_foto.distinto.png", "prueba_foto.ahora.png"] { try files.delete(f) }
+}

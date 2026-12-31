@@ -1,0 +1,89 @@
+---
+use files, time
+import encoding, encryption, json, savegame, steam
+---
+
+// Lo que el jugador compró. El juego pregunta siempre igual, venda donde venda.
+//
+//   var shop = purchases.Shop(public_key: KEY)
+//   shop.items = [purchases.Item(id: "castle", name: "El castillo", price: "US$ 4.99", steam: 48010)]
+//   shop.redeem(code)                       // un código comprado en tu página
+//   if shop.owns("castle") { ... }
+//
+// Hay dos formas de comprar: una expansión de Steam, o un código firmado que entregas tú (por
+// tu página, itch.io o un regalo). El código se revisa sin internet y no se puede inventar.
+// Google Play y App Store solo aceptan sus propias bibliotecas: van con `add_provider`.
+
+pub struct Item {
+    id: text
+    name: text
+    about: text = ""
+    price: text = ""
+    // El número de la expansión en Steam, o 0.
+    steam: int = 0
+    // Dónde se compra, si no es en Steam.
+    link: text = ""
+}
+pub struct Shop {
+    items: list[Item] = []
+    public_key: text = ""
+    // Dónde quedan guardados los códigos, si se quiere recordarlos.
+    shelf: savegame.Shelf? = none
+    private codes: list[text] = []
+    private providers: list[fn(text) -> bool] = []
+
+    // Otra tienda: entrega si el jugador tiene ese producto.
+    fn add_provider(var self, owns: fn(text) -> bool) { self.providers.push(owns) }
+    fn item(self, id: text) -> Item? { return self.items.find((i) => i.id == id) }
+
+    fn owns(self, id: text) -> bool {
+        if let i = self.item(id) { if i.steam != 0 and steam.owns(i.steam) { return true } }
+        if self.codes.any((c) => product_of(self.public_key, c) == id) { return true }
+        return self.providers.any((f) => f(id))
+    }
+    // Usa un código. Entrega qué producto era.
+    fn redeem(var self, code: text) -> text or Error {
+        let c = code.trim()
+        let id = product_of(self.public_key, c) ?? ""
+        if id == "" { return Error("ese código no sirve") }
+        if not self.codes.contains(c) { self.codes.push(c) }
+        if let s = self.shelf { try s.save("codes", json.from_list(self.codes.map((x) => json.from_text(x)))) }
+        return id
+    }
+    // Los códigos de antes.
+    fn restore(var self) {
+        if let s = self.shelf { if let j = s.load("codes") { self.codes = j.list().map((x) => x.text() ?? "").filter((x) => product_of(self.public_key, x) != none) } }
+    }
+}
+
+// Qué producto es un código, o `none` si es falso, está vencido o es de otro juego.
+fn product_of(key: text, code: text) -> text? {
+    let parts = code.split(".")
+    if len(parts) != 2 or key == "" { return none }
+    let data = encoding.from_base64(parts[0]) ?? []
+    let sign = encoding.from_base64(parts[1]) ?? []
+    if len(sign) != 64 or not encryption.check(encoding.from_hex(key) ?? [], data, sign) { return none }
+    let j = json.parse(encoding.utf8(data) ?? "") ?? json.null()
+    let until = j.get("until")?.float() ?? 0
+    if until > 0 and time.now() > until { return none }
+    return j.get("product")?.text()
+}
+
+// ---- Para quien vende: va en tu servidor, nunca dentro del juego ----
+
+// Un par de claves: la secreta se guarda; la pública va en el juego.
+pub fn new_keys() -> (text, text) {
+    let secret = encryption.new_key()
+    return (encoding.hex(secret), encoding.hex(encryption.signer_from(secret).public))
+}
+// Un código para un producto. `to` es de quién es (su correo o pedido), y `days` cuánto dura; 0
+// es para siempre.
+pub fn make_code(secret: text, product: text, to: text = "", days: float = 0) -> text or Error {
+    let key = try encoding.from_hex(secret)
+    if len(key) != 32 { return Error("la clave secreta no está bien copiada") }
+    var fields = ["product": json.from_text(product)]
+    if to != "" { fields["to"] = json.from_text(to) }
+    if days > 0 { fields["until"] = json.from_float(time.now() + days * 86400) }
+    let data = json.from_fields(fields).write().bytes()
+    return "{encoding.base64(data)}.{encoding.base64(encryption.signer_from(key).sign(data))}"
+}

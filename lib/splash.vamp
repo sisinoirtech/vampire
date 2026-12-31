@@ -1,0 +1,79 @@
+---
+import geometry, math, window
+---
+
+// Los logos del comienzo: aparecen, esperan y se van. Con cualquier tecla se pasa al siguiente.
+//
+//   var intro = splash.Splash(cards: [splash.Card(image: logo), splash.Card(title: "Mi juego")])
+//   while w.next_frame() and not intro.is_done() {
+//       intro.update(w)
+//       intro.draw(w)
+//   }
+
+pub struct Card {
+    image: window.Image? = none
+    title: text = ""
+    about: text = ""
+    // Segundos que se queda, sin contar lo que tarda en aparecer.
+    seconds: float = 1.6
+    back: window.Color = window.BLACK
+    color: window.Color = window.WHITE
+    // Qué parte de la pantalla ocupa el logo.
+    size: float = 0.45
+    // Avisos que hay que leer (luces que parpadean) no se pueden pasar.
+    can_skip: bool = true
+}
+pub struct Splash {
+    cards: list[Card]
+    fade: float = 0.5
+    // El logo crece un poquito mientras se ve.
+    zoom: float = 0.04
+    private at: int = 0
+    private time: float = 0
+
+    fn is_done(self) -> bool { return self.at >= len(self.cards) }
+    // Qué tan visible está ahora, de 0 a 1.
+    fn shown(self) -> float {
+        if self.is_done() { return 0 }
+        let whole = self.cards[self.at].seconds + self.fade * 2
+        return math.smooth(0, 1, min(self.time, whole - self.time) / max(self.fade, 0.001))
+    }
+    fn update(var self, w: window.Window) {
+        let skip = w.last_key() != "" or w.mouse_pressed("left") or range_pads(w)
+        self.advance(w.dt, skip)
+    }
+    fn advance(var self, dt: float, skip: bool = false) {
+        if self.is_done() { return }
+        let c = self.cards[self.at]
+        let out = c.seconds + self.fade
+        // Pasar no corta: adelanta la salida.
+        if skip and c.can_skip and self.time < out { self.time = max(out, out + self.fade * (1 - self.shown())) }
+        // Si el juego se quedó cargando, no se come el logo.
+        self.time += min(dt, 0.1)
+        if self.time >= out + self.fade {
+            self.time = 0
+            self.at += 1
+        }
+    }
+    fn draw(self, w: window.Window) {
+        if self.is_done() { return }
+        let c = self.cards[self.at]
+        let s = w.size()
+        let a = math.round(self.shown() * 255)
+        w.clear(c.back)
+        var y = s.y / 2
+        if let i = c.image {
+            let k = min(s.x * c.size / max(float(i.width), 1.0), s.y * c.size / max(float(i.height), 1.0)) * (1 + self.zoom * self.time)
+            let high = float(i.height) * k
+            let top = s.y / 2 - high / 2 - if c.title == "" { 0 } else { s.y * 0.06 }
+            w.image_part(i, window.Part(x: 0, y: 0, width: float(i.width), height: float(i.height)), geometry.vec2(s.x / 2 - float(i.width) * k / 2, top), window.Look(scale: k, color: window.WHITE.fade(a)))
+            y = top + high + s.y * 0.04
+        } else { y -= s.y * 0.05 }
+        if c.title != "" { w.text(s.x / 2 - w.text_width(c.title, s.y * 0.08) / 2, y, c.title, s.y * 0.08, c.color.fade(a)) }
+        for i, l in c.about.split("\n") { w.text(s.x / 2 - w.text_width(l, s.y * 0.035) / 2, y + s.y * (0.11 + 0.045 * float(i)), l, s.y * 0.035, c.color.fade(a * 3 / 4)) }
+    }
+}
+fn range_pads(w: window.Window) -> bool {
+    for p in 0..w.pads() { for b in ["a", "start"] { if w.pad_pressed(p, b) { return true } } }
+    return false
+}

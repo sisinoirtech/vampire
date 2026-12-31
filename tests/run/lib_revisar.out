@@ -1,0 +1,9 @@
+true 60 true
+true
+1.0 0.25 0.0 2
+["base", "a", "b", "fin"] 405
+"`c` espera a `z`, que no existe"
+"se esperan en círculo: x, y"
+true true
+false 0.0025 255 prueba_foto.distinto.png
+1.0 Color(r: 255, g: 40, b: 40, a: 255)

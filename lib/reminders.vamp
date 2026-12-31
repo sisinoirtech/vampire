@@ -1,0 +1,48 @@
+---
+use files, time
+import desktop, json, savegame
+---
+
+// Avisos del juego en el escritorio: "tu cosecha está lista". Funcionan mientras el juego corre,
+// aunque esté minimizado; los que vencieron con el juego cerrado se entregan al abrirlo.
+//
+//   var r = reminders.Reminders(shelf: shelf)
+//   r.restore()
+//   r.add("cosecha", 3600, "Tu cosecha está lista")
+//   for x in r.update() { ... }         // en cada cuadro
+
+pub struct Reminder {
+    id: text
+    // Cuándo, en segundos desde 1970.
+    at: float
+    title: text
+    content: text = ""
+}
+pub struct Reminders {
+    shelf: savegame.Shelf? = none
+    // `false` solo los entrega, sin mostrarlos en el escritorio.
+    shows: bool = true
+    waiting: list[Reminder] = []
+
+    // Dentro de `seconds`. Uno con el mismo nombre se reemplaza.
+    fn add(var self, id: text, seconds: float, title: text, content: text = "") {
+        self.waiting = self.waiting.filter((r) => r.id != id) + [Reminder(id: id, at: time.now() + seconds, title: title, content: content)]
+        self.keep()
+    }
+    fn cancel(var self, id: text) {
+        self.waiting = self.waiting.filter((r) => r.id != id)
+        self.keep()
+    }
+    fn update(var self) -> list[Reminder] {
+        let now = time.now()
+        if not self.waiting.any((r) => r.at <= now) { return [] }
+        let due = self.waiting.filter((r) => r.at <= now).sorted_by((r) => r.at)
+        self.waiting = self.waiting.filter((r) => r.at > now)
+        self.keep()
+        if self.shows { for r in due { desktop.notify(r.title, r.content) } }
+        return due
+    }
+    private fn keep(self) { if let s = self.shelf { s.save_value("reminders", self.waiting).error() } }
+    fn restore(var self) { if let s = self.shelf { let all: list[Reminder] = s.load_value("reminders") ?? []
+        self.waiting = all } }
+}

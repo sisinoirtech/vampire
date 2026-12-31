@@ -1,0 +1,62 @@
+---
+use files, time
+import reminders, steam, purchases, analytics, ads, json, splash, savegame, encoding
+---
+molly {
+    // Sin Steam el juego sigue igual.
+    print("{steam.open()} {steam.problem() != ""} [{steam.name()}] {steam.unlock("X")} {steam.cloud_load("a")}")
+
+    let (secreta, publica) = purchases.new_keys()
+    let (otra, _) = purchases.new_keys()
+    let lugar = savegame.Shelf(folder: "prueba_vender")
+    var t = purchases.Shop(public_key: publica, shelf: lugar, items: [purchases.Item(id: "castillo", name: "El castillo", steam: 9)])
+    let bueno = try purchases.make_code(secreta, "castillo", "ana")
+    print("{t.owns("castillo")} {t.redeem("nada").error()?.message} {t.redeem(try purchases.make_code(otra, "castillo")).error() != none} {t.redeem(" {bueno} ") ?? ""} {t.owns("castillo")} {t.owns("otro")}")
+    // Cambiar una letra lo arruina.
+    let malo = encoding.base64("\{\"product\":\"otro\"\}".bytes()) + "." + bueno.split(".")[1]
+    print("{t.redeem(malo).error() != none} {t.redeem(try purchases.make_code(secreta, "x", "", -1)) ?? ""}")
+    let vence = try purchases.make_code(secreta, "corto", "", 0.0000001)
+    time.wait(0.02)
+    print(t.redeem(vence).error() != none)
+    var despues = purchases.Shop(public_key: publica, shelf: lugar)
+    despues.restore()
+    despues.add_provider((id) => id == "regalo")
+    print("{despues.owns("castillo")} {despues.owns("regalo")}")
+
+    var a = analytics.Analytics(shelf: lugar, every: 1)
+    a.track("nada")
+    a.allowed = true
+    for i in 0..150 { a.track("muerte", ["nivel": json.from_int(i)]) }
+    print("{len(a.waiting)} {a.flush((e) => false)}")
+    var b = analytics.Analytics(allowed: true, shelf: lugar)
+    b.restore()
+    print("{len(b.waiting)} {b.flush((e) => len(e) <= 100)} {len(b.waiting)}")
+    b.track("x")
+    b.forget()
+    print(len(b.waiting))
+
+    let lista = ads.parse(try json.parse("[\{\"id\":\"a\",\"picture\":\"a.png\",\"places\":[\"menu\"],\"per_day\":1\},\{\"id\":\"b\",\"picture\":\"b.png\",\"until\":5\},\{\"id\":\"\"\}]"))
+    let tabla = ads.Board(items: lista)
+    print("{len(lista)} {tabla.can_show("menu")} {tabla.can_show("premio")} {ads.Board(items: lista, only_rewards: true).can_show("menu")} {ads.Board(items: lista, only_rewards: true).can_show("menu", true)}")
+
+    var r = reminders.Reminders(shelf: lugar, shows: false)
+    r.add("a", 0.01, "Cosecha")
+    r.add("b", 100, "Pozo")
+    r.add("c", 1, "nunca")
+    r.cancel("c")
+    time.wait(0.03)
+    var q = reminders.Reminders(shelf: lugar, shows: false)
+    q.restore()
+    print("{q.update().map((x) => x.title)} {len(q.update())} {len(q.waiting)}")
+    var s = splash.Splash(cards: [splash.Card(title: "uno", seconds: 1), splash.Card(title: "dos", seconds: 1, can_skip: false)], fade: 0.5)
+    var paso = 0
+    var vistos: list[int] = []
+    while not s.is_done() {
+        if paso % 5 == 0 { vistos.push(int("{s.shown() * 10}".before(".")) ?? 0) }
+        s.advance(0.1, paso == 8 or paso == 25)
+        paso += 1
+    }
+    print("{paso} {vistos}")
+    for f in files.list("prueba_vender") ?? [] { try files.delete("prueba_vender/{f}") }
+    try files.delete("prueba_vender")
+}

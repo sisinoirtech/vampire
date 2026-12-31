@@ -1,0 +1,60 @@
+---
+use files, time
+import json, savegame
+---
+
+// Entender cómo se juega: dónde mueren, qué nivel abandonan. Solo anota si el jugador dijo que
+// sí, y nunca quién es.
+//
+//   var a = analytics.Analytics(allowed: options.value.share_usage)
+//   a.track("death", ["level": json.from_int(3)])
+//   a.update(w.dt, (events) => send(events))       // en cada cuadro
+//
+// `send` recibe un grupo de eventos y dice si pudo: por ejemplo, con `online` o con `http`. Lo
+// que no se pudo mandar se guarda y se intenta después.
+
+pub struct Analytics {
+    allowed: bool = false
+    // Cada cuántos segundos manda, y cuántos guarda si no hay internet.
+    every: float = 30
+    most: int = 2000
+    shelf: savegame.Shelf? = none
+    waiting: list[json.Json] = []
+    // Un número al azar de esta partida: junta sus eventos sin decir de quién son.
+    session: text = ""
+    private since: float = 0
+    private started: float = time.now()
+
+    fn track(var self, event: text, detail: dict[text, json.Json] = []) {
+        if not self.allowed { return }
+        self.waiting.push(json.from_fields(["event": json.from_text(event), "at": json.from_float(time.now() - self.started), "session": json.from_text(self.session), "detail": json.from_fields(detail)]))
+        if len(self.waiting) > self.most { self.waiting.remove(0) }
+    }
+    fn update(var self, dt: float, send: fn(list[json.Json]) -> bool) {
+        self.since += dt
+        if self.since < self.every or len(self.waiting) == 0 { return }
+        self.since = 0
+        self.flush(send)
+    }
+    // Manda lo que hay, de a cien. `false` si no se pudo.
+    fn flush(var self, send: fn(list[json.Json]) -> bool) -> bool {
+        while len(self.waiting) > 0 {
+            if not send(self.waiting.take(100)) {
+                self.keep()
+                return false
+            }
+            self.waiting = self.waiting.skip(100)
+        }
+        self.keep()
+        return true
+    }
+    private fn keep(self) { if let s = self.shelf { s.save("analytics", json.from_list(self.waiting)).error() } }
+    // Lo que quedó de la vez anterior. Va al empezar.
+    fn restore(var self) { if let s = self.shelf { if let j = s.load("analytics") { self.waiting = j.list() + self.waiting } } }
+    // El jugador cambió de opinión: se borra lo que no se mandó.
+    fn forget(var self) {
+        self.allowed = false
+        self.waiting = []
+        self.keep()
+    }
+}

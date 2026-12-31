@@ -1,0 +1,128 @@
+---
+use files, time
+import geometry, image, json, math, window
+---
+
+// Anuncios propios: tus otros juegos, o los de alguien que te paga. Son imágenes con un enlace,
+// y la lista puede venir de tu servidor. También sirve para los que dan un premio por mirarlos.
+//
+//   var board = ads.Board(items: try ads.parse(config))
+//   if board.can_show("menu") { board.show("menu") }
+//   board.draw(w, area)
+//   if let e = board.update(w, area) { ... }
+//
+// Las redes de anuncios de teléfonos (AdMob, Unity Ads) exigen sus propias bibliotecas y
+// contratos: no van aquí.
+
+pub struct Ad {
+    id: text
+    picture: text
+    link: text = ""
+    // Dónde puede salir: "menu", "reward". Vacío es en cualquier parte.
+    places: list[text] = []
+    // Mientras más pesa, más sale.
+    weight: float = 1
+    // Cuántas veces al día como máximo, y hasta cuándo sale (segundos desde 1970; 0 es siempre).
+    per_day: int = 5
+    until: float = 0
+}
+pub enum Happened {
+    // Se mostró, lo tocaron, se cerró, o se miró completo y hay que dar el premio.
+    Shown(id: text)
+    Clicked(id: text)
+    Closed(id: text)
+    Rewarded(id: text)
+}
+pub struct Board {
+    items: list[Ad]
+    // Segundos entre uno y otro, y lo que hay que mirar para el premio.
+    gap: float = 90
+    reward_time: float = 15
+    // Quien compró el juego sin anuncios: solo ve los que elige mirar por un premio.
+    only_rewards: bool = false
+    private seen: list[(text, float)] = []
+    private now: Ad? = none
+    private picture: window.Image? = none
+    private rewards: bool = false
+    private open_for: float = 0
+    private fresh: bool = false
+    private turn: int = 0
+
+    private fn fit(self, place: text) -> list[Ad] {
+        let t = time.now()
+        return self.items.filter((a) => (len(a.places) == 0 or a.places.contains(place)) and (a.until <= 0 or t < a.until) and self.seen.count((s) => s.0 == a.id and t - s.1 < 86400) < a.per_day)
+    }
+    fn can_show(self, place: text, reward: bool = false) -> bool {
+        if self.now != none or (self.only_rewards and not reward) { return false }
+        let last = self.seen.last()?.1 ?? 0
+        return (reward or time.now() - last >= self.gap) and len(self.fit(place)) > 0
+    }
+    // Con `reward`, se cierra solo al terminar y avisa `Rewarded`.
+    fn show(var self, place: text, reward: bool = false) -> none or Error {
+        if not self.can_show(place, reward) { return Error("ahora no hay ningún anuncio para `{place}`") }
+        // El que menos ha salido para lo que pesa.
+        let a = self.fit(place).min_by((a) => float(self.seen.count((s) => s.0 == a.id) + 1) / max(a.weight, 0.001)) ?? panic("sin anuncios")
+        self.picture = try image.load(a.picture)
+        self.now = a
+        self.rewards = reward
+        self.open_for = 0
+        self.fresh = true
+        self.seen.push((a.id, time.now()))
+    }
+    fn is_open(self) -> bool { return self.now != none }
+    // Dónde queda la imagen, sin deformarla.
+    private fn place(self, area: geometry.Rect) -> geometry.Rect {
+        let s = self.picture?.size() ?? geometry.vec2(1, 1)
+        let k = min(area.width / max(s.x, 1), area.height / max(s.y, 1))
+        return geometry.Rect(x: area.x + (area.width - s.x * k) / 2, y: area.y + (area.height - s.y * k) / 2, width: s.x * k, height: s.y * k)
+    }
+    private fn close_button(self, r: geometry.Rect) -> geometry.Rect { return geometry.Rect(x: r.x + r.width - 34, y: r.y + 6, width: 28, height: 28) }
+    fn draw(self, w: window.Window, area: geometry.Rect) {
+        if let p = self.picture {
+            let r = self.place(area)
+            w.rect(area.x, area.y, area.width, area.height, window.BLACK.fade(200))
+            w.image_part(p, window.Part(x: 0, y: 0, width: float(p.width), height: float(p.height)), geometry.vec2(r.x, r.y), window.Look(scale: r.width / max(float(p.width), 1.0)))
+            let c = self.close_button(r)
+            w.circle(geometry.vec2(c.x + 14, c.y + 14), 14, window.BLACK.fade(190))
+            // Mientras falta para el premio, los segundos; después, la cruz.
+            let left = math.ceil(self.reward_time - self.open_for)
+            if self.rewards and left > 0 { w.text(c.x + 14 - w.text_width("{left}", 15) / 2, c.y + 6, "{left}", 15, window.WHITE) } else {
+                w.polyline([geometry.vec2(c.x + 9, c.y + 9), geometry.vec2(c.x + 19, c.y + 19)], 2, window.WHITE)
+                w.polyline([geometry.vec2(c.x + 19, c.y + 9), geometry.vec2(c.x + 9, c.y + 19)], 2, window.WHITE)
+            }
+        }
+    }
+    fn update(var self, w: window.Window, area: geometry.Rect) -> Happened? {
+        if let a = self.now {
+            if self.fresh {
+                self.fresh = false
+                return Happened.Shown(a.id)
+            }
+            self.open_for += w.dt
+            if self.rewards and self.open_for >= self.reward_time {
+                self.close()
+                return Happened.Rewarded(a.id)
+            }
+            if not w.mouse_pressed("left") { return none }
+            let r = self.place(area)
+            if self.close_button(r).contains(w.mouse()) {
+                self.close()
+                return Happened.Closed(a.id)
+            }
+            if r.contains(w.mouse()) and a.link.starts_with("https://") {
+                w.open_url(a.link)
+                return Happened.Clicked(a.id)
+            }
+        }
+        return none
+    }
+    fn close(var self) {
+        if let p = self.picture { p.free() }
+        self.picture = none
+        self.now = none
+    }
+}
+// La lista, desde un JSON con los mismos nombres que `Ad`.
+pub fn parse(j: json.Json) -> list[Ad] {
+    return j.list().map((a) => Ad(id: a.get("id")?.text() ?? "", picture: a.get("picture")?.text() ?? "", link: a.get("link")?.text() ?? "", places: (a.get("places")?.list() ?? []).map((p) => p.text() ?? ""), weight: a.get("weight")?.float() ?? 1, per_day: a.get("per_day")?.int() ?? 5, until: a.get("until")?.float() ?? 0)).filter((a) => a.id != "" and a.picture != "")
+}

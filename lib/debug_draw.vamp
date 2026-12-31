@@ -1,0 +1,95 @@
+---
+import geometry, window
+---
+
+// Dibujos para revisar el juego: por dónde va un disparo, qué toca un cuerpo, qué piensa un
+// enemigo. Se piden desde cualquier parte del código y se dibujan al final, encima de todo.
+//
+//   debug.line(from, to, window.rgb(255, 80, 80))
+//   debug.circle(enemy.position, 40, window.rgb(90, 200, 255), 0.5)     // queda medio segundo
+//   debug.label(enemy.position, "busca comida")
+//   debug.draw(w, (p) => cam.to_screen(p))
+//   debug.update(w.dt)
+
+enum Drawing {
+    Line(a: geometry.Vec2, b: geometry.Vec2, arrow: bool)
+    Shape(points: list[geometry.Vec2], full: bool)
+    Circle(center: geometry.Vec2, radius: float)
+    Label(at: geometry.Vec2, content: text)
+}
+struct Item {
+    what: Drawing
+    color: window.Color
+    left: float
+}
+
+pub struct Debug {
+    // Con `false` no se guarda ni dibuja nada: así puede quedar puesto en el código.
+    on: bool = true
+    thickness: float = 2
+    text_size: float = 14
+    private items: list[Item] = []
+
+    fn line(var self, a: geometry.Vec2, b: geometry.Vec2, color: window.Color = window.WHITE, seconds: float = 0) { self.add(Drawing.Line(a, b, false), color, seconds) }
+    fn arrow(var self, a: geometry.Vec2, b: geometry.Vec2, color: window.Color = window.WHITE, seconds: float = 0) { self.add(Drawing.Line(a, b, true), color, seconds) }
+    fn rect(var self, r: geometry.Rect, color: window.Color = window.WHITE, seconds: float = 0) {
+        self.add(Drawing.Shape([geometry.vec2(r.x, r.y), geometry.vec2(r.x + r.width, r.y), geometry.vec2(r.x + r.width, r.y + r.height), geometry.vec2(r.x, r.y + r.height)], false), color, seconds)
+    }
+    fn polygon(var self, points: list[geometry.Vec2], color: window.Color = window.WHITE, seconds: float = 0, full: bool = false) { self.add(Drawing.Shape(points, full), color, seconds) }
+    fn circle(var self, center: geometry.Vec2, radius: float, color: window.Color = window.WHITE, seconds: float = 0) { self.add(Drawing.Circle(center, radius), color, seconds) }
+    fn cross(var self, at: geometry.Vec2, size: float = 6, color: window.Color = window.WHITE, seconds: float = 0) {
+        self.line(at - geometry.vec2(size, size), at + geometry.vec2(size, size), color, seconds)
+        self.line(at + geometry.vec2(-size, size), at + geometry.vec2(size, -size), color, seconds)
+    }
+    fn label(var self, at: geometry.Vec2, content: text, color: window.Color = window.WHITE, seconds: float = 0) { self.add(Drawing.Label(at, content), color, seconds) }
+    // El camino que sigue un personaje.
+    fn path(var self, points: list[geometry.Vec2], color: window.Color = window.WHITE, seconds: float = 0) {
+        for i in 1..len(points) { self.line(points[i - 1], points[i], color, seconds) }
+        for p in points { self.circle(p, 3, color, seconds) }
+    }
+    private fn add(var self, what: Drawing, color: window.Color, seconds: float) { if self.on and len(self.items) < 20000 { self.items.push(Item(what: what, color: color, left: seconds)) } }
+    fn count(self) -> int { return len(self.items) }
+
+    // `to_screen` pasa del mundo a la pantalla. Los radios se miden igual, así que crecen con la
+    // cámara.
+    fn draw(self, w: window.Window, to_screen: (fn(geometry.Vec2) -> geometry.Vec2)? = none) {
+        if not self.on { return }
+        let same = (p: geometry.Vec2) => p
+        let f = to_screen ?? same
+        for i in self.items { match i.what {
+            Line(a, b, arrow): {
+                let p = f(a)
+                let q = f(b)
+                w.polyline([p, q], self.thickness, i.color)
+                if arrow and p.distance(q) > 1 {
+                    let d = (q - p).normalized() * (self.thickness * 4 + 2)
+                    let side = geometry.vec2(-d.y, d.x) * 0.6
+                    w.shape([q, q - d + side, q - d - side], i.color)
+                }
+            }
+            Shape(points, full): {
+                let all = points.map(f)
+                if full { w.shape(all, i.color.fade(i.color.a / 3)) }
+                w.polyline(all, self.thickness, i.color, window.Cap.Flat, window.Joint.Sharp, true)
+            }
+            Circle(center, radius): w.ring(f(center), f(center).distance(f(center + geometry.vec2(radius, 0))), self.thickness, i.color)
+            Label(at, content): {
+                let p = f(at)
+                var y = p.y
+                for l in content.split("\n") {
+                    let wide = w.text_width(l, self.text_size)
+                    w.rect(p.x - 3, y - 1, wide + 6, self.text_size + 4, window.BLACK.fade(150))
+                    w.text(p.x, y, l, self.text_size, i.color)
+                    y += self.text_size + 4
+                }
+            }
+        } }
+    }
+    // Quita lo que ya duró su tiempo. Va después de dibujar.
+    fn update(var self, dt: float) {
+        var left: list[Item] = []
+        for i in self.items { if i.left > dt { left.push(Item(what: i.what, color: i.color, left: i.left - dt)) } }
+        self.items = left
+    }
+    fn clear(var self) { self.items = [] }
+}

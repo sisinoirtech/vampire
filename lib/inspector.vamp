@@ -1,0 +1,93 @@
+---
+import geometry, json, math, serialize, ui, window
+---
+
+// Ver y cambiar cualquier `struct` mientras el juego corre, sin escribir una pantalla para cada
+// uno.
+//
+//   var look = inspector.Inspector()
+//   menu.panel(geometry.Rect(x: 10, y: 10, width: 260, height: 500), "Jugador")
+//   let (a, b, c) = inspector.show(look, menu, player)
+//   look = a  menu = b  player = c
+//
+// Entiende números, textos, sí/no, listas, diccionarios, colores y `struct` dentro de otros.
+
+pub struct Inspector {
+    // Qué grupos están abiertos.
+    open: dict[text, bool] = []
+    // Límites de los números, por nombre de campo: ["speed": (0, 20)] muestra un deslizador.
+    limits: dict[text, (float, float)] = []
+    // Campos que no se muestran.
+    hidden: list[text] = []
+}
+
+// Dibuja el valor en el panel abierto y lo entrega con los cambios.
+pub fn show[T](look: Inspector, menu: ui.Ui, value: T) -> (Inspector, ui.Ui, T) {
+    let before = serialize.to_json(value)
+    let (l, m, after) = field(look, menu, "", "", before)
+    if after.write() == before.write() { return (l, m, value) }
+    return (l, m, serialize.patched(value, after) ?? value)
+}
+fn field(look: Inspector, menu: ui.Ui, name: text, path: text, j: json.Json) -> (Inspector, ui.Ui, json.Json) {
+    var l = look
+    var m = menu
+    let fields = j.fields()
+    if len(fields) > 0 {
+        let names = fields.keys()
+        // Un color se muestra como tal.
+        if names.contains("r") and names.contains("g") and names.contains("b") and len(names) <= 4 {
+            let c = window.Color(r: fields["r"]?.int() ?? 0, g: fields["g"]?.int() ?? 0, b: fields["b"]?.int() ?? 0, a: fields["a"]?.int() ?? 255)
+            let n = m.color_picker(name, c)
+            if n == c { return (l, m, j) }
+            var out = fields
+            out["r"] = json.from_int(n.r)
+            out["g"] = json.from_int(n.g)
+            out["b"] = json.from_int(n.b)
+            return (l, m, json.from_fields(out))
+        }
+        let open = l.open[path] ?? (path == "")
+        if name != "" and m.button("{if open { "-" } else { "+" }} {name}") { l.open[path] = not open }
+        if not open { return (l, m, j) }
+        var out = fields
+        for k, v in fields {
+            if l.hidden.contains(k) { continue }
+            let (a, b, c) = field(l, m, k, "{path}/{k}", v)
+            l = a
+            m = b
+            out[k] = c
+        }
+        return (l, m, json.from_fields(out))
+    }
+    let items = j.list()
+    if len(items) > 0 {
+        let open = l.open[path] ?? false
+        if m.button("{if open { "-" } else { "+" }} {name} ({len(items)})") { l.open[path] = not open }
+        if not open { return (l, m, j) }
+        var out: list[json.Json] = []
+        for i, v in items {
+            // Una lista enorme se muestra solo al principio.
+            if i >= 50 {
+                out.push(v)
+                continue
+            }
+            let (a, b, c) = field(l, m, "{i}", "{path}/{i}", v)
+            l = a
+            m = b
+            out.push(c)
+        }
+        return (l, m, json.from_list(out))
+    }
+    if let b = j.bool() { return (l, m, json.from_bool(m.toggle(name, b))) }
+    if let n = j.int() {
+        if let (low, high) = l.limits[name] { return (l, m, json.from_int(math.round(m.slider(name, float(n), low, high)))) }
+        return (l, m, json.from_int(m.number(name, n, -1000000000, 1000000000)))
+    }
+    if let x = j.float() {
+        if let (low, high) = l.limits[name] { return (l, m, json.from_float(m.slider(name, x, low, high))) }
+        let t = m.text_field(name, "{x}", 20)
+        return (l, m, if let n = float(t) { if "{x}" == t { j } else { json.from_float(n) } } else { j })
+    }
+    if let t = j.text() { return (l, m, json.from_text(m.text_field(name, t, 200))) }
+    m.label("{name}: {j.write()}")
+    return (l, m, j)
+}

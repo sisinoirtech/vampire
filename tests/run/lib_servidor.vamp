@@ -65,6 +65,7 @@ molly {
         otro = b
         for x in c { print("{x.name}: {x.is_ok()} {x.is_conflict()} {x.data.int() ?? 0}") }
     }
+    print("{s.post("nadie", "a", "b").error()?.message} {s.post("ana", "Torneo", "Hoy a las 8").error() == none}")
     time.wait(0.3)
     otro.register("Beto", "abcdef")
     otro.submit("n1", 1200)
@@ -77,10 +78,10 @@ molly {
     for i in 0..500 {
         s.update()
         for a in otro.update() { if a.name == "top" { todo.push(a.data.list().map((x) => "{x.get("name")?.text() ?? ""}={x.get("score")?.int() ?? 0}").join(" ")) } elif a.name == "submit" { todo.push("lugar {a.data.get("place")?.int() ?? 0}") } elif a.name == "message" { todo.push("beto oye {a.data.write()}") } }
-        for a in m.update() { if a.name == "message" { todo.push("ana oye {a.data.write()}") } }
+        for a in m.update() { if a.name == "message" { todo.push("ana oye {a.data.write()}") } elif a.name == "notice" { todo.push("aviso {a.data.get("title")?.text() ?? ""}") } }
         if i == 150 { m.say("todos", "hola\nqué  F3O día") }
         if i == 250 { otro.say("@ana", "secreto") }
-        if len(todo) >= 7 { break }
+        if len(todo) >= 8 { break }
         time.wait(0.003)
     }
     for t in todo.sorted() { print(t) }

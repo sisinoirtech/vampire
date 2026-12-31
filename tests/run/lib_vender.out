@@ -1,0 +1,14 @@
+error: `desktop` necesita el permiso `programs`
+ --> <vampire>/reminders.vamp:3:8
+  |
+3 | import desktop, json, savegame
+  |        ^^^^^^^
+  = ayuda: agrega `use programs` en la cabecera de este archivo
+
+aviso: este `unsafe` sobra
+  --> <vampire>/desktop.vamp:78:35
+   |
+78 |             let v = (k: int) => { unsafe { return dk_screen(i, k) } }
+   |                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = ayuda: solo hace falta para llamar funciones de `extern`
+
