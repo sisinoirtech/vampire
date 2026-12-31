@@ -542,10 +542,15 @@ impl Build {
     /// Vampire.
     fn object(&mut self, code: &[u8], path: Option<&Path>) -> PathBuf {
         let mut key = self.key(code);
-        let dir = path.map(|p| std::fs::canonicalize(p).unwrap_or(p.into()).parent().unwrap().to_path_buf());
+        // La carpeta va tal como se escribió: gcc en Windows no entiende la forma
+        // que entrega `canonicalize`, que aquí solo sirve para distinguirlas.
+        let dir = path.map(|p| match p.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+            _ => PathBuf::from("."),
+        });
         if let Some(dir) = &dir {
             // Puede incluir cualquier otro archivo de C de su carpeta.
-            key.add(dir);
+            key.add(std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone()));
             let mut others: Vec<PathBuf> =
                 std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| Some(e.ok()?.path())).collect();
             others.retain(|p| p.extension().is_some_and(|e| ["h", "c", "inc"].iter().any(|x| e == *x)));
