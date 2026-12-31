@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lock.h"
 #ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
@@ -17,10 +18,11 @@ typedef struct { char *data; size_t len, cap; } Buffer;
 
 enum { MOST = 256 << 20 };
 
-static char method[32], *url;
-static Buffer headers, body, answer, answer_headers;
-static bool too_big;
-static char problem[512];
+/* Cada tarea hace sus pedidos por separado. */
+static _Thread_local char method[32], *url;
+static _Thread_local Buffer headers, body, answer, answer_headers;
+static _Thread_local bool too_big;
+static _Thread_local char problem[512];
 
 static bool add(Buffer *b, const void *data, size_t n) {
     if (b->len + n > MOST) return too_big = true, false;
@@ -89,7 +91,7 @@ static int64_t fail(void) {
 
 int64_t net_send(double seconds) {
     clear(&answer), clear(&answer_headers), too_big = false;
-    static HINTERNET session;
+    static _Thread_local HINTERNET session;
     if (!session) {
         HMODULE lib = LoadLibraryA("winhttp.dll");
 #define F(name) \
@@ -116,10 +118,10 @@ int64_t net_send(double seconds) {
     if (!pWinHttpReceiveResponse(request, NULL)) goto done;
     DWORD code = 0, size = sizeof code;
     if (!pWinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &code, &size, NULL)) goto done;
-    static wchar_t all[65536];
+    static _Thread_local wchar_t all[65536];
     size = sizeof all;
     if (pWinHttpQueryHeaders(request, WINHTTP_QUERY_RAW_HEADERS_CRLF, NULL, all, &size, NULL)) {
-        static char plain[65536 * 3];
+        static _Thread_local char plain[65536 * 3];
         int n = WideCharToMultiByte(CP_UTF8, 0, all, -1, plain, sizeof plain, NULL, NULL);
         if (n > 1) add(&answer_headers, plain, (size_t)n - 1);
     }
@@ -157,7 +159,7 @@ static struct {
     void (*free_all)(void *);
 } curl;
 
-static bool load(void) {
+static bool load_once(void) {
     static bool ready;
     if (ready) return true;
     static const char *names[] = {"libcurl.so.4", "libcurl-gnutls.so.4", "libcurl-nss.so.4", "/usr/lib/libcurl.4.dylib", "libcurl.4.dylib", "libcurl.so", NULL};
@@ -171,7 +173,17 @@ static bool load(void) {
     *(void **)&curl.cleanup = dlsym(lib, "curl_easy_cleanup");
     *(void **)&curl.append = dlsym(lib, "curl_slist_append");
     *(void **)&curl.free_all = dlsym(lib, "curl_slist_free_all");
+    int (*start)(long) = NULL;
+    *(void **)&start = dlsym(lib, "curl_global_init");
+    if (start) start(3);
     return ready = curl.init && curl.setopt && curl.perform && curl.getinfo && curl.cleanup && curl.append && curl.free_all;
+}
+
+static bool load(void) {
+    lock();
+    bool ok = load_once();
+    unlock();
+    return ok;
 }
 
 static size_t collect(char *data, size_t size, size_t count, void *to) { return add(to, data, size * count) ? size * count : 0; }
@@ -187,7 +199,7 @@ int64_t net_send(double seconds) {
     if (!load()) return snprintf(problem, sizeof problem, "falta la biblioteca libcurl"), -1;
     void *c = curl.init(), *lines = NULL;
     if (!c) return snprintf(problem, sizeof problem, "libcurl no pudo empezar"), -1;
-    static char why[256];
+    static _Thread_local char why[256];
     why[0] = 0;
     curl.setopt(c, OPT_ERRORBUFFER, why);
     curl.setopt(c, OPT_NOSIGNAL, 1L);

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "lock.h"
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -13,11 +14,12 @@
 #include <unistd.h>
 #endif
 
-static char **words;
-static int count;
-static char *output;
-static size_t length;
-static const char *problem;
+/* Cada tarea abre los suyos. */
+static _Thread_local char **words;
+static _Thread_local int count;
+static _Thread_local char *output;
+static _Thread_local size_t length;
+static _Thread_local const char *problem;
 
 void proc_start(void) {
     for (int i = 0; i < count; i++) free(words[i]);
@@ -88,7 +90,9 @@ int64_t proc_run(void) {
     take("", 0);
     SECURITY_ATTRIBUTES share = {sizeof share, NULL, TRUE};
     HANDLE in, out;
-    if (!CreatePipe(&in, &out, &share, 0)) return problem = "el sistema no pudo conectarlo", -1;
+    /* De a uno: si no, un programa recibiría también la conexión de otro. */
+    lock();
+    if (!CreatePipe(&in, &out, &share, 0)) return unlock(), problem = "el sistema no pudo conectarlo", -1;
     SetHandleInformation(in, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOW start = {.cb = sizeof start, .dwFlags = STARTF_USESTDHANDLES, .hStdOutput = out, .hStdError = out};
     start.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
@@ -96,6 +100,7 @@ int64_t proc_run(void) {
     wchar_t *line = command_line();
     BOOL ok = CreateProcessW(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &start, &child);
     free(line), CloseHandle(out);
+    unlock();
     if (!ok) {
         problem = GetLastError() == ERROR_FILE_NOT_FOUND ? "no existe" : "el sistema no pudo abrirlo";
         CloseHandle(in);
@@ -115,10 +120,12 @@ int64_t proc_run(void) {
     int out[2], fail[2];
     length = 0, problem = "";
     take("", 0);
-    if (pipe(out)) return problem = strerror(errno), -1;
-    if (pipe(fail)) return problem = strerror(errno), close(out[0]), close(out[1]), -1;
+    /* De a uno: si no, un programa recibiría también la conexión de otro. */
+    lock();
+    if (pipe(out)) return problem = strerror(errno), unlock(), -1;
+    if (pipe(fail)) return problem = strerror(errno), close(out[0]), close(out[1]), unlock(), -1;
     pid_t child = fork();
-    if (child < 0) return problem = strerror(errno), close(out[0]), close(out[1]), close(fail[0]), close(fail[1]), -1;
+    if (child < 0) return problem = strerror(errno), close(out[0]), close(out[1]), close(fail[0]), close(fail[1]), unlock(), -1;
     if (child == 0) {
         dup2(out[1], 1), dup2(out[1], 2);
         close(out[0]), close(out[1]), close(fail[0]);
@@ -135,6 +142,7 @@ int64_t proc_run(void) {
         _exit(127);
     }
     close(out[1]), close(fail[1]);
+    unlock();
     int e = 0, status = 0;
     bool failed = read(fail[0], &e, sizeof e) == sizeof e;
     close(fail[0]);

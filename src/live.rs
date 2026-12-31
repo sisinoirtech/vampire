@@ -27,6 +27,7 @@ struct Running {
     types: HashMap<String, String>,
     defines: HashSet<String>,
     bridge: String,
+    tasks: bool,
     links: Vec<(String, u32)>,
     /// Bibliotecas con cambios que ya abrió.
     changes: Vec<PathBuf>,
@@ -202,6 +203,7 @@ impl Live {
             funcs: parts.funcs.into_iter().map(|f| (f.name, f.text)).collect(),
             types: parts.types,
             bridge: parts.bridge,
+            tasks: parts.tasks,
             links,
             changes: vec![],
             c_files: self.c_files(),
@@ -209,6 +211,9 @@ impl Live {
     }
 
     fn change(&mut self, r: &mut Running, new: &Parts, links: &[(String, u32)]) -> Outcome {
+        if r.tasks != new.tasks {
+            return Outcome::Reopen("cambió el uso de tareas".into());
+        }
         if r.bridge != new.bridge || r.links != links || r.c_files != self.c_files() {
             return Outcome::Reopen("cambió el código en C que usa".into());
         }

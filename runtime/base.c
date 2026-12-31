@@ -42,9 +42,12 @@ typedef struct {
 } VpText;
 
 /* Salida con búfer propio: se puede vaciar incluso cuando se agota la pila. */
-static char vp_out[65536];
-static size_t vp_out_len;
+/* `VP_LOCAL` es para lo que cada hilo tiene por separado. El compilador lo quita
+ * en los programas sin tareas, que son un solo hilo. */
+static VP_LOCAL char vp_out[65536];
+static VP_LOCAL size_t vp_out_len;
 static bool vp_out_line, vp_out_failed;
+static VP_LOCAL bool vp_in_task;
 
 static void vp_flush(void) {
     size_t done = 0;
@@ -87,6 +90,8 @@ static void vp_fail(const char *at, const char *format, ...) {
     vfprintf(stderr, format, args);
     va_end(args);
     fputc('\n', stderr);
+    /* Desde una tarea no se puede cerrar con calma: los demás hilos siguen. */
+    if (vp_in_task) _exit(101);
     exit(101);
 }
 
@@ -108,7 +113,7 @@ static void vp_fail(const char *at, const char *format, ...) {
 #define VP_POOL 512
 #endif
 
-static void *vp_pool[33];
+static VP_LOCAL void *vp_pool[33];
 
 __attribute__((noinline)) static void vp_no_memory(void) {
     vp_flush();
@@ -447,6 +452,7 @@ typedef struct VpFn {
     int64_t rc; /* negativo: no guarda nada y nunca se libera */
     void (*release)(struct VpFn *); /* suelta lo que copió, y la función misma */
     void (*code)(void);
+    struct VpFn *(*copy)(struct VpFn *); /* otra igual, para otra tarea */
 } VpFn;
 
 static inline VpFn *vp_fn_retain(VpFn *f) {
@@ -457,6 +463,25 @@ static inline VpFn *vp_fn_retain(VpFn *f) {
 static inline void vp_fn_drop(VpFn *f) {
     if (f->rc > 0 && --f->rc == 0) f->release(f);
 }
+
+static VpFn *copy_fn(VpFn *f) {
+    if (f->rc < 0) return f;
+    if (!f->copy) vp_fail("legion", "una tarea no se puede pasar a otra; pásale su resultado");
+    return f->copy(f);
+}
+
+/* Un trabajo para otro hilo, y un canal; ver `tasks.c`. */
+typedef struct VpJob {
+    void (*run)(struct VpJob *);
+    void (*discard)(struct VpJob *); /* libera `output` */
+    VpFn *input;
+    void *output;
+    struct VpJob *next;
+    int owners;
+    bool done;
+} VpJob;
+typedef struct VpNode { struct VpNode *next; void *value; } VpNode;
+typedef struct { VpNode *first, *last; int owners; bool closed; } VpChannel;
 
 /* ---- Mostrar valores. No consumen. ---- */
 
@@ -535,6 +560,15 @@ static inline bool eq_u(char a, char b) { return (void)a, (void)b, true; }
 static inline VpText *retain_e(VpText *v) { return retain_t(v); }
 static inline void drop_e(VpText *v) { drop_t(v); }
 static inline bool eq_e(VpText *a, VpText *b) { return eq_t(a, b); }
+
+/* Copias que no comparten nada con el original. No consumen. */
+static inline int64_t copy_i(int64_t v) { return v; }
+static inline double copy_f(double v) { return v; }
+static inline bool copy_b(bool v) { return v; }
+static inline char copy_u(char v) { return v; }
+static inline void *copy_p(void *v) { return v; }
+static VpText *copy_t(VpText *t) { return t->rc < 0 ? t : vp_text_new(t->data, t->len); }
+static VpText *copy_e(VpText *t) { return copy_t(t); }
 
 static int vp_sort_i(const void *a, const void *b) {
     int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
@@ -652,7 +686,7 @@ static bool vp_text_to_float(VpText *t, double *out) {
 static void vp_print(VpText *t) {
     vp_write(t->data, t->len);
     vp_write("\n", 1);
-    if (vp_out_line) vp_flush(); /* en una terminal, cada línea se ve al instante */
+    if (vp_out_line || vp_in_task) vp_flush(); /* en una terminal, cada línea se ve al instante */
     drop_t(t);
 }
 

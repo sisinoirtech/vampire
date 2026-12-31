@@ -40,6 +40,29 @@ pub struct Random {
         return xs[self.int(0, len(xs) - 1)]
     }
 
+    // Uno al azar, según el peso de cada uno: `[70, 25, 5]` elige el primero 70
+    // de cada 100 veces. Entrega su posición. Sirve para premios y enemigos.
+    fn weighted(var self, weights: list[float]) -> int {
+        var total = 0.0
+        for w in weights { total += max(w, 0.0) }
+        if total <= 0.0 { panic("algún peso tiene que ser mayor que cero") }
+        var left = self.float() * total
+        for i in 0..len(weights) {
+            left -= max(weights[i], 0.0)
+            if left < 0.0 { return i }
+        }
+        return len(weights) - 1
+    }
+
+    // Alrededor de `middle`; dos de cada tres veces a menos de `spread`.
+    fn around(var self, middle: float, spread: float) -> float {
+        var n = -6.0
+        for _ in 0..12 { n += self.float() }
+        return middle + n * spread
+    }
+
+    fn between(var self, low: float, high: float) -> float { return low + self.float() * (high - low) }
+
     fn shuffled[T](var self, xs: list[T]) -> list[T] {
         var out = xs
         var i = len(out) - 1
@@ -55,9 +78,11 @@ pub struct Random {
 }
 
 pub fn from_seed(seed: int) -> Random {
-    let n = seed % 1000000007
-    var r = Random(a: abs(n) + 1, b: abs(n) * 2 % 1000003 + 1)
-    // Las primeras vueltas mezclan semillas parecidas.
+    let n = abs(seed % 1000000007)
+    // Al multiplicar por sí mismo, las semillas parecidas dejan de parecerse.
+    var r = Random(a: (n * n + n * 7 + 12345) % MOD_A + 1, b: (n * n / 3 + n * 40503 + 6789) % MOD_B + 1)
+    if r.a == MOD_A { r.a = 1 }
+    if r.b == MOD_B { r.b = 1 }
     for _ in 0..8 { r.next() }
     return r
 }

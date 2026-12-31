@@ -109,7 +109,7 @@ static uint8_t *raw(const int64_t *v, int64_t len) {
 }
 
 static const char *hex(const uint8_t *data, int size) {
-    static char out[129];
+    static _Thread_local char out[129];
     for (int i = 0; i < size; i++) {
         out[i * 2] = "0123456789abcdef"[data[i] >> 4];
         out[i * 2 + 1] = "0123456789abcdef"[data[i] & 15];

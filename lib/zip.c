@@ -3,8 +3,9 @@
 
 typedef struct { uint8_t *data; size_t len, cap; uint64_t bits; int bit_count; } Out;
 
-static uint8_t *result;
-static int64_t result_len;
+/* Cada tarea tiene el suyo. */
+static _Thread_local uint8_t *result;
+static _Thread_local int64_t result_len;
 
 static void put_byte(Out *o, uint8_t b) {
     if (o->len == o->cap) {

@@ -65,6 +65,15 @@ enum {
     F(const bool *, GetKeyboardState, (int *)) \
     F(int, GetScancodeFromName, (const char *)) \
     F(uint32_t, GetMouseState, (float *, float *)) \
+    F(uint32_t *, GetGamepads, (int *)) \
+    F(void *, OpenGamepad, (uint32_t)) \
+    F(void, CloseGamepad, (void *)) \
+    F(uint32_t, GetGamepadID, (void *)) \
+    F(const char *, GetGamepadName, (void *)) \
+    F(int16_t, GetGamepadAxis, (void *, int)) \
+    F(bool, GetGamepadButton, (void *, int)) \
+    F(bool, RumbleGamepad, (void *, uint16_t, uint16_t, uint32_t)) \
+    F(void, free, (void *)) \
     F(uint64_t, GetTicksNS, (void)) \
     F(void, DelayNS, (uint64_t))
 
@@ -82,12 +91,24 @@ static void **textures;
 static int64_t texture_count, texture_cap, windows_opened;
 static uint64_t last_frame;
 
+/* Mandos conectados. Los botones guardan si están apretados y si lo estaban en
+ * el cuadro anterior. */
+enum { PADS = 8, PAD_BUTTONS = 26, PAD_AXES = 6 };
+typedef struct { void *pad; bool now[PAD_BUTTONS], before[PAD_BUTTONS]; double axes[PAD_AXES]; } Pad;
+static Pad pads[PADS];
+static bool pads_ready;
+
 static const char *sdl_error(const char *what) {
     snprintf(message, sizeof message, "%s: %s", what, sdl.GetError());
     return message;
 }
 
 void vw_close(void) {
+    for (int i = 0; i < PADS; i++) {
+        if (pads[i].pad) sdl.CloseGamepad(pads[i].pad);
+        pads[i] = (Pad){0};
+    }
+    if (pads_ready) sdl.QuitSubSystem(0x2000), pads_ready = false;
     /* Las imágenes se liberan con el dibujante. */
     if (renderer) sdl.DestroyRenderer(renderer);
     if (window) sdl.DestroyWindow(window), sdl.QuitSubSystem(INIT_VIDEO);
@@ -127,6 +148,43 @@ const char *vw_open(const char *title, int64_t width, int64_t height) {
 
 /* Muestra lo dibujado y lee el teclado y el ratón. Entrega los segundos que
  * pasaron desde la vez anterior, o -1 si cerraron la ventana. */
+/* Mira los mandos. Uno que se conecta toma el primer lugar libre, y lo conserva
+ * hasta que se desconecta. */
+static void read_pads(void) {
+    if (!pads_ready) return;
+    int count = 0;
+    uint32_t *ids = sdl.GetGamepads(&count);
+    for (int i = 0; i < PADS; i++) {
+        if (!pads[i].pad) continue;
+        uint32_t id = sdl.GetGamepadID(pads[i].pad);
+        bool here = false;
+        for (int k = 0; k < count; k++) {
+            if (ids[k] == id) here = true, ids[k] = 0;
+        }
+        if (!here) sdl.CloseGamepad(pads[i].pad), pads[i] = (Pad){0};
+    }
+    for (int k = 0; k < count; k++) {
+        if (!ids[k]) continue;
+        for (int i = 0; i < PADS; i++) {
+            if (!pads[i].pad) {
+                pads[i].pad = sdl.OpenGamepad(ids[k]);
+                break;
+            }
+        }
+    }
+    sdl.free(ids);
+    for (int i = 0; i < PADS; i++) {
+        Pad *p = &pads[i];
+        if (!p->pad) continue;
+        memcpy(p->before, p->now, sizeof p->now);
+        for (int b = 0; b < PAD_BUTTONS; b++) p->now[b] = sdl.GetGamepadButton(p->pad, b);
+        for (int a = 0; a < PAD_AXES; a++) {
+            double v = sdl.GetGamepadAxis(p->pad, a) / 32767.0;
+            p->axes[a] = v < -1 ? -1 : v;
+        }
+    }
+}
+
 double vw_next_frame(void) {
     if (!window) return -1;
     if (last_frame) {
@@ -151,11 +209,46 @@ double vw_next_frame(void) {
     const bool *keys = sdl.GetKeyboardState(&count);
     memcpy(down, keys, (size_t)(count < KEYS ? count : KEYS) * sizeof *keys);
     buttons_down = sdl.GetMouseState(NULL, NULL);
+    read_pads();
     uint64_t now = sdl.GetTicksNS();
     double seconds = last_frame ? (double)(now - last_frame) / 1e9 : 0;
     last_frame = now ? now : 1;
     /* Después de una pausa larga, el juego sigue donde estaba en vez de saltar. */
     return seconds > 0.1 ? 0.1 : seconds;
+}
+
+/* Los mandos se piden aparte: un juego que no los usa no los abre. Entrega
+ * cuántos hay. */
+int64_t vw_pads(void) {
+    if (!window) return 0;
+    if (!pads_ready) {
+        pads_ready = sdl.InitSubSystem(0x2000 /* GAMEPAD */);
+        read_pads();
+    }
+    int64_t n = 0;
+    for (int i = 0; i < PADS; i++) n += pads[i].pad != NULL;
+    return n;
+}
+static Pad *pad_at(int64_t i) { return i >= 0 && i < PADS && pads[i].pad ? &pads[i] : NULL; }
+const char *vw_pad_name(int64_t i) {
+    Pad *p = pad_at(i);
+    const char *name = p ? sdl.GetGamepadName(p->pad) : NULL;
+    return name ? name : "";
+}
+double vw_pad_axis(int64_t i, int64_t axis) {
+    Pad *p = pad_at(i);
+    return p && axis >= 0 && axis < PAD_AXES ? p->axes[axis] : 0;
+}
+/* 0 suelto, 1 apretado, 2 recién apretado. */
+int64_t vw_pad_button(int64_t i, int64_t button) {
+    Pad *p = pad_at(i);
+    if (!p || button < 0 || button >= PAD_BUTTONS || !p->now[button]) return 0;
+    return p->before[button] ? 1 : 2;
+}
+void vw_pad_rumble(int64_t i, double strength, double seconds) {
+    Pad *p = pad_at(i);
+    double s = strength < 0 ? 0 : strength > 1 ? 1 : strength;
+    if (p) sdl.RumbleGamepad(p->pad, (uint16_t)(s * 65535), (uint16_t)(s * 65535), (uint32_t)(seconds * 1000));
 }
 
 /* Número de una tecla por su nombre, o 0 si no existe. */

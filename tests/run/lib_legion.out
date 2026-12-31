@@ -1,0 +1,14 @@
+Casa(nombre: "cripta grande", cuartos: [1, 2, 3], dueños: ["Ana": 1.5, "Luis": 2.0], nota: "vieja") [1, 2, 9] true true
+Cosa.Dos("x", ["y", "z"])
+UNO-DOS-TRES["UNO", "DOS", "TRES"]UNO
+1 Error("muy grande: 5")
+7
+false none 7 7
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9] true
+[6765, 10946, 17711, 28657]
+5000 true true
+true
+[10, 20, 30]
+false 100
+100 328350 none none
+listo

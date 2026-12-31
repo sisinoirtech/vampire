@@ -158,6 +158,8 @@ static const char *vp_live_change(void) {
 }
 
 void vp_live_apply(void) {
+    /* Los cambios los recibe el programa principal. */
+    if (vp_in_task) return;
     const char *answer = vp_live_change();
     vp_remove(vp_live_file[0]);
     FILE *f = vp_fopen(vp_live_file[2], VP_PATH("wb"));

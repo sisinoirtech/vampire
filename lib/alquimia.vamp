@@ -39,3 +39,72 @@ pub fn approach(x: float, target: float, step: float) -> float {
     if x < target { return min(x + step, target) }
     return max(x - step, target)
 }
+
+pub let E = 2.718281828459045
+
+pub fn tan(angle: float) -> float { return sin(angle) / cos(angle) }
+pub fn atan(x: float) -> float { return atan2(x, 1) }
+
+pub fn asin(x: float) -> float {
+    if abs(x) > 1.0 { panic("el seno va de -1 a 1, y {x} no") }
+    return atan2(x, sqrt(1.0 - x * x))
+}
+
+pub fn acos(x: float) -> float { return PI / 2 - asin(x) }
+
+pub fn exp(x: float) -> float { return pow(E, x) }
+
+// El logaritmo natural. Para base 10: `log(x) / log(10)`.
+pub fn log(x: float) -> float {
+    if x <= 0.0 { panic("no existe el logaritmo de {x}") }
+    return native_log(x)
+}
+
+pub fn to_radians(degrees: float) -> float { return degrees * PI / 180 }
+pub fn to_degrees(angle: float) -> float { return angle * 180 / PI }
+
+// -1, 0 o 1.
+pub fn sign(x: float) -> float {
+    if x > 0.0 { return 1 }
+    if x < 0.0 { return -1 }
+    return 0
+}
+
+// Da la vuelta al salirse: `wrap(370, 0, 360)` es 10 y `wrap(-10, 0, 360)`, 350.
+pub fn wrap(x: float, low: float, high: float) -> float {
+    let size = high - low
+    return x - native_floor((x - low) / size) * size
+}
+
+// Va y vuelve entre 0 y `size` mientras `t` crece.
+pub fn ping_pong(t: float, size: float) -> float { return size - abs(wrap(t, 0, size * 2) - size) }
+
+// Cuánto hay que girar para ir de un ángulo a otro por el lado más corto.
+pub fn angle_between(from: float, to: float) -> float { return wrap(to - from + PI, 0, TAU) - PI }
+
+// Como `lerp`, pero entre ángulos y por el lado más corto.
+pub fn lerp_angle(from: float, to: float, t: float) -> float { return from + angle_between(from, to) * t }
+
+// En qué parte del camino entre `a` y `b` está `x`: 0 en `a`, 1 en `b`.
+pub fn part(a: float, b: float, x: float) -> float {
+    if a == b { return 0 }
+    return (x - a) / (b - a)
+}
+
+// Lleva `x` de un tramo a otro: `remap(5, 0, 10, 0, 100)` es 50.
+pub fn remap(x: float, a: float, b: float, c: float, d: float) -> float { return lerp(c, d, part(a, b, x)) }
+
+// De 0 a 1 entre `a` y `b`, empezando y terminando suave.
+pub fn smooth(a: float, b: float, x: float) -> float {
+    let t = clamp(part(a, b, x), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+// El múltiplo de `step` más cercano. Sirve para alinear a una cuadrícula.
+pub fn snap(x: float, step: float) -> float {
+    if step == 0.0 { return x }
+    return native_floor(x / step + 0.5) * step
+}
+
+// Si son iguales, salvo por el redondeo.
+pub fn is_near(a: float, b: float) -> bool { return abs(a - b) <= 0.000001 * max(1.0, max(abs(a), abs(b))) }

@@ -1,0 +1,16 @@
+Color(r: 255, g: 0, b: 0, a: 255) Color(r: 0, g: 255, b: 0, a: 255) Color(r: 0, g: 0, b: 255, a: 255) Color(r: 255, g: 255, b: 0, a: 255) Color(r: 9, g: 9, b: 9, a: 255)
+true false true
+[Rect(x: 0.0, y: 0.0, width: 4.0, height: 1.0), Rect(x: 0.0, y: 1.0, width: 1.0, height: 1.0), Rect(x: 3.0, y: 1.0, width: 1.0, height: 1.0), Rect(x: 0.0, y: 2.0, width: 3.0, height: 1.0)] [Cell(x: 1, y: 1), Cell(x: 2, y: 1)]
+salida Rect(x: 2.0, y: 1.0, width: 1.0, height: 1.0) ["destino": Json(value: Value.Text("cripta"))]
+[Cell(x: 1, y: 1)] true
+true Error("no es un mapa de Tiled guardado como JSON")
+false false true 0.5
+true true true
+true
+["uno dos", "tres", "cuatro", "cinco", "extraordinariamente"]
+Vec2(x: 0.0, y: 0.0) false false 0 []
+true
+true
+0
+50
+listo

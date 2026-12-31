@@ -3,7 +3,18 @@ use files
 import sendero
 ---
 
-// Trabajo con carpetas completas.
+// Trabajo con carpetas completas, y los archivos que vienen con el juego.
+
+extern "reader.c" { fn read_asset(path: text) -> text? }
+
+// Lee un archivo de texto del juego: mapas, diálogos, tablas. Como los dibujos,
+// una ruta relativa parte de la carpeta del programa.
+pub fn load(path: text) -> text or Error {
+    unsafe {
+        if let t = read_asset(path) { return t }
+    }
+    return Error("no se pudo leer `{path}`")
+}
 
 // Todos los archivos de una carpeta y de las que tiene dentro, en orden.
 pub fn walk(folder: text) -> list[text] or Error {

@@ -22,7 +22,7 @@ enum { ASSET_PATH = 4096, ASSET_MAX = 512 << 20 };
 
 static FILE *asset_open(const char *path) {
 #ifdef _WIN32
-    static wchar_t wide[ASSET_PATH];
+    static _Thread_local wchar_t wide[ASSET_PATH];
     if (!MultiByteToWideChar(CP_UTF8, 0, path, -1, wide, ASSET_PATH)) return NULL;
     return _wfopen(wide, L"rb");
 #else
@@ -32,13 +32,13 @@ static FILE *asset_open(const char *path) {
 
 /* La carpeta del programa, terminada en `/`, o vacía si no se sabe. */
 static const char *asset_dir(void) {
-    static char dir[ASSET_PATH];
-    static bool ready;
+    static _Thread_local char dir[ASSET_PATH];
+    static _Thread_local bool ready;
     if (ready) return dir;
     ready = true;
     size_t len = 0;
 #ifdef _WIN32
-    static wchar_t wide[ASSET_PATH];
+    static _Thread_local wchar_t wide[ASSET_PATH];
     DWORD n = GetEnvironmentVariableW(L"VAMPIRE_DIR", wide, ASSET_PATH - 2);
     if (n && n < ASSET_PATH - 2) wcscat(wide, L"/");
     else if (!(n = GetModuleFileNameW(NULL, wide, ASSET_PATH)) || n == ASSET_PATH) return dir;
@@ -70,7 +70,7 @@ static uint8_t *asset_read(const char *path, size_t *size) {
     bool absolute = path[0] == '/' || path[0] == '\\' || (path[0] && path[1] == ':');
     const char *dir = asset_dir();
     if (!absolute && *dir) {
-        static char full[ASSET_PATH * 2];
+        static _Thread_local char full[ASSET_PATH * 2];
         int n = snprintf(full, sizeof full, "%s%s", dir, path);
         if (n > 0 && (size_t)n < sizeof full) f = asset_open(full);
     }

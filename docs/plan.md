@@ -17,6 +17,7 @@ Dos reglas valen para todos:
 | 6 | Conexión | Una tabla de puntajes en línea | |
 | 7 | Web | El sitio de Vampire hecho en Vampire | |
 | 8 | Sistema | Un programa que arranca sin sistema operativo | |
+| 9 | `noir`, el motor | Crear un juego simple sin escribir código | |
 
 ## 1. Lenguaje completo
 
@@ -36,7 +37,7 @@ Dos reglas valen para todos:
 ## 3. Juegos
 
 - [x] Ventana, figuras, teclado y ratón
-- [ ] Mandos
+- [x] Mandos, y acciones que no dependen de la tecla
 - [x] Imágenes PNG, láminas, animaciones y cámara
 - [x] Efectos y música en WAV
 - [x] Letras simples con tildes
@@ -44,8 +45,10 @@ Dos reglas valen para todos:
 - [ ] Música en OGG, que pesa diez veces menos
 - [x] Física: choques, gravedad, rebotes y empujes
 - [ ] Física: cuerpos que giran y uniones
-- [ ] Guardar y cargar partidas
-- [ ] Mapas hechos con un editor como Tiled
+- [x] Guardar y cargar partidas
+- [x] Mapas hechos con Tiled
+- [x] Menús, partículas, transiciones e idiomas
+- [x] Personajes con personalidad
 
 ## 4. Velocidad
 
@@ -66,7 +69,15 @@ Dos reglas valen para todos:
 - [x] Permiso `net` y peticiones a internet
 - [x] JSON y fechas
 - [ ] Conexiones directas, para partidas en línea
-- [ ] Tareas en paralelo
+- [x] Tareas en paralelo
+
+## 9. `noir`, el motor
+
+Un programa para crear videojuegos, hecho en Vampire, con las bibliotecas que ya existen. [Aquí](motores.md) está lo que tiene Unity y Godot, y qué parte le toca.
+
+- [ ] Escenas y objetos
+- [ ] Editor visual de mapas y personajes
+- [ ] 3D
 
 ## Pendientes sin módulo
 
@@ -74,7 +85,7 @@ Dos reglas valen para todos:
 - [ ] Reemplazar archivos reales por unos de prueba dentro de un `test`
 - [ ] Permisos más finos, como leer archivos sin poder escribirlos
 - [ ] `module`: agrupar código bajo un nombre dentro de un archivo
-- [ ] Decidir el uso de `sisi`, `noir`, `rex` y `vampire`
+- [ ] Decidir el uso de `sisi`, `rex` y `vampire`
 
 ## Límites conocidos
 

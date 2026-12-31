@@ -1,0 +1,323 @@
+---
+import alquimia, destino, linaje, vuelo
+---
+
+// Cómo se mueven, qué perciben y qué deciden los personajes.
+//
+// Moverse: cada función entrega un empujón, y se pueden sumar.
+//
+//   var lobo = instinto.Mover(at: vuelo.Vec2(x: 100), speed: 120)
+//   lobo.push(lobo.seek(jugador) + lobo.keep_apart(otros, 40) * 2, w.dt)
+//   lobo.at
+
+pub struct Mover {
+    at: vuelo.Vec2 = vuelo.Vec2()
+    velocity: vuelo.Vec2 = vuelo.Vec2()
+    // Lo más rápido que puede ir, en puntos por segundo.
+    speed: float = 100
+    // Qué tan rápido cambia de rumbo.
+    agility: float = 6
+    // Hacia dónde pasea; lo usa `wander`.
+    whim: float = 0
+
+    // Avanza con un empujón. Con uno nulo, frena.
+    fn push(var self, force: vuelo.Vec2, dt: float) {
+        let wanted = force.limit(1) * self.speed
+        self.velocity = self.velocity.lerp(wanted, 1.0 - alquimia.pow(2, -self.agility * dt))
+        self.at += self.velocity * dt
+    }
+
+    // Hacia dónde mira, en radianes.
+    fn heading(self) -> float { return self.velocity.angle() }
+
+    // Ir a un lugar.
+    fn seek(self, target: vuelo.Vec2) -> vuelo.Vec2 { return (target - self.at).normalized() }
+
+    fn flee(self, danger: vuelo.Vec2) -> vuelo.Vec2 { return (self.at - danger).normalized() }
+
+    // Ir a un lugar y frenar al llegar: empieza a `radius` de distancia.
+    fn arrive(self, target: vuelo.Vec2, radius: float) -> vuelo.Vec2 {
+        let gap = target - self.at
+        let far = gap.length()
+        if far < 1.0 { return vuelo.Vec2() }
+        return gap / far * min(far / max(radius, 1.0), 1.0)
+    }
+
+    // Ir adonde va a estar algo que se mueve, no adonde está.
+    fn chase(self, target: vuelo.Vec2, target_velocity: vuelo.Vec2) -> vuelo.Vec2 {
+        return self.seek(target + target_velocity * (self.at.distance(target) / max(self.speed, 1.0)))
+    }
+
+    fn escape(self, danger: vuelo.Vec2, danger_velocity: vuelo.Vec2) -> vuelo.Vec2 {
+        return self.flee(danger + danger_velocity * (self.at.distance(danger) / max(self.speed, 1.0)))
+    }
+
+    // Pasear sin rumbo, pero sin temblar.
+    fn wander(var self, dice: float, dt: float) -> vuelo.Vec2 {
+        self.whim += (dice * 2.0 - 1.0) * 6.0 * dt
+        return vuelo.from_angle(self.whim) * 0.5
+    }
+
+    // Rodear lo que está adelante. Cada obstáculo es su centro y su radio.
+    fn avoid(self, obstacles: list[Obstacle], ahead: float) -> vuelo.Vec2 {
+        if self.velocity.length() < 1.0 { return vuelo.Vec2() }
+        let way = self.velocity.normalized()
+        var out = vuelo.Vec2()
+        var nearest = ahead
+        for o in obstacles {
+            let gap = o.at - self.at
+            let front = gap.dot(way)
+            if front < 0.0 or front - o.radius > nearest { continue }
+            let side = gap.dot(way.side())
+            if abs(side) > o.radius { continue }
+            nearest = max(front - o.radius, 0.0)
+            // Por el lado que queda más cerca.
+            var turn = -1.0
+            if side < 0.0 { turn = 1 }
+            out = way.side() * turn * (1.5 - nearest / max(ahead, 1.0))
+        }
+        return out
+    }
+
+    // No amontonarse.
+    fn keep_apart(self, others: list[Mover], distance: float) -> vuelo.Vec2 {
+        var out = vuelo.Vec2()
+        for o in others {
+            let gap = self.at - o.at
+            let far = gap.length()
+            // A distancia cero es uno mismo.
+            if far > 0.0 and far < distance { out += gap / far * (1.0 - far / distance) }
+        }
+        return out
+    }
+
+    // Moverse en grupo, como murciélagos: separados, parejos y juntos.
+    fn flock(self, others: list[Mover], sight: float) -> vuelo.Vec2 {
+        var middle = vuelo.Vec2()
+        var way = vuelo.Vec2()
+        var count = 0
+        for o in others {
+            let far = self.at.distance(o.at)
+            if far > 0.0 and far < sight {
+                middle += o.at
+                way += o.velocity
+                count += 1
+            }
+        }
+        if count == 0 { return vuelo.Vec2() }
+        let n = float(count)
+        return self.keep_apart(others, sight * 0.4) * 1.6 + way / n / max(self.speed, 1.0) + self.seek(middle / n) * 0.5
+    }
+
+    // Seguir un camino. Avanza `step` cada vez que llega a un punto.
+    fn follow(self, path: list[vuelo.Vec2], step: int) -> vuelo.Vec2 {
+        if step >= len(path) { return vuelo.Vec2() }
+        if step == len(path) - 1 { return self.arrive(path[step], 30) }
+        return self.seek(path[step])
+    }
+
+    fn next_step(self, path: list[vuelo.Vec2], step: int, near: float) -> int {
+        if step < len(path) and self.at.distance(path[step]) < near { return step + 1 }
+        return step
+    }
+}
+
+pub struct Obstacle {
+    at: vuelo.Vec2
+    radius: float
+}
+
+// ---- Percibir ----
+
+pub struct Senses {
+    // Hasta dónde ve, y cuánto abarca a los lados, en radianes.
+    sight: float = 250
+    view: float = 2
+    // De qué tan cerca oye algo de volumen 1.
+    hearing: float = 200
+
+    // Si ve un lugar. Falta mirar si hay un muro entre medio: con `golem.ray` o
+    // con `line_is_free`.
+    fn sees(self, at: vuelo.Vec2, heading: float, target: vuelo.Vec2) -> bool {
+        let gap = target - at
+        if gap.length() > self.sight { return false }
+        return gap.length() < 1.0 or abs(alquimia.angle_between(heading, gap.angle())) <= self.view / 2
+    }
+
+    fn hears(self, at: vuelo.Vec2, noise: vuelo.Vec2, volume: float) -> bool {
+        return at.distance(noise) <= self.hearing * volume
+    }
+}
+
+// Si se puede ir en línea recta entre dos casillas. `free` dice si se puede ver
+// o pasar por cada una.
+pub fn line_is_free(ax: int, ay: int, bx: int, by: int, free: fn(int, int) -> bool) -> bool {
+    var x = ax
+    var y = ay
+    let dx = abs(bx - ax)
+    let dy = -abs(by - ay)
+    var sx = 1
+    if ax > bx { sx = -1 }
+    var sy = 1
+    if ay > by { sy = -1 }
+    var error = dx + dy
+    while true {
+        if not free(x, y) { return false }
+        if x == bx and y == by { return true }
+        let twice = error * 2
+        if twice >= dy {
+            error += dy
+            x += sx
+        }
+        if twice <= dx {
+            error += dx
+            y += sy
+        }
+    }
+    return true
+}
+
+// ---- Decidir ----
+
+// Algo que podría hacer, y cuántas ganas tiene, de 0 a 1.
+pub struct Wish {
+    name: text
+    score: float
+}
+
+// Lo que más ganas da. Con `loyalty`, lo que ya está haciendo tiene ventaja: así
+// no cambia de idea a cada momento.
+pub fn choose(wishes: list[Wish], current: text, loyalty: float) -> text {
+    var best = ""
+    var top = 0.0
+    for w in wishes {
+        var score = w.score
+        if w.name == current { score += loyalty }
+        if score > top {
+            top = score
+            best = w.name
+        }
+    }
+    return best
+}
+
+// Un árbol de decisiones: se lee de arriba abajo, y entrega qué hacer.
+//
+//   let guardia = instinto.first([
+//       instinto.all([instinto.when("ve al jugador"), instinto.act("atacar")]),
+//       instinto.all([instinto.when("oye algo"), instinto.act("investigar")]),
+//       instinto.act("patrullar"),
+//   ])
+//   let que = guardia.decide((c) => mundo_dice(c))
+pub enum Rule {
+    When(condition: text)
+    WhenNot(condition: text)
+    Act(action: text)
+    First(rules: list[Tree])
+    All(rules: list[Tree])
+}
+
+pub struct Tree {
+    rule: Rule
+
+    // `is_true` contesta cada condición. `none` si nada calza.
+    fn decide(self, is_true: fn(text) -> bool) -> text? {
+        let out = self.run(is_true)
+        if out.ok and out.action != "" { return out.action }
+        return none
+    }
+
+    fn run(self, is_true: fn(text) -> bool) -> Answer {
+        match self.rule {
+            When(c): return Answer(ok: is_true(c))
+            WhenNot(c): return Answer(ok: not is_true(c))
+            Act(a): return Answer(ok: true, action: a)
+            First(rules): {
+                for r in rules {
+                    let out = r.run(is_true)
+                    if out.ok { return out }
+                }
+                return Answer(ok: false)
+            }
+            All(rules): {
+                var action = ""
+                for r in rules {
+                    let out = r.run(is_true)
+                    if not out.ok { return out }
+                    if out.action != "" { action = out.action }
+                }
+                return Answer(ok: true, action: action)
+            }
+        }
+    }
+}
+
+struct Answer {
+    ok: bool
+    action: text = ""
+}
+
+pub fn when(condition: text) -> Tree { return Tree(rule: Rule.When(condition)) }
+pub fn when_not(condition: text) -> Tree { return Tree(rule: Rule.WhenNot(condition)) }
+pub fn act(action: text) -> Tree { return Tree(rule: Rule.Act(action)) }
+// La primera que se cumpla.
+pub fn first(rules: list[Tree]) -> Tree { return Tree(rule: Rule.First(rules)) }
+// Todas, en orden.
+pub fn all(rules: list[Tree]) -> Tree { return Tree(rule: Rule.All(rules)) }
+
+// Un paso posible de un plan: qué hace falta, qué cambia y cuánto cuesta.
+pub struct Step {
+    name: text
+    needs: dict[text, bool] = []
+    gives: dict[text, bool] = []
+    cost: int = 1
+}
+
+struct Path {
+    world: dict[text, bool]
+    steps: list[text]
+    cost: int
+}
+
+// Inventa un plan para que se cumpla `goal`: los nombres de los pasos, en orden,
+// eligiendo lo más barato. `none` si no hay forma.
+//
+//   instinto.plan(["tiene llave": false], ["puerta abierta": true], pasos)
+pub fn plan(world: dict[text, bool], goal: dict[text, bool], steps: list[Step]) -> list[text]? {
+    var open: linaje.Queue[Path] = linaje.Queue()
+    open.push(Path(world: world, steps: [], cost: 0), 0)
+    var seen: dict[text, bool] = []
+    // Un límite, por si las combinaciones son demasiadas.
+    for _ in 0..5000 {
+        if let here = open.pop() {
+            if meets(here.world, goal) { return here.steps }
+            let mark = summary(here.world)
+            if seen.contains(mark) { continue }
+            seen[mark] = true
+            for s in steps {
+                if not meets(here.world, s.needs) { continue }
+                var next = here.world
+                for k, v in s.gives { next[k] = v }
+                let cost = here.cost + s.cost
+                open.push(Path(world: next, steps: here.steps + [s.name], cost: cost), cost)
+            }
+        } else {
+            return none
+        }
+    }
+    return none
+}
+
+// Lo que no se sabe cuenta como falso.
+fn meets(world: dict[text, bool], wanted: dict[text, bool]) -> bool {
+    for k, v in wanted {
+        if (world[k] ?? false) != v { return false }
+    }
+    return true
+}
+
+fn summary(world: dict[text, bool]) -> text {
+    var on: list[text] = []
+    for k, v in world { if v { on.push(k) } }
+    return on.sorted().join("\n")
+}

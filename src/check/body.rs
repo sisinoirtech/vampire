@@ -1469,6 +1469,16 @@ impl<'d> Body<'d> {
             }
             _ => {}
         }
+        // Las de `legion`, cuyo tipo depende de lo que reciben.
+        if text == "native_start" && d.scopes[self.module].bundled {
+            let args = self.args(text, args, &[None], span);
+            let Some(Ty::Fn(_, result)) = args.first().map(|a| &a.ty) else { return Self::bad(span) };
+            let ty = Ty::Fn(vec![Ty::Bool].into(), Box::new(opt((**result).clone())));
+            return make(Kind::Builtin("native.start", args), ty);
+        }
+        if let ("native_channel", Some(ty), true) = (text, expected, d.scopes[self.module].bundled) {
+            return make(Kind::Builtin("native.channel", vec![]), ty.clone());
+        }
         if let Some((id, params, ret)) = native(text).filter(|_| d.scopes[self.module].bundled) {
             let params: Vec<_> = params.into_iter().map(Some).collect();
             return make(Kind::Builtin(id, self.args(text, args, &params, span)), ret);

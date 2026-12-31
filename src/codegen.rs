@@ -11,6 +11,7 @@ use crate::diag::{Source, Span};
 use crate::typed::*;
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 macro_rules! put {
@@ -22,6 +23,10 @@ struct Gen<'a> {
     sources: &'a [Source],
     /// Se compilará por partes, para probarlo.
     parts: bool,
+    /// Usa tareas en paralelo.
+    tasks: bool,
+    /// Tipos con sus funciones para tareas y canales ya escritas.
+    jobs: BTreeSet<String>,
     out: String,
     /// Textos fijos del programa.
     texts: String,
@@ -77,6 +82,21 @@ pub struct Output {
     pub const_modules: Vec<usize>,
     pub structs: Vec<String>,
     pub enums: Vec<String>,
+    pub tasks: bool,
+}
+
+fn uses_tasks(sources: &[Source]) -> bool {
+    sources.iter().any(|s| s.name.starts_with(crate::LIBRARY_DIR) && s.name.ends_with("legion.vamp"))
+}
+
+/// La biblioteca de ejecución. Lo que cada hilo tiene por separado solo cuesta
+/// algo en los programas con tareas.
+pub fn runtime(tasks: bool) -> String {
+    let base = include_str!("../runtime/base.c");
+    match tasks {
+        true => base.replace("VP_LOCAL ", "_Thread_local ") + include_str!("../runtime/tasks.c"),
+        false => base.replace("VP_LOCAL ", ""),
+    }
 }
 
 /// `tests` elige qué hace el programa: abrir `molly` o correr una prueba. Falla
@@ -98,6 +118,8 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         p,
         sources,
         parts,
+        tasks: uses_tasks(sources),
+        jobs: BTreeSet::new(),
         out: String::new(),
         texts: String::new(),
         types: BTreeSet::new(),
@@ -133,7 +155,7 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
     }
     let types = g.type_definitions();
     let list = include_str!("../runtime/text_list.c");
-    let base = if parts { "" } else { include_str!("../runtime/base.c") };
+    let base = if parts { String::new() } else { runtime(g.tasks) };
     let ints = match g.types.contains(&Ty::List(Box::new(Ty::Int))) {
         true => include_str!("../runtime/int_list.c"),
         false => "",
@@ -175,6 +197,7 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         const_modules: p.consts.iter().map(|i| p.funcs[*i].module).collect(),
         structs: own(&mut p.structs.iter().map(|s| s.name)),
         enums: own(&mut p.enums.iter().map(|e| e.name)),
+        tasks: g.tasks,
     })
 }
 
@@ -345,6 +368,9 @@ impl Gen<'_> {
                     "static {c} retain_{g}({c} v);\nstatic void drop_{g}({c} v);\n\
                      static bool eq_{g}({c} a, {c} b);\nstatic void show_{g}(VpText **out, {c} v);\n"
                 );
+                if self.tasks {
+                    out += &format!("static {c} copy_{g}({c} v);\n");
+                }
             }
         }
         for t in &self.keys {
@@ -406,15 +432,24 @@ impl Gen<'_> {
         }
     }
 
+    /// Una plantilla sin su comentario, y sin las copias si no hay tareas.
+    fn template<'c>(&self, code: &'c str) -> &'c str {
+        let end = code.find("/* Solo en los programas con tareas").filter(|_| !self.tasks);
+        &code[code.find("*/").unwrap() + 3..end.unwrap_or(code.len())]
+    }
+
     fn type_functions(&self, t: &Ty, out: &mut String) {
         let g = tag(t);
         let c = c_type(t);
+        if self.tasks {
+            self.copy_function(t, out);
+        }
         // Cuerpos de retain, drop, eq y show.
         let (mut r, mut d, mut e, mut s) = (String::new(), String::new(), String::new(), String::new());
         match t {
             Ty::List(v) => {
                 let code = include_str!("../runtime/list.c");
-                let code = &code[code.find("*/").unwrap() + 3..];
+                let code = self.template(code);
                 // `T` solo aparece como palabra suelta en la plantilla.
                 let code = code
                     .replace("(T)", "(@T)")
@@ -429,7 +464,8 @@ impl Gen<'_> {
             }
             Ty::Dict(k, v) => {
                 let code = include_str!("../runtime/dict.c");
-                *out += &code[code.find("*/").unwrap() + 3..]
+                *out += &self
+                    .template(code)
                     .replace("KEY", &c_type(k))
                     .replace("VAL", &c_type(v))
                     .replace("$k", &tag(k))
@@ -514,6 +550,124 @@ impl Gen<'_> {
              static bool eq_{g}({c} a, {c} b) {{ {e} }}\n\
              static void show_{g}(VpText **out, {c} v) {{ {s} }}\n"
         );
+    }
+
+    /// Una copia que no comparte nada con el original, para otra tarea.
+    fn copy_function(&self, t: &Ty, out: &mut String) {
+        let body = match t {
+            Ty::Opt(i) => format!("if (v.has) v.v = copy_{}(v.v);", tag(i)),
+            Ty::Result(i) => format!("if (v.ok) v.v = copy_{}(v.v); else v.err = copy_t(v.err);", tag(i)),
+            Ty::Fn(..) => "v = copy_fn(v);".into(),
+            Ty::Struct(..) => {
+                let fields = self.fields(t).into_iter().enumerate();
+                fields.map(|(j, (_, t))| format!("v.m{j} = copy_{}(v.m{j}); ", tag(&t))).collect()
+            }
+            Ty::Enum(..) => {
+                let mut s = String::from("switch (v.tag) { ");
+                for (k, (_, data)) in self.cases(t).iter().enumerate() {
+                    s += &format!("case {k}: ");
+                    for (j, t) in data.iter().enumerate() {
+                        s += &format!("v.u.c{k}.m{j} = copy_{}(v.u.c{k}.m{j}); ", tag(t));
+                    }
+                    s += "break; ";
+                }
+                s + "}"
+            }
+            _ => return,
+        };
+        let (c, g) = (c_type(t), tag(t));
+        *out += &format!("static {c} copy_{g}({c} v) {{ {body} return v; }}\n");
+    }
+
+    /// Empieza una tarea. El valor que queda es una función: con `true` espera
+    /// el resultado, y con `false` lo entrega solo si ya está.
+    fn task(&mut self, input: &str, result: &Ty) -> String {
+        let (c, g) = (c_type(result), tag(result));
+        let opt = Ty::Opt(Box::new(result.clone()));
+        self.need(&opt);
+        self.need(&Ty::Fn(vec![].into(), Box::new(result.clone())));
+        let o = c_type(&opt);
+        if self.jobs.insert(format!("job_{g}")) {
+            writeln!(
+                self.lifted,
+                "struct job_{g} {{ VpFn base; VpJob *job; }};
+static void run_{g}(VpJob *j) {{
+VpFn *f = j->input;
+{c} v = (({c} (*)(VpFn *))f->code)(f);
+{c} *out = vp_get(sizeof *out);
+vp_fn_drop(f);
+*out = copy_{g}(v);
+drop_{g}(v);
+j->output = out;
+}}
+static void discard_{g}(VpJob *j) {{ {c} *out = j->output; drop_{g}(*out); vp_give(out, sizeof *out); }}
+static {o} ask_{g}(VpFn *f, bool wait) {{
+VpJob *j = ((struct job_{g} *)f)->job;
+if (!vp_job_ready(j, wait)) return ({o}){{ .has = false }};
+return ({o}){{ .has = true, .v = retain_{g}(*({c} *)j->output) }};
+}}
+static void free_job_{g}(VpFn *f) {{ vp_job_leave(((struct job_{g} *)f)->job); vp_give(f, sizeof(struct job_{g})); }}"
+            )
+            .unwrap();
+        }
+        self.temps += 1;
+        let t = format!("t{}", self.temps);
+        put!(self, "struct job_{g} *{t} = vp_get(sizeof *{t});");
+        put!(self, "{t}->base = (VpFn){{ 1, free_job_{g}, (void (*)(void))ask_{g} }};");
+        put!(self, "{t}->job = vp_job_start(run_{g}, discard_{g}, copy_fn({input}));");
+        put!(self, "vp_fn_drop({input});");
+        format!("((VpFn *){t})")
+    }
+
+    /// Un canal. También es una función: recibe qué hacer y el valor por enviar.
+    fn channel(&mut self, item: &Ty) -> String {
+        let (c, g) = (c_type(item), tag(item));
+        let opt = Ty::Opt(Box::new(item.clone()));
+        self.need(&opt);
+        let o = c_type(&opt);
+        if self.jobs.insert(format!("chan_{g}")) {
+            writeln!(
+                self.lifted,
+                "struct chan_{g} {{ VpFn base; VpChannel *channel; }};
+static {o} use_{g}(VpFn *f, int64_t what, {o} value) {{
+VpChannel *ch = ((struct chan_{g} *)f)->channel;
+if (what == 0) {{
+{c} *cell = vp_get(sizeof *cell);
+*cell = copy_{g}(value.v);
+if (vp_channel_put(ch, cell)) return ({o}){{ .has = true, .v = retain_{g}(value.v) }};
+drop_{g}(*cell), vp_give(cell, sizeof *cell);
+return ({o}){{ .has = false }};
+}}
+if (what == 3) {{ vp_channel_close(ch); return ({o}){{ .has = false }}; }}
+{c} *cell = vp_channel_take(ch, what == 2);
+if (!cell) return ({o}){{ .has = false }};
+{o} out = {{ .has = true, .v = *cell }};
+vp_give(cell, sizeof *cell);
+return out;
+}}
+static void free_chan_{g}(VpFn *f) {{
+VpChannel *ch = ((struct chan_{g} *)f)->channel;
+if (vp_channel_leave(ch)) {{
+for ({c} *cell; (cell = vp_channel_take(ch, false));) drop_{g}(*cell), vp_give(cell, sizeof *cell);
+free(ch);
+}}
+vp_give(f, sizeof(struct chan_{g}));
+}}
+static VpFn *copy_chan_{g}(VpFn *f) {{
+struct chan_{g} *r = vp_get(sizeof *r), *o = (struct chan_{g} *)f;
+*r = *o, r->base.rc = 1;
+vp_channel_join(o->channel);
+return &r->base;
+}}"
+            )
+            .unwrap();
+        }
+        self.temps += 1;
+        let t = format!("t{}", self.temps);
+        put!(self, "struct chan_{g} *{t} = vp_get(sizeof *{t});");
+        put!(self, "{t}->base = (VpFn){{ 1, free_chan_{g}, (void (*)(void))use_{g}, copy_chan_{g} }};");
+        put!(self, "{t}->channel = vp_channel_new();");
+        format!("((VpFn *){t})")
     }
 
     /// Dos valores iguales según `eq` tienen que dar el mismo número.
@@ -663,6 +817,13 @@ impl Gen<'_> {
             }
         }
         let at = self.at(e.span);
+        // La ventana, los dibujos y el sonido son de un solo hilo.
+        let shared = |l: &(String, u32)| ["window.c", "image.c", "sound.c"].contains(&l.0.as_str());
+        let from = &self.sources[e.span.file as usize].name;
+        if self.tasks && from.starts_with(crate::LIBRARY_DIR) && e.links.iter().any(shared) {
+            let name = Path::new(from).file_stem().unwrap().to_string_lossy().into_owned();
+            put!(self, "if (vp_in_task) vp_fail(\"legion\", \"`{name}` no se puede usar dentro de una tarea; úsalo en el programa principal\");");
+        }
         let int = |signed, bits| format!("{}int{bits}_t", if signed { "" } else { "u" });
         let c_type = |t: CType| match t {
             CType::Int { signed, bits } => int(signed, bits),
@@ -773,11 +934,13 @@ impl Gen<'_> {
         let pending = std::mem::take(&mut self.pending);
         let cur = self.cur.clone();
         let (mut fields, mut drops, mut loads) = (String::new(), String::new(), String::new());
+        let mut clones = String::new();
         for (j, (_, id)) in f.captures.iter().enumerate() {
             let (name, t) = &f.locals[*id];
             let (c, g) = (c_type(t), tag(t));
             write!(fields, " {c} c{j};").unwrap();
             write!(drops, " drop_{g}(((struct env{n} *)f)->c{j});").unwrap();
+            write!(clones, " r->c{j} = copy_{g}(((struct env{n} *)f)->c{j});").unwrap();
             writeln!(loads, "{c} v{id}_{} = ((struct env{n} *)env)->c{j};", c_name(name)).unwrap();
         }
         self.body(f.clone(), &loads);
@@ -797,10 +960,19 @@ impl Gen<'_> {
             "struct env{n} {{ VpFn base;{fields} }};\nstatic void free_env{n}(VpFn *f) {{{drops} vp_give(f, sizeof(struct env{n})); }}\n{head} {{\n{body}}}"
         )
         .unwrap();
+        let mut copy = String::new();
+        if self.tasks {
+            copy = format!(", copy_env{n}");
+            writeln!(
+                self.lifted,
+                "static VpFn *copy_env{n}(VpFn *f) {{ struct env{n} *r = vp_get(sizeof *r); r->base = *f, r->base.rc = 1;{clones} return &r->base; }}"
+            )
+            .unwrap();
+        }
         self.temps += 1;
         let t = format!("t{}", self.temps);
         put!(self, "struct env{n} *{t} = vp_get(sizeof *{t});");
-        put!(self, "{t}->base = (VpFn){{ 1, free_env{n}, (void (*)(void))lam{n} }};");
+        put!(self, "{t}->base = (VpFn){{ 1, free_env{n}, (void (*)(void))lam{n}{copy} }};");
         for (j, c) in copies.iter().enumerate() {
             put!(self, "{t}->c{j} = {c};");
         }
@@ -844,10 +1016,11 @@ impl Gen<'_> {
             let c = c_type(t);
             let Some(Stmt::Return(Some(e))) = f.body.first() else { unreachable!() };
             let at = self.at(e.span);
+            let local = if self.tasks { "_Thread_local " } else { "" };
             let why = c_string(&format!("`{}` se calcula a partir de sí misma", f.name));
             writeln!(
                 self.lifted,
-                "static {c} const{i}(void) {{\nstatic {c} value;\nstatic char state;\n\
+                "static {c} const{i}(void) {{\nstatic {local}{c} value;\nstatic {local}char state;\n\
                  if (__builtin_expect(state != 2, 0)) {{\nif (state) vp_fail({at}, \"%s\", {why});\n\
                  state = 1, value = {make}(), state = 2;\n}}\nreturn retain_{}(value);\n}}",
                 tag(t)
@@ -1679,6 +1852,16 @@ impl Gen<'_> {
                 put!(self, "qsort(own_{g}(&{l})->data, {l}->len, sizeof *{l}->data, vp_sort_{});", tag(item));
                 return l;
             }
+            "native.start" => {
+                let Ty::Fn(_, result) = &t else { unreachable!() };
+                return self.task(&v[0], result);
+            }
+            "native.channel" => {
+                let Ty::Fn(_, result) = &e.ty else { unreachable!() };
+                let Ty::Opt(item) = &**result else { unreachable!() };
+                return self.channel(item);
+            }
+            "native.cores" => "vp_cores()".into(),
             _ if name.starts_with("native.") => format!("{}({})", &name[7..], v.join(", ")),
             // Las demás funciones de `text` se llaman igual en la biblioteca.
             _ => format!("vp_{}({})", name.replace('.', "_"), v.join(", ")),

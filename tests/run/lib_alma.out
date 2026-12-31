@@ -1,0 +1,37 @@
+guardiana ["honesta", "valiente", "serena"] | cobarde ["cobarde", "impulsivo", "generoso"]
+true true
+tranquilo desconocido
+furioso enemigo atacar false
+tranquilo enemigo true true
+tranquilo desconocido
+furioso enemigo huir false
+tranquilo enemigo true true
+gran amigo alegre true true
+conocido triste
+true ["la ayudó", "la ayudó", "la ayudó", "la ayudó", "la traicionó", "vio un fantasma"]
+true tranquilo 1.0
+Soy Hilda, y tú Bruno. Yo no olvido lo que me hiciste. true
+Hay cosas que no se cuentan.
+Prométeme que no lo dirás: sé volar.
+true
+true true 10
+true
+true true true
+Error("al personaje le falta el `nombre`")
+true
+true true
+true true
+true
+[true, false, false, true, false]
+true true false
+false true true
+"atacar"
+"huir"
+"investigar"
+"patrullar"
+"patrullar"
+dormir comer
+["buscar llave", "abrir puerta", "entrar"]
+["comprar hacha", "romper puerta", "entrar"]
+["buscar llave", "abrir puerta", "entrar"]
+none

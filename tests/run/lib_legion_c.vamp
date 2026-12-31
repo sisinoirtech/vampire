@@ -1,0 +1,19 @@
+---
+use programs
+import legion, ataud, sombra, esbirro, sangre
+---
+
+// Las bibliotecas que se apoyan en C también funcionan desde varias tareas.
+molly {
+    var datos: list[list[int]] = []
+    for i in 0..60 { datos.push("lobo {i} ".repeat(50 + i).bytes()) }
+    let vuelta = legion.map(datos, (d) => ataud.expand(ataud.compress(d)) ?? [])
+    print(vuelta == datos)
+    print(legion.map(datos, (d) => sangre.md5(d) + sangre.sign("k", d)) == datos.map((d) => sangre.md5(d) + sangre.sign("k", d)))
+    print(len(legion.map(datos, (d) => sombra.token(10)).distinct()))
+    let salidas = legion.map([1, 2, 3, 4, 5, 6, 7, 8], (n) => {
+        if let r = esbirro.run("git", ["check-ref-format", "--branch", "rama{n}"]) { return r.output.trim() }
+        return "?"
+    })
+    print(salidas)
+}

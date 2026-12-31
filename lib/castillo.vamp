@@ -19,6 +19,11 @@ extern "window.c" {
     fn vw_rect(x: float, y: float, w: float, h: float, r: int, g: int, b: int, a: int)
     fn vw_line(ax: float, ay: float, bx: float, by: float, r: int, g: int, b: int, a: int)
     fn vw_polygon(points: list[float], r: int, g: int, b: int, a: int)
+    fn vw_pads() -> int
+    fn vw_pad_name(pad: int) -> text
+    fn vw_pad_axis(pad: int, axis: int) -> float
+    fn vw_pad_button(pad: int, button: int) -> int
+    fn vw_pad_rumble(pad: int, strength: float, seconds: float)
     fn vw_text(x: float, y: float, content: text, size: float, r: int, g: int, b: int, a: int)
     fn vw_pixel(x: int, y: int) -> int
     fn vw_draw(id: int, sx: float, sy: float, sw: float, sh: float, dx: float, dy: float, dw: float, dh: float,
@@ -98,6 +103,22 @@ fn button_code(name: text) -> int {
     }
 }
 
+let PAD_BUTTONS = [
+    "a", "b", "x", "y", "back", "guide", "start", "left_stick", "right_stick", "left_shoulder", "right_shoulder",
+    "up", "down", "left", "right",
+]
+
+fn pad_code(name: text) -> int {
+    if let i = PAD_BUTTONS.index_of(name) { return i }
+    panic("no existe el botón de mando `{name}`; son {PAD_BUTTONS.join(", ")}")
+}
+
+fn pad_axis(side: text, left: text, right: text) -> int {
+    if side == left { return 0 }
+    if side == right { return 1 }
+    panic("`{side}` no es un lado; son `left` y `right`")
+}
+
 pub struct Window {
     width: int
     height: int
@@ -124,6 +145,27 @@ pub struct Window {
     fn mouse(self) -> vuelo.Vec2 { unsafe { return vuelo.Vec2(x: vw_mouse_x(), y: vw_mouse_y()) } }
     fn mouse_down(self, button: text) -> bool { unsafe { return vw_mouse_down(button_code(button)) } }
     fn mouse_pressed(self, button: text) -> bool { unsafe { return vw_mouse_pressed(button_code(button)) } }
+
+    // Cuántos mandos hay conectados. Pueden conectarse en cualquier momento.
+    // Para usarlos es más cómodo `garra`.
+    fn pads(self) -> int { unsafe { return vw_pads() } }
+    fn pad_name(self, pad: int) -> text { unsafe { return vw_pad_name(pad) } }
+    fn pad_down(self, pad: int, button: text) -> bool { unsafe { return vw_pad_button(pad, pad_code(button)) > 0 } }
+    fn pad_pressed(self, pad: int, button: text) -> bool { unsafe { return vw_pad_button(pad, pad_code(button)) == 2 } }
+
+    // Hacia dónde está inclinada una palanca, "left" o "right".
+    fn stick(self, pad: int, side: text) -> vuelo.Vec2 {
+        let first = pad_axis(side, "left", "right") * 2
+        unsafe { return vuelo.Vec2(x: vw_pad_axis(pad, first), y: vw_pad_axis(pad, first + 1)) }
+    }
+
+    // Cuánto está apretado un gatillo, de 0 a 1.
+    fn trigger(self, pad: int, side: text) -> float {
+        unsafe { return vw_pad_axis(pad, 4 + pad_axis(side, "left", "right")) }
+    }
+
+    // Hace vibrar un mando, con fuerza de 0 a 1.
+    fn rumble(self, pad: int, strength: float, seconds: float) { unsafe { vw_pad_rumble(pad, strength, seconds) } }
 
     // Pinta toda la ventana. Se usa al comenzar cada cuadro.
     fn clear(self, color: Color) { unsafe { vw_clear(color.r, color.g, color.b) } }

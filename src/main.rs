@@ -172,14 +172,18 @@ fn run() {
 const LIBRARY: &[(&str, &str)] = &[
     ("acecho", include_str!("../lib/acecho.vamp")),
     ("aleteo", include_str!("../lib/aleteo.vamp")),
+    ("alma", include_str!("../lib/alma.vamp")),
     ("alquimia", include_str!("../lib/alquimia.vamp")),
     ("aquelarre", include_str!("../lib/aquelarre.vamp")),
     ("ataud", include_str!("../lib/ataud.vamp")),
     ("aullido", include_str!("../lib/aullido.vamp")),
+    ("bruma", include_str!("../lib/bruma.vamp")),
     ("castillo", include_str!("../lib/castillo.vamp")),
     ("catacumba", include_str!("../lib/catacumba.vamp")),
+    ("cenizas", include_str!("../lib/cenizas.vamp")),
     ("conjuro", include_str!("../lib/conjuro.vamp")),
     ("cortejo", include_str!("../lib/cortejo.vamp")),
+    ("cripta", include_str!("../lib/cripta.vamp")),
     ("cronica", include_str!("../lib/cronica.vamp")),
     ("cuervo", include_str!("../lib/cuervo.vamp")),
     ("destino", include_str!("../lib/destino.vamp")),
@@ -189,21 +193,31 @@ const LIBRARY: &[(&str, &str)] = &[
     ("espejo", include_str!("../lib/espejo.vamp")),
     ("eternidad", include_str!("../lib/eternidad.vamp")),
     ("gala", include_str!("../lib/gala.vamp")),
+    ("garra", include_str!("../lib/garra.vamp")),
     ("golem", include_str!("../lib/golem.vamp")),
+    ("grimorio", include_str!("../lib/grimorio.vamp")),
     ("guarida", include_str!("../lib/guarida.vamp")),
+    ("instinto", include_str!("../lib/instinto.vamp")),
     ("laberinto", include_str!("../lib/laberinto.vamp")),
+    ("legion", include_str!("../lib/legion.vamp")),
+    ("lenguas", include_str!("../lib/lenguas.vamp")),
     ("leviatan", include_str!("../lib/leviatan.vamp")),
     ("linaje", include_str!("../lib/linaje.vamp")),
     ("mausoleo", include_str!("../lib/mausoleo.vamp")),
+    ("medianoche", include_str!("../lib/medianoche.vamp")),
+    ("metamorfosis", include_str!("../lib/metamorfosis.vamp")),
     ("olfato", include_str!("../lib/olfato.vamp")),
     ("pergamino", include_str!("../lib/pergamino.vamp")),
     ("quimera", include_str!("../lib/quimera.vamp")),
+    ("reliquia", include_str!("../lib/reliquia.vamp")),
     ("retrato", include_str!("../lib/retrato.vamp")),
     ("ritual", include_str!("../lib/ritual.vamp")),
     ("sangre", include_str!("../lib/sangre.vamp")),
     ("sendero", include_str!("../lib/sendero.vamp")),
     ("sombra", include_str!("../lib/sombra.vamp")),
     ("tesoro", include_str!("../lib/tesoro.vamp")),
+    ("tormenta", include_str!("../lib/tormenta.vamp")),
+    ("vitral", include_str!("../lib/vitral.vamp")),
     ("vuelo", include_str!("../lib/vuelo.vamp")),
 ];
 /// Archivos de C que usan esas bibliotecas.
@@ -214,10 +228,13 @@ const LIBRARY_C: &[(&str, &str)] = &[
     ("http.c", include_str!("../lib/http.c")),
     ("image.c", include_str!("../lib/image.c")),
     ("inflate.h", include_str!("../lib/inflate.h")),
+    ("lock.h", include_str!("../lib/lock.h")),
     ("process.c", include_str!("../lib/process.c")),
+    ("reader.c", include_str!("../lib/reader.c")),
     ("sdl.h", include_str!("../lib/sdl.h")),
     ("secret.c", include_str!("../lib/secret.c")),
     ("sound.c", include_str!("../lib/sound.c")),
+    ("system.c", include_str!("../lib/system.c")),
     ("window.c", include_str!("../lib/window.c")),
     ("zip.c", include_str!("../lib/zip.c")),
 ];
@@ -559,9 +576,6 @@ fn compile_units(units: &[parts::Unit], bridge: &str, links: &[(String, u32)], s
     } else {
         link.push("-rdynamic".into());
     }
-    if !cfg!(windows) {
-        link.push("-pthread".into());
-    }
     let codes: Vec<&str> = units.iter().map(|u| u.code.as_str()).collect();
     let names: Vec<String> = codes.iter().map(|c| build.key(c.as_bytes()).finish()).collect();
     link.extend(build.libraries(links, bridge, sources));
@@ -694,6 +708,9 @@ impl Build {
             link.push("-ldl".into());
         }
         link.push("-lm".into());
+        if !cfg!(windows) {
+            link.push("-pthread".into());
+        }
         link
     }
 

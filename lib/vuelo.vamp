@@ -26,6 +26,78 @@ pub struct Vec2 {
     }
 
     fn lerp(self, other: Vec2, t: float) -> Vec2 { return self + (other - self) * t }
+
+    // Girado `angle` radianes, en el sentido del reloj en pantalla.
+    fn rotated(self, angle: float) -> Vec2 {
+        let c = alquimia.cos(angle)
+        let s = alquimia.sin(angle)
+        return Vec2(x: self.x * c - self.y * s, y: self.x * s + self.y * c)
+    }
+
+    // El mismo, sin pasar de cierto largo.
+    fn limit(self, size: float) -> Vec2 {
+        let now = self.length()
+        if now <= size or now == 0.0 { return self }
+        return self * (size / now)
+    }
+
+    // Avanza hacia `target` como mucho `step`, sin pasarse.
+    fn toward(self, target: Vec2, step: float) -> Vec2 {
+        let gap = target - self
+        if gap.length() <= step { return target }
+        return self + gap.normalized() * step
+    }
+
+    // Cómo rebota en una superficie que mira hacia `normal`.
+    fn bounce(self, normal: Vec2) -> Vec2 { return self - normal * (2.0 * self.dot(normal)) }
+
+    // Con largo igual, un cuarto de vuelta.
+    fn side(self) -> Vec2 { return Vec2(x: -self.y, y: self.x) }
+}
+
+// Un rectángulo sin girar. `x` e `y` son su esquina de arriba a la izquierda.
+pub struct Rect {
+    x: float = 0
+    y: float = 0
+    width: float = 0
+    height: float = 0
+
+    fn center(self) -> Vec2 { return Vec2(x: self.x + self.width / 2, y: self.y + self.height / 2) }
+    fn corner(self) -> Vec2 { return Vec2(x: self.x, y: self.y) }
+
+    fn contains(self, p: Vec2) -> bool {
+        return p.x >= self.x and p.y >= self.y and p.x < self.x + self.width and p.y < self.y + self.height
+    }
+
+    fn touches(self, o: Rect) -> bool {
+        return self.x < o.x + o.width and o.x < self.x + self.width and self.y < o.y + o.height and o.y < self.y + self.height
+    }
+
+    // La parte que tienen en común, si se tocan.
+    fn common(self, o: Rect) -> Rect? {
+        if not self.touches(o) { return none }
+        let x = max(self.x, o.x)
+        let y = max(self.y, o.y)
+        return Rect(
+            x: x,
+            y: y,
+            width: min(self.x + self.width, o.x + o.width) - x,
+            height: min(self.y + self.height, o.y + o.height) - y,
+        )
+    }
+
+    // Agrandado `n` hacia cada lado, o achicado si es negativo.
+    fn grown(self, n: float) -> Rect {
+        return Rect(x: self.x - n, y: self.y - n, width: self.width + n * 2, height: self.height + n * 2)
+    }
+
+    fn moved(self, by: Vec2) -> Rect { return Rect(x: self.x + by.x, y: self.y + by.y, width: self.width, height: self.height) }
+}
+
+// Un punto de una curva suave que sale de `a` hacia `b` y llega a `d` desde `c`.
+pub fn curve(a: Vec2, b: Vec2, c: Vec2, d: Vec2, t: float) -> Vec2 {
+    let u = 1.0 - t
+    return a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t)
 }
 
 pub fn from_angle(angle: float) -> Vec2 {

@@ -42,8 +42,10 @@ No son copias. Cada una se pensó de nuevo para Vampire: hace lo que se usa casi
 | 30 | `Microsoft.Extensions.Options`, `Microsoft.Extensions.Options.ConfigurationExtensions`, `Microsoft.Extensions.Primitives` | Un `struct` con valores iniciales |
 | 31 | `System.ObjectModel`, `System.ComponentModel`, `System.ComponentModel.Primitives`, `System.ComponentModel.TypeConverter` | `struct` y funciones guardadas como valor |
 | 32 | `System.Diagnostics.Contracts`, `System.Diagnostics.StackTrace` | `assert` y `panic`, que dicen el archivo y la línea |
+| 33 | `System.Threading`, `System.Threading.Thread`, `System.Threading.ThreadPool`, `System.Threading.Tasks.Parallel`, `System.Linq.Parallel`, `System.Collections.Concurrent` | [`legion`](../lib/legion.vamp) |
+| 34 | `System.Threading.Channels`, `System.Threading.Tasks.Dataflow` | `legion.Channel` |
 
-Para juegos, C# no trae nada: por eso existe Unity. Vampire incluye [`castillo`](../lib/castillo.vamp), [`retrato`](../lib/retrato.vamp), [`aleteo`](../lib/aleteo.vamp), [`aullido`](../lib/aullido.vamp), [`acecho`](../lib/acecho.vamp), [`golem`](../lib/golem.vamp) y [`laberinto`](../lib/laberinto.vamp).
+Para juegos, C# no trae nada: por eso existe Unity. [Aquí](motores.md) está la comparación con los motores. Vampire incluye [`castillo`](../lib/castillo.vamp), [`retrato`](../lib/retrato.vamp), [`aleteo`](../lib/aleteo.vamp), [`aullido`](../lib/aullido.vamp), [`acecho`](../lib/acecho.vamp), [`golem`](../lib/golem.vamp) y [`laberinto`](../lib/laberinto.vamp).
 
 ## Faltan
 
@@ -51,8 +53,6 @@ En el orden en que conviene hacerlas.
 
 | | En C# | Qué falta |
 |---|---|---|
-| 33 | `System.Threading`, `System.Threading.Thread`, `System.Threading.ThreadPool`, `System.Threading.Tasks.Parallel`, `System.Threading.Overlapped`, `System.Linq.Parallel`, `System.Collections.Concurrent` | Hacer varias cosas a la vez. Necesita cambios en el lenguaje, para que dos tareas nunca pisen el mismo valor |
-| 34 | `System.Threading.Channels`, `System.Threading.Tasks.Dataflow`, `System.Threading.RateLimiting`, `System.Linq.AsyncEnumerable`, `Microsoft.Bcl.AsyncInterfaces`, `System.IO.Pipelines`, `System.ComponentModel.EventBasedAsync` | Dependen de las tareas |
 | 35 | `System.Net.Sockets`, `System.Net.Primitives`, `System.Net.NameResolution`, `System.Net.Ping`, `System.Net.NetworkInformation` | Conexiones directas, para partidas en línea |
 | 36 | `System.Net.WebSockets`, `System.Net.WebSockets.Client`, `System.Net.ServerSentEvents`, `System.Net.Quic` | Dependen de las conexiones |
 | 37 | `System.Net.HttpListener` | Un servidor: módulo 7, Web |
@@ -82,4 +82,5 @@ Existen por la forma en que está hecho C#, o son de un solo sistema. Vampire no
 | 54 | `System.Runtime.Serialization.Formatters`, `System.Runtime.Serialization.Primitives`, `System.Runtime.Serialization.Schema`, `System.Private.DataContractSerialization`, `System.Formats.Nrbf`, `Microsoft.XmlSerializer.Generator` | Formatos antiguos; algunos son inseguros |
 | 55 | `Microsoft.Win32.Primitives`, `Microsoft.Win32.Registry`, `Microsoft.Win32.Registry.AccessControl`, `Microsoft.Win32.SystemEvents`, `System.Management`, `System.Diagnostics.EventLog`, `System.Diagnostics.PerformanceCounter`, `System.Diagnostics.FileVersionInfo`, `System.ServiceProcess.ServiceController`, `System.Windows.Extensions`, `System.DirectoryServices`, `System.DirectoryServices.AccountManagement`, `System.DirectoryServices.Protocols`, `System.IO.Packaging` | Son de Windows o de redes de oficina. Se pueden usar con `extern` |
 | 56 | `System.Security.AccessControl`, `System.Security.Claims`, `System.Security.Permissions`, `System.Security.Principal.Windows`, `System.IO.FileSystem.AccessControl`, `System.IO.Pipes.AccessControl`, `System.Threading.AccessControl` | Permisos de Windows. Los de Vampire están en la cabecera de cada archivo |
-| 57 | `Microsoft.VisualBasic.Core`, `Microsoft.NETCore.Platforms`, `System.Runtime.CompilerServices.VisualC`, `System.Runtime.InteropServices.JavaScript`, `System.Net.WebProxy` | Son piezas internas de .NET o para otros lenguajes. `cuervo` ya usa el proxy del sistema |
+| 57 | `System.Threading.Overlapped`, `System.Threading.RateLimiting`, `System.Linq.AsyncEnumerable`, `Microsoft.Bcl.AsyncInterfaces`, `System.IO.Pipelines`, `System.ComponentModel.EventBasedAsync` | Otras formas de esperar. `legion` cubre los usos comunes con una sola |
+| 58 | `Microsoft.VisualBasic.Core`, `Microsoft.NETCore.Platforms`, `System.Runtime.CompilerServices.VisualC`, `System.Runtime.InteropServices.JavaScript`, `System.Net.WebProxy` | Son piezas internas de .NET o para otros lenguajes. `cuervo` ya usa el proxy del sistema |

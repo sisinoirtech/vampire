@@ -30,15 +30,21 @@ molly {
 - **Los cambios se ven al instante.** Con `vampire live`, guardas el archivo y el juego abierto sigue donde estaba, con el código nuevo. Suele tomar unas 45 milésimas de segundo.
 - **Programas rápidos y chicos.** Se compila a código nativo, sin intérprete ni recolector de basura. Un programa simple pesa unos 15 KB.
 - **Listo para juegos.** Incluye ventana, imágenes, animaciones, sonido, teclado y ratón, cámara, física, vectores, números al azar y mapas de casillas con búsqueda de caminos.
-- **35 bibliotecas incluidas.** JSON, internet, fechas, expresiones regulares, ZIP y [muchas más](docs/bibliotecas.md), con nombres fáciles de recordar: `ataud` comprime, `cuervo` trae mensajes, `golem` se encarga de la física.
+- **49 bibliotecas incluidas.** JSON, internet, fechas, expresiones regulares, ZIP y [muchas más](docs/bibliotecas.md), con nombres fáciles de recordar: `ataud` comprime, `cuervo` trae mensajes, `golem` se encarga de la física.
+- **Personajes con personalidad.** `alma` crea habitantes que sienten, recuerdan, hacen amigos y hablan según su carácter.
+- **Varias cosas a la vez, sin peligro.** `legion` reparte el trabajo entre los núcleos, y dos tareas nunca pueden estorbarse.
 - **Se entiende con C.** Puede usar cualquier biblioteca escrita en C, y ese código queda a la vista.
 - **Sin sorpresas.** No hay valores nulos, los errores no se pueden ignorar, y salirse de una lista o pasarse del número máximo detiene el programa con un mensaje claro.
 
 ![Luna, una vampira de pixeles, en un laberinto isométrico con monedas](docs/isometrico.png)
 
+![Un pueblo con habitantes que conversan; una ficha muestra el carácter y el humor de una sepulturera](docs/aldea.png)
+
+_[`examples/aldea.vamp`](examples/aldea.vamp): cada habitante tiene su personalidad, se acuerda de lo que le haces y tiene opinión de los demás._
+
 _[`examples/isometrico.vamp`](examples/isometrico.vamp): unas 250 líneas, en un ejecutable de 120 KB._
 
-> Vampire recién empieza; esta es la versión 0.6. La sintaxis todavía puede cambiar.
+> Vampire recién empieza; esta es la versión 0.7. La sintaxis todavía puede cambiar.
 
 ## Instalar
 
@@ -86,7 +92,7 @@ cd vampire/editors/vscode && npm run package
 ```
 
 ```bash
-code --install-extension vampire-0.6.0.vsix
+code --install-extension vampire-0.7.0.vsix
 ```
 
 ## Errores que ayudan

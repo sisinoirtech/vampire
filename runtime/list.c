@@ -87,3 +87,9 @@ static void show_@(VpText **out, struct @ *l) {
     }
     vp_put(out, "]", 1);
 }
+/* Solo en los programas con tareas: otra igual que no comparte nada. */
+static struct @ *copy_@(struct @ *l) {
+    struct @ *r = new_@(l->len);
+    for (int64_t i = 0; i < l->len; i++) r->data[r->len++] = copy_#(l->data[i]);
+    return r;
+}

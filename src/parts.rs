@@ -15,7 +15,6 @@ use std::fmt::Write;
 use std::ops::Range;
 use std::sync::OnceLock;
 
-const BASE: &str = include_str!("../runtime/base.c");
 const LIVE: &str = include_str!("../runtime/live.c");
 
 /// Lo que las partes usan de C, sin leer sus encabezados completos.
@@ -33,7 +32,7 @@ void free(void *);
 int atoi(const char *);
 void qsort(void *, size_t, size_t, int (*)(const void *, const void *));
 double fabs(double), fmod(double, double), sqrt(double), sin(double), cos(double), floor(double);
-double atan2(double, double), pow(double, double);
+double atan2(double, double), pow(double, double), log(double);
 extern volatile int vp_live_ready$;
 void vp_live_apply$(void);
 ";
@@ -48,6 +47,8 @@ pub struct Parts {
     /// dejan de servir.
     pub types: HashMap<String, String>,
     pub bridge: String,
+    /// Usa tareas en paralelo.
+    pub tasks: bool,
 }
 
 /// Un código C que se compila por separado, y los nombres que otros pueden usar.
@@ -108,16 +109,16 @@ struct Base {
     public: HashSet<&'static str>,
 }
 
-fn runtime() -> &'static Base {
-    static RUNTIME: OnceLock<Base> = OnceLock::new();
-    RUNTIME.get_or_init(base)
+fn runtime(tasks: bool) -> &'static Base {
+    static RUNTIME: [OnceLock<Base>; 2] = [OnceLock::new(), OnceLock::new()];
+    RUNTIME[tasks as usize].get_or_init(|| base(tasks))
 }
 
 /// `fixed` dice qué archivos no van a cambiar: sus funciones van juntas.
 pub fn split(out: &Output, fixed: impl Fn(usize) -> bool) -> Parts {
     let names = Names::new(out);
     let ranges = split_items(&out.code).into_iter();
-    let items: Vec<Item> = ranges.map(|r| item(&out.code[r], &names, &runtime().public)).collect();
+    let items: Vec<Item> = ranges.map(|r| item(&out.code[r], &names, &runtime(out.tasks).public)).collect();
     let mut index: HashMap<String, Vec<usize>> = HashMap::default();
     for (i, t) in items.iter().enumerate() {
         match index.get_mut(&t.name) {
@@ -131,6 +132,7 @@ pub fn split(out: &Output, fixed: impl Fn(usize) -> bool) -> Parts {
         funcs: vec![],
         types: HashMap::default(),
         bridge: names.rename_all(&out.bridge),
+        tasks: out.tasks,
     };
 
     let mut file: HashMap<&str, usize> = HashMap::default();
@@ -219,7 +221,7 @@ impl Parts {
             open = if (sum >> 8) % share != 0 { Some(at) } else { None };
         }
         let funcs: Vec<&str> = self.funcs.iter().map(|f| f.name.as_str()).collect();
-        let library = Unit { code: runtime().code.clone(), defines: vec![] };
+        let library = Unit { code: runtime(self.tasks).code.clone(), defines: vec![] };
         // `main` marca hasta dónde llegan las funciones del programa.
         let mut code = table("vp_table", &funcs, |_| true);
         let end = code.rfind("{0}").unwrap();
@@ -305,9 +307,9 @@ impl Parts {
             if !seen.insert(w) {
                 continue;
             }
-            if let Some(&b) = runtime().index.get(w) {
+            if let Some(&b) = runtime(self.tasks).index.get(w) {
                 base.insert(b);
-                todo.extend(runtime().items[b].2.iter().map(String::as_str));
+                todo.extend(runtime(self.tasks).items[b].2.iter().map(String::as_str));
                 continue;
             }
             for &i in self.index.get(w).into_iter().flatten() {
@@ -343,7 +345,7 @@ impl Parts {
             code.push('\n');
         };
         for b in base {
-            code += &runtime().items[b].1;
+            code += &runtime(self.tasks).items[b].1;
             code.push('\n');
         }
         copies.iter().for_each(|i| put(&mut code, &self.items[*i]));
@@ -478,7 +480,7 @@ impl Names {
                         return Some(format!("{p}${}", self.funcs[n]));
                     }
                 }
-                for p in ["lam", "value_lam", "env", "free_env", "text"] {
+                for p in ["lam", "value_lam", "env", "free_env", "copy_env", "text"] {
                     if let Some((n, rest)) = after(p) {
                         return Some(format!("{p}${}{rest}", self.funcs[n]));
                     }
@@ -676,7 +678,12 @@ fn item(source: &str, names: &Names, public: &HashSet<&str>) -> Item {
         Kind::Main
     } else if starts("wrap$") || starts("value_wrap$") {
         Kind::Wrap
-    } else if starts("lam$") || starts("value_lam$") || starts("env$") || starts("free_env$") {
+    } else if starts("lam$")
+        || starts("value_lam$")
+        || starts("env$")
+        || starts("free_env$")
+        || starts("copy_env$")
+    {
         Kind::Inner
     } else if is_body && (starts("fn$") || starts("const$")) {
         Kind::Func
@@ -697,11 +704,13 @@ fn item(source: &str, names: &Names, public: &HashSet<&str>) -> Item {
 
 /// Prepara la biblioteca de ejecución: sus funciones quedan a la vista de las
 /// demás partes, y las que conviene insertar donde se usan van enteras.
-fn base() -> Base {
-    let ranges = split_items(BASE);
+fn base(tasks: bool) -> Base {
+    // Se usa hasta que la herramienta termina.
+    let source: &'static str = crate::codegen::runtime(tasks).leak();
+    let ranges = split_items(source);
     let mut public: HashSet<&str> = HashSet::default();
     public.extend(["vp_live_ready", "vp_live_apply"]);
-    for text in ranges.iter().map(|r| &BASE[r.clone()]) {
+    for text in ranges.iter().map(|r| &source[r.clone()]) {
         if let Some(rest) = text.find("static ").filter(|_| !text.starts_with('#')).map(|i| &text[i..]) {
             match function(rest) {
                 _ if rest.starts_with("static inline") => {}
@@ -727,8 +736,8 @@ fn base() -> Base {
         Base { items: vec![], index: HashMap::default(), code: start.into(), public: HashSet::default() };
     let mut last = 0;
     for r in ranges {
-        let text = &*expose(&BASE[r.clone()]);
-        out.code += &BASE[last..r.start];
+        let text = &*expose(&source[r.clone()]);
+        out.code += &source[last..r.start];
         last = r.end;
         if text.starts_with('#') {
             out.code += text;
@@ -746,7 +755,7 @@ fn base() -> Base {
         if text.starts_with("typedef") {
             out.code += text;
             let name = words(text).pop().unwrap();
-            out.items.push((own(vec![name]), text.into(), vec![]));
+            out.items.push((own(vec![name]), text.into(), own(words(text))));
             continue;
         }
         if text.starts_with("static inline") {
@@ -762,11 +771,12 @@ fn base() -> Base {
             out.items.push((own(vec![name]), format!("extern {head};"), own(words(head))));
         } else {
             let end = public.find([';', '=']).unwrap();
-            let names = own(words(&public[..end]));
-            out.items.push((names, format!("extern {};", &public[..end]), vec![]));
+            let names = words(&public[..end]).into_iter().filter(|w| w.starts_with("vp_")).collect();
+            let names = own(names);
+            out.items.push((names, format!("extern {};", &public[..end]), own(words(&public[..end]))));
         }
     }
-    out.code += &BASE[last..];
+    out.code += &source[last..];
     out.code += &expose(LIVE);
     for (i, b) in out.items.iter().enumerate() {
         out.index.extend(b.0.iter().map(|n| (n.clone(), i)));

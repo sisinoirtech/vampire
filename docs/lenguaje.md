@@ -1,6 +1,6 @@
 # Guía de Vampire
 
-Todo lo que el lenguaje tiene en la versión 0.6. También se ve con `vampire guide`.
+Todo lo que el lenguaje tiene en la versión 0.7. También se ve con `vampire guide`.
 
 ## Un archivo
 
@@ -360,7 +360,21 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `laberinto` | `Cell` y `Grid` para mapas de casillas: `.get(c)` `.set(c, x)` `.where(f)` `.path(a, b, f)`; `filled` `from_text` `from_iso` |
 | `vuelo` | `Vec2` y `Vec3`, con `+` `-` `*` `/`, `.length()` `.distance(v)` `.normalized()` `.dot(v)` `.lerp(v, t)`; `from_angle` |
 | `espejo` | `Matrix` para 3D: `move` `rotate` `scale` `look_at` `perspective` |
-| `destino` | `from_seed(n)`, que entrega un `Random` con `.int(a, b)` `.float()` `.chance(p)` `.pick(xs)` `.shuffled(xs)` |
+| `destino` | `from_seed(n)`, que entrega un `Random` con `.int(a, b)` `.float()` `.chance(p)` `.pick(xs)` `.weighted(pesos)` `.shuffled(xs)` |
+| `garra` | `Controls`: acciones con teclado, ratón y mandos: `.bind(acción, entradas)` `.down(w, a)` `.pressed(w, a)` `.direction(...)` |
+| `cripta` | Mapas de Tiled: `load(ruta)`, con `.draw(w, camara)` `.is_solid(c)` `.mark(nombre)` `.walls()` |
+| `grimorio` | Menús: `Ui` con `.begin(w)` `.panel` `.button` `.toggle` `.slider` `.bar` `.bubble` |
+| `bruma` | Transiciones: `Tween` `Spring` `Curve` y `ease` |
+| `medianoche` | `Clock`, que avisa con `.after(s, x)` y `.every(s, x)`; `Cooldown` |
+| `metamorfosis` | Estados: `new(estado)`, con `.allow(de, a)` `.go(e)` `.just_entered()` |
+| `cenizas` | Partículas: `fire` `smoke` `sparks` `rain`, o un `Emitter` propio |
+| `vitral` | `hsv` `lerp` `from_hex` y `Gradient` |
+| `tormenta` | Ruido para mundos: `from_seed(n)`, con `.at(x, y)` `.layers(x, y, n)` |
+| `reliquia` | Partidas guardadas: `new(juego)`, con `.save(nombre, json)` `.load(nombre)` `.list()` |
+| `lenguas` | Varios idiomas: `load(ruta)`, con `.get(clave)` `.with(clave, valores)` `.count(clave, n)` |
+| **Personajes** | |
+| `alma` | Personalidad, emociones, recuerdos y diálogo |
+| `instinto` | Moverse con `Mover`, percibir con `Senses` y decidir con `choose`, `first` o `plan` |
 | **Datos** | |
 | `pergamino` | JSON: `parse(t)`, y sobre el resultado `.get(campo)` `.at(i)` `.text()` `.int()` `.list()` `.write()` `.pretty()` |
 | `catacumba` | CSV: `parse(t, ",")` `records(t, ",")` `write(filas, ",")` |
@@ -385,12 +399,13 @@ Vienen con Vampire, están escritas en Vampire y se usan con `import`. El progra
 | `mausoleo` | Carpetas completas: `walk` `find` `copy` |
 | `conjuro` | Las opciones del programa: `parse(args.list())` |
 | `cronica` | `Log`, con `.info(t)` `.warning(t)` `.problem(t)` |
+| `legion` | Tareas en paralelo: `start` `map` `channel` |
 | `esbirro` | Abre otros programas: `run("git", ["status"])` |
 | `cuervo` | Internet: `get(url)` `post_json(url, datos)` `Request` |
 | `sangre` | Huellas: `sha256` `crc32` `sign` |
 | `sombra` | Lo que nadie puede adivinar: `token(n)` `uuid()` `hash_password(t)` `check_password(t, h)` |
 
-`vampire libs` muestra la lista. [De C# a Vampire](bibliotecas.md) dice cuál corresponde a cada librería de C#.
+`vampire libs` muestra la lista. [De C# a Vampire](bibliotecas.md) y [De Unity y Godot a Vampire](motores.md) dicen cuál corresponde a cada cosa.
 
 ```vampire
 ---
@@ -432,6 +447,71 @@ molly {
 ```
 
 `vampire map lib/laberinto.vamp`, desde el repositorio, muestra todo lo que trae una biblioteca.
+
+## Varias cosas a la vez
+
+`legion` hace cálculos en otros núcleos mientras el programa sigue.
+
+```vampire
+---
+import legion
+---
+
+fn crear_mundo(tamaño: int) -> list[int] {
+    var mundo: list[int] = []
+    for i in 0..tamaño { mundo.push(i % 7) }
+    return mundo
+}
+
+molly {
+    let mundo = legion.start(() => crear_mundo(100_000))
+    // Aquí el juego puede seguir dibujando.
+    if let m = mundo.get() { print("ya está: {len(m)}") }
+    print(len(mundo.wait()))                       // espera hasta que termine
+
+    print(legion.map([1, 2, 3], (n) => n * n))     // reparte una lista
+}
+```
+
+Cada tarea trabaja con una copia de lo que usa. Lo que haga no cambia tus variables, y dos tareas nunca pueden estorbarse. Para ir recibiendo resultados de a poco está `legion.channel()`, una fila en la que unas envían y otras reciben.
+
+La ventana, los dibujos y el sonido son solo del programa principal: usarlos dentro de una tarea lo detiene con un mensaje.
+
+## Personajes con personalidad
+
+Con `alma` cada personaje tiene carácter, emociones, necesidades, opiniones y memoria. Lo que le pasa le afecta según cómo es: el mismo golpe enoja a un valiente y espanta a un cobarde.
+
+```vampire
+---
+import alma, destino
+---
+
+molly {
+    var ana = try alma.create("Ana", "guardian", true)   // de un molde
+    var alguien = alma.invent(destino.from_seed(7))      // al azar
+    print(alguien.describe())
+
+    ana.live(alma.Event.Gift(60), "Luna")       // Luna le hizo un regalo
+    ana.live(alma.Event.Insult, "Bruno")
+    print("{ana.mood()} {ana.relation("Luna")} {ana.relation("Bruno")}")
+    print(ana.say("saludo", "Luna"))
+    print(ana.decide("Bruno", ""))              // qué quiere hacer ahora
+
+    ana.pass(48)                                // pasan dos días
+    print(ana.say("recuerdo", "Bruno"))
+}
+```
+
+| | |
+|---|---|
+| Moldes | `guardian` `mercader` `sabio` `bromista` `ermitaño` `héroe` `villano` `ladrón` `niño` `chismoso` `cobarde` |
+| Carácter | `Traits`: `courage` `kindness` `curiosity` `calm` `warmth` `honesty` `greed` `humor`, de 0 a 1 |
+| Lo que le pasa | `Event`: `Greeting` `Gift` `Praise` `Joke` `Help` `Insult` `Threat` `Attack` `Theft` `Betrayal` `GoodNews` `BadNews` `Danger` y `Custom` |
+| Preguntarle | `.mood()` `.relation(quién)` `.decide(quién, actual)` `.agrees(quién, costo)` `.price(quién)` `.best_memory(quién)` |
+| Hablar | `.say(tema, quién)`: `saludo` `despedida` `ayuda` `comercio` `amenaza` `gracias` `chiste` `recuerdo` `sueño` `miedo` `secreto`. Con `phrases` se le dan frases propias |
+| Guardarlo | `.to_json()` y `alma.from_json(j)` |
+
+[`examples/aldea.vamp`](../examples/aldea.vamp) es un pueblo completo hecho con esto.
 
 ## Una ventana
 

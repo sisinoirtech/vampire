@@ -60,8 +60,10 @@ pub fn native(name: &str) -> Option<Signature> {
         "native_sin" => f("native.sin"),
         "native_cos" => f("native.cos"),
         "native_floor" => f("native.floor"),
+        "native_log" => f("native.log"),
         "native_atan2" => Some(("native.atan2", vec![Ty::Float, Ty::Float], Ty::Float)),
         "native_pow" => Some(("native.pow", vec![Ty::Float, Ty::Float], Ty::Float)),
+        "native_cores" => Some(("native.cores", vec![], Ty::Int)),
         _ => None,
     }
 }
