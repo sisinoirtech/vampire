@@ -1,0 +1,123 @@
+---
+use files, time, c
+import export, others, pack, project, sdl, through_c, tool
+---
+
+// Juegos para iPhone y iPad, con las herramientas de Xcode. Solo en una Mac: así lo pide
+// Apple.
+
+let LEAST = "13.0"
+let SDL_PLACE = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-3.4.0.dmg"
+let SDL_HASH = "adf14bde6258b9f4a8775bec093f26797f1679aeb60ecb832cb34f9df5c85812"
+
+fn need_mac() -> none or Error { if tool.HOST != "macos" { return Error("los juegos de iPhone solo se pueden crear en una Mac con Xcode: así lo pide Apple") } }
+
+fn run(program: text, arguments: list[text]) -> none or Error { let told = try tool.output(program, arguments) }
+
+fn find_sdl() -> text or Error {
+    let place = sdl.home() + "/sdl/apple"
+    if files.exists(place) { return place }
+    let work = tool.whole(try tool.temporary()) + "/apple"
+    try files.make_folder(work)
+    defer tool.forget(work)
+    print("Bajando SDL para iPhone...")
+    tool.flush()
+    try sdl.download(SDL_PLACE, SDL_HASH, work + "/sdl.dmg")
+    try run("hdiutil", ["attach", "-quiet", "-nobrowse", "-readonly", "-mountpoint", work + "/disco", work + "/sdl.dmg"])
+    try files.make_folder(sdl.home() + "/sdl")
+    // Se arma aparte: si se corta, no queda una a medias.
+    let part = place + "-nueva"
+    tool.forget(part)
+    let copied = run("cp", ["-R", work + "/disco/SDL3.xcframework", part])
+    let closed = tool.open("hdiutil", ["detach", "-quiet", work + "/disco"])
+    try copied
+    try files.move(part, place)
+    return place
+}
+
+pub fn setup() -> none or Error {
+    try need_mac()
+    let place = try find_sdl()
+    print("SDL para iPhone y iPad: listo.")
+    if tool.open("xcrun", ["--sdk", "iphoneos", "--show-sdk-path"]).0 != 0 { print("Falta Xcode; se instala gratis desde la App Store.") }
+}
+
+fn about(game: export.Game, p: project.Project, sim: bool) -> text {
+    let several = (key: text, all: list[text]) => "  <key>{key}</key><array>{all.map((v) => "<string>{v}</string>").join("")}</array>\n"
+    let up = "UIInterfaceOrientationPortrait"
+    let side = ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]
+    let turns = match p.text_of("", "orientation") ?? "" {
+        "landscape": side
+        "portrait": [up]
+        else: [up] + side
+    }
+    return others.plist(game, "juego", "  <key>MinimumOSVersion</key><string>{LEAST}</string>\n{several("CFBundleSupportedPlatforms", [if sim { "iPhoneSimulator" } else { "iPhoneOS" }])}{several("UIRequiredDeviceCapabilities", ["arm64"])}{several("UISupportedInterfaceOrientations", turns)}  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>\n  <key>UILaunchScreen</key><dict/>\n  <key>LSRequiresIPhoneOS</key><true/>\n  <key>UIRequiresFullScreen</key><true/>\n  <key>UIStatusBarHidden</key><true/>\n  <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>\n")
+}
+
+// El ícono: Xcode lo guarda en un archivo propio, y sin eso la App Store no lo acepta.
+fn add_icon(game: export.Game, work: text, app: text, platform: text) -> none or Error {
+    let set = work + "/Imagenes.xcassets/AppIcon.appiconset"
+    try files.make_folder(set)
+    try tool.save(set + "/icono.png", game.icon.resized(1024).solid().png())
+    try files.write(set + "/Contents.json", "\{\"images\":[\{\"filename\":\"icono.png\",\"idiom\":\"universal\",\"platform\":\"ios\",\"size\":\"1024x1024\"}],\"info\":\{\"author\":\"xcode\",\"version\":1}}")
+    let part = work + "/icono.plist"
+    let (code, told) = tool.open("xcrun", ["actool", "--app-icon", "AppIcon", "--platform", platform, "--minimum-deployment-target", LEAST, "--target-device", "iphone", "--target-device", "ipad", "--output-partial-info-plist", part, "--compile", app, work + "/Imagenes.xcassets"])
+    if code == 0 and files.exists(part) { try run("/usr/libexec/PlistBuddy", ["-c", "Merge {part}", app + "/Info.plist"]) }
+}
+
+// `target` es `ios`, o `ios-sim` para el simulador de Xcode.
+pub fn make(game: export.Game, target: text) -> none or Error {
+    try need_mac()
+    let window = try find_sdl()
+    let p = try project.read(game.folder)
+    let sim = target == "ios-sim"
+    let kit = "{window}/{if sim { "ios-arm64_x86_64-simulator" } else { "ios-arm64" }}"
+    let platform = if sim { "iphonesimulator" } else { "iphoneos" }
+    let work = tool.whole(try tool.temporary()) + "/iphone"
+    defer tool.forget(work)
+    let title = export.file_name(game.name)
+    let app = "{work}/Payload/{title}.app"
+    try files.make_folder(app + "/Frameworks")
+    let cc = through_c.Compiler(program: "xcrun", lead: ["--sdk", platform, "clang", "-arch", "arm64", "-m{if sim { "ios-simulator" } else { "iphoneos" }}-version-min={LEAST}", "-Dmain=vampire_main", "-DVAMPIRE_PHONE"])
+    let (o, sources) = try through_c.write(game.main, "ios")
+    var extra = [tool.library() + "/extra/phone/ios.m", "-F", kit, "-framework", "SDL3", "-Wl,-rpath,@executable_path/Frameworks", "-Wl,-dead_strip"]
+    for f in ["Foundation", "CFNetwork", "OpenGLES", "Security"] { extra += ["-framework", f] }
+    try through_c.compile(o, sources, cc, target, "ios", app + "/juego", extra)
+    try run("cp", ["-R", kit + "/SDL3.framework", app + "/Frameworks/"])
+    for (name, path) in game.files {
+        try files.make_folder(tool.folder("{app}/{name}"))
+        try tool.copy(path, "{app}/{name}")
+    }
+    try files.write(app + "/LICENCIAS.txt", try export.licenses(o.links.map((l) => l.0)))
+    try files.write(app + "/Info.plist", about(game, p, sim))
+    try add_icon(game, work, app, platform)
+
+    // Para un teléfono de verdad hace falta la cuenta de Apple de quien hizo el juego.
+    let identity = if sim { none } else { p.text_of("ios", "identity") }
+    let who = identity ?? "-"
+    var rights: list[text] = []
+    if identity != none {
+        let given = p.text_of("ios", "profile") ?? ""
+        if given == "" { return Error("falta `profile` en `[ios]` de `vampire.toml`: el archivo `.mobileprovision` de tu cuenta de Apple") }
+        let profile = tool.inside(game.folder, given)
+        try tool.copy(profile, app + "/embedded.mobileprovision")
+        let plain = work + "/perfil.plist"
+        try files.write(plain, try tool.output("security", ["cms", "-D", "-i", profile]))
+        rights = ["--entitlements", work + "/permisos.plist"]
+        try run("plutil", ["-extract", "Entitlements", "xml1", "-o", rights[1], plain])
+    }
+    try run("codesign", ["--force", "--sign", who, app + "/Frameworks/SDL3.framework"])
+    try run("codesign", ["--force", "--sign", who] + rights + [app])
+
+    let inner = "{title}.app"
+    if sim {
+        try export.deliver(game, target, work + "/Payload", ["{inner}/juego", "{inner}/Frameworks/SDL3.framework/SDL3"])
+        print("Para probarlo: `xcrun simctl install booted \"{inner}\"`")
+        return
+    }
+    let ready = work + "/juego"
+    try files.make_folder(ready)
+    try pack.zip(work + "/Payload", "{ready}/{title}.ipa", "Payload", ["{inner}/juego", "{inner}/Frameworks/SDL3.framework/SDL3"])
+    try export.deliver(game, target, ready, [])
+    if identity == none { print("Va sin firmar. Para instalarlo pon `identity` y `profile` en `[ios]` de `vampire.toml`.") }
+}

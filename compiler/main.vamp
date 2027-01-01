@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import brief, builtins, check, debug, diag, doc, export, format, ide, link, live, load, machine, measure, names, native, others, pack, packages, parser, phones, project, sdl, serve, server, tool, web
+import brief, builtins, check, debug, diag, doc, export, format, ide, iphone, link, live, load, machine, measure, names, native, others, pack, packages, parser, phones, project, sdl, serve, server, tool, web
 ---
 
 // La herramienta `vampire`.
@@ -288,9 +288,13 @@ fn ship(given: list[text]) -> none or Error {
             try phones.android(game, name)
             continue
         }
+        if name == "ios" or name == "ios-sim" {
+            try iphone.make(game, name)
+            continue
+        }
         let found = machine.target(name) ?? machine.Target(os: "")
         if found.os == "" {
-            if let (target, os) = others.known(name) { try others.make(game, target, os) } else { tool.fail("no se puede exportar para `{name}` todavía; están linux-x64, linux-arm64, windows-x64, windows-arm64, macos-arm64, macos-x64, web y android") }
+            if let (target, os) = others.known(name) { try others.make(game, target, os) } else { tool.fail("no se puede exportar para `{name}` todavía; están linux-x64, linux-arm64, windows-x64, windows-arm64, macos-arm64, macos-x64, web, android e ios") }
             continue
         }
         let target = found.name()
@@ -310,12 +314,13 @@ fn setup(all: list[text]) -> none or Error {
         match all[0] {
             "web": try web.setup()
             "android": try phones.setup()
-            else: return Error("no existe `vampire setup {all[0]}`; puede ser `web`, `android` o nada")
+            "ios": try iphone.setup()
+            else: return Error("no existe `vampire setup {all[0]}`; puede ser `web`, `android`, `ios` o nada")
         }
         return
     }
     try others.setup()
-    for (os, target) in [("windows", "windows-x64"), ("windows", "windows-arm64"), ("linux", "linux-x64")] {
+    for (os, target) in [("windows", "windows-x64"), ("windows", "windows-arm64"), ("linux", "linux-x64"), ("linux", "linux-arm64"), ("macos", "macos-arm64"), ("macos", "macos-x64")] {
         let found = sdl.find(os, target)
         print("SDL para {target}: {if let e = found.error() { e.message } else { "listo" }}.")
     }

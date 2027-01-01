@@ -83,6 +83,13 @@ pub fn make(game: export.Game, target: text, os: text) -> none or Error {
 
 fn escape(t: text) -> text { return t.replace("&", "&amp;").replace("<", "&lt;") }
 
+// Lo que una aplicación de Apple dice de sí misma. `more` es lo propio de cada sistema.
+pub fn plist(game: export.Game, program: text, more: text) -> text {
+    var entries = ""
+    for (name, value) in [("CFBundleName", game.name), ("CFBundleExecutable", program), ("CFBundleIdentifier", game.id), ("CFBundleVersion", game.version), ("CFBundleShortVersionString", game.version), ("CFBundlePackageType", "APPL"), ("NSHumanReadableCopyright", game.author), ("NSMicrophoneUsageDescription", "El juego usa el micrófono."), ("NSCameraUsageDescription", "El juego usa la cámara.")] { entries += "  <key>{name}</key><string>{escape(value)}</string>\n" }
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n{entries}{more}</dict></plist>\n"
+}
+
 // Una aplicación de Mac es una carpeta con una forma fija.
 pub fn mac(game: export.Game, target: text, program: text, links: list[text]) -> none or Error {
     let title = export.file_name(game.name)
@@ -91,9 +98,7 @@ pub fn mac(game: export.Game, target: text, program: text, links: list[text]) ->
     for f in ["MacOS", "Resources", "Frameworks"] { try files.make_folder("{inside}/{f}") }
     try tool.copy(program, "{inside}/MacOS/{title}")
     try tool.save(inside + "/Resources/icon.icns", game.icon.icns())
-    var entries = ""
-    for (name, value) in [("CFBundleName", game.name), ("CFBundleExecutable", title), ("CFBundleIdentifier", game.id), ("CFBundleVersion", game.version), ("CFBundleShortVersionString", game.version), ("CFBundleIconFile", "icon.icns"), ("CFBundlePackageType", "APPL"), ("LSMinimumSystemVersion", "11.0"), ("NSHumanReadableCopyright", game.author), ("NSMicrophoneUsageDescription", "El juego usa el micrófono."), ("NSCameraUsageDescription", "El juego usa la cámara.")] { entries += "  <key>{name}</key><string>{escape(value)}</string>\n" }
-    try files.write(inside + "/Info.plist", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n{entries}  <key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n")
+    try files.write(inside + "/Info.plist", plist(game, title, "  <key>CFBundleIconFile</key><string>icon.icns</string>\n  <key>LSMinimumSystemVersion</key><string>11.0</string>\n  <key>NSHighResolutionCapable</key><true/>\n"))
     var runnable = ["{title}.app/Contents/MacOS/{title}"]
     if export.uses_window(links) {
         try tool.copy(try sdl.find("macos", target), inside + "/Frameworks/libSDL3.0.dylib")

@@ -15,17 +15,36 @@ concurrency:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
+  herramienta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cargo build --release --locked
+          target/release/vampire build compiler/start.vamp -o start
+          export VAMPIRE_LIB=$PWD/lib
+          mkdir -p hecha/linux hecha/mac
+          ./start lib compiler/main.vamp hecha/linux/vampire && chmod +x hecha/linux/vampire
+          hecha/linux/vampire build compiler/main.vamp --target macos-arm64 -o hecha/mac/vampire
+      - uses: actions/upload-artifact@v4
+        with: { name: herramienta, path: hecha }
+
   android:
+    needs: herramienta
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Construir la herramienta
-        run: |
-          cargo build --release --locked
-          target/release/vampire build compiler/start.vamp -o start
-          ./start lib compiler/main.vamp vampire && chmod +x vampire
+      - uses: actions/download-artifact@v4
+        with: { name: herramienta, path: hecha }
+      - run: |
+          cp hecha/linux/vampire vampire && chmod +x vampire
           echo "VAMPIRE_LIB=$PWD/lib" >> "$GITHUB_ENV"
       - run: ./vampire export --target android tests/phone
       - run: |
@@ -38,7 +57,8 @@ jobs:
           printf '\n[android]\nkey = "mi.jks"\n' >> /tmp/tienda/vampire.toml
           ./vampire setup android
           VAMPIRE_ANDROID_PASSWORD=secreto ./vampire export --target android /tmp/tienda
-          java -jar ~/.vampire/bundletool.jar validate --bundle "$(ls /tmp/tienda/export/*/*.aab)" | head -20
+          java -jar ~/.vampire/bundletool.jar validate --bundle "$(ls /tmp/tienda/export/*/*.aab)" > validado.txt
+          head -20 validado.txt
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -58,15 +78,21 @@ jobs:
             todo.txt
 
   iphone:
+    needs: herramienta
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release --locked
-      - run: target/release/vampire export --target ios tests/phone
+      - uses: actions/download-artifact@v4
+        with: { name: herramienta, path: hecha }
+      - run: |
+          cp hecha/mac/vampire vampire && chmod +x vampire
+          echo "VAMPIRE_LIB=$PWD/lib" >> "$GITHUB_ENV"
+      - run: ./vampire setup ios
+      - run: ./vampire export --target ios tests/phone
       - run: |
           rm -r tests/phone/export
-          target/release/vampire export --target ios-sim tests/phone
+          ./vampire export --target ios-sim tests/phone
       - run: sh tests/phone/ios.sh
       - if: always()
         uses: actions/upload-artifact@v4
