@@ -1,5 +1,5 @@
 ---
-use files, args
+use files, args, c
 import check, load, native, parser
 ---
 
