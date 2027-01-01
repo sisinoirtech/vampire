@@ -8,6 +8,11 @@ on:
     paths: [compiler/**, lib/**, tests/**, .github/workflows/nativo.yml]
   workflow_dispatch:
 
+# Un cambio nuevo reemplaza la revisión del anterior.
+concurrency:
+  group: nativo-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -66,6 +71,7 @@ jobs:
           cmp out/vampire.exe again.exe
       - run: out/vampire.exe run tests/native.vamp out/vampire.exe
       - run: out/vampire.exe debug tests/tools/pasos.vamp < tests/tools/pasos.in | diff --strip-trailing-cr - tests/tools/pasos.out
+      - run: echo 'molly { print(1 + "a") }' | out/vampire.exe check --json --stdin x.vamp | grep 'no se puede sumar'
       - run: out/vampire.exe profile examples/molly/pruebas.vamp | tail -5 || true
       - run: out/vampire.exe run tests/run/entrada.vamp < tests/run/entrada.in | diff - tests/run/entrada.out
       - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do out/vampire.exe test $f | tail -1; done

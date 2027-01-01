@@ -715,7 +715,7 @@ molly {
     let all = args.list()
     let command = if len(all) == 0 { "help" } else { all[0] }
     // Los programas que se ejecutan desde aquí usan la SDL que vino con Vampire.
-    if tool.variable("VAMPIRE_SDL") == "" { if let path = sdl.brought(tool.HOST, "{tool.HOST}-x64") { tool.set_variable("VAMPIRE_SDL", path) } }
+    if tool.variable("VAMPIRE_SDL") == "" { if let path = sdl.brought(tool.HOST, "{tool.HOST}-x64") { tool.set_variable("VAMPIRE_SDL", tool.for_system(path)) } }
     let rest = all.slice(min(1, len(all)), len(all))
     if let e = obey(command, rest).error() { tool.fail(e.message) }
 }

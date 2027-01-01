@@ -291,6 +291,9 @@ pub fn whole(path: text) -> text {
     return if len(parts) == 1 { parts[0] + "/" } else { parts.join("/") }
 }
 
+// Entera, y con las barras que usa el sistema: Windows no abre bibliotecas de otra forma.
+pub fn for_system(path: text) -> text { return if HOST == "windows" { whole(path).replace("/", "\\") } else { whole(path) } }
+
 // Los archivos de una carpeta y de las que tiene dentro. Sin los ocultos, que son del
 // sistema o del editor.
 pub fn all_files(path: text) -> list[text] or Error {

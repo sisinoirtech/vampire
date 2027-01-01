@@ -9,6 +9,11 @@ on:
     branches: [main]
     paths: [install.sh, install.ps1, tests/instalado.sh, .github/workflows/publicar.yml]
 
+# Un cambio nuevo reemplaza la revisión del anterior.
+concurrency:
+  group: publicar-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 

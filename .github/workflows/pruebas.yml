@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
 
+# Un cambio nuevo reemplaza la revisión del anterior.
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
