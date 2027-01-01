@@ -1,0 +1,136 @@
+---
+use files, c
+import diag, icon, pack, project, sdl, tool
+---
+
+// `vampire export`: el juego listo para repartir, en una carpeta y en un ZIP.
+
+pub struct Game {
+    name: text
+    version: text
+    author: text
+    // Un nombre único, como `com.ana.cueva`.
+    id: text
+    icon: icon.Picture
+    // Los dibujos, sonidos y demás: su nombre y dónde están.
+    files: list[(text, text)]
+    // La carpeta del archivo principal.
+    folder: text
+    main: text
+}
+
+// Un programa ya construido, y los archivos en C que usa.
+pub struct Made {
+    program: list[byte]
+    links: list[text]
+}
+
+fn is_letter(c: text) -> bool {
+    let b = c.byte_at(0)
+    return b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122 or b >= 128
+}
+
+// Un nombre que sirve para archivos en cualquier sistema.
+fn file_name(t: text) -> text {
+    var out = ""
+    for c in t.chars() { out += if is_letter(c) or "-_ .".contains(c) { c } else { "-" } }
+    // Un punto al comienzo lo esconde, y al final Windows no lo acepta.
+    while out.starts_with(" ") or out.starts_with(".") { out = out.byte_slice(1, out.byte_count()) }
+    while out.ends_with(" ") or out.ends_with(".") { out = out.byte_slice(0, out.byte_count() - 1) }
+    return out
+}
+
+// Una palabra para el nombre único: sin tildes, ni espacios, ni signos.
+fn plain(t: text) -> text {
+    var out = ""
+    for c in t.lower().without_accents().chars() { if c.byte_count() == 1 and is_letter(c) { out += c } }
+    let b = out.byte_at(0)
+    return if out == "" or b < 58 { "juego{out}" } else { out }
+}
+
+pub fn read(main: text) -> Game or Error {
+    let folder = tool.folder(main)
+    let p = try project.read(folder)
+    let stem = tool.stem(main)
+    let whole = tool.folder(tool.whole(main))
+    let inside = tool.name_of(whole.byte_slice(0, max(whole.byte_count() - 1, 0)))
+    let name = p.text_of("", "name") ?? if stem == "main" and inside != "" { inside } else { stem }
+    if file_name(name) == "" { return Error("el juego necesita un nombre: escribe `name = \"Mi juego\"` en `vampire.toml`") }
+    let author = p.text_of("", "author") ?? ""
+    let id = p.text_of("", "id") ?? "com.{if author == "" { "vampire" } else { plain(author) }}.{plain(name)}"
+    let parts = id.split(".")
+    if len(parts) < 2 or parts.any((w) => plain(w) != w.replace("_", "").lower() or w == "" or w.byte_at(0) < 65) { return Error("`id = \"{id}\"` no sirve; va como `com.ana.cueva`, con letras sin tildes") }
+    var path = tool.library() + "/extra/vampire.png"
+    if let i = p.text_of("", "icon") { path = tool.inside(folder, i) }
+    let data = files.read_bytes(path)
+    if let e = data.error() { return Error("no se pudo leer el ícono `{path}`: {e.message}") }
+    let picture = icon.read(data ?? [])
+    if let e = picture.error() { return Error("el ícono `{path}` {e.message}") }
+    return Game(name: name, version: p.text_of("", "version") ?? "1.0", author: author, id: id, icon: try picture, files: try pack.collect(folder, p.list_of("", "files")), folder: folder, main: main)
+}
+
+// Lo que tiene un archivo en C de los que vienen con Vampire.
+fn code_of(link: text) -> text { return files.read("{tool.library()}/{link}") ?? "" }
+
+// Si el programa abre una ventana o usa sonido, necesita SDL.
+pub fn uses_window(links: list[text]) -> bool { return links.any((l) => code_of(l).contains("#include \"sdl.h\"")) }
+
+// Los tamaños de ícono que pide Windows.
+pub fn icons(game: Game) -> list[(int, list[byte])] { return [256, 48, 32, 16].map((n) => (n, game.icon.resized(n).png())) }
+
+// `os` es el sistema, y `target` su nombre completo, como `linux-x64`.
+pub fn desktop(game: Game, os: text, target: text, made: Made) -> none or Error {
+    let title = file_name(game.name)
+    let full = "{title}-{file_name(game.version)}-{target}"
+    let place = tool.inside(game.folder, "export")
+    let to = "{place}/{full}"
+    // Uno anterior puede traer archivos que ya no van.
+    if files.exists(to) { try tool.delete_folder(to) }
+    try files.make_folder(to)
+    let window = uses_window(made.links)
+    let run = if os == "windows" { "{title}.exe" } else { title }
+    var runnable = [run]
+    try tool.save("{to}/{run}", made.program)
+    try pack.append("{to}/{run}", game.files)
+    if window {
+        let found = sdl.find(os, target)
+        if let e = found.error() { return Error("para repartir el juego en {target} {e.message}") }
+        let name = sdl.file(os)
+        try tool.copy(found ?? "", "{to}/{name}")
+        if os == "linux" { runnable.push(name) }
+    }
+    if os == "linux" {
+        try tool.save("{to}/{title}.png", game.icon.resized(256).png())
+        let entry = "{title}.desktop"
+        let clean = game.name.replace("\n", " ")
+        try files.write("{to}/{entry}", "[Desktop Entry]\nType=Application\nName={clean}\nExec=sh -c 'exec \"$(dirname \"$1\")/{title}\"' sh %k\nIcon={title}\nCategories=Game;\nTerminal={not window}\n")
+        runnable.push(entry)
+    }
+    try files.write("{to}/LICENCIAS.txt", try licenses(made.links))
+    for r in runnable { tool.runnable("{to}/{r}") }
+    try pack.zip(to, "{to}.zip", full, runnable)
+    let size = float(try files.size("{to}.zip")) / 1048576
+    print("Listo: {to}.zip ({int(size) ?? 0}.{(int(size * 10) ?? 0) % 10} MB)")
+}
+
+let PIECES = [
+    ("sdl.h", "SDL 3 — https://libsdl.org — licencia zlib. Copyright (C) 1997-2026 Sam Lantinga"),
+    ("stb_", "stb (imágenes, letras y Ogg) — https://github.com/nothings/stb — dominio público o MIT. Sean Barrett"),
+    ("dr_", "dr_libs (MP3 y FLAC) — https://github.com/mackron/dr_libs — dominio público o MIT-0. David Reid"),
+    ("pl_mpeg", "pl_mpeg — https://github.com/phoboslab/pl_mpeg — MIT. Copyright (c) 2019 Dominic Szablewski"),
+    ("nanosvg", "nanosvg — https://github.com/memononen/nanosvg — licencia zlib. Copyright (c) 2013-14 Mikko Mononen"),
+    ("simplewebp", "simplewebp — https://github.com/MikuAuahDark/simplewebp — BSD de 3 cláusulas. Miku AuahDark y Google"),
+    ("monocypher", "Monocypher — https://monocypher.org — BSD de 2 cláusulas o CC0. Copyright (c) 2017-2023 Loup Vaillant"),
+    ("tsf.h", "TinySoundFont — https://github.com/schellingb/TinySoundFont — MIT. Copyright (C) 2017-2018 Bernhard Schelling"),
+    ("ufbx", "ufbx — https://github.com/ufbx/ufbx — MIT o dominio público. Copyright (c) 2020 Samuli Raivio"),
+    ("minih264", "minih264 y minimp4 — https://github.com/lieff — CC0"),
+    ("openxr", "OpenXR — https://www.khronos.org/openxr — MIT o Apache 2.0. The Khronos Group"),
+]
+
+// Los avisos de las piezas de otros que quedan dentro del juego.
+pub fn licenses(links: list[text]) -> text or Error {
+    let included = links.flat_map((l) => code_of(l).lines().filter((t) => t.starts_with("#include")))
+    var out = "Hecho con Vampire, https://github.com/sisinoirtech/vampire\n\nUsa además:\n\nFunciones matemáticas de FreeBSD. Copyright (C) 1993 by Sun Microsystems, Inc. Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.\n"
+    for (mark, about) in PIECES { if included.any((l) => l.contains(mark)) { out += about + "\n" } }
+    return out + try files.read("{tool.library()}/extra/licencias.txt")
+}

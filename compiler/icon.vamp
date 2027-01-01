@@ -1,0 +1,168 @@
+---
+import compression
+import hashing
+---
+
+// El ícono de un juego: lee un PNG, lo achica y lo guarda como lo pide cada sistema.
+
+pub struct Picture {
+    size: int
+    // Rojo, verde, azul y opacidad de cada punto.
+    pixels: list[byte]
+
+    // Otro tamaño, promediando los puntos que caen en cada uno.
+    fn resized(self, size: int) -> Picture {
+        var out: list[byte] = []
+        for y in 0..size {
+            for x in 0..size {
+                let top = y * self.size / size
+                let left = x * self.size / size
+                var sum = [0, 0, 0, 0]
+                var count = 0
+                for b in top..max((y + 1) * self.size / size, top + 1) {
+                    for a in left..max((x + 1) * self.size / size, left + 1) {
+                        let at = (b * self.size + a) * 4
+                        let alpha = int(self.pixels[at + 3])
+                        // Lo transparente no aporta color.
+                        for c in 0..3 { sum[c] += int(self.pixels[at + c]) * alpha }
+                        sum[3] += alpha
+                        count += 1
+                    }
+                }
+                let alpha = max(sum[3], 1)
+                for c in 0..3 { out.push(byte(sum[c] / alpha)) }
+                out.push(byte(sum[3] / count))
+            }
+        }
+        return Picture(size: size, pixels: out)
+    }
+
+    // Sin nada transparente, como lo piden los teléfonos de Apple.
+    fn solid(self) -> Picture {
+        var out: list[byte] = []
+        for i in 0..self.size * self.size {
+            for c in 0..3 { out.push(byte(int(self.pixels[i * 4 + c]) * int(self.pixels[i * 4 + 3]) / 255)) }
+            out.push(byte(255))
+        }
+        return Picture(size: self.size, pixels: out)
+    }
+
+    fn png(self) -> list[byte] {
+        var raw: list[int] = []
+        for y in 0..self.size {
+            raw.push(0)
+            for x in 0..self.size * 4 { raw.push(int(self.pixels[y * self.size * 4 + x])) }
+        }
+        var a = 1
+        var b = 0
+        for v in raw {
+            a = (a + v) % 65521
+            b = (b + a) % 65521
+        }
+        let head = big(self.size) + big(self.size) + [8, 6, 0, 0, 0]
+        let data = [0x78, 0x01] + compression.deflate(raw) + big(b << 16 | a)
+        var out = [0x89, 80, 78, 71, 13, 10, 26, 10]
+        for (name, body) in [("IHDR", head), ("IDAT", data), ("IEND", [])] {
+            let named = name.bytes() + body
+            out += big(len(body)) + named + big(hashing.crc32(named))
+        }
+        return out.map((v) => byte(v))
+    }
+
+    // Para macOS.
+    fn icns(self) -> list[byte] {
+        var body: list[byte] = []
+        for (name, size) in [("ic07", 128), ("ic08", 256), ("ic09", 512)] {
+            let png = self.resized(size).png()
+            body += (name.bytes() + big(len(png) + 8)).map((v) => byte(v)) + png
+        }
+        return ("icns".bytes() + big(len(body) + 8)).map((v) => byte(v)) + body
+    }
+}
+
+// Un número en cuatro bytes, primero el mayor.
+fn big(n: int) -> list[int] { return [n >> 24 & 255, n >> 16 & 255, n >> 8 & 255, n & 255] }
+
+fn number(b: list[int], at: int) -> int { return if at + 4 <= len(b) { b[at] << 24 | b[at + 1] << 16 | b[at + 2] << 8 | b[at + 3] } else { -1 } }
+
+// Abre un PNG cuadrado de 8 bits.
+pub fn read(png: list[int]) -> Picture or Error {
+    let bad = Error("no es un PNG que se pueda leer")
+    if len(png) < 33 or png.slice(0, 8) != [0x89, 80, 78, 71, 13, 10, 26, 10] { return bad }
+    var at = 8
+    var data: list[int] = []
+    var palette: list[int] = []
+    var clear: list[int] = []
+    while number(png, at) >= 0 {
+        let size = number(png, at)
+        if at + 12 + size > len(png) { return bad }
+        let body = png.slice(at + 8, at + 8 + size)
+        match png.slice(at + 4, at + 8).to_text() {
+            "IDAT": data += body
+            "PLTE": palette = body
+            "tRNS": clear = body
+            else: {}
+        }
+        at += size + 12
+    }
+    let w = number(png, 16)
+    let h = number(png, 20)
+    if w != h or w < 16 or w > 4096 { return Error("tiene que ser cuadrado y medir de 16 a 4096 puntos, y mide {w} por {h}") }
+    let kind = png[25]
+    let each = match kind {
+        0, 3: 1
+        2: 3
+        4: 2
+        6: 4
+        else: 0
+    }
+    if each == 0 { return bad }
+    if png[24] != 8 or png[28] != 0 { return Error("guárdalo como PNG de 8 bits por color, sin entrelazar") }
+    let row = w * each
+    if len(data) < 2 { return bad }
+    let raw = compression.inflate(data.slice(2, len(data)), (row + 1) * h) ?? []
+    if len(raw) < (row + 1) * h { return bad }
+    var lines = [0; row * h]
+    for y in 0..h {
+        let filter = raw[y * (row + 1)]
+        for x in 0..row {
+            let left = if x >= each { lines[y * row + x - each] } else { 0 }
+            let up = if y > 0 { lines[(y - 1) * row + x] } else { 0 }
+            let corner = if y > 0 and x >= each { lines[(y - 1) * row + x - each] } else { 0 }
+            var guess = 0
+            match filter {
+                0: {}
+                1: guess = left
+                2: guess = up
+                3: guess = (left + up) / 2
+                4: {
+                    let p = left + up - corner
+                    let da = abs(p - left)
+                    let db = abs(p - up)
+                    let dc = abs(p - corner)
+                    guess = if da <= db and da <= dc { left } elif db <= dc { up } else { corner }
+                }
+                else: return bad
+            }
+            lines[y * row + x] = raw[y * (row + 1) + 1 + x] + guess & 255
+        }
+    }
+    var pixels: list[byte] = []
+    for i in 0..w * h {
+        let p = i * each
+        let v = lines[p]
+        var four = [v, v, v, 255]
+        match kind {
+            2: four = [v, lines[p + 1], lines[p + 2], 255]
+            4: four[3] = lines[p + 1]
+            3: {
+                if v * 3 + 3 > len(palette) { return bad }
+                four = [palette[v * 3], palette[v * 3 + 1], palette[v * 3 + 2], if v < len(clear) { clear[v] } else { 255 }]
+            }
+            6: four = [v, lines[p + 1], lines[p + 2], lines[p + 3]]
+            else: {}
+        }
+        for c in four { pixels.push(byte(c)) }
+    }
+    return Picture(size: w, pixels: pixels)
+}

@@ -60,15 +60,17 @@ pub fn imports(given: list[byte], all: list[Import]) -> (list[byte], int, int) {
 }
 
 // `windowed` si no tiene que abrir una consola.
-pub fn build(code: list[byte], data: list[byte], empty: int, start: int, table: int, table_size: int, windowed: bool) -> list[byte] {
+pub fn build(code: list[byte], data: list[byte], empty: int, start: int, table: int, table_size: int, windowed: bool, icons: list[(int, list[byte])]) -> list[byte] {
     var f = Bytes()
     let code_at = 1024
     let data_at = code_at + up(len(code), FILE_STEP)
+    let more = elf.DATA - BASE + up(len(data) + empty, STEP)
+    let extra = if len(icons) == 0 { [] } else { resources(icons, more) }
     f.bytes([77, 90] + [0; 58])
     f.number(64, 4)
     f.bytes([80, 69, 0, 0])
     f.number(0x8664, 2)
-    f.number(2, 2)
+    f.number(if len(extra) == 0 { 2 } else { 3 }, 2)
     f.number(0, 12)
     f.number(240, 2)
     f.number(0x23, 2)
@@ -88,7 +90,7 @@ pub fn build(code: list[byte], data: list[byte], empty: int, start: int, table: 
     f.number(6, 2)
     f.number(0, 2)
     f.number(0, 4)
-    f.number(elf.DATA - BASE + up(len(data) + empty, STEP), 4)
+    f.number(more + up(len(extra), STEP), 4)
     f.number(code_at, 4)
     f.number(0, 4)
     f.number(if windowed { 2 } else { 3 }, 2)
@@ -99,17 +101,64 @@ pub fn build(code: list[byte], data: list[byte], empty: int, start: int, table: 
     f.number(0, 4)
     f.number(16, 4)
     for i in 0..16 {
-        f.number(if i == 1 { table } else { 0 }, 4)
-        f.number(if i == 1 { table_size } else { 0 }, 4)
+        f.number(if i == 1 { table } elif i == 2 and len(extra) > 0 { more } else { 0 }, 4)
+        f.number(if i == 1 { table_size } elif i == 2 { len(extra) } else { 0 }, 4)
     }
     // El código llega hasta donde empiezan los datos: Windows no deja huecos.
     f.part(".text", elf.DATA - elf.CODE, elf.CODE - BASE, up(len(code), FILE_STEP), code_at, 0x60000020)
     f.part(".data", len(data) + empty, elf.DATA - BASE, up(len(data), FILE_STEP), data_at, 0xC0000040)
+    if len(extra) > 0 { f.part(".rsrc", len(extra), more, up(len(extra), FILE_STEP), data_at + up(len(data), FILE_STEP), 0x40000040) }
     while len(f.out) < code_at { f.out.push(0) }
     f.out += code
     while len(f.out) < data_at { f.out.push(0) }
     f.out += data
     f.align(FILE_STEP)
+    f.out += extra
+    f.align(FILE_STEP)
+    return f.out
+}
+
+// El ícono del programa, en varios tamaños, cada uno un PNG. Es un árbol de tres pisos:
+// tipo, número e idioma. 3 es un dibujo, y 14 el grupo que los junta. `base` es dónde
+// va a quedar.
+fn resources(icons: list[(int, list[byte])], base: int) -> list[byte] {
+    var group = Bytes()
+    group.bytes([0, 0, 1, 0, len(icons), 0])
+    for i, icon in icons {
+        group.bytes([icon.0 % 256, icon.0 % 256, 0, 0, 1, 0, 32, 0])
+        group.number(len(icon.1), 4)
+        group.number(i + 1, 2)
+    }
+    let entries = icons.map((i) => i.1) + [group.out]
+    let n = len(entries)
+    let icons_at = 16 + 2 * 8
+    let group_at = icons_at + 16 + (n - 1) * 8
+    let languages = group_at + 16 + 8
+    let about = languages + n * 24
+    let deep = 1 << 31
+    var f = Bytes()
+    f.folder(2)
+    f.pair(3, icons_at | deep)
+    f.pair(14, group_at | deep)
+    f.folder(n - 1)
+    for i in 0..n {
+        if i == n - 1 { f.folder(1) }
+        f.pair(if i == n - 1 { 1 } else { i + 1 }, languages + i * 24 | deep)
+    }
+    for i in 0..n {
+        f.folder(1)
+        f.pair(1033, about + i * 16)
+    }
+    var at = about + n * 16
+    for e in entries {
+        f.pair(base + at, len(e))
+        f.number(0, 8)
+        at += up(len(e), 8)
+    }
+    for e in entries {
+        f.out += e
+        f.align(8)
+    }
     return f.out
 }
 
@@ -119,6 +168,17 @@ struct Bytes {
     out: list[byte] = []
 
     fn bytes(var self, all: list[int]) { for b in all { self.out.push(byte(b)) } }
+
+    fn folder(var self, count: int) {
+        self.number(0, 12)
+        self.number(0, 2)
+        self.number(count, 2)
+    }
+
+    fn pair(var self, a: int, b: int) {
+        self.number(a, 4)
+        self.number(b, 4)
+    }
 
     fn align(var self, n: int) { while len(self.out) % n != 0 { self.out.push(0) } }
 

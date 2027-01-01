@@ -47,7 +47,7 @@ fn offset(code: text, place: Node) -> int {
 fn hex_of(b: int) -> int { return if b >= 48 and b <= 57 { b - 48 } elif b >= 65 and b <= 70 { b - 55 } elif b >= 97 and b <= 102 { b - 87 } else { -1 } }
 
 // La ruta de una dirección `file://`.
-fn path_of(uri: text) -> text {
+pub fn path_of(uri: text) -> text {
     let raw = if uri.starts_with("file://") { uri.byte_slice(7, uri.byte_count()) } else { uri }
     var out: list[int] = []
     var i = 0

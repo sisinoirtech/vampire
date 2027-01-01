@@ -32,6 +32,11 @@ extern "process.c" {
     fn proc_total(child: int) -> float
     fn proc_look(child: int) -> int
     fn proc_seen(i: int) -> int
+    fn proc_crc(path: text) -> int
+    fn proc_append(to: text, from: text) -> bool
+    fn proc_add(to: text, data: list[byte]) -> bool
+    fn proc_runnable(path: text)
+    fn proc_save(path: text, data: list[byte]) -> text
     fn proc_hold(data: list[byte]) -> bool
     fn proc_home(folder: text)
 }
@@ -149,6 +154,52 @@ pub fn temporary() -> text or Error {
     try files.make_folder(out)
     return out
 }
+
+// ---- Archivos ----
+
+// El CRC-32 de un archivo.
+pub fn crc(path: text) -> int or Error {
+    var n = -1
+    unsafe { n = proc_crc(path) }
+    if n < 0 { return Error("no se pudo leer `{path}`") }
+    return n
+}
+
+// Agrega un archivo al final de otro, o unos bytes.
+pub fn append(to: text, from: text) -> none or Error {
+    var fine = false
+    unsafe { fine = proc_append(to, from) }
+    if not fine { return Error("no se pudo copiar `{from}`") }
+}
+
+pub fn add(to: text, data: list[byte]) -> none or Error {
+    var fine = false
+    unsafe { fine = proc_add(to, data) }
+    if not fine { return Error("no se pudo escribir `{to}`") }
+}
+
+pub fn copy(from: text, to: text) -> none or Error {
+    if files.exists(to) { try files.delete(to) }
+    try append(to, from)
+}
+
+pub fn runnable(path: text) { unsafe { proc_runnable(path) } }
+
+// Guarda un programa.
+pub fn save(path: text, data: list[byte]) -> none or Error {
+    var bad = ""
+    unsafe { bad = proc_save(path, data) }
+    if bad != "" { return Error("no se pudo crear `{path}`: {bad}") }
+}
+
+// Un número en `size` bytes, primero el menor.
+pub fn number(n: int, size: int) -> list[byte] {
+    var out: list[byte] = []
+    for i in 0..size { out.push(byte(n >> i * 8 & 255)) }
+    return out
+}
+
+pub fn bytes(t: text) -> list[byte] { return t.bytes().map((b) => byte(b)) }
 
 // ---- Rutas ----
 

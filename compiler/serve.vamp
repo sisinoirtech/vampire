@@ -1,0 +1,102 @@
+---
+use files, time, c
+import server, tool
+---
+
+// `vampire serve`: muestra una carpeta en el navegador, solo para este equipo.
+
+extern "network.c" {
+    fn sock_problem() -> text
+    fn sock_at(i: int) -> int
+    fn sock_open(port: int, udp: bool, everyone: bool) -> int
+    fn sock_port(id: int) -> int
+    fn sock_accept(id: int) -> int
+    fn sock_send(id: int, bytes: list[int], start: int) -> int
+    fn sock_receive(id: int) -> int
+    fn sock_close(id: int)
+}
+
+// Una conexión del navegador: lo que pidió, y lo que falta mandarle.
+struct Visit {
+    id: int
+    asked: list[int] = []
+    answer: list[int] = []
+    sent: int = 0
+    done: bool = false
+}
+
+pub fn serve(all: list[text]) -> none or Error {
+    let folder = if len(all) > 0 { all[0] } else { "." }
+    if not files.is_folder(folder) { return Error("no se pudo abrir `{folder}`: no es una carpeta") }
+    let port = if len(all) > 1 { int(all[1]) ?? 8000 } else { 8000 }
+    var door = -1
+    unsafe {
+        door = sock_open(port, false, false)
+        if door < 0 { door = sock_open(0, false, false) }
+        if door < 0 { return Error("no se pudo abrir el puerto {port}: {sock_problem()}") }
+        print("Abre http://localhost:{sock_port(door)} (Ctrl+C para terminar)")
+    }
+    tool.flush()
+    var visits: list[Visit] = []
+    while true {
+        var busy = false
+        unsafe {
+            let id = sock_accept(door)
+            if id >= 0 {
+                visits.push(Visit(id: id))
+                busy = true
+            }
+        }
+        for i in 0..len(visits) {
+            let before = visits[i]
+            visits[i] = attend(before, folder)
+            busy = busy or visits[i].sent != before.sent or len(visits[i].asked) != len(before.asked)
+        }
+        visits = visits.filter((v) => not v.done)
+        if not busy { time.wait(0.003) }
+    }
+}
+
+fn attend(given: Visit, folder: text) -> Visit {
+    var v = given
+    unsafe {
+        if len(v.answer) == 0 {
+            let n = sock_receive(v.id)
+            for i in 0..max(n, 0) { v.asked.push(sock_at(i)) }
+            if n < 0 or len(v.asked) > 65536 { v.done = true }
+            let size = len(v.asked)
+            if size >= 4 and v.asked.slice(size - 4, size) == [13, 10, 13, 10] { v.answer = respond(v.asked.to_text(), folder) }
+        } else {
+            let n = sock_send(v.id, v.answer, v.sent)
+            if n < 0 { v.done = true } else { v.sent += n }
+            if v.sent >= len(v.answer) { v.done = true }
+        }
+        if v.done { sock_close(v.id) }
+    }
+    return v
+}
+
+fn respond(asked: text, folder: text) -> list[int] {
+    let raw = asked.before("\r\n").after(" ").before(" ").before("?")
+    var name = server.path_of(raw).replace("\\", "/")
+    while name.starts_with("/") { name = name.byte_slice(1, name.byte_count()) }
+    var path = tool.inside(folder, name)
+    if files.is_folder(path) { path = tool.inside(path, "index.html") }
+    let kind = match path.split(".").last() ?? "" {
+        "html": "text/html; charset=utf-8"
+        "js": "text/javascript"
+        "wasm": "application/wasm"
+        "png": "image/png"
+        "css": "text/css"
+        "txt": "text/plain; charset=utf-8"
+        else: "application/octet-stream"
+    }
+    // Nada que esté fuera de la carpeta.
+    var state = "404 Not Found"
+    var data = "No existe.".bytes()
+    if not name.split("/").contains("..") { if let found = files.read_bytes(path) {
+        state = "200 OK"
+        data = found
+    } }
+    return "HTTP/1.1 {state}\r\nContent-Type: {kind}\r\nContent-Length: {len(data)}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".bytes() + data
+}

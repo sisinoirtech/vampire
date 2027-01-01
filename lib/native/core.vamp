@@ -1896,7 +1896,8 @@ fn why_not(path: text) -> text {
 
 pub fn files_exists(path: text) -> bool {
     let f = open(path, 0x80000)
-    if f < 0 { return false }
+    // Windows no abre las carpetas.
+    if f < 0 { return native_windows() and files_is_folder(path) }
     close(f)
     return true
 }

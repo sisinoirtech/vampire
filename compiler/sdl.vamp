@@ -1,0 +1,63 @@
+---
+use files, c
+import compression, hashing, tool
+---
+
+// SDL, la biblioteca con que los juegos abren ventanas: dónde está, y cómo traerla.
+
+// Dónde guarda Vampire lo que baja.
+pub fn home() -> text {
+    let own = tool.variable("VAMPIRE_HOME")
+    if own != "" { return own }
+    return if tool.HOST == "windows" { tool.variable("LOCALAPPDATA") + "/vampire" } else { tool.variable("HOME") + "/.vampire" }
+}
+
+pub fn file(os: text) -> text { return if os == "windows" { "SDL3.dll" } else { "libSDL3.so.0" } }
+
+// La que vino con Vampire o trajo `vampire setup`, si está.
+pub fn brought(os: text, target: text) -> text? {
+    let part = "sdl/{target}/{file(os)}"
+    // Al lado del programa, o un nivel más arriba si está en `bin`.
+    for place in ["{home()}/", tool.folder(tool.me()), tool.folder(tool.me()) + "../"] { if files.exists(place + part) { return place + part } }
+    return none
+}
+
+pub fn find(os: text, target: text) -> text or Error {
+    if let p = brought(os, target) { return p }
+    if os == tool.HOST and os == "linux" {
+        // La que ya usa este equipo.
+        for place in tool.variable("LD_LIBRARY_PATH").split(":") + ["/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] { if place != "" and files.exists("{place}/{file(os)}") { return "{place}/{file(os)}" } }
+    }
+    if os != "windows" { return Error("falta `{file(os)}`; ponlo en {home()}/sdl/{target}/{file(os)}") }
+    return try bring(target)
+}
+
+// De su página oficial, comprobando que sea exactamente la esperada.
+fn bring(target: text) -> text or Error {
+    let data = try download("https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-3.4.0-win32-x64.zip", "fdb00563e2a17e7125681da0e8b06afcc7e0ef7ab73b7edcd8f2f7bd0ae73d3e")
+    let all = try compression.read(data)
+    let folder = "{home()}/sdl/{target}"
+    try files.make_folder(folder)
+    try files.write_bytes("{folder}/SDL3.dll", all["SDL3.dll"] ?? [])
+    return "{folder}/SDL3.dll"
+}
+
+// Baja un archivo y comprueba su huella.
+pub fn download(url: text, hash: text) -> list[int] or Error {
+    let folder = try tool.temporary()
+    let to = folder + "/bajado"
+    var problem = "hace falta `curl` o `wget`"
+    var data: list[int] = []
+    for (program, options) in [("curl", ["-fL", "-sS", "-o"]), ("wget", ["-q", "-O"])] {
+        let (code, told) = tool.open(program, options + [to, url])
+        if code == 0 {
+            data = try files.read_bytes(to)
+            break
+        }
+        if code > 0 { problem = "`{program}` no pudo bajar {url}: {told.trim()}" }
+    }
+    try tool.delete_folder(folder)
+    if len(data) == 0 { return Error(problem) }
+    if hashing.sha256(data) != hash { return Error("lo que llegó no es lo esperado; prueba otra vez") }
+    return data
+}

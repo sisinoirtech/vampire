@@ -3,7 +3,7 @@ use files, c
 import tool
 ---
 
-// Lo que acompaña a un juego terminado: sus archivos dentro del ejecutable.
+// Lo que acompaña a un juego terminado: sus archivos dentro del ejecutable, y el ZIP.
 
 // Los archivos de unas carpetas, con el nombre que usa el juego para pedirlos, y dónde
 // están. Las rutas parten de la carpeta del programa.
@@ -22,20 +22,53 @@ pub fn collect(folder: text, with: list[text]) -> list[(text, text)] or Error {
     return out.sorted_by((o) => o.0)
 }
 
-// El programa con los archivos al final; los lee `lib/asset.h`.
-pub fn append(program: list[byte], all: list[(text, text)]) -> list[byte] or Error {
-    var out = program
+// Agrega los archivos al final de un programa; los lee `lib/asset.h`.
+pub fn append(program: text, all: list[(text, text)]) -> none or Error {
+    if len(all) == 0 { return }
+    var at = try files.size(program)
     var index: list[byte] = []
     for (name, path) in all {
-        let data = try files.read_bytes(path)
-        index += number(len(out)) + number(len(data)) + number(name.byte_count())
-        for b in name.bytes() { index.push(byte(b)) }
-        for b in data { out.push(byte(b)) }
+        let size = try files.size(path)
+        index += tool.number(at, 8) + tool.number(size, 8) + tool.number(name.byte_count(), 8) + tool.bytes(name)
+        try tool.append(program, path)
+        at += size
     }
-    let at = len(out)
-    out += index + number(at) + number(len(index))
-    for b in "VAMPPACK".bytes() { out.push(byte(b)) }
-    return out
+    try tool.add(program, index + tool.number(at, 8) + tool.number(len(index), 8) + tool.bytes("VAMPPACK"))
 }
 
-fn number(n: int) -> list[byte] { return [0, 8, 16, 24, 32, 40, 48, 56].map((i) => byte(n >> i & 255)) }
+// Un ZIP con lo que hay en una carpeta, sin comprimir: los dibujos y sonidos ya vienen
+// comprimidos. `first` es la carpeta que se verá adentro, y `runnable` lo que se puede
+// abrir como programa.
+pub fn zip(folder: text, to: text, first: text, runnable: list[text]) -> none or Error {
+    if files.exists(to) { try files.delete(to) }
+    var index: list[byte] = []
+    var at = 0
+    var count = 0
+    for path in try every(folder) {
+        let inner = path.byte_slice(folder.byte_count() + 1, path.byte_count()).replace("\\", "/")
+        let name = "{first}/{inner}"
+        let size = try files.size(path)
+        if at + size > 0xF0000000 { return Error("el juego pesa más de 4 GB, y no cabe en un ZIP") }
+        // Nombres en UTF-8, sin comprimir, con una fecha fija.
+        let both = tool.number(0x800, 2) + tool.number(0, 2) + tool.number(0, 2) + tool.number(0x5C21, 2) + tool.number(try tool.crc(path), 4) + tool.number(size, 4) + tool.number(size, 4) + tool.number(name.byte_count(), 2) + tool.number(0, 2)
+        let head = tool.number(0x04034B50, 4) + tool.number(20, 2) + both + tool.bytes(name)
+        try tool.add(to, head)
+        try tool.append(to, path)
+        // Los permisos como en Unix, para que siga siendo un programa al abrir el ZIP.
+        let mode = if runnable.contains(inner) { 33261 } else { 33188 }
+        index += tool.number(0x02014B50, 4) + tool.number(3 << 8 | 20, 2) + tool.number(20, 2) + both + tool.number(0, 2) + tool.number(0, 2) + tool.number(0, 2) + tool.number(mode << 16, 4) + tool.number(at, 4) + tool.bytes(name)
+        at += len(head) + size
+        count += 1
+    }
+    try tool.add(to, index + tool.number(0x06054B50, 4) + tool.number(0, 4) + tool.number(count, 2) + tool.number(count, 2) + tool.number(len(index), 4) + tool.number(at, 4) + tool.number(0, 2))
+}
+
+// Todos los archivos, también los ocultos.
+fn every(path: text) -> list[text] or Error {
+    var out: list[text] = []
+    for name in (try files.list(path)).sorted() {
+        let inner = tool.inside(path, name)
+        if files.is_folder(inner) { out += try every(inner) } else { out.push(inner) }
+    }
+    return out
+}

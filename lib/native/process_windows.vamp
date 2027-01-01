@@ -307,6 +307,56 @@ pub fn proc_taken(which: int) -> text {
     return native_own(t)
 }
 
+// ---- Archivos grandes, sin traerlos enteros ----
+
+// Recorre un archivo de a tramos, y si `to` no es -1 lo copia ahí. Entrega su CRC-32, o
+// -1 si no se pudo.
+fn through(path: text, to: int) -> int {
+    let f = core.open(path, 0x80000)
+    if f < 0 { return -1 }
+    let room = core.take(65536)
+    let table = core.take(2048)
+    for i in 0..256 {
+        var c = i
+        for k in 0..8 { c = if c & 1 == 1 { c >> 1 ^ 0xEDB88320 } else { c >> 1 } }
+        native_set(table + i * 8, c)
+    }
+    var crc = 0xFFFFFFFF
+    while crc >= 0 {
+        let n = native_system(0, f, room, 65536, 0, 0, 0)
+        if n == -4 { continue }
+        if n <= 0 { break }
+        for i in 0..n { crc = native_get(table + ((crc ^ native_get_byte(room + i)) & 255) * 8) ^ crc >> 8 }
+        if to >= 0 and native_system(1, to, room, n, 0, 0, 0) != n { crc = -1 }
+    }
+    core.give(table, 2048)
+    core.give(room, 65536)
+    core.close(f)
+    return if crc < 0 { -1 } else { crc ^ 0xFFFFFFFF }
+}
+
+pub fn proc_crc(path: text) -> int { return through(path, -1) }
+
+// Agrega un archivo al final de otro.
+pub fn proc_append(to: text, from: text) -> bool {
+    let f = core.open(to, 0x80441)
+    if f < 0 { return false }
+    let fine = through(from, f) >= 0
+    core.close(f)
+    return fine
+}
+
+// Agrega unos bytes al final de un archivo.
+pub fn proc_add(to: text, data: list[byte]) -> bool {
+    let f = core.open(to, 0x80441)
+    if f < 0 { return false }
+    let fine = len(data) == 0 or native_system(1, f, native_hold(data) + 24, len(data), 0, 0, 0) == len(data)
+    core.close(f)
+    return fine
+}
+
+pub fn proc_runnable(path: text) {}
+
 // ---- Para medir ----
 
 pub fn proc_watch(child: int) -> bool { return true }

@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import builtins, check, debug, diag, doc, format, ide, link, live, load, measure, names, native, pack, packages, parser, project, server, tool
+import builtins, check, debug, diag, doc, export, format, ide, link, live, load, measure, names, native, pack, packages, parser, project, sdl, serve, server, tool
 ---
 
 // La herramienta `vampire`.
@@ -40,6 +40,7 @@ let HELP = """
       vampire build [archivo] [-o x]  crea un ejecutable; con --with carpeta lleva adentro
                                       los dibujos y sonidos, y con --target windows lo crea
                                       para otro sistema
+      vampire export [--target x]     deja el juego listo para repartir, con su ícono
       vampire check [archivo]         revisa el código sin ejecutarlo
       vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
       vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
@@ -54,6 +55,8 @@ let HELP = """
       vampire install                 baja las que faltan; también hay update y remove
       vampire doc [archivo] [-o x]    crea páginas con la documentación del código
       vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
+      vampire setup                   trae SDL, que hace falta para repartir juegos
+      vampire serve [carpeta]         muestra una página en tu navegador
       vampire guide [en]              muestra la guía del lenguaje, en español o en inglés
       vampire libs                    muestra las bibliotecas incluidas
       vampire clean                   borra lo que se guardó para no repetir trabajo
@@ -82,9 +85,19 @@ struct Made {
     program: list[byte]
     tests: list[text] = []
     permissions: bool = false
+    // Los archivos en C de Vampire que usa.
+    links: list[text] = []
 }
 
-fn make(file: text, tests: bool, release: bool, os: text = tool.HOST) -> Made or Error {
+// Cómo se ve un programa en Windows: su ícono, y si no abre una consola.
+struct Look {
+    windowed: bool = false
+    icons: list[(int, list[byte])] = []
+}
+
+fn names_of(o: native.Output, sources: list[diag.Source]) -> list[text] { return o.links.filter((l) => l.0.ends_with(".c") and sources[l.1].name.starts_with(load.LIBRARY)).map((l) => l.0).distinct() }
+
+fn make(file: text, tests: bool, release: bool, os: text = tool.HOST, look: Look = Look()) -> Made or Error {
     let p = try read(file, true, tests, release, os)
     report(p, false)
     if let program = p.checked.program {
@@ -93,12 +106,15 @@ fn make(file: text, tests: bool, release: bool, os: text = tool.HOST) -> Made or
         for d in o.diags { tool.complain(p.sources[d.span.file()].render(d) + "\n") }
         if len(o.diags) > 0 { tool.leave(1) }
         if len(o.missing) > 0 { tool.fail("esto todavía no funciona aquí: {o.missing.sorted().join(", ")}") }
-        let made = try native.join(o, try objects(o, p.sources), try libraries(o))
+        var ready = o
+        ready.windowed = look.windowed
+        ready.icons = look.icons
+        let made = try native.join(ready, try objects(o, p.sources), try libraries(o))
         var map = ""
         unsafe { map = proc_env("VAMPIRE_MAP") }
         // Dónde quedó cada función, para medir cuál tarda más.
         if map != "" { try files.write(map, o.funcs.map((f) => "{f.1} {f.0}\n").join("")) }
-        return Made(program: made, tests: program.tests.map((t) => t.0), permissions: program.has_permissions)
+        return Made(program: made, tests: program.tests.map((t) => t.0), permissions: program.has_permissions, links: names_of(o, p.sources))
     }
     tool.leave(1)
     return Made(program: [])
@@ -113,7 +129,8 @@ fn objects(o: native.Output, sources: list[diag.Source]) -> list[(text, list[int
     for (name, file) in o.links {
         if not name.ends_with(".c") { continue }
         let from = sources[file].name
-        let bundled = from.starts_with(load.LIBRARY)
+        // Uno propio tiene prioridad sobre el que viene con Vampire.
+        let bundled = from.starts_with(load.LIBRARY) or not files.exists(tool.folder(from) + name) and files.exists("{tool.library()}/{name}")
         let path = if bundled { "{tool.library()}/{name}" } else { tool.folder(from) + name }
         if seen.contains(path) { continue }
         seen.push(path)
@@ -207,12 +224,45 @@ fn build(all: list[text]) -> none or Error {
     if os == "windows" and not out.ends_with(".exe") { out += ".exe" }
     let inside = try pack.collect(tool.folder(file), with)
     let made = try make(file, false, true, os)
-    let program = if len(inside) == 0 { made.program } else { try pack.append(made.program, inside) }
-    unsafe {
-        let bad = proc_save(out, program)
-        if bad != "" { tool.fail("no se pudo crear `{out}`: {bad}") }
-    }
+    try tool.save(out, made.program)
+    try pack.append(out, inside)
     print("Listo: {out}")
+}
+
+// El nombre completo de un sistema. Por ahora, solo para procesadores x64.
+fn target_of(name: text) -> (text, text) {
+    for os in ["linux", "windows"] { if name == os or name == "{os}-x64" { return (os, "{os}-x64") } }
+    tool.fail("no se puede exportar para `{name}` todavía; están `linux` y `windows`")
+    return ("", "")
+}
+
+fn ship(given: list[text]) -> none or Error {
+    var all = given
+    var wanted: list[text] = []
+    while all.contains("--target") {
+        let (rest, one) = tool.option(all, "--target", "falta el sistema después de `--target`")
+        all = rest
+        wanted += (one ?? "").split(",")
+    }
+    if len(wanted) == 0 { wanted = [tool.HOST] }
+    let game = try export.read(tool.only_file(all))
+    for name in wanted {
+        let (os, target) = target_of(name)
+        // Solo Windows necesita saber antes si abre una ventana: la consola se decide al armarlo.
+        var made = try make(game.main, false, true, os)
+        if os == "windows" { made = try make(game.main, false, true, os, Look(windowed: export.uses_window(made.links), icons: export.icons(game))) }
+        try export.desktop(game, os, target, export.Made(program: made.program, links: made.links))
+    }
+}
+
+// Trae lo que hace falta para repartir juegos.
+fn setup() -> none or Error {
+    for os in ["windows", tool.HOST] {
+        let target = "{os}-x64"
+        let found = sdl.find(os, target)
+        print("SDL para {target}: {if let e = found.error() { e.message } else { "listo" }}.")
+        if tool.HOST == "windows" { break }
+    }
 }
 
 fn default_output(file: text) -> text {
@@ -628,6 +678,8 @@ fn clean() -> none or Error {
 molly {
     let all = args.list()
     let command = if len(all) == 0 { "help" } else { all[0] }
+    // Los programas que se ejecutan desde aquí usan la SDL que vino con Vampire.
+    if tool.variable("VAMPIRE_SDL") == "" { if let path = sdl.brought(tool.HOST, "{tool.HOST}-x64") { tool.set_variable("VAMPIRE_SDL", path) } }
     let rest = all.slice(min(1, len(all)), len(all))
     if let e = obey(command, rest).error() { tool.fail(e.message) }
 }
@@ -650,6 +702,9 @@ fn obey(command: text, rest: list[text]) -> none or Error {
         "libs": tool.say(names.list_all())
         "guide": tool.say(try tool.bundled(if rest.contains("en") { "docs/en/language.md" } else { "docs/es/lenguaje.md" }))
         "clean": try clean()
+        "export": try ship(rest)
+        "setup": try setup()
+        "serve": try serve.serve(rest)
         "debug": try debug_it(rest)
         "profile": try measured(rest, native.Watch.Time)
         "memory": try measured(rest, native.Watch.Memory)

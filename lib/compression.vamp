@@ -33,6 +33,9 @@ fn unpack(data: list[int], size: int) -> list[int] or Error {
 // `size` es cuánto miden ya abiertos.
 pub fn inflate(data: list[int], size: int) -> list[int] or Error { return unpack(data, size) }
 
+// Al revés que `inflate`: comprime sin agregar ningún encabezado.
+pub fn deflate(data: list[int]) -> list[int] { return pack(data) }
+
 // Comprime unos bytes, en el formato gzip.
 pub fn compress(data: list[int]) -> list[int] {
     return [31, 139, 8, 0, 0, 0, 0, 0, 0, 255] + pack(data) + number(hashing.crc32(data), 4) + number(len(data), 4)

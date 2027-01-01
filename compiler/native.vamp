@@ -21,6 +21,9 @@ pub struct Output {
     wants: list[(text, int, text)]
     links: list[(text, int)]
     windows: bool
+    // En Windows: si no abre una consola, y su ícono en varios tamaños.
+    windowed: bool = false
+    icons: list[(int, list[byte])] = []
     // Lo que usa y todavía no existe.
     missing: list[text]
     diags: list[diag.Diag]
@@ -180,7 +183,7 @@ pub fn joined(o: Output, objects: list[(text, list[int])], libraries: list[text]
     l.finish()
     if len(l.problems) > 0 { return Error("no se pudo unir el código en C: {l.problems.join("; ")}") }
     let inside = l.functions()
-    if o.windows { return (pe.build(l.code, l.data, l.empty, o.entry, first, size_of, false), inside) }
+    if o.windows { return (pe.build(l.code, l.data, l.empty, o.entry, first, size_of, o.windowed, o.icons), inside) }
     return (elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(libraries: libraries, finders: [("dlsym", elf.DATA + SHARED + 13 * 8), ("dlopen", elf.DATA + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size)), inside)
 }
 
