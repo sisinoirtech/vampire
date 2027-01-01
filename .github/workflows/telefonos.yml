@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [src/**, lib/**, runtime/**, tests/phone/**, .github/workflows/telefonos.yml]
+    paths: [src/**, compiler/**, lib/**, runtime/**, tests/phone/**, .github/workflows/telefonos.yml]
 
 permissions:
   contents: read
@@ -16,18 +16,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release --locked
-      - run: target/release/vampire export --target android tests/phone
+      - name: Construir la herramienta
+        run: |
+          cargo build --release --locked
+          target/release/vampire build compiler/start.vamp -o start
+          ./start lib compiler/main.vamp vampire && chmod +x vampire
+          echo "VAMPIRE_LIB=$PWD/lib" >> "$GITHUB_ENV"
+      - run: ./vampire export --target android tests/phone
       - run: |
           rm -r tests/phone/export
-          target/release/vampire export --target android-sim tests/phone
+          ./vampire export --target android-sim tests/phone
       # Con una firma propia sale también el archivo de Google Play.
       - run: |
           cp -r tests/phone /tmp/tienda && rm -r /tmp/tienda/export
           keytool -genkeypair -keystore /tmp/tienda/mi.jks -storepass secreto -keypass secreto -alias vampire -keyalg RSA -keysize 2048 -validity 9999 -dname CN=Prueba
           printf '\n[android]\nkey = "mi.jks"\n' >> /tmp/tienda/vampire.toml
-          target/release/vampire setup android
-          VAMPIRE_ANDROID_PASSWORD=secreto target/release/vampire export --target android /tmp/tienda
+          ./vampire setup android
+          VAMPIRE_ANDROID_PASSWORD=secreto ./vampire export --target android /tmp/tienda
           java -jar ~/.vampire/bundletool.jar validate --bundle "$(ls /tmp/tienda/export/*/*.aab)" | head -20
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

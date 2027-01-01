@@ -1,5 +1,5 @@
 ---
-use files, c
+use files, time, c
 import diag, tool
 ---
 

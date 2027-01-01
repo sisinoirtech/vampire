@@ -13,7 +13,7 @@
 void *SDL_GetAndroidJNIEnv(void);
 void *SDL_GetAndroidActivity(void);
 
-/* La clase `Red`, que va dentro del juego (`src/phone/Red.java`). */
+/* La clase `Red`, que va dentro del juego (`lib/extra/phone/Red.java`). */
 static jclass ph_class(JNIEnv *e) {
     static jclass found;
     if (found) return found;

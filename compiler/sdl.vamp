@@ -1,6 +1,6 @@
 ---
-use files, c
-import compression, hashing, tool
+use files, time, c
+import hashing, pack, tool
 ---
 
 // SDL, la biblioteca con que los juegos abren ventanas: dónde está, y cómo traerla.
@@ -34,30 +34,24 @@ pub fn find(os: text, target: text) -> text or Error {
 
 // De su página oficial, comprobando que sea exactamente la esperada.
 fn bring(target: text) -> text or Error {
-    let data = try download("https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-3.4.0-win32-x64.zip", "fdb00563e2a17e7125681da0e8b06afcc7e0ef7ab73b7edcd8f2f7bd0ae73d3e")
-    let all = try compression.read(data)
+    let work = try tool.temporary()
+    defer tool.forget(work)
+    let zip = work + "/sdl.zip"
+    try download("https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-3.4.0-win32-x64.zip", "fdb00563e2a17e7125681da0e8b06afcc7e0ef7ab73b7edcd8f2f7bd0ae73d3e", zip)
     let folder = "{home()}/sdl/{target}"
-    try files.make_folder(folder)
-    try files.write_bytes("{folder}/SDL3.dll", all["SDL3.dll"] ?? [])
+    let n = try pack.extract(zip, folder, (name) => if name == "SDL3.dll" { name } else { "" })
     return "{folder}/SDL3.dll"
 }
 
 // Baja un archivo y comprueba su huella.
-pub fn download(url: text, hash: text) -> list[int] or Error {
-    let folder = try tool.temporary()
-    let to = folder + "/bajado"
-    var problem = "hace falta `curl` o `wget`"
-    var data: list[int] = []
+pub fn download(url: text, hash: text, to: text) -> none or Error {
     for (program, options) in [("curl", ["-fL", "-sS", "-o"]), ("wget", ["-q", "-O"])] {
         let (code, told) = tool.open(program, options + [to, url])
+        if code > 0 { return Error("`{program}` no pudo bajar {url}: {told.trim()}") }
         if code == 0 {
-            data = try files.read_bytes(to)
-            break
+            if hashing.sha256(try files.read_bytes(to)) != hash { return Error("lo que llegó no es lo esperado; prueba otra vez") }
+            return
         }
-        if code > 0 { problem = "`{program}` no pudo bajar {url}: {told.trim()}" }
     }
-    try tool.delete_folder(folder)
-    if len(data) == 0 { return Error(problem) }
-    if hashing.sha256(data) != hash { return Error("lo que llegó no es lo esperado; prueba otra vez") }
-    return data
+    return Error("hace falta `curl` o `wget`")
 }

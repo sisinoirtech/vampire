@@ -1,5 +1,5 @@
 ---
-use files, c
+use files, time, c
 import diag, doc, format, json, load, parser, tool
 ---
 

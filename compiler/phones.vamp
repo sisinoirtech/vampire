@@ -1,0 +1,255 @@
+---
+use files, time, c
+import export, pack, project, sdl, through_c, tool
+---
+
+// Juegos para Android, con las herramientas oficiales de Google, sin Gradle ni Android
+// Studio abierto.
+
+// Android 9, de 2018.
+let LEAST = 28
+// La que pide Google Play para los juegos nuevos.
+let NOW = 36
+
+let SDL_PLACE = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-devel-3.4.0-android.zip"
+let SDL_HASH = "ed8e9278b4a944fc0ad93ece64cfc6d46693eaa4d47a5f87d891a3c24c783c21"
+// Arma los `.aab` que pide Google Play.
+let BUNDLE_PLACE = "https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar"
+let BUNDLE_HASH = "675786493983787ffa11550bdb7c0715679a44e1643f3ff980a529e9c822595c"
+
+let HELP = "instala Android Studio, o solo las herramientas de línea de comandos de https://developer.android.com/studio, y después `vampire setup android`"
+
+struct Kit {
+    // aapt2, d8, zipalign y apksigner.
+    tools: text
+    // Lo que ofrece el sistema.
+    platform: text
+    clang: text
+    // Dónde está Java, o nada.
+    java: text
+
+    // Un programa de Java, como `javac`.
+    fn java_tool(self, name: text) -> text or Error {
+        let here = "{self.java}/bin/{name}{if tool.HOST == "windows" { ".exe" } else { "" }}"
+        if self.java != "" and files.exists(here) { return here }
+        if let p = tool.in_path(if tool.HOST == "windows" { name + ".exe" } else { name }) { return p }
+        return Error("hace falta Java (JDK 17 o más nuevo); viene con Android Studio")
+    }
+
+    // Una de las herramientas de Google: el programa, y lo que va primero.
+    fn google(self, name: text) -> list[text] or Error {
+        let jar = "{self.tools}/lib/{name}.jar"
+        if files.exists(jar) {
+            // Directo con Java: los `.bat` de Windows se confunden con los espacios.
+            let java = try self.java_tool("java")
+            return if name == "d8" { [java, "-cp", jar, "com.android.tools.r8.D8"] } else { [java, "-jar", jar] }
+        }
+        return ["{self.tools}/{name}{if tool.HOST == "windows" { ".exe" } else { "" }}"]
+    }
+
+    fn run_google(self, name: text, arguments: list[text]) -> none or Error {
+        let all = (try self.google(name)) + arguments
+        let told = try tool.output(all[0], all.skip(1))
+    }
+
+    fn run_java(self, name: text, arguments: list[text]) -> none or Error { let told = try tool.output(try self.java_tool(name), arguments) }
+}
+
+// La última versión dentro de una carpeta con una por versión.
+fn newest(folder: text, prefix: text) -> text? {
+    var best = ""
+    var most: list[int] = []
+    for name in files.list(folder) ?? [] {
+        if not name.starts_with(prefix) { continue }
+        let parts = name.byte_slice(prefix.byte_count(), name.byte_count()).split(".").map((p) => int(p) ?? -1)
+        if parts.contains(-1) { continue }
+        var later = len(most) == 0
+        for i in 0..max(len(parts), len(most)) {
+            let a = if i < len(parts) { parts[i] } else { -1 }
+            let b = if i < len(most) { most[i] } else { -1 }
+            if a != b {
+                later = a > b
+                break
+            }
+        }
+        if later {
+            best = "{folder}/{name}"
+            most = parts
+        }
+    }
+    return if best == "" { none } else { best }
+}
+
+fn sdk() -> text? {
+    for name in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] { if files.is_folder(tool.variable(name)) { return tool.variable(name) } }
+    let user = tool.variable(if tool.HOST == "windows" { "LOCALAPPDATA" } else { "HOME" })
+    for place in ["Android/Sdk", "Library/Android/sdk"] { if files.is_folder("{user}/{place}") { return "{user}/{place}" } }
+    return none
+}
+
+fn missing(what: text) -> Error { return Error("a las herramientas de Android les falta {what}; tráelo con `vampire setup android`") }
+
+fn find_kit() -> Kit or Error {
+    let home = sdk() ?? ""
+    if home == "" { return Error("no están las herramientas de Android: {HELP}") }
+    let tools = newest(home + "/build-tools", "") ?? ""
+    if tools == "" { return missing("build-tools") }
+    let platform = (newest(home + "/platforms", "android-") ?? "") + "/android.jar"
+    if not files.exists(platform) { return missing("una plataforma") }
+    var ndk = newest(home + "/ndk", "") ?? ""
+    for name in ["ANDROID_NDK_HOME", "ANDROID_NDK_ROOT"] { if files.is_folder(tool.variable(name)) { ndk = tool.variable(name) } }
+    let hosts = files.list(ndk + "/toolchains/llvm/prebuilt") ?? []
+    if ndk == "" or len(hosts) == 0 { return missing("el NDK") }
+    var java = tool.variable("JAVA_HOME")
+    for place in ["/Applications/Android Studio.app/Contents/jbr/Contents/Home", "/opt/android-studio/jbr", "C:/Program Files/Android/Android Studio/jbr"] { if not files.is_folder(java + "/bin") and files.is_folder(place) { java = place } }
+    return Kit(tools: tools, platform: platform, clang: "{ndk}/toolchains/llvm/prebuilt/{hosts[0]}/bin/clang{if tool.HOST == "windows" { ".exe" } else { "" }}", java: java)
+}
+
+fn find_sdl() -> text or Error {
+    let place = sdl.home() + "/sdl/android"
+    if files.exists(place + "/classes.jar") { return place }
+    let work = try tool.temporary()
+    defer tool.forget(work)
+    try sdl.download(SDL_PLACE, SDL_HASH, work + "/sdl.zip")
+    let a = try pack.extract(work + "/sdl.zip", work, (n) => if n.ends_with(".aar") { "sdl.aar" } else { "" })
+    // Se arma aparte: si se corta, no queda uno a medias.
+    let b = try pack.extract(work + "/sdl.aar", work + "/listo", (n) => {
+        let start = "prefab/modules/SDL3-shared/libs/android."
+        if n.starts_with(start) and n.ends_with(".so") { return n.byte_slice(start.byte_count(), n.byte_count()) }
+        return if n == "classes.jar" { n } else { "" }
+    })
+    try pack.copy_folder(work + "/listo", place)
+    return place
+}
+
+pub fn setup() -> none or Error {
+    let place = try find_sdl()
+    print("SDL para Android: listo.")
+    let jar = sdl.home() + "/bundletool.jar"
+    if not files.exists(jar) { try sdl.download(BUNDLE_PLACE, BUNDLE_HASH, jar) }
+    print("bundletool, para Google Play: listo.")
+    let home = sdk() ?? ""
+    if home == "" { return Error("falta lo de Google: {HELP}") }
+    let name = if tool.HOST == "windows" { "sdkmanager.bat" } else { "sdkmanager" }
+    var manager = tool.in_path(name) ?? ""
+    for p in ["tools/bin", "cmdline-tools/bin", "cmdline-tools/latest/bin"] { if files.exists("{home}/{p}/{name}") { manager = "{home}/{p}/{name}" } }
+    // Las licencias las acepta la persona, en la misma ventana.
+    if manager == "" { let kit = try find_kit() } else { try tool.must(manager, ["--sdk_root={home}", "platforms;android-{NOW}", "build-tools;36.0.0", "ndk;28.2.13676358"]) }
+    print("Listo. Ahora `vampire export --target android` crea el juego.")
+}
+
+// `1.2.3` da 10203: Android compara versiones con un solo número.
+fn version_number(v: text) -> int {
+    let parts = v.split(".").map((p) => max(0, min(int(p) ?? 0, 99)))
+    var n = 0
+    for i in 0..3 { n = n * 100 + if i < len(parts) { parts[i] } else { 0 } }
+    return max(n, 1)
+}
+
+fn escape(t: text) -> text { return t.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;") }
+
+fn manifest(game: export.Game, p: project.Project) -> text or Error {
+    var asks = ""
+    for name in ["INTERNET", "VIBRATE"] + p.list_of("android", "permissions") { asks += "  <uses-permission android:name=\"{escape(if name.contains(".") { name } else { "android.permission.{name}" })}\"/>\n" }
+    let code = int(p.text_of("android", "code") ?? "") ?? version_number(game.version)
+    let turn = match p.text_of("", "orientation") ?? "" {
+        "landscape": " android:screenOrientation=\"sensorLandscape\""
+        "portrait": " android:screenOrientation=\"sensorPortrait\""
+        else: ""
+    }
+    var out = try files.read("{tool.library()}/extra/phone/AndroidManifest.xml")
+    for (name, value) in [("id", escape(game.id)), ("code", "{code}"), ("version", escape(game.version)), ("least", "{LEAST}"), ("now", "{NOW}"), ("asks", asks), ("name", escape(game.name)), ("turn", turn)] { out = out.replace("\{{name}}", value) }
+    return out
+}
+
+// `target` es `android`, o `android-sim` para probar en un equipo.
+pub fn android(game: export.Game, target: text) -> none or Error {
+    let kit = try find_kit()
+    let window = try find_sdl()
+    let p = try project.read(game.folder)
+    let work = tool.whole(try tool.temporary())
+    defer tool.forget(work)
+    let sim = target == "android-sim"
+    let system = if sim { "x86_64" } else { "arm64-v8a" }
+    let own = "{tool.library()}/extra/phone"
+    // El juego es una biblioteca que abre el sistema.
+    let places = "{work}/lib/{system}"
+    try files.make_folder(places)
+    let main = places + "/libmain.so"
+    let cc = through_c.Compiler(program: kit.clang, lead: ["--target={if sim { "x86_64" } else { "aarch64" }}-linux-android{LEAST}", "-fPIC", "-Dmain=vampire_main", "-DVAMPIRE_PHONE"])
+    let (o, sources) = try through_c.write(game.main, "android")
+    try through_c.compile(o, sources, cc, target, "android", main, ["-shared", "-s", "-Wl,--gc-sections", "-Wl,-z,max-page-size=16384", "-Wl,-soname,libmain.so", "-Wl,--no-undefined", own + "/android.c", "{window}/{system}/libSDL3.so", "-llog", "-landroid"])
+    try pack.append(main, game.files)
+    try tool.copy("{window}/{system}/libSDL3.so", places + "/libSDL3.so")
+    // Lo que va en Java: la pantalla de SDL y lo de Vampire.
+    let jar = window + "/classes.jar"
+    let classes = work + "/clases"
+    try kit.run_java("javac", ["-nowarn", "-encoding", "UTF-8", "-source", "8", "-target", "8", "-classpath", "{kit.platform}{if tool.HOST == "windows" { ";" } else { ":" }}{jar}", "-d", classes, own + "/Juego.java", own + "/Red.java"])
+    try kit.run_google("d8", ["--release", "--min-api", "{LEAST}", "--lib", kit.platform, "--output", work, jar] + try pack.every(classes + "/vampire/game"))
+    try files.write(work + "/AndroidManifest.xml", try manifest(game, p))
+    for (name, size) in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)] {
+        let folder = "{work}/res/mipmap-{name}"
+        try files.make_folder(folder)
+        try tool.save(folder + "/icon.png", game.icon.resized(size).png())
+    }
+    let res = work + "/res.zip"
+    try kit.run_google("aapt2", ["compile", "--dir", work + "/res", "-o", res])
+    let link = (out: text, more: list[text]) => kit.run_google("aapt2", ["link"] + more + ["-o", out, "-I", kit.platform, "--manifest", work + "/AndroidManifest.xml", res])
+    let raw = work + "/base.apk"
+    try link(raw, [])
+    try kit.run_java("jar", ["-uMf", raw, "-C", work, "classes.dex", "-C", work, "lib"])
+    let even = work + "/parejo.apk"
+    try kit.run_google("zipalign", ["-P", "16", "-f", "4", raw, even])
+
+    // Se firma siempre: sin firma, Android no instala nada.
+    var key = ""
+    var pass = tool.variable("VAMPIRE_ANDROID_PASSWORD")
+    let signed_by = p.text_of("android", "key")
+    if let k = signed_by {
+        key = tool.inside(game.folder, k)
+        if pass == "" { return Error("falta la clave de tu firma: ponla en la variable de entorno VAMPIRE_ANDROID_PASSWORD") }
+    } else {
+        key = try test_key(kit)
+        pass = "android"
+    }
+    tool.set_variable("VAMPIRE_CLAVE", pass)
+    let title = export.file_name(game.name)
+    let ready = work + "/juego"
+    try files.make_folder(ready)
+    try kit.run_google("apksigner", ["sign", "--ks", key, "--ks-pass", "env:VAMPIRE_CLAVE", "--out", "{ready}/{title}.apk", even])
+    // Queda al lado, y no le sirve a nadie más.
+    if files.exists("{ready}/{title}.apk.idsig") { try files.delete("{ready}/{title}.apk.idsig") }
+
+    // Google Play pide otro archivo, y con tu propia firma.
+    let bundler = sdl.home() + "/bundletool.jar"
+    if signed_by != none and files.exists(bundler) {
+        let base = work + "/base.zip"
+        try link(base, ["--proto-format"])
+        let module_ = work + "/modulo"
+        let n = try pack.extract(base, module_, (n) => if n == "AndroidManifest.xml" { "manifest/AndroidManifest.xml" } else { n })
+        try files.make_folder(module_ + "/dex")
+        try tool.copy(work + "/classes.dex", module_ + "/dex/classes.dex")
+        try pack.copy_folder(work + "/lib", module_ + "/lib")
+        try kit.run_java("jar", ["-cMf", work + "/listo.zip", "-C", module_, "."])
+        try files.write(work + "/como.json", "\{\"optimizations\":\{\"uncompressNativeLibraries\":\{\"enabled\":false}}}")
+        let bundle = "{ready}/{title}.aab"
+        try kit.run_java("java", ["-jar", bundler, "build-bundle", "--modules={work}/listo.zip", "--config={work}/como.json", "--output={bundle}"])
+        try kit.run_java("jarsigner", ["-keystore", key, "-storepass:env", "VAMPIRE_CLAVE", bundle, p.text_of("android", "alias") ?? "vampire"])
+    }
+    try files.write(ready + "/LICENCIAS.txt", try export.licenses(o.links.map((l) => l.0)))
+    try export.deliver(game, target, ready, [])
+    print("Para probarlo con el teléfono conectado: `adb install -r \"{title}.apk\"`")
+    if signed_by == none { print("Va con una firma de prueba. Para publicarlo pon tu firma en `[android] key` de `vampire.toml`.") }
+}
+
+// Una firma para probar, siempre la misma en este equipo.
+fn test_key(kit: Kit) -> text or Error {
+    let key = sdl.home() + "/android-prueba.jks"
+    if not files.exists(key) {
+        try files.make_folder(sdl.home())
+        try kit.run_java("keytool", ["-genkeypair", "-keystore", key, "-storepass", "android", "-keypass", "android", "-alias", "vampire", "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=Vampire de prueba"])
+    }
+    return key
+}
+
+test "las versiones son un número" { for (v, n) in [("1.2.3", 10203), ("1.0", 10000), ("2", 20000), ("", 1), ("1.250", 19900)] { assert version_number(v) == n } }

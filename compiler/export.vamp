@@ -1,5 +1,5 @@
 ---
-use files, c
+use files, time, c
 import diag, icon, pack, project, sdl, tool
 ---
 
@@ -31,7 +31,7 @@ fn is_letter(c: text) -> bool {
 }
 
 // Un nombre que sirve para archivos en cualquier sistema.
-fn file_name(t: text) -> text {
+pub fn file_name(t: text) -> text {
     var out = ""
     for c in t.chars() { out += if is_letter(c) or "-_ .".contains(c) { c } else { "-" } }
     // Un punto al comienzo lo esconde, y al final Windows no lo acepta.
@@ -81,11 +81,8 @@ pub fn icons(game: Game) -> list[(int, list[byte])] { return [256, 48, 32, 16].m
 // `os` es el sistema, y `target` su nombre completo, como `linux-x64`.
 pub fn desktop(game: Game, os: text, target: text, made: Made) -> none or Error {
     let title = file_name(game.name)
-    let full = "{title}-{file_name(game.version)}-{target}"
-    let place = tool.inside(game.folder, "export")
-    let to = "{place}/{full}"
-    // Uno anterior puede traer archivos que ya no van.
-    if files.exists(to) { try tool.delete_folder(to) }
+    let to = try tool.temporary() + "/juego"
+    defer tool.forget(tool.folder(to).byte_slice(0, tool.folder(to).byte_count() - 1))
     try files.make_folder(to)
     let window = uses_window(made.links)
     let run = if os == "windows" { "{title}.exe" } else { title }
@@ -107,6 +104,18 @@ pub fn desktop(game: Game, os: text, target: text, made: Made) -> none or Error 
         runnable.push(entry)
     }
     try files.write("{to}/LICENCIAS.txt", try licenses(made.links))
+    try deliver(game, target, to, runnable)
+}
+
+// Deja una carpeta lista en `export/`, y en un ZIP con lo mismo. `runnable` es lo que se
+// puede abrir como programa.
+pub fn deliver(game: Game, target: text, from: text, runnable: list[text]) -> none or Error {
+    let full = "{file_name(game.name)}-{file_name(game.version)}-{target}"
+    let place = tool.inside(game.folder, "export")
+    let to = "{place}/{full}"
+    // Uno anterior puede traer archivos que ya no van.
+    if files.exists(to) { try tool.delete_folder(to) }
+    try pack.copy_folder(from, to)
     for r in runnable { tool.runnable("{to}/{r}") }
     try pack.zip(to, "{to}.zip", full, runnable)
     let size = float(try files.size("{to}.zip")) / 1048576

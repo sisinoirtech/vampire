@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import builtins, check, debug, diag, doc, export, format, ide, link, live, load, measure, names, native, pack, packages, parser, project, sdl, serve, server, tool
+import builtins, check, debug, diag, doc, export, format, ide, link, live, load, measure, names, native, pack, packages, parser, phones, project, sdl, serve, server, tool, web
 ---
 
 // La herramienta `vampire`.
@@ -55,7 +55,8 @@ let HELP = """
       vampire install                 baja las que faltan; también hay update y remove
       vampire doc [archivo] [-o x]    crea páginas con la documentación del código
       vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
-      vampire setup                   trae SDL, que hace falta para repartir juegos
+      vampire setup [web|android]     trae SDL, que hace falta para repartir juegos, o lo de
+                                      navegadores y teléfonos
       vampire serve [carpeta]         muestra una página en tu navegador
       vampire guide [en]              muestra la guía del lenguaje, en español o en inglés
       vampire libs                    muestra las bibliotecas incluidas
@@ -232,7 +233,7 @@ fn build(all: list[text]) -> none or Error {
 // El nombre completo de un sistema. Por ahora, solo para procesadores x64.
 fn target_of(name: text) -> (text, text) {
     for os in ["linux", "windows"] { if name == os or name == "{os}-x64" { return (os, "{os}-x64") } }
-    tool.fail("no se puede exportar para `{name}` todavía; están `linux` y `windows`")
+    tool.fail("no se puede exportar para `{name}` todavía; están `linux`, `windows`, `web` y `android`")
     return ("", "")
 }
 
@@ -247,6 +248,14 @@ fn ship(given: list[text]) -> none or Error {
     if len(wanted) == 0 { wanted = [tool.HOST] }
     let game = try export.read(tool.only_file(all))
     for name in wanted {
+        if name == "web" {
+            try web.make(game)
+            continue
+        }
+        if name == "android" or name == "android-sim" {
+            try phones.android(game, name)
+            continue
+        }
         let (os, target) = target_of(name)
         // Solo Windows necesita saber antes si abre una ventana: la consola se decide al armarlo.
         var made = try make(game.main, false, true, os)
@@ -256,7 +265,15 @@ fn ship(given: list[text]) -> none or Error {
 }
 
 // Trae lo que hace falta para repartir juegos.
-fn setup() -> none or Error {
+fn setup(all: list[text]) -> none or Error {
+    if len(all) > 0 {
+        match all[0] {
+            "web": try web.setup()
+            "android": try phones.setup()
+            else: return Error("no existe `vampire setup {all[0]}`; puede ser `web`, `android` o nada")
+        }
+        return
+    }
     for os in ["windows", tool.HOST] {
         let target = "{os}-x64"
         let found = sdl.find(os, target)
@@ -703,7 +720,7 @@ fn obey(command: text, rest: list[text]) -> none or Error {
         "guide": tool.say(try tool.bundled(if rest.contains("en") { "docs/en/language.md" } else { "docs/es/lenguaje.md" }))
         "clean": try clean()
         "export": try ship(rest)
-        "setup": try setup()
+        "setup": try setup(rest)
         "serve": try serve.serve(rest)
         "debug": try debug_it(rest)
         "profile": try measured(rest, native.Watch.Time)

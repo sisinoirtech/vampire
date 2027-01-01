@@ -1,0 +1,50 @@
+---
+use files, time, c
+import export, pack, sdl, through_c, tool
+---
+
+// Juegos para el navegador, con Emscripten.
+
+// El compilador: el del equipo, o el que trajo `vampire setup web`.
+fn emcc() -> text or Error {
+    let name = if tool.HOST == "windows" { "emcc.bat" } else { "emcc" }
+    let own = "{sdl.home()}/emsdk/upstream/emscripten/{name}"
+    if files.exists(own) { return own }
+    if let p = tool.in_path(name) { return p }
+    return Error("para crear juegos de navegador trae antes las herramientas con `vampire setup web`")
+}
+
+// Trae Emscripten con su propio instalador.
+pub fn setup() -> none or Error {
+    let place = sdl.home() + "/emsdk"
+    if not files.exists(place + "/emsdk.py") {
+        try files.make_folder(sdl.home())
+        try tool.must("git", ["clone", "-q", "--depth", "1", "https://github.com/emscripten-core/emsdk.git", place])
+    }
+    let installer = "{place}/{if tool.HOST == "windows" { "emsdk.bat" } else { "emsdk" }}"
+    try tool.must(installer, ["install", "latest"])
+    try tool.must(installer, ["activate", "latest"])
+    print("Listo. Ahora `vampire export --target web` crea la página del juego.")
+}
+
+// Una página con el juego, para subirla a itch.io o a cualquier sitio.
+pub fn make(game: export.Game) -> none or Error {
+    let cc = through_c.Compiler(program: try emcc(), lead: ["-sUSE_SDL=3"])
+    let (o, sources) = try through_c.write(game.main, "web")
+    let work = try tool.temporary()
+    defer tool.forget(work)
+    let out = work + "/web"
+    try files.make_folder(out)
+    let shell = work + "/pagina.html"
+    let title = game.name.replace("&", "&amp;").replace("<", "&lt;").replace("\"", "&quot;")
+    try files.write(shell, (try files.read("{tool.library()}/extra/web.html")).replace("\{title}", title))
+    var extra = ["-sASYNCIFY", "-sASYNCIFY_STACK_SIZE=131072", "-sSTACK_SIZE=2MB", "-sALLOW_MEMORY_GROWTH", "-sMIN_WEBGL_VERSION=2", "-sMAX_WEBGL_VERSION=2", "-sGL_ENABLE_GET_PROC_ADDRESS", "-sEXIT_RUNTIME=0", "-sERROR_ON_UNDEFINED_SYMBOLS=0", "-Wno-undefined", "-lidbfs.js", "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,addRunDependency,removeRunDependency", "--shell-file", shell]
+    // Una `@` en la ruta la separaría en dos.
+    for (name, path) in game.files { extra += ["--preload-file", "{tool.whole(path).replace("@", "@@")}@/{name}"] }
+    try through_c.compile(o, sources, cc, "web", "web", out + "/index.html", extra)
+    try tool.save(out + "/icon.png", game.icon.resized(192).png())
+    let links = o.links.map((l) => l.0)
+    try files.write(out + "/LICENCIAS.txt", try export.licenses(links))
+    try export.deliver(game, "web", out, [])
+    print("Para probarlo: `vampire serve` en esa carpeta, o súbelo a itch.io como juego HTML.")
+}

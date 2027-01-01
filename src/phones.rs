@@ -309,7 +309,7 @@ pub fn android(game: &Game, t: Target) {
     let lib = sdl.join(system).join("libSDL3.so");
     write(&main, "");
     let start = dir.join("android.c");
-    write(&start, include_str!("phone/android.c"));
+    write(&start, include_str!("../lib/extra/phone/android.c"));
     let mut extra: Vec<OsString> = [
         "-shared",
         "-s",
@@ -328,8 +328,8 @@ pub fn android(game: &Game, t: Target) {
     }
     copy(&lib, &dir.join("lib").join(system).join("libSDL3.so"));
     // Lo que va en Java: la pantalla de SDL y lo de Vampire.
-    write(&dir.join("java/Juego.java"), include_str!("phone/Juego.java"));
-    write(&dir.join("java/Red.java"), include_str!("phone/Red.java"));
+    write(&dir.join("java/Juego.java"), include_str!("../lib/extra/phone/Juego.java"));
+    write(&dir.join("java/Red.java"), include_str!("../lib/extra/phone/Red.java"));
     let jar = sdl.join("classes.jar");
     let with = std::env::join_paths([&kit.platform, &jar]).unwrap_or_else(|e| fail(e));
     let classes = dir.join("clases");
@@ -542,7 +542,7 @@ pub fn ios(game: &Game, t: Target) {
     let main = app.join("juego");
     write(&main, "");
     let start = work.0.join("ios.m");
-    write(&start, include_str!("phone/ios.m"));
+    write(&start, include_str!("../lib/extra/phone/ios.m"));
     let mut extra: Vec<OsString> = vec![start.into(), "-F".into(), kit.clone().into()];
     extra.extend(
         ["-framework", "SDL3", "-Wl,-rpath,@executable_path/Frameworks", "-Wl,-dead_strip"]

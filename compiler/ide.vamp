@@ -1,5 +1,5 @@
 ---
-use files, c
+use files, time, c
 import builtins, check, decls, diag, doc, format, json, load, names, parser, tool
 ---
 

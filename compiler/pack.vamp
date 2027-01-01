@@ -1,6 +1,6 @@
 ---
-use files, c
-import tool
+use files, time, c
+import compression, tool
 ---
 
 // Lo que acompaña a un juego terminado: sus archivos dentro del ejecutable, y el ZIP.
@@ -63,8 +63,51 @@ pub fn zip(folder: text, to: text, first: text, runnable: list[text]) -> none or
     try tool.add(to, index + tool.number(0x06054B50, 4) + tool.number(0, 4) + tool.number(count, 2) + tool.number(count, 2) + tool.number(len(index), 4) + tool.number(at, 4) + tool.number(0, 2))
 }
 
+pub fn copy_folder(from: text, to: text) -> none or Error {
+    for path in try every(from) {
+        let inner = path.byte_slice(from.byte_count() + 1, path.byte_count())
+        try files.make_folder(tool.folder("{to}/{inner}"))
+        try tool.copy(path, "{to}/{inner}")
+    }
+}
+
+// Saca de un ZIP los archivos que acepta `keep`, que dice cómo se llaman aquí, o nada.
+pub fn extract(path: text, to: text, keep: fn(text) -> text) -> int or Error {
+    let b = try files.read_bytes(path)
+    let bad = Error("el ZIP está dañado")
+    var end = len(b) - 22
+    while end >= 0 and not (b[end] == 80 and b[end + 1] == 75 and b[end + 2] == 5 and b[end + 3] == 6) { end -= 1 }
+    if end < 0 { return bad }
+    var at = word(b, end + 16, 4)
+    var done = 0
+    for i in 0..word(b, end + 10, 2) {
+        if at + 46 > len(b) { return bad }
+        let size = word(b, at + 28, 2)
+        let name = b.slice(at + 46, min(at + 46 + size, len(b))).to_text()
+        let wanted = if name.ends_with("/") { "" } else { keep(name) }
+        if wanted != "" {
+            if wanted.split("/").contains("..") or tool.is_absolute(wanted) { return bad }
+            let head = word(b, at + 42, 4)
+            let start = head + 30 + word(b, head + 26, 2) + word(b, head + 28, 2)
+            let packed = b.slice(start, start + word(b, at + 20, 4))
+            let data = if word(b, at + 10, 2) == 0 { packed } else { try compression.inflate(packed, word(b, at + 24, 4)) }
+            try files.make_folder(tool.folder("{to}/{wanted}"))
+            try files.write_bytes("{to}/{wanted}", data)
+            done += 1
+        }
+        at += 46 + size + word(b, at + 30, 2) + word(b, at + 32, 2)
+    }
+    return done
+}
+
+fn word(b: list[int], at: int, size: int) -> int {
+    var n = 0
+    for i in 0..size { if at + i < len(b) { n = n | b[at + i] << i * 8 } }
+    return n
+}
+
 // Todos los archivos, también los ocultos.
-fn every(path: text) -> list[text] or Error {
+pub fn every(path: text) -> list[text] or Error {
     var out: list[text] = []
     for name in (try files.list(path)).sorted() {
         let inner = tool.inside(path, name)

@@ -1,0 +1,97 @@
+---
+use files, time, c
+import check, codegen, ctypes, diag, load, parser, sdl, tool
+---
+
+// El camino que pasa por C: se usa para el navegador y los teléfonos. Escribe el programa
+// en C, y lo compila con las herramientas de cada uno.
+
+pub struct Compiler {
+    program: text
+    // Lo que va siempre antes de lo demás.
+    lead: list[text] = []
+}
+
+fn runtime() -> ctypes.Runtime or Error { return ctypes.Runtime(base: try tool.bundled("runtime/base.c"), math: try tool.bundled("runtime/math.c"), tasks: try tool.bundled("runtime/tasks.c"), debug: "", data: try tool.bundled("runtime/data.c"), lists: try tool.bundled("runtime/list.c"), dicts: try tool.bundled("runtime/dict.c"), text_list: try tool.bundled("runtime/text_list.c"), int_list: try tool.bundled("runtime/int_list.c")) }
+
+// El programa en C, y sus mensajes si tiene errores.
+pub fn write(main: text, os: text) -> (codegen.Output, list[diag.Source]) or Error {
+    let p = try load.load(main, tool.library(), parser.Target(os: os, release: true), check.Options(lazy: true))
+    for d in p.checked.diags { tool.complain(p.sources[d.span.file()].render(d) + "\n") }
+    if let program = p.checked.program {
+        if program.molly_func == none { return Error("`{main}` no tiene un bloque `molly`, que es donde empieza un programa") }
+        let o = try codegen.generate(p.checked.body, program, p.sources, try runtime(), codegen.Options())
+        for d in o.diags { tool.complain(p.sources[d.span.file()].render(d) + "\n") }
+        if len(o.diags) == 0 { return (o, p.sources) }
+    }
+    tool.leave(1)
+    return Error("no compila")
+}
+
+// Hace varios pedidos a la vez, tantos como núcleos. Lo que escriban va a la consola.
+fn all_at_once(asked: list[list[text]]) -> none or Error {
+    var open: list[int] = []
+    var next = 0
+    while next < len(asked) or len(open) > 0 {
+        while next < len(asked) and len(open) < tool.cores() {
+            open.push(try tool.start_child(asked[next]))
+            next += 1
+        }
+        var left: list[int] = []
+        for child in open {
+            let code = tool.ended(child)
+            if code > 0 {
+                for other in open { if other != child { tool.kill(other) } }
+                return Error("el compilador de C falló; el detalle está más arriba")
+            }
+            if code < 0 { left.push(child) }
+        }
+        open = left
+        time.wait(0.002)
+    }
+}
+
+// Compila todo y lo une en `out`. `name` es para quién, como `android`.
+pub fn compile(o: codegen.Output, sources: list[diag.Source], cc: Compiler, name: text, os: text, out: text, extra: list[text]) -> none or Error {
+    let work = "{try tool.temporary()}/c"
+    try files.make_folder(work)
+    let own = tool.variable("VAMPIRE_CFLAGS").split(" ").filter((f) => f != "")
+    // Sin juntar cuentas: cada procesador las redondearía distinto.
+    let flags = cc.lead + ["-std=gnu11", "-w", "-fno-strict-aliasing", "-ffp-contract=off", "-O2", "-ffunction-sections", "-fdata-sections"] + own
+    try files.write(work + "/program.c", o.code)
+    var all = [work + "/program.c"]
+    if o.bridge != "" {
+        try files.write(work + "/bridge.c", try tool.bundled("runtime/bridge.c") + o.bridge)
+        all.push(work + "/bridge.c")
+    }
+    // Lo que viene con Vampire se compila una sola vez.
+    let store = "{tool.cache()}/{name}"
+    try files.make_folder(store)
+    var asked: list[list[text]] = []
+    var ready: list[text] = []
+    var libraries: list[text] = []
+    for (link, from) in o.links {
+        let path = sources[from].name
+        if not link.ends_with(".c") { libraries.push("-l{link}") } elif path.starts_with(load.LIBRARY) {
+            let source = "{tool.library()}/{link}"
+            let object = "{store}/{link.before(".c")}-{tool.print_of(try files.read(source), flags)}.o"
+            if ready.contains(object) { continue }
+            ready.push(object)
+            if not files.exists(object) { asked.push([cc.program] + flags + ["-c", source, "-o", object]) }
+        } else {
+            let source = tool.folder(path) + link
+            if not all.contains(source) { all.push(source) }
+        }
+    }
+    let made = all_at_once(asked)
+    if let e = made.error() {
+        // Uno a medias se tomaría por bueno la próxima vez.
+        for a in asked { if files.exists(a[len(a) - 1]) { try files.delete(a[len(a) - 1]) } }
+        return e
+    }
+    var link = ready + libraries
+    if os == "android" { link.push("-ldl") }
+    link.push("-lm")
+    if os != "web" { link.push("-pthread") }
+    try all_at_once([[cc.program] + flags + ["-o", out] + all + link + extra])
+}

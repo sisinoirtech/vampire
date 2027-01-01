@@ -1,5 +1,6 @@
 ---
-use files, c
+use files, time, c
+import hashing
 ---
 
 // Lo que usan todos los comandos de la herramienta.
@@ -123,6 +124,43 @@ pub fn launch(program: list[byte], home: text, arguments: list[text], piped: boo
     }
 }
 
+// Abre un programa y no lo espera. Lo que escriba va a la misma consola.
+pub fn start_child(words: list[text]) -> int or Error {
+    unsafe {
+        proc_start()
+        for w in words { proc_word(w) }
+        let child = proc_launch()
+        if child < 0 { return Error("no se pudo abrir `{words[0]}`") }
+        return child
+    }
+}
+
+// Lo ejecuta y espera, mostrando lo que escriba. Tiene que salir bien.
+pub fn must(program: text, arguments: list[text]) -> none or Error {
+    let child = try start_child([program] + arguments)
+    while true {
+        let code = ended(child)
+        if code == 0 { return }
+        if code > 0 { return Error("`{name_of(program)}` no pudo; el detalle está más arriba") }
+        time.wait(0.005)
+    }
+}
+
+// Lo ejecuta y entrega lo que escribió. Tiene que salir bien.
+pub fn output(program: text, arguments: list[text]) -> text or Error {
+    let (code, told) = open(program, arguments)
+    if code < 0 { return Error("no se pudo abrir `{name_of(program)}`: {told}") }
+    if code > 0 { return Error("`{name_of(program)}` no pudo:\n{told.trim()}") }
+    return told
+}
+
+pub fn cores() -> int { return max(parallel_cores(), 1) }
+
+fn parallel_cores() -> int {
+    let (code, told) = if HOST == "windows" { (0, variable("NUMBER_OF_PROCESSORS")) } else { open("nproc", []) }
+    return int(told.trim()) ?? 2
+}
+
 pub fn taken(which: int) -> text { unsafe { return proc_taken(which) } }
 
 // Espera hasta `ms` milésimas a que llegue algo por la entrada.
@@ -146,6 +184,18 @@ pub fn look(child: int) -> list[int] {
     var out: list[int] = []
     unsafe { for i in 0..proc_look(child) { out.push(proc_seen(i)) } }
     return out
+}
+
+// Borra una carpeta de trabajo.
+pub fn forget(path: text) { if files.exists(path) { if delete_folder(path).error() != none { complain("aviso: quedó la carpeta `{path}`\n") } } }
+
+// Un resumen de un código y de cómo se compila: si cambia algo, cambia él.
+pub fn print_of(code: text, flags: list[text]) -> text { return hashing.sha256((code + flags.join(" ")).bytes()).slice(0, 16) }
+
+// Dónde está un programa, buscando como lo hace el sistema.
+pub fn in_path(name: text) -> text? {
+    for folder in variable("PATH").split(if HOST == "windows" { ";" } else { ":" }) { if folder != "" and files.exists(inside(folder, name)) { return inside(folder, name) } }
+    return none
 }
 
 // Una carpeta nueva, para trabajar y borrar después.

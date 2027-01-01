@@ -253,7 +253,7 @@ fn web(game: &Game) {
         path
     };
     let html = |t: &str| t.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
-    let page = include_str!("web.html").replace("{title}", &html(&game.name));
+    let page = include_str!("../lib/extra/web.html").replace("{title}", &html(&game.name));
     let shell = write("pagina.html", page.as_bytes());
     let out = work.0.join("web");
     if let Err(e) = std::fs::create_dir_all(&out) {
