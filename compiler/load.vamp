@@ -1,6 +1,6 @@
 ---
 use files
-import ast, body, check, decls, diag, lexer, parser
+import ast, body, check, decls, diag, lexer, names, parser
 ---
 
 // Lee el archivo principal y todo lo que importa.
@@ -22,20 +22,56 @@ struct Pending {
     from: diag.Span?
 }
 
+// La biblioteca de otra persona, si está instalada. Se busca desde cualquier carpeta
+// del proyecto, y también desde otra biblioteca.
+fn find_package(from: text, name: text) -> text? {
+    var up = from
+    for i in 0..8 {
+        let path = "{up}packages/{name}/{name}.vamp"
+        if files.exists(path) { return path }
+        up += "../"
+    }
+    return none
+}
+
+// Si está anotada en el proyecto pero todavía no se ha bajado.
+fn is_missing(from: text, name: text) -> bool {
+    var up = from
+    for i in 0..8 {
+        if let t = files.read("{up}vampire.toml") { return t.after("[packages]").lines().any((l) => l.before("=").trim() == name and l.contains("=")) }
+        up += "../"
+    }
+    return false
+}
+
+fn as_read(t: text) -> text or Error { return t }
+
+// Sin los `.` y `..` de más: el mismo archivo siempre se llama igual.
+fn normal(path: text) -> text {
+    if not path.contains("./") { return path }
+    var out: list[text] = []
+    for p in path.split("/") {
+        let n = len(out)
+        if p == ".." and n > 0 and out[n - 1] != ".." and out[n - 1] != "" { let gone = out.remove(n - 1) } elif p != "." { out.push(p) }
+    }
+    return out.join("/")
+}
+
 fn folder(path: text) -> text {
     var i = path.byte_count()
     while i > 0 and path.byte_at(i - 1) != 47 and path.byte_at(i - 1) != 92 { i -= 1 }
     return path.byte_slice(0, i)
 }
 
-// `lib` es la carpeta de las bibliotecas.
-pub fn load(main: text, lib: text, target: parser.Target, options: check.Options) -> Program or Error {
+// `lib` es la carpeta de las bibliotecas. `given` reemplaza el contenido del archivo
+// principal, para revisar cambios que todavía no se guardan.
+pub fn load(main: text, lib: text, target: parser.Target, options: check.Options, given: text? = none) -> Program or Error {
     var sources: list[diag.Source] = []
     var modules: list[ast.Module] = []
     var diags: list[diag.Diag] = []
     var queue = [Pending(path: main, from: none)]
     // Archivos ya vistos, para no leer ninguno dos veces.
-    var known: dict[text, int] = [main: 0]
+    var known: dict[text, int] = [normal(main): 0]
     var o = options
     while len(modules) < len(queue) {
         let i = len(modules)
@@ -44,9 +80,14 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
         let real = if bundled { lib + path.byte_slice(LIBRARY.byte_count(), path.byte_count()) } else { path }
         var m = ast.Module()
         var code = ""
-        let read = files.read(real)
+        let read = if i == 0 and given != none { as_read(given ?? "") } else { files.read(real) }
         if let c = read { code = c } elif let e = read.error() {
-            if let span = queue[i].from { diags.push(diag.Diag(msg: e.message, span: span)) } else { return Error(e.message) }
+            if let span = queue[i].from {
+                let name = path.byte_slice(folder(path).byte_count(), path.byte_count()).before(".vamp")
+                var help = ""
+                if is_missing(folder(path), name) { help = "está en `vampire.toml` pero falta bajarla: corre `vampire install`" } elif let l = names.find(name) { help = "la biblioteca de Vampire para eso se llama `{l}`; mira todas con `vampire libs`" }
+                diags.push(diag.Diag(msg: e.message, span: span, help: help))
+            } else { return Error(e.message) }
         }
         sources.push(diag.Source(name: path, code: code))
         let made = parse(code, i, target, bundled and o.lazy)
@@ -54,10 +95,11 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
         m.bundled = bundled
         m.native = path.starts_with("{LIBRARY}/native/")
         for k, import_ in m.imports {
-            var to = "{folder(path)}{import_.path.text}.vamp"
+            var to = normal("{folder(path)}{import_.path.text}.vamp")
             // Un archivo del proyecto tiene prioridad sobre la biblioteca.
             if not files.exists(to) and files.exists("{lib}/{import_.path.text}.vamp") { to = "{LIBRARY}/{import_.path.text}.vamp" }
             if path.starts_with("{LIBRARY}/native/") and files.exists("{lib}/native/{import_.path.text}.vamp") { to = "{LIBRARY}/native/{import_.path.text}.vamp" } elif bundled { to = "{LIBRARY}/{import_.path.text}.vamp" }
+            if not bundled and not to.starts_with(LIBRARY) and not files.exists(to) { if let other = find_package(folder(path), import_.path.text) { to = normal(other) } }
             if not known.contains(to) {
                 known[to] = len(queue)
                 queue.push(Pending(path: to, from: import_.path.span))
@@ -80,11 +122,11 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
             }
         }
         modules.push(m)
-        if len(modules) == len(queue) and o.auto_lists < 0 and (o.lazy or modules.any((m) => m.needs_lists)) {
+        if len(modules) == len(queue) and o.auto_lists < 0 and (o.lazy or o.auto or modules.any((m) => m.needs_lists)) {
             o.auto_lists = len(queue)
             queue.push(Pending(path: "{LIBRARY}/lists.vamp", from: none))
         }
-        if len(modules) == len(queue) and o.auto_texts < 0 and (o.lazy or modules.any((m) => m.needs_texts)) {
+        if len(modules) == len(queue) and o.auto_texts < 0 and (o.lazy or o.auto or modules.any((m) => m.needs_texts)) {
             o.auto_texts = len(queue)
             queue.push(Pending(path: "{LIBRARY}/texts.vamp", from: none))
         }
@@ -119,7 +161,7 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
     return Program(sources: sources, checked: check.check(modules, at, target, o))
 }
 
-fn parse(code: text, file: int, target: parser.Target, outline: bool) -> ast.Module or Error {
+pub fn parse(code: text, file: int, target: parser.Target, outline: bool) -> ast.Module or Error {
     if not outline { return try parser.parse(try lexer.lex(code, file), target) }
     var m = try parser.parse(try lexer.lex_outline(code, file), target)
     m.code = code

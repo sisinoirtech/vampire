@@ -30,5 +30,66 @@ pub fn asset_path(path: text) -> text {
 
 pub fn read_asset(path: text) -> text? {
     if let t = core.files_read(asset_path(path)) { return t }
+    return if path.starts_with("/") { none } else { inside(path) }
+}
+
+// Los archivos que van dentro del ejecutable, puestos por `vampire build --with`. Al
+// final del programa hay una lista de nombres, y su lugar en los últimos 24 bytes.
+fn inside(given: text) -> text? {
+    var path = given
+    while path.starts_with("./") { path = path.byte_slice(2, path.byte_count()) }
+    let f = core.open("/proc/self/exe", 0x80000)
+    if f < 0 { return none }
+    defer core.close(f)
+    let end = part(f, native_system(8, f, 0, 2, 0, 0, 0) - 24, 24)
+    if end == 0 { return none }
+    let from = native_get(end)
+    let size = native_get(end + 8)
+    let marked = native_get(end + 16) == 0x4B434150504D4156
+    core.give(end, 24)
+    if not marked or size <= 0 or size > 0x20000000 { return none }
+    let index = part(f, from, size)
+    if index == 0 { return none }
+    defer core.give(index, size)
+    var at = 0
+    while at + 24 <= size {
+        // Dónde está, cuánto mide, el largo de su nombre y el nombre.
+        let length = native_get(index + at + 16)
+        if length < 0 or length > size - at - 24 { return none }
+        if length == path.byte_count() {
+            var same = true
+            for i in 0..length { if native_get_byte(index + at + 24 + i) != path.byte_at(i) {
+                same = false
+                break
+            } }
+            if same {
+                let bytes = native_get(index + at + 8)
+                if bytes == 0 { return "" }
+                let data = part(f, native_get(index + at), bytes)
+                if data == 0 { return none }
+                let out = core.clean(data, bytes)
+                core.give(data, bytes)
+                return out
+            }
+        }
+        at += 24 + length
+    }
     return none
+}
+
+// Un tramo de un archivo, o 0. Se devuelve con `give`.
+fn part(f: int, from: int, size: int) -> int {
+    if from < 0 or size <= 0 or size > 0x20000000 { return 0 }
+    let to = core.take(size)
+    var done = 0
+    while done < size {
+        let n = native_system(17, f, to + done, size - done, from + done, 0, 0)
+        if n == -4 { continue }
+        if n <= 0 {
+            core.give(to, size)
+            return 0
+        }
+        done += n
+    }
+    return to
 }

@@ -226,6 +226,11 @@ pub fn proc_become() {
     become(places(core.note(WORDS).before(zero())), words(), 2)
 }
 
+pub fn proc_flush() { core.flush() }
+
+// Escribe por la salida, sin agregar nada.
+pub fn proc_say(t: text) { core.write(native_address(t) + 24, t.byte_count()) }
+
 pub fn proc_error(t: text) {
     core.flush()
     core.say_error(t)
@@ -234,6 +239,23 @@ pub fn proc_error(t: text) {
 pub fn proc_leave(code: int) {
     core.flush()
     core.leave(code)
+}
+
+// La carpeta donde se abrió.
+pub fn proc_folder() -> text {
+    let room = core.take(4096)
+    let n = native_system(79, room, 4096, 0, 0, 0, 0)
+    let out = core.clean(room, max(n - 1, 0))
+    core.give(room, 4096)
+    return out
+}
+
+// Hasta `size` bytes de la entrada, apenas haya algo. Vacío si se terminó.
+pub fn proc_input(size: int) -> text {
+    var t = core.text_room(size)
+    let n = native_system(0, 0, t + 24, size, 0, 0, 0)
+    native_set(t + 8, max(n, 0))
+    return native_own(t)
 }
 
 // Con qué número lo conoce el sistema.

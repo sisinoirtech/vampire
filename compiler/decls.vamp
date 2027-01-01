@@ -97,7 +97,14 @@ pub struct Hint {
     kind: text
     // Su tipo, o cómo se llama.
     detail: text = ""
+    // Dónde se declaró una variable. De lo demás alcanza con el archivo, que tiene su
+    // resumen, y el tipo al que pertenece.
+    span: diag.Span? = none
+    file: int = -1
+    owner: text = ""
 }
+
+let KEYWORDS = ["let", "var", "if", "elif", "else", "for", "in", "while", "match", "return", "break", "continue", "fn", "struct", "enum", "interface", "type", "pub", "private", "and", "or", "not", "true", "false", "none", "try", "defer", "yield", "unsafe", "import", "use", "test", "molly", "as", "step", "when", "module", "extern"]
 
 // El editor agrega esta marca a la palabra donde está el cursor. Como nadie tiene
 // un nombre así, quien la busca no la encuentra, y en ese momento anota lo que sí
@@ -993,8 +1000,8 @@ pub struct Decls {
 
     // ---- Para el editor ----
 
-    fn hint(self, name: text, item: Item) -> Hint {
-        return match item {
+    fn hint(self, name: text, item: Item, file: int) -> Hint {
+        var out = match item {
             Func(i): Hint(name: name, kind: "function", detail: self.write_func(i, 0, 0))
             Struct(i): Hint(name: name, kind: "struct", detail: "struct {name}{self.brackets(self.structs[i].generics)}")
             Enum(i): Hint(name: name, kind: "enum", detail: "enum {name}{self.brackets(self.enums[i].generics)}")
@@ -1007,6 +1014,9 @@ pub struct Decls {
             Interface(i): Hint(name: name, kind: "type", detail: "interface {name}")
             Alias(i): Hint(name: name, kind: "type", detail: "type {name}")
         }
+        out.file = file
+        if out.detail.starts_with("import ") { for i in self.modules[file].imports { if i.name.text == name { out.span = i.name.span } } }
+        return out
     }
 
     // Lo que ofrece un archivo a los demás.
@@ -1015,7 +1025,7 @@ pub struct Decls {
         for n, e in self.scopes[m].names {
             match e.item {
                 Module(i): {}
-                else: if e.public { out.push(self.hint(n, e.item)) }
+                else: if e.public { out.push(self.hint(n, e.item, m)) }
             }
         }
         return out
@@ -1031,10 +1041,10 @@ pub struct Decls {
 
     fn write_call(self, name: text, params: list[typed.Ty], ret: typed.Ty) -> text { return "fn {name}({self.show_all(params)}){if ret == typed.Ty.Unit { "" } else { " -> {self.show(ret)}" }}" }
 
-    fn case_hints(self, e: int) -> list[Hint] { return self.enums[e].cases.map((c) => Hint(name: c.name, kind: "case", detail: "{self.enums[e].name}.{c.name}{self.show_data(c.data)}")) }
+    fn case_hints(self, e: int) -> list[Hint] { return self.enums[e].cases.map((c) => Hint(name: c.name, kind: "case", detail: "{self.enums[e].name}.{c.name}{self.show_data(c.data)}", owner: self.enums[e].name)) }
 
     // Los campos que faltan por escribir en `Punto(...)`.
-    fn field_hints(self, s: int) -> list[Hint] { return self.structs[s].fields.filter((f) => not f.private).map((f) => Hint(name: f.name, kind: "field", detail: "{f.name}: {self.show(f.ty)}")) }
+    fn field_hints(self, s: int) -> list[Hint] { return self.structs[s].fields.filter((f) => not f.private).map((f) => Hint(name: f.name, kind: "field", detail: "{f.name}: {self.show(f.ty)}", file: self.structs[s].file, owner: self.structs[s].name)) }
 
     // Lo que va después de un punto. `from` es el archivo que pregunta.
     fn member_hints(self, ty: typed.Ty, from: int) -> list[Hint] {
@@ -1042,21 +1052,24 @@ pub struct Decls {
         var methods: dict[text, int] = []
         var file = -1
         var outer = 0
+        var owner = ""
         var builtin: list[text] = []
         var auto = -1
         match ty {
             Struct(i, args): {
                 let s = self.structs[i]
-                for f in s.fields { if not f.private or s.file == from { out.push(Hint(name: f.name, kind: "field", detail: "{f.name}: {self.show(f.ty.with(args))}")) } }
+                for f in s.fields { if not f.private or s.file == from { out.push(Hint(name: f.name, kind: "field", detail: "{f.name}: {self.show(f.ty.with(args))}", file: s.file, owner: s.name)) } }
                 methods = s.methods
+                owner = s.name
                 file = s.file
                 outer = len(s.generics)
             }
             Enum(i, args): {
                 methods = self.enums[i].methods
+                owner = self.enums[i].name
                 outer = len(self.enums[i].generics)
             }
-            Interface(i): for m in self.interfaces[i].methods { out.push(Hint(name: m.name, kind: "function", detail: self.write_call(m.name, m.params.map((p) => p.1), m.ret))) }
+            Interface(i): for m in self.interfaces[i].methods { out.push(Hint(name: m.name, kind: "function", detail: self.write_call(m.name, m.params.map((p) => p.1), m.ret), owner: self.interfaces[i].name)) }
             Text: {
                 builtin = ["contains", "starts_with", "ends_with", "trim", "replace", "split", "chars", "codes", "byte_at", "byte_count", "byte_index_of", "byte_slice", "bytes", "slice", "index_of", "upper", "lower"]
                 auto = self.auto_texts
@@ -1072,14 +1085,14 @@ pub struct Decls {
         }
         for name, i in methods {
             let s = self.sigs[i]
-            if s.this != ast.SelfKind.None and (not s.private or file == from) { out.push(Hint(name: name, kind: "function", detail: self.write_func(i, outer, 1))) }
+            if s.this != ast.SelfKind.None and (not s.private or file == from) { out.push(Hint(name: name, kind: "function", detail: self.write_func(i, outer, 1), file: file, owner: owner)) }
         }
         for n in builtin { if let m = builtins.method(ty, n) { out.push(Hint(name: n, kind: "function", detail: self.write_call(n, m.params, m.ret))) } }
         // Las que están escritas en Vampire.
         if auto >= 0 {
             for n, e in self.scopes[auto].names {
                 match e.item {
-                    Func(i): if e.public { out.push(Hint(name: n, kind: "function", detail: self.write_func(i, 0, 1))) }
+                    Func(i): if e.public { out.push(Hint(name: n, kind: "function", detail: self.write_func(i, 0, 1), file: auto)) }
                     else: {}
                 }
             }
@@ -1093,7 +1106,7 @@ pub struct Decls {
             match e.item {
                 Func(i): {}
                 Const(i): {}
-                else: out.push(self.hint(n, e.item))
+                else: out.push(self.hint(n, e.item, from))
             }
         }
         return out + builtins.TYPE_NAMES.map((n) => Hint(name: n, kind: "type"))
@@ -1102,12 +1115,12 @@ pub struct Decls {
     // Lo que se puede nombrar en cualquier parte de un archivo.
     fn name_hints(self, from: int) -> list[Hint] {
         var out: list[Hint] = []
-        for n, e in self.scopes[from].names { out.push(self.hint(n, e.item)) }
-        for (n, detail) in [("print", "fn print(value)"), ("input", "fn input(question: text) -> text?"), ("len", "fn len(x) -> int"), ("max", "fn max(a: number, b: number)"), ("min", "fn min(a: number, b: number)"), ("abs", "fn abs(x: number)"), ("panic", "fn panic(message: text)"), ("int", "fn int(value) -> int?"), ("float", "fn float(value) -> float"), ("byte", "fn byte(value: int) -> byte"), ("Error", "Error(message: text)")] {
+        for n, e in self.scopes[from].names { out.push(self.hint(n, e.item, from)) }
+        for (n, detail) in [("print", "fn print(value)"), ("input", "fn input(question: text) -> text?"), ("len", "fn len(list, dict or text) -> int"), ("max", "fn max(a: number, b: number)"), ("min", "fn min(a: number, b: number)"), ("abs", "fn abs(x: number)"), ("panic", "fn panic(message: text)"), ("int", "fn int(value) -> int?"), ("float", "fn float(value) -> float"), ("byte", "fn byte(value: int) -> byte"), ("Error", "Error(message: text)")] {
             out.push(Hint(name: n, kind: "function", detail: detail))
         }
         for (n, about) in builtins.PERMISSIONS { if self.scopes[from].can(n) { out.push(Hint(name: n, kind: "module", detail: "use {n}: {about}")) } }
-        return out
+        return out + KEYWORDS.map((k) => Hint(name: k, kind: "keyword"))
     }
 }
 

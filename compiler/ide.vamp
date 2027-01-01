@@ -1,0 +1,192 @@
+---
+use files, c
+import builtins, check, decls, diag, doc, format, json, load, names, parser, tool
+---
+
+// Lo que usa el editor de código. `vampire lsp` conversa con cualquier editor que
+// entienda el protocolo LSP, y por cada pregunta abre un `vampire ask`: así una
+// pregunta difícil no lo detiene.
+
+// ---- Una pregunta ----
+
+// Donde empieza y termina la palabra que toca una posición.
+fn word_at(code: text, at: int) -> (int, int) {
+    var start = at
+    while start > 0 and doc.is_word(code.byte_at(start - 1)) { start -= 1 }
+    var end = at
+    while doc.is_word(code.byte_at(end)) { end += 1 }
+    return (start, end)
+}
+
+// `vampire ask complete|hover|outline <archivo> <posición> [texto]`. El texto está en
+// otro archivo, o llega por la entrada. Contesta con JSON; no está en la ayuda porque
+// es para `lsp`.
+pub fn ask(all: list[text]) -> none or Error {
+    if len(all) < 3 { return Error("`vampire ask` es para el editor") }
+    let code = if len(all) > 3 { try files.read(all[3]) } else { tool.all_input() }
+    var at = min(max(int(all[2]) ?? 0, 0), code.byte_count())
+    while at > 0 and code.byte_at(at) >= 128 and code.byte_at(at) < 192 { at -= 1 }
+    print(match all[0] {
+        "complete": complete(all[1], code, at)
+        "hover": hover(all[1], code, at)
+        "outline": outline(all[1], code)
+        else: "null"
+    })
+}
+
+fn analyze(file: text, code: text) -> load.Program? {
+    if let p = load.load(file, tool.library(), parser.Target(os: tool.HOST, release: false), check.Options(trust: true, outline: true, auto: true), code) { return p }
+    return none
+}
+
+// Revisa el archivo con la marca puesta en esa posición.
+//
+// Mientras se escribe, la línea casi nunca está completa. Si así como está no se
+// entiende, se prueba a terminarla: cerrando lo abierto, llamando a la función o
+// dándole un valor a la variable.
+fn hints(file: text, code: text, at: int) -> (load.Program, list[decls.Hint])? {
+    var close = ""
+    var quoted = false
+    for i in doc.line_start(code, at)..at {
+        let c = code.byte_at(i)
+        if c == 34 { quoted = not quoted }
+        if quoted { continue }
+        if c == 40 { close = ")" + close } elif c == 91 { close = "]" + close } elif c == 123 { close = "}" + close } elif (c == 41 or c == 93 or c == 125) and close != "" { close = close.byte_slice(1, close.byte_count()) }
+    }
+    let rest = code.byte_slice(at, code.byte_count())
+    let next = rest.byte_slice(rest.byte_index_of("\n") ?? rest.byte_count(), rest.byte_count())
+    for (end, after) in [("", rest), (close, next), ("(){close}", next), (" = 0", next), ("{close} \{ }", next), (" == 0 \{ }{close}", next)] {
+        if let p = analyze(file, "{code.byte_slice(0, at)}{decls.MARK}{end}{after}") {
+            var seen: dict[text, bool] = []
+            var found: list[decls.Hint] = []
+            for h in p.checked.hints {
+                if seen.contains(h.name) { continue }
+                seen[h.name] = true
+                found.push(h)
+            }
+            if len(found) > 0 { return (p, found) }
+        }
+    }
+    return none
+}
+
+// En qué archivo y en qué lugar se declaró algo.
+fn place(p: load.Program, h: decls.Hint) -> (int, int)? {
+    if h.name == "self" and h.kind == "variable" { return none }
+    if let s = h.span { return (s.file(), s.start()) }
+    if h.file < 0 and h.owner == "" { return none }
+    for i, lines in p.checked.outline {
+        if h.file >= 0 and i != h.file { continue }
+        var owner = ""
+        for l in lines {
+            if let n = l.name {
+                let inner = l.text.starts_with(" ")
+                if not inner { owner = n.text }
+                if n.text == h.name and (if inner { owner } else { "" }) == h.owner { return (n.span.file(), n.span.start()) }
+            }
+        }
+    }
+    return none
+}
+
+fn about(p: load.Program, h: decls.Hint) -> text {
+    if let (file, at) = place(p, h) { return doc.comment_over(p.sources[file].code, at) }
+    return ""
+}
+
+fn item(name: text, kind: text, detail: text, about: text) -> text { return "\{\"name\":{diag.quote(name)},\"kind\":\"{kind}\",\"detail\":{diag.quote(detail)},\"about\":{diag.quote(about)}}" }
+
+fn complete(file: text, code: text, at: int) -> text {
+    let (start, end) = word_at(code, at)
+    let first = code.byte_slice(doc.line_start(code, at), at).trim_start()
+    var items: list[text] = []
+    // En la cabecera van bibliotecas y permisos.
+    if first.starts_with("import ") {
+        for g in names.GROUPS { for l in g.libraries { items.push(item(l.name, "module", l.about, "")) } }
+        let folder = tool.folder(file)
+        if let all = files.list(if folder == "" { "." } else { folder }) { for n in all.sorted() { if n.ends_with(".vamp") and n != tool.name_of(file) { items.push(item(tool.stem(n), "module", "archivo del proyecto", "")) } } }
+    } elif first.starts_with("use ") { for p in builtins.PERMISSIONS { items.push(item(p.0, "module", p.1, "")) } } elif let (p, found) = hints(file, code, at) {
+        let typed = code.byte_slice(start, at).lower()
+        for h in found { if h.name.lower().contains(typed) { items.push(item(h.name, h.kind, h.detail, about(p, h))) } }
+    }
+    return "[{items.join(",")}]"
+}
+
+fn answer(detail: text, about: text, path: text, line: int, column: int) -> text { return "\{\"detail\":{diag.quote(detail)},\"about\":{diag.quote(about)},\"path\":{diag.quote(path)},\"line\":{line},\"column\":{column}}" }
+
+// Dónde está una biblioteca en el disco, para que el editor la pueda mostrar.
+fn real_path(name: text) -> text { return if name.starts_with(load.LIBRARY) { tool.whole(tool.library() + name.byte_slice(load.LIBRARY.byte_count(), name.byte_count())) } else { name } }
+
+// Cuánto mide un texto en las unidades que cuentan los editores.
+fn units(t: text) -> int {
+    var n = 0
+    for i in 0..t.byte_count() {
+        let b = t.byte_at(i)
+        // Las letras de cuatro bytes valen por dos.
+        if b < 128 or b >= 192 { n += if b >= 240 { 2 } else { 1 } }
+    }
+    return n
+}
+
+// Línea y columna, contadas desde cero.
+fn spot(code: text, at: int) -> (int, int) {
+    var line = 0
+    for i in 0..at { if code.byte_at(i) == 10 { line += 1 } }
+    return (line, units(code.byte_slice(doc.line_start(code, at), at)))
+}
+
+fn hover(file: text, code: text, at: int) -> text {
+    let (start, end) = word_at(code, at)
+    if start == end { return "null" }
+    let name = code.byte_slice(start, end)
+    // Una biblioteca importada.
+    if code.byte_slice(doc.line_start(code, start), start).trim_start().starts_with("import ") {
+        let own = "{tool.folder(file)}{name}.vamp"
+        let path = if files.exists(own) { own } elif tool.is_library(name) { real_path("{load.LIBRARY}/{name}.vamp") } else { "" }
+        return answer("import {name}", names.about(name) ?? "", path, 0, 0)
+    }
+    if let (p, found) = hints(file, code, end) {
+        for h in found {
+            if h.name != name or h.kind == "keyword" { continue }
+            if let (i, where) = place(p, h) {
+                // Lo de antes de la marca está en el mismo lugar; lo de después, corrido.
+                let to = if i == 0 and where > end { where - decls.MARK.byte_count() } else { where }
+                let (line, column) = spot(if i == 0 { code } else { p.sources[i].code }, to)
+                return answer(h.detail, about(p, h), real_path(p.sources[i].name), line, column)
+            }
+            return answer(h.detail, "", "", 0, 0)
+        }
+    }
+    // El cursor puede estar justo donde se declara.
+    if let p = analyze(file, code) {
+        if len(p.checked.outline) > 0 {
+            for l in p.checked.outline[0] {
+                if let n = l.name {
+                    if n.span.start() == start {
+                        let (line, column) = spot(code, start)
+                        return answer(l.text.trim(), doc.comment_over(code, start), file, line, column)
+                    }
+                }
+            }
+        }
+    }
+    return "null"
+}
+
+// Lo que hay en el archivo: nombre, clase, línea y si va dentro de otro.
+fn outline(file: text, code: text) -> text {
+    var out: list[text] = []
+    if let p = analyze(file, code) {
+        if len(p.checked.outline) > 0 {
+            for l in p.checked.outline[0] {
+                if let n = l.name {
+                    let (line, column) = spot(code, n.span.start())
+                    let sign = l.text.trim()
+                    let kind = (if sign.starts_with("pub ") { sign.byte_slice(4, sign.byte_count()) } else { sign }).before(" ").before("(")
+                    out.push("\{\"name\":{diag.quote(n.text)},\"kind\":{diag.quote(kind)},\"detail\":{diag.quote(sign)},\"inside\":{l.text.starts_with(" ")},\"line\":{line},\"column\":{column}}")
+                }
+            }
+        }
+    }
+    return "[{out.join(",")}]"
+}

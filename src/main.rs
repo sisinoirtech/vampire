@@ -1188,7 +1188,7 @@ fn new(args: &[OsString]) {
         fail(format!("no se pudo crear `{}`: {why}", dir.display()));
     }
     let files = [
-        ("main.vamp", include_str!("template.vamp").to_string()),
+        ("main.vamp", include_str!("../lib/extra/proyecto.vamp").to_string()),
         (".gitignore", format!("/{title}\n/packages\n/export\n")),
         (project::FILE, format!("name = {}\nversion = \"0.1\"\n", diag::quote(&title))),
     ];

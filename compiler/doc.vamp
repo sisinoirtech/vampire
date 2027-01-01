@@ -1,0 +1,286 @@
+---
+use files, c
+import builtins, decls, diag, load, names, tool
+---
+
+// `vampire doc`: páginas con lo que ofrece cada archivo, hechas con el código y los
+// comentarios que van encima de cada cosa.
+
+struct Entry {
+    // `fn`, `struct`, `enum`, `let`, `interface` o `type`.
+    kind: text
+    name: text
+    sign: text
+    about: text
+    parts: list[Entry] = []
+}
+
+pub struct Page {
+    name: text
+    group: text
+    // La frase corta de la lista de bibliotecas.
+    short: text
+    about: text
+    entries: list[Entry]
+}
+
+// Un programa que importa todas las bibliotecas: así se revisan una sola vez.
+pub fn everything() -> text {
+    var code = "---\n"
+    for p in builtins.PERMISSIONS { code += "use {p.0}\n" }
+    for g in names.GROUPS { for l in g.libraries { code += "import {l.name}\n" } }
+    return code + "---\n"
+}
+
+pub fn library_pages(p: load.Program) -> list[Page] {
+    var out: list[Page] = []
+    for g in names.GROUPS {
+        for l in g.libraries { for i, s in p.sources { if s.name == "{load.LIBRARY}/{l.name}.vamp" { out.push(page(l.name, g.name, l.about, s, p.checked.outline[i])) } } }
+    }
+    return out
+}
+
+pub fn own_pages(p: load.Program) -> list[Page] {
+    var out: list[Page] = []
+    for i, s in p.sources { if not s.name.starts_with(load.LIBRARY) { out.push(page(tool.stem(s.name), "", "", s, p.checked.outline[i])) } }
+    return out
+}
+
+pub fn save(pages: list[Page], folder: text, markdown: bool, title: text) -> none or Error {
+    try files.make_folder(folder)
+    if markdown { for p in pages { try files.write("{folder}/{p.name}.md", in_markdown(p)) } } else { try files.write("{folder}/index.html", try in_html(pages, title)) }
+    print("Listo: {len(pages)} páginas en {folder}")
+}
+
+fn page(name: text, group: text, short: text, source: diag.Source, lines: list[decls.Line]) -> Page {
+    var entries: list[Entry] = []
+    var hidden = false
+    for l in lines {
+        if let n = l.name {
+            let inner = l.text.starts_with(" ")
+            if not inner { hidden = l.private }
+            // En un archivo que nadie importa, como el principal, todo es interno.
+            if hidden or l.private { continue }
+            let place = n.span.start()
+            let sign = with_defaults(source.code, place, l.text.trim())
+            var kind = if sign.starts_with("pub ") { sign.byte_slice(4, sign.byte_count()) } else { sign }
+            kind = kind.before(" ").before("(").before(":")
+            if inner and kind != "fn" { kind = "campo" }
+            let e = Entry(kind: kind, name: n.text, sign: sign, about: comment_over(source.code, place))
+            if inner and len(entries) > 0 { entries[len(entries) - 1].parts.push(e) } else { entries.push(e) }
+        }
+    }
+    return Page(name: name, group: group, short: short, about: heading(source.code), entries: entries)
+}
+
+// Dónde empieza la línea de una posición.
+pub fn line_start(code: text, at: int) -> int {
+    var i = at
+    while i > 0 and code.byte_at(i - 1) != 10 { i -= 1 }
+    return i
+}
+
+fn line_end(code: text, at: int) -> int {
+    var i = at
+    while i < code.byte_count() and code.byte_at(i) != 10 { i += 1 }
+    return i
+}
+
+// Lo que dice un comentario, sin sus barras. `none` si no es uno.
+fn comment(line: text) -> text? {
+    let l = line.trim_start()
+    if not l.starts_with("//") { return none }
+    return l.byte_slice(if l.byte_at(2) == 32 { 3 } else { 2 }, l.byte_count())
+}
+
+// Los comentarios que están justo encima de algo.
+pub fn comment_over(code: text, at: int) -> text {
+    var lines: list[text] = []
+    var i = line_start(code, at)
+    while i > 0 {
+        let start = line_start(code, i - 1)
+        if let c = comment(code.byte_slice(start, i - 1).trim_end()) { lines.push(c) } else { break }
+        i = start
+    }
+    // Un título de sección no describe lo que sigue.
+    if len(lines) > 0 and lines[0].starts_with("----") { return "" }
+    return lines.reversed().join("\n")
+}
+
+// El primer comentario del archivo, que cuenta para qué es.
+fn heading(code: text) -> text {
+    let lines = code.lines()
+    var i = 0
+    if len(lines) > 0 and lines[0] == "---" {
+        i = 1
+        while i < len(lines) and lines[i] != "---" { i += 1 }
+        i += 1
+    }
+    while i < len(lines) and lines[i] == "" { i += 1 }
+    var out: list[text] = []
+    while i < len(lines) {
+        if not lines[i].starts_with("//") { break }
+        out.push(comment(lines[i]) ?? "")
+        i += 1
+    }
+    return out.join("\n")
+}
+
+fn find_from(t: text, mark: text, from: int) -> int {
+    if let at = t.byte_slice(from, t.byte_count()).byte_index_of(mark) { return at + from }
+    return -1
+}
+
+// Cambia los `= ...` del resumen por lo que dice el código.
+fn with_defaults(code: text, at: int, sign: text) -> text {
+    let line = code.byte_slice(at, line_end(code, at))
+    if not sign.contains("= ...") {
+        // Los campos también pueden traer un valor.
+        if let eq = line.byte_index_of(" = ") { if not line.byte_slice(0, eq).contains("(") and not sign.contains("fn ") and sign.contains(":") and not sign.starts_with("pub let") { return "{sign} = {line.byte_slice(eq + 3, line.byte_count()).before(" //").trim()}" } }
+        return sign
+    }
+    var out = ""
+    var rest = sign
+    var from = 0
+    while let i = rest.byte_index_of("= ...") {
+        out += rest.byte_slice(0, i)
+        rest = rest.byte_slice(i + 5, rest.byte_count())
+        // El siguiente `=` de los parámetros, hasta la coma o el paréntesis.
+        let eq = find_from(line, " = ", from) + 3
+        if eq < 3 {
+            out += "= ..."
+            continue
+        }
+        var deep = 0
+        var end = eq
+        while end < line.byte_count() {
+            let c = line.byte_at(end)
+            if deep == 0 and (c == 44 or c == 41) { break }
+            if c == 40 or c == 91 or c == 123 { deep += 1 } elif c == 41 or c == 93 or c == 125 { deep -= 1 }
+            end += 1
+        }
+        out += "= {line.byte_slice(eq, end)}"
+        from = end
+    }
+    return out + rest
+}
+
+// ---- Markdown ----
+
+// Un tramo de prosa, o de ejemplos, que van corridos hacia adentro.
+struct Block {
+    code: bool
+    text_: text
+}
+
+fn blocks(about: text) -> list[Block] {
+    var out: list[Block] = []
+    for l in about.lines() {
+        let n = len(out)
+        let code = l.starts_with("  ") or l == "" and n > 0 and out[n - 1].code
+        let t = if code and l.starts_with("  ") { l.byte_slice(2, l.byte_count()) } else { l }
+        if n > 0 and out[n - 1].code == code and (code or t != "") { out[n - 1].text_ += (if code { "\n" } else { " " }) + t } else { out.push(Block(code: code and t != "", text_: t)) }
+    }
+    return out.map((b) => Block(code: b.code, text_: b.text_.trim())).filter((b) => b.text_ != "")
+}
+
+fn prose_markdown(about: text) -> text { return blocks(about).map((b) => if b.code { "```vampire\n{b.text_}\n```\n\n" } else { "{b.text_}\n\n" }).join("") }
+
+fn in_markdown(p: Page) -> text {
+    var out = "# {p.name}\n\n{prose_markdown(p.about)}"
+    for e in p.entries {
+        out += "## {e.name}\n\n```vampire\n{e.sign}\n```\n\n{prose_markdown(e.about)}"
+        for i in e.parts { out += "- `{i.sign}`{if i.about == "" { "" } else { ": " + i.about.replace("\n", " ") }}\n" }
+        if len(e.parts) > 0 { out += "\n" }
+    }
+    return out
+}
+
+// ---- Una página para el navegador ----
+
+fn escape(t: text) -> text { return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+// Texto común, con lo que va entre acentos graves como código.
+fn prose(t: text) -> text {
+    var out = ""
+    for i, part in escape(t).split("`") { out += if i % 2 == 1 { "<code>{part}</code>" } else { part } }
+    return out
+}
+
+let WORDS = ["fn", "struct", "enum", "interface", "type", "let", "var", "pub", "self", "if", "elif", "else", "for", "in", "while", "match", "return", "try", "and", "or", "not", "true", "false", "none", "import", "use", "molly", "break", "continue", "defer", "test"]
+
+// Colores para el código.
+fn colored(code: text) -> text {
+    let n = code.byte_count()
+    var out = ""
+    var i = 0
+    while i < n {
+        let c = code.byte_at(i)
+        var end = i + 1
+        var class = ""
+        if c == 47 and code.byte_at(i + 1) == 47 {
+            end = line_end(code, i)
+            class = "c"
+        } elif c == 34 {
+            while end < n and code.byte_at(end) != 34 { end += 1 }
+            end = min(end + 1, n)
+            class = "s"
+        } elif is_word(c) and not is_digit(c) {
+            while end < n and is_word(code.byte_at(end)) { end += 1 }
+            if WORDS.contains(code.byte_slice(i, end)) { class = "k" }
+        } elif is_digit(c) {
+            while end < n and (is_digit(code.byte_at(end)) or code.byte_at(end) == 46) { end += 1 }
+            class = "n"
+        }
+        let part = escape(code.byte_slice(i, end))
+        out += if class == "" { part } else { "<i class={class}>{part}</i>" }
+        i = end
+    }
+    return out
+}
+
+fn is_digit(c: int) -> bool { return c >= 48 and c <= 57 }
+
+pub fn is_word(c: int) -> bool { return is_digit(c) or c >= 65 and c <= 90 or c >= 97 and c <= 122 or c == 95 or c >= 128 }
+
+fn about_html(about: text) -> text { return blocks(about).map((b) => if b.code { "<pre>{colored(b.text_)}</pre>" } else { "<p>{prose(b.text_)}</p>" }).join("") }
+
+fn item(id: text, about: text) -> text { return "[{diag.quote(id)},{diag.quote(id)},{diag.quote(about)}]" }
+
+fn first_line(t: text) -> text { return t.before("\n") }
+
+fn in_html(pages: list[Page], title: text) -> text or Error {
+    var menu = ""
+    var body: list[text] = []
+    var index: list[text] = []
+    var group = ""
+    for p in pages {
+        if p.group != group {
+            group = p.group
+            menu += "<h2>{escape(group)}</h2>"
+        }
+        menu += "<a href=\"#{p.name}\">{p.name}</a>"
+        body.push("<section id=\"{p.name}\"><h1>{p.name}</h1>")
+        if p.short != "" { body.push("<p class=short>{prose(p.short)}</p>") }
+        body.push(about_html(p.about))
+        index.push(item(p.name, p.short))
+        for e in p.entries {
+            let id = "{p.name}.{e.name}"
+            index.push(item(id, first_line(e.about)))
+            body.push("<article id=\"{id}\"><pre class=sign>{colored(e.sign)}</pre>{about_html(e.about)}")
+            if len(e.parts) > 0 { body.push("<dl>") }
+            for i in e.parts {
+                let inner = "{id}.{i.name}"
+                if i.kind == "fn" { index.push(item(inner, first_line(i.about))) }
+                body.push("<dt id=\"{inner}\"><code>{colored(i.sign)}</code></dt>")
+                if i.about != "" { body.push("<dd>{about_html(i.about)}</dd>") }
+            }
+            if len(e.parts) > 0 { body.push("</dl>") }
+            body.push("</article>")
+        }
+        body.push("</section>")
+    }
+    // Un `</script>` dentro de un comentario cerraría la página.
+    let list_ = index.join(",").replace("</", "<\\/")
+    return (try files.read("{tool.library()}/extra/doc.html")).replace("\{title}", title).replace("\{menu}", menu).replace("\{index}", list_).replace("\{body}", body.join(""))
+}

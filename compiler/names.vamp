@@ -1,0 +1,280 @@
+// Los nombres de las bibliotecas incluidas, y con qué otros nombres se las suele
+// buscar.
+
+pub struct Group {
+    name: text
+    libraries: list[Library]
+}
+
+pub struct Library {
+    name: text
+    // Los nombres comunes, y los que tuvo antes.
+    others: text
+    about: text
+}
+
+pub let GROUPS = [
+    Group(name: "Ventana y dibujo", libraries: [
+        Library(name: "window", others: "display screen graphics canvas castillo", about: "ventana, dibujo, teclado, ratón, pantalla táctil y lienzos"),
+        Library(name: "image", others: "texture bitmap png jpg retrato", about: "imágenes: cargar, editar puntos y guardar"),
+        Library(name: "sprite", others: "spritesheet atlas aleteo", about: "láminas y animaciones por cuadros"),
+        Library(name: "font", others: "ttf label fonts", about: "letras de cualquier tipografía TTF u OTF"),
+        Library(name: "camera", others: "viewport acecho", about: "la cámara que sigue al personaje"),
+        Library(name: "lighting2d", others: "light shadow lights", about: "luces y sombras en 2D"),
+        Library(name: "particles", others: "particle vfx cenizas", about: "partículas: fuego, humo y chispas"),
+        Library(name: "color", others: "colors gradient vitral", about: "mezclas y degradados de color"),
+        Library(name: "ui", others: "gui button menu grimorio", about: "menús, tablas, árboles, diálogos y barras"),
+        Library(name: "richtext", others: "bbcode richtextlabel dialogue", about: "texto con colores, dibujos y letras que se mueven"),
+        Library(name: "text_editor", others: "textedit codeedit editor", about: "campo de texto grande, con selección y colores"),
+        Library(name: "video", others: "movie webcam camera_feed", about: "películas y cámara web"),
+        Library(name: "drawing", others: "shapes vector2d gradient", about: "figuras suaves, sombras, degradados, estelas y máscaras"),
+        Library(name: "svg", others: "vector", about: "dibujos SVG de cualquier tamaño"),
+        Library(name: "atlas", others: "spriteatlas spritesheet aseprite", about: "juntar dibujos en una lámina y leer Aseprite"),
+        Library(name: "desktop", others: "tray notification clipboard cursor battery", about: "íconos, avisos, pantallas y lo demás del sistema"),
+        Library(name: "shaping", others: "bidi arabic harfbuzz", about: "árabe, hebreo y dónde cortar una línea en cada idioma"),
+        Library(name: "effects2d", others: "transition flash laser lightning", about: "rayos, láseres, ondas, destellos y cambios de escena"),
+        Library(name: "normal_lighting2d", others: "normalmap2d", about: "luz con relieve en dibujos 2D"),
+    ]),
+    Group(name: "3D", libraries: [
+        Library(name: "render3d", others: "opengl scene3d renderer camera3d", about: "dibujar en 3D: luces, sombras, materiales y niebla"),
+        Library(name: "mesh", others: "meshes geometry3d obj", about: "figuras y terrenos en 3D"),
+        Library(name: "model3d", others: "gltf glb model skeleton3d", about: "personajes y objetos de Blender, con animaciones"),
+        Library(name: "physics3d", others: "rigidbody3d physicsbody3d", about: "física 3D: choques, uniones, personajes y autos"),
+        Library(name: "particles3d", others: "particles_3d", about: "partículas en 3D: fuego, humo, chispas, lluvia"),
+        Library(name: "terrain", others: "heightmap landscape", about: "terrenos que se esculpen, se pintan y se pueblan"),
+        Library(name: "softbody", others: "cloth rope jelly", about: "telas, cuerdas y cuerpos blandos"),
+        Library(name: "csg", others: "boolean carve", about: "restar, unir y partir cuerpos"),
+        Library(name: "light_baker", others: "lightmap baking", about: "luz calculada de antemano"),
+        Library(name: "shader", others: "shaders glsl postprocess effects", about: "efectos: brillo, desenfoque, pantalla vieja, o propios"),
+        Library(name: "post", others: "postprocessing bloom ssao tonemapping dof", about: "efectos de cine: brillo, enfoque, reflejos y colores"),
+        Library(name: "sky", others: "skybox weather daynight", about: "día y noche, nubes, estrellas y clima"),
+        Library(name: "mesh_tools", others: "decimate simplify uv bevel subdivide", about: "quitar triángulos, biselar, redondear y desdoblar mallas"),
+        Library(name: "voxel", others: "minecraft marching_cubes", about: "mundos de cubos y superficies suaves"),
+        Library(name: "lines3d", others: "linerenderer trailrenderer", about: "líneas y estelas en 3D"),
+        Library(name: "scene3d", others: "node3d transform", about: "objetos 3D unos dentro de otros"),
+        Library(name: "camera3d", others: "cinemachine springarm3d", about: "cámaras que siguen, orbitan y hacen tomas"),
+        Library(name: "curves", others: "spline path3d", about: "curvas y caminos en 3D"),
+        Library(name: "water", others: "ocean river lake", about: "mares con olas, lagos y ríos"),
+        Library(name: "foliage", others: "speedtree trees grass", about: "árboles hechos por código y pasto que se pisa"),
+        Library(name: "text3d", others: "textmesh label3d", about: "letras con grosor"),
+        Library(name: "panel3d", others: "worldspace_ui subviewport", about: "menús y pantallas dentro del mundo"),
+        Library(name: "portal", others: "teleport", about: "puertas que dejan ver otro lugar"),
+        Library(name: "gpu_particles", others: "gpuparticles3d vfxgraph", about: "cientos de miles de partículas en la tarjeta de video"),
+        Library(name: "shader_graph", others: "shadergraph visualshader", about: "efectos armados con piezas, sin escribir código"),
+        Library(name: "compute", others: "computeshader gpgpu", about: "cuentas enormes en la tarjeta de video"),
+        Library(name: "lightmap", others: "lightmapping baked gi", about: "la luz calculada de antemano, en una imagen"),
+        Library(name: "raytracer", others: "path tracing raytracing render", about: "luz rayo por rayo, para portadas"),
+        Library(name: "gltf_export", others: "glb gltfdocument exporter", about: "guardar modelos en glTF"),
+        Library(name: "fbx", others: "autodesk maya mixamo ufbx", about: "abrir modelos FBX"),
+        Library(name: "vr", others: "xr openxr virtual reality headset quest", about: "realidad virtual con visores"),
+        Library(name: "augmented", others: "ar foundation aruco marker", about: "cosas en 3D sobre una hoja impresa"),
+    ]),
+    Group(name: "Sonido", libraries: [
+        Library(name: "audio", others: "sound music mixer aullido", about: "efectos y música WAV, OGG y MP3, canales y micrófono"),
+        Library(name: "music", others: "playlist adaptive", about: "música por capas, listas y ritmo"),
+        Library(name: "subtitles", others: "captions srt vtt", about: "subtítulos que siguen a la voz"),
+        Library(name: "sequencer", others: "midi soundfont tracker", about: "música con notas, patrones y archivos MIDI"),
+        Library(name: "speech", others: "tts text_to_speech", about: "leer textos en voz alta y voces inventadas"),
+        Library(name: "voice_commands", others: "speech_recognition", about: "entender palabras que se le enseñaron"),
+        Library(name: "voice_chat", others: "voip opus", about: "hablar entre jugadores"),
+        Library(name: "fourier", others: "fft dsp", about: "de qué frecuencias está hecho un sonido"),
+    ]),
+    Group(name: "Mundo y movimiento", libraries: [
+        Library(name: "scene", others: "node tree gameobject", about: "árbol de objetos: padres, hijos y grupos"),
+        Library(name: "physics2d", others: "physics rigidbody collision golem", about: "física 2D: choques, uniones y rayos"),
+        Library(name: "navigation", others: "navmesh pathfinding agent", about: "caminos por zonas y campos de flechas"),
+        Library(name: "animation", others: "animator skeleton ik", about: "momentos clave, mezclas y esqueletos"),
+        Library(name: "tween", others: "ease easing bruma", about: "transiciones suaves"),
+        Library(name: "geometry", others: "vec vector vector2 vector3 transform quaternion matrix rect vuelo espejo", about: "posiciones, figuras, giros y matrices en 2D y 3D"),
+        Library(name: "grid", others: "astar map laberinto", about: "mapas de casillas y caminos"),
+        Library(name: "tilemap", others: "tiled tiles cripta", about: "mapas de casillas hechos con Tiled o LDtk"),
+        Library(name: "noise", others: "perlin simplex tormenta", about: "ruido para crear mundos"),
+    ]),
+    Group(name: "Juego", libraries: [
+        Library(name: "input", others: "controls gamepad joystick garra", about: "acciones con teclado, ratón y mandos"),
+        Library(name: "timer", others: "timers cooldown medianoche", about: "avisos después de un rato"),
+        Library(name: "state_machine", others: "states fsm statemachine metamorfosis", about: "estados de un personaje"),
+        Library(name: "random", others: "rand destino", about: "números al azar"),
+        Library(name: "savegame", others: "save playerprefs reliquia", about: "guardar y cargar partidas"),
+        Library(name: "localization", others: "translate i18n lenguas", about: "el juego en varios idiomas"),
+        Library(name: "network", others: "socket sockets multiplayer udp tcp", about: "partidas en línea, TCP y UDP, también cifradas"),
+        Library(name: "replication", others: "netcode interpolation prediction", about: "que los demás se vean moverse suave"),
+        Library(name: "websocket", others: "ws websockets", about: "hablar con navegadores y servidores web"),
+        Library(name: "port_mapping", others: "upnp nat", about: "pedirle al router que abra un puerto"),
+    ]),
+    Group(name: "Personajes", libraries: [
+        Library(name: "npc", others: "character dialogue personality alma", about: "personalidad, emociones, recuerdos y diálogo"),
+        Library(name: "behavior", others: "steering ai behaviortree instinto", about: "moverse, percibir y decidir"),
+        Library(name: "behavior_tree", others: "bt", about: "árboles de decisiones"),
+        Library(name: "behavior3d", others: "steering3d", about: "perseguir, huir y rodear en 3D"),
+        Library(name: "crowd", others: "rvo avoidance", about: "multitudes que no se chocan"),
+        Library(name: "tactics", others: "influence cover", about: "coberturas y mapas de peligro"),
+        Library(name: "schedule", others: "routine", about: "rutinas del día"),
+        Library(name: "navigation3d", others: "navmesh navigationagent3d", about: "caminos en 3D"),
+        Library(name: "neural", others: "neural network ml-agents machine learning", about: "redes que aprenden"),
+    ]),
+    Group(name: "Datos", libraries: [
+        Library(name: "json", others: "pergamino", about: "leer y escribir JSON"),
+        Library(name: "csv", others: "catacumba", about: "tablas CSV"),
+        Library(name: "xml", others: "html dinastia", about: "leer y escribir XML"),
+        Library(name: "config", others: "ini settings ritual", about: "archivos de configuración"),
+        Library(name: "compression", others: "zip gzip deflate ataud", about: "comprimir, y archivos ZIP"),
+        Library(name: "encoding", others: "base64 hex url disfraz", about: "base64, hexadecimal, direcciones web y HTML"),
+        Library(name: "set", others: "hashset aquelarre", about: "conjuntos, sin repetidos"),
+        Library(name: "deque", others: "stack cortejo", about: "filas por los dos lados"),
+        Library(name: "priority_queue", others: "queue heap linaje", about: "filas con prioridad"),
+        Library(name: "cache", others: "memoize guarida", about: "recordar lo que cuesta calcular"),
+        Library(name: "binary", others: "bytebuffer streampeer bitstream", about: "datos en pocos bytes"),
+        Library(name: "serialize", others: "serde jsonutility pickle", about: "guardar y leer cualquier valor solo"),
+        Library(name: "settings", others: "playerprefs preferences options", about: "los ajustes del jugador, que se guardan solos"),
+        Library(name: "assets", others: "resources addressables resourceloader", about: "cargar cada archivo una vez, de a poco, y ver sus cambios"),
+        Library(name: "yaml", others: "yml toml", about: "leer y escribir YAML y TOML"),
+        Library(name: "database", others: "sqlite sql", about: "bases de datos SQLite"),
+        Library(name: "mods", others: "modding workshop addons", about: "que otros agreguen cosas al juego"),
+    ]),
+    Group(name: "Textos y números", libraries: [
+        Library(name: "regex", others: "re olfato", about: "buscar con patrones"),
+        Library(name: "format", others: "fmt gala", about: "números para mostrar"),
+        Library(name: "math", others: "maths alquimia", about: "raíces, ángulos y redondeo"),
+        Library(name: "decimal", others: "money tesoro", about: "decimales exactos, para dinero"),
+        Library(name: "bigint", others: "big leviatan", about: "enteros gigantes"),
+        Library(name: "complex", others: "quimera", about: "números complejos"),
+    ]),
+    Group(name: "Sistema", libraries: [
+        Library(name: "datetime", others: "dates date stopwatch eternidad", about: "fechas, horas y cronómetros"),
+        Library(name: "path", others: "paths sendero", about: "rutas de archivos"),
+        Library(name: "filesystem", others: "folders fs directory mausoleo", about: "carpetas completas"),
+        Library(name: "arguments", others: "options argparse cli conjuro", about: "opciones con que se abre el programa"),
+        Library(name: "logging", others: "log logger cronica", about: "registro de lo que pasa"),
+        Library(name: "parallel", others: "tasks threads async thread legion", about: "hacer varias cosas a la vez"),
+        Library(name: "process", others: "subprocess esbirro", about: "abrir otros programas"),
+        Library(name: "http", others: "requests fetch cuervo", about: "pedir y enviar por internet"),
+        Library(name: "hashing", others: "hash sha256 crypto sangre", about: "huellas de datos"),
+        Library(name: "encryption", others: "cipher aes encrypt", about: "cifrar, firmar y acordar claves"),
+        Library(name: "secrets", others: "secret password sombra", about: "claves y códigos secretos"),
+    ]),
+    Group(name: "Menús y controles", libraries: [
+        Library(name: "layout", others: "anchors flex grid_container", about: "filas, columnas y cosas pegadas a una esquina"),
+        Library(name: "hud", others: "healthbar minimap toast", about: "barras de vida, minimapa, marcas, números de daño y avisos"),
+        Library(name: "charts", others: "plot graph", about: "gráficos de líneas, barras, tortas y radares"),
+        Library(name: "accessibility", others: "a11y colorblind", about: "colores para daltónicos, letras grandes y menos movimiento"),
+        Library(name: "input_actions", others: "combo buffer hold tap", about: "jugadas de lucha, botones guardados, mantener y tocar dos veces"),
+        Library(name: "input_recording", others: "replay demo", about: "grabar lo que se aprieta y repetirlo igual"),
+        Library(name: "touch_controls", others: "joystick gestures mobile", about: "palancas y botones en pantalla, y gestos"),
+        Library(name: "gyro", others: "gyroscope motion", about: "apuntar moviendo el mando"),
+        Library(name: "local_players", others: "splitscreen couch", about: "varios jugadores en la misma pantalla"),
+        Library(name: "midi_input", others: "midi keyboard piano", about: "teclados y perillas MIDI"),
+    ]),
+    Group(name: "Física", libraries: [
+        Library(name: "physics2d_kit", others: "rope2d softbody2d ragdoll2d", about: "cuerdas, gelatina, muñecos, autos y agua en 2D"),
+        Library(name: "cloth2d", others: "cape hair flag softbody2d", about: "capas, pelo y banderas que ondean, en 2D"),
+        Library(name: "physics3d_kit", others: "ragdoll fracture", about: "muñecos con fuerza, cosas que se rompen y varios núcleos"),
+        Library(name: "vehicles", others: "car plane boat wheelcollider", about: "autos con cambios, motos, barcos, aviones y helicópteros"),
+        Library(name: "fluid", others: "liquid sph", about: "líquidos hechos de gotas"),
+    ]),
+    Group(name: "Escenas y objetos", libraries: [
+        Library(name: "entities", others: "ecs", about: "miles de objetos hechos de datos"),
+        Library(name: "blueprint", others: "prefab packedscene", about: "moldes de objetos para crear copias"),
+        Library(name: "scene_file", others: "tscn", about: "escenas guardadas en archivos"),
+        Library(name: "scene_manager", others: "sceneloader", about: "cambiar de escena"),
+        Library(name: "signals", others: "events delegate", about: "avisos entre partes del juego"),
+        Library(name: "object_pool", others: "pool", about: "reutilizar objetos en vez de crearlos"),
+        Library(name: "spawner", others: "waves", about: "oleadas y aparición de objetos"),
+        Library(name: "streaming", others: "chunks world_partition", about: "cargar el mundo por pedazos"),
+        Library(name: "spatial", others: "quadtree octree", about: "encontrar rápido lo que está cerca"),
+        Library(name: "game_loop", others: "fixedupdate", about: "pasos fijos, pausa y cámara lenta"),
+        Library(name: "coroutine", others: "yield tween_sequence", about: "acciones que duran varios cuadros"),
+        Library(name: "undo", others: "undoredo", about: "deshacer y rehacer"),
+    ]),
+    Group(name: "Piezas de juego", libraries: [
+        Library(name: "health", others: "damage hp", about: "vida, escudos y daño por tipo"),
+        Library(name: "combat", others: "hitbox hurtbox", about: "golpes, defensas y retrocesos"),
+        Library(name: "stats", others: "attributes buffs", about: "fuerza, velocidad y efectos que las cambian"),
+        Library(name: "ability", others: "skills spells", about: "poderes con costo y espera"),
+        Library(name: "inventory", others: "items loot crafting", about: "mochila, equipo, botín y recetas"),
+        Library(name: "quest", others: "missions objectives", about: "misiones y objetivos"),
+        Library(name: "dialogue", others: "yarn ink", about: "conversaciones con opciones"),
+        Library(name: "turns", others: "initiative", about: "juegos por turnos"),
+        Library(name: "cards", others: "deck", about: "mazos y cartas"),
+        Library(name: "board", others: "chess match3", about: "tableros"),
+        Library(name: "rhythm", others: "beat", about: "juegos de ritmo"),
+        Library(name: "building", others: "placement", about: "construir en una cuadrícula"),
+        Library(name: "racing", others: "laps", about: "carreras, vueltas y puestos"),
+        Library(name: "platformer", others: "characterbody2d", about: "personaje de plataformas"),
+        Library(name: "topdown", others: "rpg", about: "personaje visto desde arriba"),
+        Library(name: "first_person", others: "fps charactercontroller", about: "personaje en primera y tercera persona"),
+    ]),
+    Group(name: "Mundos", libraries: [
+        Library(name: "worldgen", others: "procedural dungeon wfc", about: "islas, mazmorras y ciudades hechas por código"),
+        Library(name: "hexgrid", others: "hexagon", about: "tableros de hexágonos"),
+        Library(name: "autotile", others: "ruletile terrainset", about: "casillas que se unen solas"),
+        Library(name: "regions", others: "zones", about: "zonas y qué toca a qué"),
+        Library(name: "polygon", others: "clipper boolean2d", about: "unir, cortar y ensanchar figuras"),
+        Library(name: "lsystem", others: "grammar tracery", about: "plantas y textos que crecen con reglas"),
+    ]),
+    Group(name: "Números", libraries: [
+        Library(name: "statistics", others: "stats_math", about: "promedios, curvas y pruebas"),
+        Library(name: "simd", others: "vector intrinsics burst mathf", about: "muchas cuentas a la vez"),
+    ]),
+    Group(name: "Animación", libraries: [
+        Library(name: "animator", others: "animationtree mecanim statemachine", about: "estados, mezclas y capas de animación"),
+        Library(name: "timeline", others: "sequencer cutscene", about: "escenas en una línea de tiempo"),
+        Library(name: "skeleton2d", others: "skinnedmesh2d polygon2d", about: "personajes 2D con huesos y piel"),
+        Library(name: "spine", others: "dragonbones", about: "leer personajes de Spine y DragonBones"),
+        Library(name: "rigging3d", others: "ik retarget footik springbone rootmotion", about: "pies en el suelo, pelo, y animaciones de otro personaje"),
+        Library(name: "procedural_walk", others: "spider legs", about: "patas que caminan solas"),
+        Library(name: "lip_sync", others: "visemes", about: "bocas que siguen la voz"),
+    ]),
+    Group(name: "En línea", libraries: [
+        Library(name: "reliable", others: "udp enet reliable transport netcode", about: "mensajes rápidos que igual llegan, y probar con mala red"),
+        Library(name: "remote_calls", others: "rpc remote procedure call", about: "llamar funciones en otro equipo"),
+        Library(name: "state_sync", others: "networkvariable multiplayersynchronizer replication", about: "que el estado de la partida se copie solo"),
+        Library(name: "rollback", others: "ggpo netcode prediction", about: "volver atrás y repetir, para juegos de pelea"),
+        Library(name: "lag_compensation", others: "hit rewind", about: "que cuente el tiro que el jugador vio"),
+        Library(name: "lobby", others: "matchmaking rooms lan discovery elo", about: "salas, rivales parejos y partidas en la misma casa"),
+        Library(name: "relay", others: "nat punch hole punching stun turn", about: "conectar jugadores detrás de sus routers"),
+        Library(name: "online", others: "playfab accounts leaderboards cloud chat", about: "el servidor propio: cuentas, récords, nube y chat"),
+    ]),
+    Group(name: "Vender", libraries: [
+        Library(name: "steam", others: "steamworks achievements dlc", about: "logros, nube y expansiones de Steam"),
+        Library(name: "purchases", others: "iap store license keys", about: "lo que el jugador compró, y códigos firmados"),
+        Library(name: "ads", others: "advertisement banners rewarded", about: "anuncios propios y premios por mirarlos"),
+        Library(name: "analytics", others: "telemetry metrics", about: "cómo se juega, con permiso y sin nombres"),
+        Library(name: "reminders", others: "push local notifications", about: "avisos en el escritorio"),
+        Library(name: "splash", others: "logo intro boot", about: "los logos del comienzo"),
+        Library(name: "crash_report", others: "crash sentry bugsnag", about: "qué pasó cuando el juego se cerró solo"),
+    ]),
+    Group(name: "Revisar", libraries: [
+        Library(name: "debug_draw", others: "gizmos handles drawline", about: "dibujos para ver qué pasa por dentro"),
+        Library(name: "console", others: "cheats commands terminal", about: "una consola de órdenes dentro del juego"),
+        Library(name: "profiler", others: "fps performance", about: "en qué se va el tiempo de cada cuadro"),
+        Library(name: "inspector", others: "editor properties watch", about: "ver y cambiar valores mientras se juega"),
+        Library(name: "image_compare", others: "screenshot golden test", about: "probar que la pantalla se ve igual"),
+        Library(name: "playtest", others: "bot monkey heatmap balance", about: "jugar solo miles de veces"),
+        Library(name: "job_graph", others: "jobs dependencies tasks", about: "tareas en varios núcleos que se esperan"),
+    ]),
+    Group(name: "Medios", libraries: [
+        Library(name: "recorder", others: "video capture gif mp4 moviewriter", about: "grabar el juego en un video o GIF"),
+        Library(name: "video_convert", others: "ffmpeg webm mov", about: "usar videos en cualquier formato"),
+    ]),
+]
+
+// La biblioteca que se suele llamar `common` en otros lenguajes.
+pub fn find(common: text) -> text? {
+    for g in GROUPS { for l in g.libraries { if l.others.split(" ").contains(common) { return l.name } } }
+    return none
+}
+
+pub fn about(name: text) -> text? {
+    for g in GROUPS { for l in g.libraries { if l.name == name { return l.about } } }
+    return none
+}
+
+pub fn list_all() -> text {
+    var out = "Bibliotecas incluidas. Se usan con `import`:\n"
+    for g in GROUPS {
+        out += "\n{g.name}\n"
+        for l in g.libraries { out += "  {l.name.pad_right(20, " ")}{l.about}\n" }
+    }
+    return out
+}

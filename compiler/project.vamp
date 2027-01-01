@@ -1,0 +1,174 @@
+---
+use files, c
+import diag, tool
+---
+
+// `vampire.toml`: cómo se llama el juego, qué lleva y qué bibliotecas de otras
+// personas usa.
+
+pub let FILE = "vampire.toml"
+
+pub enum Value {
+    Text(t: text)
+    List(all: list[text])
+}
+
+// Se guarda línea por línea para no perder los comentarios de quien lo escribió.
+pub struct Project {
+    lines: list[text] = []
+
+    fn save(self, folder: text) -> none or Error { try files.write(tool.inside(folder, FILE), self.lines.join("\n") + "\n") }
+
+    // Lo que hay en una sección; `""` es lo de arriba.
+    fn section(self, name: text) -> list[(text, Value)] {
+        var now = ""
+        var out: list[(text, Value)] = []
+        for raw in self.lines {
+            let l = clean(raw)
+            if l.starts_with("[") { now = title(l) } elif now == name { if let e = entry(l) { out.push(e) } }
+        }
+        return out
+    }
+
+    fn text_of(self, section: text, name: text) -> text? {
+        for e in self.section(section) {
+            if e.0 == name { return match e.1 {
+                Text(t): t
+                List(l): l.join(", ")
+            } }
+        }
+        return none
+    }
+
+    fn list_of(self, section: text, name: text) -> list[text] {
+        for e in self.section(section) {
+            if e.0 == name { return match e.1 {
+                Text(t): [t]
+                List(l): l
+            } }
+        }
+        return []
+    }
+
+    // Cambia un valor o lo agrega. Con `none` lo quita.
+    fn change(var self, section: text, name: text, value: text?) {
+        var now = ""
+        var end = -1
+        for i in 0..len(self.lines) {
+            let l = clean(self.lines[i])
+            if l.starts_with("[") { now = title(l) }
+            if now != section or l == "" { continue }
+            end = i + 1
+            if let e = entry(l) {
+                if e.0 == name {
+                    if let v = value { self.lines[i] = "{name} = {diag.quote(v)}" } else { let gone = self.lines.remove(i) }
+                    return
+                }
+            }
+        }
+        if let v = value {
+            let line = "{name} = {diag.quote(v)}"
+            if end >= 0 { self.lines.insert(end, line) } else {
+                if len(self.lines) > 0 { self.lines.push("") }
+                if section != "" { self.lines.push("[{section}]") }
+                self.lines.push(line)
+            }
+        }
+    }
+}
+
+// El de una carpeta; vacío si no tiene.
+pub fn read(folder: text) -> Project or Error {
+    let path = tool.inside(folder, FILE)
+    if not files.exists(path) { return Project() }
+    let made = parse(try files.read(path))
+    if let e = made.error() { return Error("{path}: {e.message}") }
+    return made
+}
+
+pub fn parse(code: text) -> Project or Error {
+    let p = Project(lines: code.lines())
+    for i, raw in p.lines {
+        let l = clean(raw)
+        if l != "" and not (l.starts_with("[") and l.ends_with("]")) and entry(l) == none { return Error("línea {i + 1}: se esperaba algo como `name = \"Mi juego\"`") }
+    }
+    return p
+}
+
+fn title(l: text) -> text { return l.byte_slice(1, l.byte_count() - 1).trim() }
+
+// Una línea sin espacios ni comentario.
+fn clean(l: text) -> text {
+    var quoted = false
+    for i in 0..l.byte_count() {
+        let c = l.byte_at(i)
+        if c == 34 { quoted = not quoted } elif c == 35 and not quoted { return l.byte_slice(0, i).trim() }
+    }
+    return l.trim()
+}
+
+fn plain(t: text, others: text) -> bool {
+    for c in t.chars() {
+        let n = c.byte_at(0)
+        if not (n >= 48 and n <= 57 or n >= 65 and n <= 90 or n >= 97 and n <= 122 or n >= 128 or others.contains(c)) { return false }
+    }
+    return t != ""
+}
+
+fn quoted(given: text) -> text? {
+    let t = given.trim()
+    if t.byte_count() < 2 or not t.starts_with("\"") or not t.ends_with("\"") { return none }
+    return t.byte_slice(1, t.byte_count() - 1).replace("\\\"", "\"").replace("\\\\", "\\")
+}
+
+fn entry(l: text) -> (text, Value)? {
+    if let at = l.byte_index_of("=") {
+        var name = l.byte_slice(0, at).trim()
+        if name.starts_with("\"") and name.ends_with("\"") and name.byte_count() > 1 { name = name.byte_slice(1, name.byte_count() - 1) }
+        if not plain(name, "_-.") { return none }
+        let v = l.byte_slice(at + 1, l.byte_count()).trim()
+        if v.starts_with("[") and v.ends_with("]") {
+            var all: list[text] = []
+            for part in v.byte_slice(1, v.byte_count() - 1).split(",") { if part.trim() != "" { if let t = quoted(part) { all.push(t) } else { return none } } }
+            return (name, Value.List(all))
+        }
+        if let t = quoted(v) { return (name, Value.Text(t)) }
+        // Los números y los sí o no se guardan sin comillas.
+        if plain(v, "._-") { return (name, Value.Text(v)) }
+    }
+    return none
+}
+
+// La carpeta del proyecto: la más cercana hacia arriba que tenga un archivo
+// `vampire.toml`, o la misma si ninguna tiene.
+pub fn root(folder: text) -> text {
+    let start = if folder == "" { "." } else { folder }
+    var now = tool.whole(start)
+    while true {
+        if files.exists(tool.inside(now, FILE)) { return now }
+        let up = tool.folder(now)
+        let next = if up.byte_count() > 1 { up.byte_slice(0, up.byte_count() - 1) } else { up }
+        if next == now or next == "" { return start }
+        now = next
+    }
+    return start
+}
+
+test "conserva lo que hay" {
+    var p = try parse("# mi juego\nname = \"La # cueva\" # nombre\nversion = 1.2\nfiles = [\"arte\", \"sonidos\"]\n\n[packages]\nuno = \"a/b\"\n")
+    assert p.text_of("", "name") == "La # cueva"
+    assert p.text_of("", "version") == "1.2"
+    assert p.list_of("", "files") == ["arte", "sonidos"]
+    p.change("packages", "dos", "c/d")
+    p.change("packages", "uno", "e\"f")
+    p.change("", "author", "Ana")
+    p.change("export", "id", "x")
+    assert p.section("packages") == [("uno", Value.Text("e\"f")), ("dos", Value.Text("c/d"))]
+    assert p.text_of("", "author") == "Ana"
+    assert p.text_of("export", "id") == "x"
+    assert p.lines[0] == "# mi juego"
+    p.change("packages", "uno", none)
+    assert len(p.section("packages")) == 1
+    assert parse("hola").error() != none
+    assert parse("a = [1, x y]").error() != none
+}

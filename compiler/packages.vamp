@@ -1,0 +1,224 @@
+---
+use files, c
+import builtins, lexer, load, parser, project, tool
+---
+
+// Bibliotecas de otras personas. Viven en repositorios de git: `vampire add
+// ana/cuevas` las baja a `packages/cuevas`, y desde ahí se importan por su nombre.
+// En `vampire.toml` queda anotado de dónde salió cada una y su versión exacta.
+
+let FOLDER = "packages"
+
+fn is_letter(n: int) -> bool { return n >= 65 and n <= 90 or n >= 97 and n <= 122 or n >= 128 or n == 95 }
+
+// Un nombre que se puede importar. También evita que el archivo de proyecto de otra
+// persona escriba fuera de `packages`.
+fn is_word(t: text) -> bool {
+    for i in 0..t.byte_count() {
+        let n = t.byte_at(i)
+        if not is_letter(n) and not (i > 0 and n >= 48 and n <= 57) { return false }
+    }
+    return t != ""
+}
+
+// Las que están anotadas en el proyecto: su nombre y de dónde salen.
+fn listed(p: project.Project) -> list[(text, text)] or Error {
+    var out: list[(text, text)] = []
+    for e in p.section(FOLDER) {
+        if not is_word(e.0) { return Error("`{e.0}` no sirve como nombre de biblioteca") }
+        match e.1 {
+            Text(from): out.push((e.0, from))
+            List(l): return Error("`{e.0}` no sirve como nombre de biblioteca")
+        }
+    }
+    return out
+}
+
+struct Origin {
+    // `https://github.com/ana/cuevas`
+    url: text
+    name: text
+    // Una versión o una rama, o nada.
+    version: text
+}
+
+// Separa por la última aparición de `mark`.
+fn cut(t: text, mark: int) -> (text, text)? {
+    var i = t.byte_count() - 1
+    while i >= 0 and t.byte_at(i) != mark { i -= 1 }
+    if i < 0 { return none }
+    return (t.byte_slice(0, i), t.byte_slice(i + 1, t.byte_count()))
+}
+
+fn without(t: text, end: text) -> text { return if t.ends_with(end) { t.byte_slice(0, t.byte_count() - end.byte_count()) } else { t } }
+
+fn origin(t: text) -> Origin or Error {
+    var place = t
+    var version = ""
+    var has_version = false
+    if let (p, v) = cut(t, 64) { if p != "" and not p.ends_with("//git") {
+        place = p
+        version = v
+        has_version = true
+    } }
+    while place.ends_with("/") { place = without(place, "/") }
+    place = without(place, ".git")
+    var name = place.replace(":", "/").split("/").last() ?? ""
+    // Los nombres de repositorios pueden llevar cosas que un `import` no.
+    if name.starts_with("vampire-") { name = name.byte_slice(8, name.byte_count()) }
+    name = without(name, ".vamp").replace("-", "_").replace(".", "_")
+    let steps = len(place.split("/")) - 1
+    var url = place
+    if not (place.contains("://") or place.starts_with(".") or tool.is_absolute(place)) {
+        if steps == 1 { url = "https://github.com/{place}" } elif steps == 2 { url = "https://{place}" } else { return Error("`{t}` no dice de dónde bajarla; escribe por ejemplo `vampire add ana/cuevas`") }
+    }
+    // Lo que empieza con un guion lo tomaría git como una opción.
+    if url.starts_with("-") or has_version and (version == "" or version.starts_with("-")) { return Error("`{t}` no es un nombre válido") }
+    if not is_word(name) { return Error("`{name}` no sirve como nombre para importar; el repositorio tiene que llevar letras y números") }
+    return Origin(url: url, name: name, version: version)
+}
+
+fn git(folder: text, all: list[text]) -> text or Error {
+    // Sin preguntar claves: si es privado y no hay permiso, falla y listo.
+    let (code, out) = tool.open("git", ["-c", "credential.interactive=false", "-c", "core.askPass=true", "-C", folder] + all)
+    if code < 0 { return Error("hace falta git: {out}") }
+    if code > 0 { return Error(out.trim()) }
+    return out.trim()
+}
+
+// Baja una versión a una carpeta y entrega cuál quedó exactamente.
+fn fetch(url: text, version: text, to: text) -> text or Error {
+    let parent = tool.folder(to)
+    try files.make_folder(parent)
+    let temp = "{parent}.bajando-{tool.process_number()}"
+    let made = bring(url, version, to, parent, temp)
+    if files.exists(temp) { try tool.delete_folder(temp) }
+    return made
+}
+
+fn bring(url: text, version: text, to: text, parent: text, temp: text) -> text or Error {
+    let a = try git(parent, ["init", "-q", tool.name_of(temp)])
+    // Git lo lee desde la carpeta nueva: una ruta corta hay que escribirla entera.
+    let from = if url.starts_with(".") { tool.whole(url) } else { url }
+    let b = try git(temp, ["fetch", "-q", "--depth", "1", from, if version == "" { "HEAD" } else { version }])
+    let c = try git(temp, ["checkout", "-q", "FETCH_HEAD"])
+    let commit = try git(temp, ["rev-parse", "HEAD"])
+    // La historia no hace falta, y así tu propio git no la ve como otro repositorio.
+    try tool.delete_folder(temp + "/.git")
+    if files.exists(to) { try tool.delete_folder(to) }
+    try files.move(temp, to)
+    return commit
+}
+
+// Los permisos que piden sus archivos.
+fn permissions(folder: text) -> list[text] or Error {
+    var out: list[text] = []
+    for path in try tool.all_files(folder) {
+        if not path.ends_with(".vamp") { continue }
+        if let m = load.parse(files.read(path) ?? "", 0, parser.Target(os: tool.HOST, release: false), false) { for u in m.uses { if not out.contains(u.text) { out.push(u.text) } } }
+    }
+    return out.sorted()
+}
+
+pub fn add(all: list[text]) -> none or Error {
+    if len(all) == 0 { return Error("falta decir cuál; por ejemplo `vampire add ana/cuevas` o `vampire add ana/cuevas@1.2`") }
+    let here = project.root("")
+    var p = try project.read(here)
+    for a in all {
+        let o = try origin(a)
+        if tool.is_library(o.name) { return Error("`{o.name}` ya es una biblioteca de Vampire; ese nombre no se puede usar") }
+        let to = tool.inside(here, "{FOLDER}/{o.name}")
+        // Una carpeta que alguien hizo a mano no se pisa.
+        if files.exists(to) and not (try listed(p)).any((l) => l.0 == o.name) { return Error("ya existe `{to}`, y no la puso `vampire add`; cámbiale el nombre") }
+        let got = fetch(o.url, o.version, to)
+        if let e = got.error() { return Error("no se pudo bajar `{o.url}`: {e.message}") }
+        let commit = got ?? ""
+        if not files.exists("{to}/{o.name}.vamp") {
+            try tool.delete_folder(to)
+            return Error("`{o.url}` no es una biblioteca de Vampire: le falta el archivo `{o.name}.vamp`")
+        }
+        let version = if o.version == "" { "" } else { "@" + o.version }
+        p.change(FOLDER, o.name, "{o.url}{version}#{commit}")
+        try p.save(here)
+        print("Listo: `import {o.name}`")
+        let uses = try permissions(to)
+        if len(uses) > 0 {
+            let told = uses.map((u) => {
+                if let known = builtins.PERMISSIONS.find((k) => k.0 == u) { return "{u} ({known.1})" }
+                return u
+            })
+            print("Pide permiso para: {told.join(", ")}")
+        }
+        // Lo que ella misma necesita.
+        for (name, from) in try listed(try project.read(to)) {
+            if files.is_folder(tool.inside(here, "{FOLDER}/{name}")) { continue }
+            try restore(here, name, from)
+            p.change(FOLDER, name, from)
+            try p.save(here)
+            print("También trajo `{name}`")
+        }
+    }
+}
+
+// Baja la versión exacta que está anotada.
+fn restore(here: text, name: text, from: text) -> none or Error {
+    let (place, commit) = cut(from, 35) ?? (from, "")
+    let o = try origin(place)
+    let got = fetch(o.url, if commit != "" { commit } else { o.version }, tool.inside(here, "{FOLDER}/{name}"))
+    if let e = got.error() { return Error("no se pudo bajar `{name}` de `{o.url}`: {e.message}") }
+    if commit != "" and got ?? "" != commit { return Error("`{name}` cambió: se esperaba la versión {commit} y llegó {got ?? ""}") }
+}
+
+// Baja todo lo que está en `vampire.toml` y no está en el equipo.
+pub fn install() -> none or Error {
+    let here = project.root("")
+    var count = 0
+    for (name, from) in try listed(try project.read(here)) {
+        if files.exists(tool.inside(here, "{FOLDER}/{name}/{name}.vamp")) { continue }
+        try restore(here, name, from)
+        print("Listo: {name}")
+        count += 1
+    }
+    if count == 0 { print("No falta nada.") }
+}
+
+pub fn remove_all(all: list[text]) -> none or Error {
+    let here = project.root("")
+    var p = try project.read(here)
+    for name in all {
+        if not (try listed(p)).any((l) => l.0 == name) { return Error("`{name}` no está entre las bibliotecas de este proyecto") }
+        p.change(FOLDER, name, none)
+        try p.save(here)
+        let to = tool.inside(here, "{FOLDER}/{name}")
+        if files.exists(to) { try tool.delete_folder(to) }
+        print("Listo: se quitó `{name}`")
+    }
+}
+
+// Vuelve a bajar todas, en su última versión.
+pub fn update() -> none or Error {
+    let here = project.root("")
+    var p = try project.read(here)
+    for (name, from) in try listed(p) {
+        let (place, before) = cut(from, 35) ?? (from, "")
+        let o = try origin(place)
+        let got = fetch(o.url, o.version, tool.inside(here, "{FOLDER}/{name}"))
+        if let e = got.error() { return Error("no se pudo bajar `{name}`: {e.message}") }
+        let now = got ?? ""
+        if now == before { print("{name}: ya estaba al día") } else {
+            p.change(FOLDER, name, "{place}#{now}")
+            try p.save(here)
+            print("{name}: actualizada")
+        }
+    }
+}
+
+test "de dónde sale cada una" {
+    assert (try origin("ana/cuevas")).url == "https://github.com/ana/cuevas"
+    assert (try origin("gitlab.com/ana/vampire-mas-cuevas.git@1.2")).name == "mas_cuevas"
+    assert (try origin("gitlab.com/ana/cuevas@1.2")).version == "1.2"
+    assert (try origin("../cuevas")).url == "../cuevas"
+    assert (try origin("ssh://git@host/a/b")).version == ""
+    assert origin("cuevas").error() != none
+    assert origin("ana/cuevas@-x").error() != none
+}

@@ -344,7 +344,7 @@ fn in_html(pages: &[Page], title: &str) -> String {
     }
     // Un `</script>` dentro de un comentario cerraría la página.
     let index = index.join(",").replace("</", "<\\/");
-    include_str!("doc.html")
+    include_str!("../lib/extra/doc.html")
         .replace("{title}", title)
         .replace("{menu}", &menu)
         .replace("{index}", &index)

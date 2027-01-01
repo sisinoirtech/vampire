@@ -1,0 +1,41 @@
+---
+use files, c
+import tool
+---
+
+// Lo que acompaña a un juego terminado: sus archivos dentro del ejecutable.
+
+// Los archivos de unas carpetas, con el nombre que usa el juego para pedirlos, y dónde
+// están. Las rutas parten de la carpeta del programa.
+pub fn collect(folder: text, with: list[text]) -> list[(text, text)] or Error {
+    var out: list[(text, text)] = []
+    for name in with {
+        let path = if tool.is_absolute(name) { name } else { tool.inside(folder, name) }
+        if not files.exists(path) { return Error("no existe `{path}`") }
+        if tool.is_absolute(name) or name.replace("\\", "/").split("/").contains("..") { return Error("`{name}` tiene que estar en la carpeta del programa") }
+        let all = if files.is_folder(path) { try tool.all_files(path) } else { [path] }
+        for f in all {
+            let inner = f.byte_slice(folder.byte_count(), f.byte_count()).replace("\\", "/").split("/").filter((p) => p != "." and p != "").join("/")
+            if not out.any((o) => o.0 == inner) { out.push((inner, f)) }
+        }
+    }
+    return out.sorted_by((o) => o.0)
+}
+
+// El programa con los archivos al final; los lee `lib/asset.h`.
+pub fn append(program: list[byte], all: list[(text, text)]) -> list[byte] or Error {
+    var out = program
+    var index: list[byte] = []
+    for (name, path) in all {
+        let data = try files.read_bytes(path)
+        index += number(len(out)) + number(len(data)) + number(name.byte_count())
+        for b in name.bytes() { index.push(byte(b)) }
+        for b in data { out.push(byte(b)) }
+    }
+    let at = len(out)
+    out += index + number(at) + number(len(index))
+    for b in "VAMPPACK".bytes() { out.push(byte(b)) }
+    return out
+}
+
+fn number(n: int) -> list[byte] { return [0, 8, 16, 24, 32, 40, 48, 56].map((i) => byte(n >> i & 255)) }

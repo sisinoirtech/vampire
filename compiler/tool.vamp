@@ -1,0 +1,193 @@
+---
+use files, c
+---
+
+// Lo que usan todos los comandos de la herramienta.
+
+extern "process.c" {
+    fn proc_start()
+    fn proc_word(word: text)
+    fn proc_run() -> int
+    fn proc_spawn() -> bool
+    fn proc_output() -> text
+    fn proc_problem() -> text
+    fn proc_error(t: text)
+    fn proc_say(t: text)
+    fn proc_flush()
+    fn proc_leave(code: int)
+    fn proc_where() -> text
+    fn proc_number() -> int
+    fn proc_folder() -> text
+    fn proc_env(name: text) -> text
+    fn proc_input(size: int) -> text
+}
+
+// En qué sistema corre esta herramienta.
+pub let HOST = host()
+
+fn host() -> text {
+    when windows { return "windows" }
+    return "linux"
+}
+
+pub fn fail(why: text) {
+    unsafe { proc_error("error: {why}\n") }
+    leave(1)
+}
+
+pub fn leave(code: int) { unsafe { proc_leave(code) } }
+
+// Escribe por donde van los errores.
+pub fn complain(t: text) { unsafe { proc_error(t) } }
+
+// Escribe por la salida, sin agregar un salto de línea.
+pub fn say(t: text) { unsafe { proc_say(t) } }
+
+pub fn variable(name: text) -> text { unsafe { return proc_env(name) } }
+
+pub fn flush() { unsafe { proc_flush() } }
+
+// Dónde está esta herramienta.
+pub fn me() -> text { unsafe { return proc_where() } }
+
+pub fn process_number() -> int { unsafe { return proc_number() } }
+
+// Lo que llega por la entrada, sin esperar a que haya `size` bytes. Vacío si se
+// terminó.
+pub fn input_part(size: int) -> text { unsafe { return proc_input(size) } }
+
+pub fn all_input() -> text {
+    var out = ""
+    while true {
+        let part = input_part(65536)
+        if part == "" { return out }
+        out += part
+    }
+}
+
+// Ejecuta un programa. Entrega con qué terminó, o -1 si no se pudo abrir, y lo que
+// escribió.
+pub fn open(program: text, arguments: list[text]) -> (int, text) {
+    unsafe {
+        proc_start()
+        proc_word(program)
+        for a in arguments { proc_word(a) }
+        let code = proc_run()
+        return (code, if code < 0 { proc_problem() } else { proc_output() })
+    }
+}
+
+// Lo abre y no lo espera.
+pub fn start(program: text, arguments: list[text]) -> bool {
+    unsafe {
+        proc_start()
+        proc_word(program)
+        for a in arguments { proc_word(a) }
+        return proc_spawn()
+    }
+}
+
+// ---- Rutas ----
+
+fn is_slash(b: int) -> bool { return b == 47 or b == 92 }
+
+// La carpeta de un archivo, con su barra al final.
+pub fn folder(path: text) -> text {
+    var i = path.byte_count()
+    while i > 0 and not is_slash(path.byte_at(i - 1)) { i -= 1 }
+    return path.byte_slice(0, i)
+}
+
+// El nombre, sin su carpeta.
+pub fn name_of(path: text) -> text { return path.byte_slice(folder(path).byte_count(), path.byte_count()) }
+
+// El nombre, sin su terminación.
+pub fn stem(path: text) -> text {
+    let name = name_of(path)
+    var i = name.byte_count() - 1
+    while i > 0 and name.byte_at(i) != 46 { i -= 1 }
+    return if i > 0 { name.byte_slice(0, i) } else { name }
+}
+
+// Una ruta dentro de una carpeta.
+pub fn inside(folder: text, name: text) -> text {
+    if folder == "" { return name }
+    return if is_slash(folder.byte_at(folder.byte_count() - 1)) { folder + name } else { "{folder}/{name}" }
+}
+
+pub fn is_absolute(path: text) -> bool { return is_slash(path.byte_at(0)) or path.byte_at(1) == 58 }
+
+// La ruta entera, sin `.` ni `..`.
+pub fn whole(path: text) -> text {
+    var here = ""
+    unsafe { here = proc_folder() }
+    let full = (if is_absolute(path) { path } else { inside(here, path) }).replace("\\", "/")
+    var parts: list[text] = []
+    for p in full.split("/") { if p == ".." { if len(parts) > 1 { let gone = parts.remove(len(parts) - 1) } } elif p != "." and (p != "" or len(parts) == 0) { parts.push(p) } }
+    return if len(parts) == 1 { parts[0] + "/" } else { parts.join("/") }
+}
+
+// Los archivos de una carpeta y de las que tiene dentro. Sin los ocultos, que son del
+// sistema o del editor.
+pub fn all_files(path: text) -> list[text] or Error {
+    var out: list[text] = []
+    for name in (try files.list(path)).sorted() {
+        if name.starts_with(".") { continue }
+        let inner = inside(path, name)
+        if files.is_folder(inner) { out += try all_files(inner) } else { out.push(inner) }
+    }
+    return out
+}
+
+// Borra una carpeta con todo lo que tiene dentro.
+pub fn delete_folder(path: text) -> none or Error {
+    for name in try files.list(path) {
+        let inner = inside(path, name)
+        if files.is_folder(inner) { try delete_folder(inner) } else { try files.delete(inner) }
+    }
+    try files.delete(path)
+}
+
+// Dónde están las bibliotecas: junto al programa, o donde diga `VAMPIRE_LIB`.
+pub fn library() -> text {
+    var here = ""
+    unsafe { here = folder(proc_where()) }
+    let given = variable("VAMPIRE_LIB")
+    if given != "" { return given }
+    for place in ["{here}lib", "{here}../lib"] { if files.exists("{place}/texts.vamp") { return place } }
+    fail("no se encontraron las bibliotecas; tienen que estar en `{here}lib`")
+    return ""
+}
+
+// Un archivo que viene con Vampire, como la guía: está al lado de `lib`.
+pub fn bundled(name: text) -> text or Error { return try files.read("{library()}/../{name}") }
+
+pub fn is_library(name: text) -> bool { return name != "lists" and name != "texts" and files.exists("{library()}/{name}.vamp") }
+
+// Lo que se guarda para no repetir trabajo.
+pub fn cache() -> text {
+    let own = variable("VAMPIRE_CACHE_DIR")
+    let home = variable(if HOST == "windows" { "LOCALAPPDATA" } else { "HOME" })
+    return if own != "" { own } elif home != "" { home + "/.cache/vampire" } else { "/tmp/vampire" }
+}
+
+// ---- Opciones ----
+
+// Saca de la lista el valor que sigue a `name`.
+pub fn option(all: list[text], name: text, missing: text) -> (list[text], text?) {
+    for i, a in all {
+        if a != name { continue }
+        if i + 1 == len(all) { fail(missing) }
+        return (all.slice(0, i) + all.slice(i + 2, len(all)), all[i + 1])
+    }
+    return (all, none)
+}
+
+pub fn only_file(all: list[text]) -> text {
+    if len(all) > 1 { fail("este comando recibe un solo archivo") }
+    if len(all) == 0 { return "main.vamp" }
+    // La carpeta de un juego vale por su archivo principal.
+    return if files.exists("{all[0]}/main.vamp") { "{all[0]}/main.vamp" } else { all[0] }
+}
+
+pub fn human(t: float) -> text { return if t < 0.01 { "{int(t * 1000000) ?? 0} µs" } else { "{int(t * 1000) ?? 0} ms" } }

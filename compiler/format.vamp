@@ -1,0 +1,233 @@
+// `vampire format`: ordena los espacios y las sangrías sin cambiar lo que hace el
+// código. Respeta los saltos de línea de quien lo escribió.
+
+enum Kind {
+    Word
+    Number
+    Text
+    Sign
+    Comment
+}
+
+// Una pieza de una línea, y los espacios que tenía antes.
+struct Piece {
+    text_: text
+    gap: int
+    kind: Kind
+}
+
+let SIGNS = ["..=", "<<=", ">>=", "??=", "->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "??", "?.", "..", "<<", ">>"]
+// Los que van siempre con un espacio a cada lado.
+let BINARY = flags(["<<=", ">>=", "??=", "->", "=>", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "|=", "&=", "^=", "??", "<<", ">>", "=", "+", "*", "/", "%", "<", ">", "|", "&", "^"])
+// Después de estas palabras empieza un valor: un `-` es de un número negativo.
+let BEFORE_VALUE = flags(["return", "in", "and", "or", "not", "if", "elif", "else", "while", "match", "yield", "try", "for", "let", "var", "defer"])
+let MARKS = "\"\"\""
+
+fn flags(all: list[text]) -> dict[text, bool] {
+    var out: dict[text, bool] = []
+    for a in all { out[a] = true }
+    return out
+}
+
+fn closes(t: text) -> bool { return t == "}" or t == ")" or t == "]" }
+
+// El código ordenado.
+pub fn format(source: text) -> text {
+    var out = ""
+    // De cada cosa abierta, cuántas sangrías tenía la línea donde se abrió.
+    var open: list[int] = []
+    var inside_text = false
+    var blank = false
+    var carry = false
+    // Si lo último escrito, sin contar espacios, es un `{`.
+    var opened = false
+    for raw in source.replace("\r\n", "\n").split("\n") {
+        if inside_text {
+            // Lo que va dentro de un texto de varias líneas no se toca.
+            if let end = raw.byte_index_of(MARKS) {
+                out += raw.byte_slice(0, end + 3)
+                let (pieces, more) = split(raw.byte_slice(end + 3, raw.byte_count()))
+                inside_text = more
+                let level = if len(open) > 0 { open[len(open) - 1] + 1 } else { 0 }
+                for p in pieces { open = count(p, open, level) }
+                out += write(pieces, true) + "\n"
+                carry = false
+                opened = out.trim_end().ends_with("\{")
+            } else { out += raw + "\n" }
+            continue
+        }
+        let line = raw.trim()
+        if line == "" {
+            blank = out != ""
+            continue
+        }
+        let (pieces, more) = split(line)
+        // Las que cierran al comienzo van a la altura de quien las abrió.
+        var depth = if len(open) > 0 { open[len(open) - 1] + 1 } else { 0 }
+        var left = len(open)
+        for p in pieces {
+            if p.kind != Kind.Sign or not closes(p.text_) { break }
+            left = max(left - 1, 0)
+            depth = if left < len(open) { open[left] } else { 0 }
+        }
+        let first = pieces[0]
+        let t = first.text_
+        let is_close = first.kind == Kind.Sign and closes(t)
+        var follows = carry or first.kind == Kind.Sign and (t == "." or t == "?." or t == "+" or t == "*" or t == "/" or t == "??" or t == "|") or first.kind == Kind.Word and (t == "and" or t == "or")
+        // Un `else` que sigue un valor de la línea anterior.
+        if first.kind == Kind.Word and (t == "elif" or t == "else") and raw.byte_count() - raw.trim_start().byte_count() > depth * 4 { follows = true }
+        // Una línea vacía separa, pero no al abrir ni al cerrar.
+        if blank and not is_close and not opened { out += "\n" }
+        blank = false
+        let steps = if follows and not is_close { depth + 1 } else { depth }
+        let made = write(pieces, false)
+        out += "    ".repeat(steps) + made + "\n"
+        opened = made.trim_end().ends_with("\{")
+        for p in pieces { open = count(p, open, steps) }
+        inside_text = more
+        // Una línea que termina en un signo sigue en la próxima.
+        carry = false
+        for p in pieces { if p.kind != Kind.Comment { carry = p.kind == Kind.Sign and BINARY.contains(p.text_) and p.text_ != ">" or p.text_ == "and" or p.text_ == "or" } }
+    }
+    return out
+}
+
+fn count(p: Piece, open: list[int], level: int) -> list[int] {
+    if p.kind != Kind.Sign { return open }
+    let t = p.text_
+    if t == "\{" or t == "(" or t == "[" { return open + [level] }
+    return if closes(t) { open.slice(0, max(len(open) - 1, 0)) } else { open }
+}
+
+fn is_digit(c: int) -> bool { return c >= 48 and c <= 57 }
+
+fn is_letter(c: int) -> bool { return c >= 97 and c <= 122 or c >= 65 and c <= 90 }
+
+fn has(line: text, at: int, mark: text) -> bool {
+    for i in 0..mark.byte_count() { if line.byte_at(at + i) != mark.byte_at(i) { return false } }
+    return true
+}
+
+// Separa una línea en piezas. `true` si termina dentro de un texto de varias líneas.
+fn split(line: text) -> (list[Piece], bool) {
+    let n = line.byte_count()
+    var pieces: list[Piece] = []
+    var i = 0
+    while i < n {
+        let start = i
+        while line.byte_at(i) == 32 or line.byte_at(i) == 9 { i += 1 }
+        let gap = i - start
+        if i >= n { break }
+        let from = i
+        let c = line.byte_at(i)
+        var kind = Kind.Sign
+        if c == 47 and line.byte_at(i + 1) == 47 {
+            kind = Kind.Comment
+            i = n
+        } elif has(line, i, MARKS) {
+            kind = Kind.Text
+            i += 3
+            while i < n and not has(line, i, MARKS) { i += 1 }
+            if i >= n {
+                pieces.push(Piece(text_: line.byte_slice(from, n), gap: gap, kind: kind))
+                return (pieces, true)
+            }
+            i += 3
+        } elif c == 34 {
+            kind = Kind.Text
+            i = end_of_text(line, i)
+        } elif is_digit(c) {
+            kind = Kind.Number
+            while i < n and (is_digit(line.byte_at(i)) or is_letter(line.byte_at(i)) or line.byte_at(i) == 95 or is_point(line, i) or is_power(line, from, i)) { i += 1 }
+        } elif is_letter(c) or c == 95 or c >= 128 {
+            kind = Kind.Word
+            while i < n and (is_digit(line.byte_at(i)) or is_letter(line.byte_at(i)) or line.byte_at(i) == 95 or line.byte_at(i) >= 128) { i += 1 }
+        } elif has(line, i, "---") { i += 3 } else {
+            var size = 1
+            if size == 1 { for s in SIGNS { if has(line, i, s) {
+                size = s.byte_count()
+                break
+            } } }
+            i += size
+        }
+        pieces.push(Piece(text_: line.byte_slice(from, i), gap: gap, kind: kind))
+    }
+    return (pieces, false)
+}
+
+// El punto de `1.5`, pero no los de `1..5` ni el de `1.max(2)`.
+fn is_point(t: text, i: int) -> bool { return t.byte_at(i) == 46 and is_digit(t.byte_at(i + 1)) and t.byte_at(i - 1) != 46 }
+
+// El signo de `1e-5`.
+fn is_power(t: text, from: int, i: int) -> bool {
+    let c = t.byte_at(i)
+    if c != 45 and c != 43 { return false }
+    let before = t.byte_at(i - 1)
+    return (before == 101 or before == 69) and not has(t, from, "0x") and is_digit(t.byte_at(i + 1))
+}
+
+// Dónde termina un texto, contando los textos dentro de sus `{ }`.
+fn end_of_text(t: text, start: int) -> int {
+    var i = start + 1
+    var depth = 0
+    while i < t.byte_count() {
+        let c = t.byte_at(i)
+        if c == 92 and depth == 0 { i += 1 } elif c == 34 {
+            if depth == 0 { return i + 1 }
+            i = end_of_text(t, i)
+            continue
+        } elif c == 123 { depth += 1 } elif c == 125 and depth > 0 { depth -= 1 }
+        i += 1
+    }
+    return t.byte_count()
+}
+
+// `after` si la línea empieza con el final de un texto.
+fn write(pieces: list[Piece], after: bool) -> text {
+    var out = ""
+    var last = if after { MARKS } else { "" }
+    var last_kind = Kind.Text
+    // Si el signo anterior era de un número negativo.
+    var unary = false
+    for i, p in pieces {
+        let any = i > 0 or after
+        var next_unary = false
+        if p.kind == Kind.Sign and (p.text_ == "-" or p.text_ == "~" or p.text_ == "&" or p.text_ == "*") {
+            if not any { next_unary = true } elif last_kind == Kind.Sign { next_unary = not closes(last) and last != "?" } elif last_kind == Kind.Word and last == "step" {
+                // `step -1` y `step - 1` son cosas distintas: manda cómo está escrito.
+                next_unary = p.text_ == "-" and p.gap > 0 and i + 1 < len(pieces) and pieces[i + 1].gap == 0
+            } elif last_kind == Kind.Word { next_unary = BEFORE_VALUE.contains(last) }
+        }
+        if any {
+            // Los comentarios al lado del código conservan su columna.
+            if p.kind == Kind.Comment { out += " ".repeat(max(p.gap, 1)) } elif space(last, last_kind, unary, p, next_unary) { out += " " }
+        }
+        out += p.text_.trim_end()
+        unary = next_unary
+        last = p.text_
+        last_kind = p.kind
+    }
+    return out
+}
+
+// Si va un espacio entre dos piezas.
+fn space(a: text, kind: Kind, unary: bool, p: Piece, p_unary: bool) -> bool {
+    let b = p.text_
+    let sign = kind == Kind.Sign
+    let b_sign = p.kind == Kind.Sign
+    if unary { return false }
+    if sign and (a == "(" or a == "[" or a == "." or a == "?." or a == ".." or a == "..=") { return false }
+    if b_sign and (b == ")" or b == "]" or b == "," or b == "." or b == "?." or b == ".." or b == "..=" or b == ":" or b == "?") { return false }
+    if sign and a == "\{" and b_sign and b == "}" { return false }
+    if sign and (a == "," or a == ":" or a == "\{") or b_sign and (b == "\{" or b == "}") { return true }
+    if sign and (a == "-" or BINARY.contains(a)) or b_sign and not p_unary and (b == "-" or BINARY.contains(b)) { return true }
+    return p.gap > 0
+}
+
+// Lo que dice el código, sin sus posiciones, para probar que ordenar no lo cambia.
+test "ordena" {
+    let ugly = "molly\{\n  let a=[1,2 ,3]\n\n\n\n     if a[0]>-1 and not b\{ print( \"\{a[0]+1}\"  ) }\n   foo( (x)=>\{\n x*2\n } )\n\n}\n\n"
+    assert format(ugly) == "molly \{\n    let a = [1, 2, 3]\n\n    if a[0] > -1 and not b \{ print(\"\{a[0]+1}\") }\n    foo((x) => \{\n        x * 2\n    })\n}\n"
+    assert format("let t = \"\"\"\n   a  b\n  \"\"\"\nlet n = 1..5") == "let t = \"\"\"\n   a  b\n  \"\"\"\nlet n = 1..5\n"
+    assert format("let x = a - -b * 2.5e-3 // hola") == "let x = a - -b * 2.5e-3 // hola\n"
+}

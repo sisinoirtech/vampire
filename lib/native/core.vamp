@@ -199,7 +199,7 @@ pub fn flush() {
     set_state(OUT_SIZE, 0)
 }
 
-fn write(data: int, size: int) {
+pub fn write(data: int, size: int) {
     var from = data
     var left = size
     while left > 0 {

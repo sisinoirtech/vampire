@@ -1,0 +1,335 @@
+---
+use files, c
+import diag, doc, format, json, load, parser, tool
+---
+
+// El servidor que usan los editores: recibe preguntas por la entrada y contesta por la
+// salida, con el protocolo LSP.
+
+// Un mensaje, o una parte. Lo que no está vale como vacío, para no preguntar a cada paso.
+struct Node {
+    j: json.Json = json.null()
+
+    fn get(self, name: text) -> Node { return Node(j: self.j.get(name) ?? json.null()) }
+    fn string(self) -> text { return self.j.text() ?? "" }
+    fn number(self) -> int { return self.j.int() ?? 0 }
+    fn items(self) -> list[Node] { return self.j.list().map((j) => Node(j: j)) }
+    fn is_null(self) -> bool { return self.j.is_null() }
+    fn to_text(self) -> text { return self.j.write() }
+}
+
+fn read_node(t: text) -> Node? {
+    if let j = json.parse(t) { return Node(j: j) }
+    return none
+}
+
+// La posición en bytes de una línea y columna como las cuentan los editores.
+fn offset(code: text, place: Node) -> int {
+    let size = code.byte_count()
+    var line = place.get("line").number()
+    var i = 0
+    while line > 0 {
+        while i < size and code.byte_at(i) != 10 { i += 1 }
+        if i >= size { return size }
+        i += 1
+        line -= 1
+    }
+    var left = place.get("character").number()
+    while left > 0 and i < size and code.byte_at(i) != 10 {
+        let b = code.byte_at(i)
+        let wide = if b >= 240 { 4 } elif b >= 224 { 3 } elif b >= 192 { 2 } else { 1 }
+        left -= if wide == 4 { 2 } else { 1 }
+        i += wide
+    }
+    return min(i, size)
+}
+
+fn hex_of(b: int) -> int { return if b >= 48 and b <= 57 { b - 48 } elif b >= 65 and b <= 70 { b - 55 } elif b >= 97 and b <= 102 { b - 87 } else { -1 } }
+
+// La ruta de una dirección `file://`.
+fn path_of(uri: text) -> text {
+    let raw = if uri.starts_with("file://") { uri.byte_slice(7, uri.byte_count()) } else { uri }
+    var out: list[int] = []
+    var i = 0
+    while i < raw.byte_count() {
+        let a = hex_of(raw.byte_at(i + 1))
+        let b = hex_of(raw.byte_at(i + 2))
+        if raw.byte_at(i) == 37 and a >= 0 and b >= 0 {
+            out.push(a * 16 + b)
+            i += 3
+        } else {
+            out.push(raw.byte_at(i))
+            i += 1
+        }
+    }
+    let path = out.to_text()
+    // En Windows viene como `/C:/juegos`.
+    return if tool.HOST == "windows" and path.byte_at(2) == 58 { path.byte_slice(1, path.byte_count()) } else { path }
+}
+
+fn uri_of(given: text) -> text {
+    let path = given.replace("\\", "/")
+    var out = if path.starts_with("/") { "file://" } else { "file:///" }
+    for b in path.bytes() { out += if b < 128 and (doc.is_word(b) or b == 47 or b == 45 or b == 46 or b == 126 or b == 58) { path_letter(b) } else { "%{"0123456789ABCDEF".byte_slice(b / 16, b / 16 + 1)}{"0123456789ABCDEF".byte_slice(b % 16, b % 16 + 1)}" } }
+    return out
+}
+
+fn path_letter(b: int) -> text { return [b].to_text() }
+
+fn send(body: text) { tool.say("Content-Length: {body.byte_count()}\r\n\r\n{body}") }
+
+fn publish(uri: text, all: text) { send("\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{diag.quote(uri)},\"diagnostics\":[{all}]}}") }
+
+// Lo que llega, todavía sin separar en mensajes.
+struct Input {
+    left: text = ""
+    ended: bool = false
+
+    fn more(var self) -> bool {
+        let part = tool.input_part(65536)
+        if part == "" { self.ended = true }
+        self.left += part
+        return not self.ended
+    }
+
+    // El siguiente mensaje: su largo, una línea vacía y el JSON. `none` al terminar.
+    fn next(var self) -> Node? {
+        while true {
+            var size = 0
+            while true {
+                while not self.left.contains("\n") { if not self.more() { return none } }
+                let end = self.left.byte_index_of("\n") ?? 0
+                let line = self.left.byte_slice(0, end).trim().lower()
+                self.left = self.left.byte_slice(end + 1, self.left.byte_count())
+                if line == "" { break }
+                if line.starts_with("content-length:") { size = int(line.after(":").trim()) ?? 0 }
+            }
+            while self.left.byte_count() < size { if not self.more() { return none } }
+            let body = self.left.byte_slice(0, size)
+            self.left = self.left.byte_slice(size, self.left.byte_count())
+            // Uno mal hecho se salta.
+            if let m = read_node(body) { return m }
+        }
+        return none
+    }
+}
+
+struct Server {
+    docs: dict[text, text] = []
+    // A qué archivos les mandó errores cada documento.
+    marked: dict[text, list[text]] = []
+    // La extensión de VS Code busca los errores por su cuenta.
+    quiet: bool = false
+    version: text
+    // Donde se deja el texto de cada pregunta.
+    temp: text
+
+    fn handle(var self, method: text, p: Node) -> text? {
+        let uri = p.get("textDocument").get("uri").string()
+        match method {
+            "initialize": {
+                self.quiet = p.get("initializationOptions").get("diagnostics").to_text() == "false"
+                return "\{\"capabilities\":\{\"textDocumentSync\":\{\"openClose\":true,\"change\":2,\"save\":true},\"completionProvider\":\{\"triggerCharacters\":[\".\"]},\"hoverProvider\":true,\"definitionProvider\":true,\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]},\"documentSymbolProvider\":true,\"documentFormattingProvider\":true},\"serverInfo\":\{\"name\":\"vampire\",\"version\":\"{self.version}\"}}"
+            }
+            "shutdown": return "null"
+            "textDocument/didOpen": {
+                self.docs[uri] = p.get("textDocument").get("text").string()
+                self.check(uri)
+            }
+            "textDocument/didChange": {
+                var code = self.docs[uri] ?? ""
+                for c in p.get("contentChanges").items() {
+                    let r = c.get("range")
+                    let new = c.get("text").string()
+                    if r.is_null() { code = new } else {
+                        let a = offset(code, r.get("start"))
+                        let b = max(offset(code, r.get("end")), a)
+                        code = code.byte_slice(0, a) + new + code.byte_slice(b, code.byte_count())
+                    }
+                }
+                self.docs[uri] = code
+                self.check(uri)
+            }
+            // Pudo cambiar algo que usan los demás.
+            "textDocument/didSave": for u in self.docs.keys() { self.check(u) }
+            "textDocument/didClose": {
+                self.docs.remove(uri)
+                for u in self.marked[uri] ?? [] { publish(u, "") }
+                self.marked.remove(uri)
+            }
+            "textDocument/completion": return self.complete(uri, p)
+            "textDocument/hover": return self.hover(uri, p)
+            "textDocument/definition": return self.definition(uri, p)
+            "textDocument/signatureHelp": return self.call_help(uri, p)
+            "textDocument/documentSymbol": return self.symbols(uri)
+            "textDocument/formatting": {
+                let code = self.docs[uri] ?? ""
+                let new = format.format(code)
+                if new == code or load.parse(code, 0, parser.Target(os: tool.HOST, release: false), false).error() != none { return "[]" }
+                return "[\{\"range\":\{\"start\":\{\"line\":0,\"character\":0},\"end\":\{\"line\":{len(code.split("\n"))},\"character\":0}},\"newText\":{diag.quote(new)}}]"
+            }
+            else: {}
+        }
+        return none
+    }
+
+    // Abre un `vampire` que contesta una pregunta sobre un texto.
+    fn child(self, before: list[text], code: text, after: list[text]) -> text {
+        if files.write(self.temp, code).error() != none { return "" }
+        let (ended, out) = tool.open(tool.me(), before + [self.temp] + after)
+        return out
+    }
+
+    fn ask(self, what: text, uri: text, at: int) -> Node {
+        if let code = self.docs[uri] {
+            for l in self.child(["ask", what, path_of(uri), "{at}"], code, []).lines() { if let j = read_node(l) { return j } }
+        }
+        return Node()
+    }
+
+    fn at(self, uri: text, p: Node) -> int { return offset(self.docs[uri] ?? "", p.get("position")) }
+
+    fn check(var self, uri: text) {
+        if self.quiet { return }
+        let code = self.docs[uri] ?? ""
+        let path = path_of(uri)
+        let lines = code.split("\n")
+        var order = [uri]
+        var found: dict[text, list[text]] = [uri: []]
+        for l in self.child(["check", "--json", "--from"], code, [path]).lines() {
+            let m = read_node(l) ?? Node()
+            if m.is_null() { continue }
+            let own = m.get("file").string() == path
+            let to = if own { uri } else { uri_of(tool.whole(m.get("file").string())) }
+            var say = m.get("message").string()
+            if not m.get("help").is_null() { say += "\nAyuda: {m.get("help").string()}" }
+            let start = spot(m, "line", "column", if own { lines } else { [] })
+            let end = spot(m, "end_line", "end_column", if own { lines } else { [] })
+            let level = if m.get("kind").string() == "error" { 1 } else { 2 }
+            if not order.contains(to) { order.push(to) }
+            found[to] = (found[to] ?? []) + ["\{\"range\":\{\"start\":{start},\"end\":{end}},\"severity\":{level},\"source\":\"vampire\",\"message\":{diag.quote(say)}}"]
+        }
+        for u in self.marked[uri] ?? [] { if not order.contains(u) { publish(u, "") } }
+        for u in order { publish(u, (found[u] ?? []).join(",")) }
+        self.marked[uri] = order
+    }
+
+    fn complete(self, uri: text, p: Node) -> text {
+        var out: list[text] = []
+        for h in self.ask("complete", uri, self.at(uri, p)).items() {
+            let kind = match h.get("kind").string() {
+                "function": 3
+                "field": 5
+                "variable": 6
+                "module": 9
+                "struct": 22
+                "enum": 13
+                "case": 20
+                "const": 21
+                "keyword": 14
+                else: 25
+            }
+            // Primero lo de aquí, y al final las palabras del lenguaje.
+            let order = if kind == 5 or kind == 6 or kind == 20 { 0 } elif kind == 14 { 2 } else { 1 }
+            let name = h.get("name").string()
+            out.push("\{\"label\":{diag.quote(name)},\"kind\":{kind},\"detail\":{diag.quote(h.get("detail").string())},\"sortText\":{diag.quote("{order}{name}")},\"documentation\":{diag.quote(h.get("about").string())}}")
+        }
+        return "[{out.join(",")}]"
+    }
+
+    fn hover(self, uri: text, p: Node) -> text {
+        let h = self.ask("hover", uri, self.at(uri, p))
+        if h.is_null() { return "null" }
+        return "\{\"contents\":\{\"kind\":\"markdown\",\"value\":{diag.quote("```vampire\n{h.get("detail").string()}\n```\n{h.get("about").string()}")}}}"
+    }
+
+    fn definition(self, uri: text, p: Node) -> text {
+        let h = self.ask("hover", uri, self.at(uri, p))
+        let path = h.get("path").string()
+        if path == "" { return "null" }
+        let spot = "\{\"line\":{h.get("line").number()},\"character\":{h.get("column").number()}}"
+        let to = if path == path_of(uri) { uri } else { uri_of(tool.whole(path)) }
+        return "\{\"uri\":{diag.quote(to)},\"range\":\{\"start\":{spot},\"end\":{spot}}}"
+    }
+
+    // Los parámetros de la función que se está llamando.
+    fn call_help(self, uri: text, p: Node) -> text {
+        let code = self.docs[uri] ?? ""
+        // El paréntesis abierto más cercano, y cuántas comas van desde él.
+        var depth = 0
+        var commas = 0
+        var i = self.at(uri, p) - 1
+        while i >= 0 {
+            let c = code.byte_at(i)
+            if c == 41 or c == 93 or c == 125 { depth += 1 } elif c == 40 and depth == 0 { break } elif (c == 123 or c == 91) and depth == 0 { return "null" } elif c == 40 or c == 91 or c == 123 { depth -= 1 } elif c == 44 and depth == 0 { commas += 1 }
+            i -= 1
+        }
+        if i < 1 or not doc.is_word(code.byte_at(i - 1)) { return "null" }
+        let h = self.ask("hover", uri, i)
+        let label = h.get("detail").string()
+        if not label.contains("(") { return "null" }
+        // Las partes entre comas, sin las que van dentro de otro tipo.
+        var parts: list[text] = []
+        var deep = 0
+        var start = (label.byte_index_of("(") ?? 0) + 1
+        for k in start..label.byte_count() {
+            let c = label.byte_at(k)
+            if deep == 0 and (c == 41 or c == 44) {
+                if k > start { parts.push(label.byte_slice(start, k).trim()) }
+                start = k + 1
+                if c == 41 { break }
+            } elif c == 40 or c == 91 { deep += 1 } elif c == 41 or c == 93 { deep -= 1 }
+        }
+        if len(parts) > 0 and (parts[0] == "self" or parts[0] == "var self") { commas += 1 }
+        let shown = parts.map((t) => "\{\"label\":{diag.quote(t)}}").join(",")
+        return "\{\"signatures\":[\{\"label\":{diag.quote(label)},\"documentation\":{diag.quote(h.get("about").string())},\"parameters\":[{shown}]}],\"activeSignature\":0,\"activeParameter\":{commas}}"
+    }
+
+    fn symbols(self, uri: text) -> text {
+        var out: list[(text, list[text])] = []
+        for s in self.ask("outline", uri, 0).items() {
+            let inner = s.get("inside").to_text() == "true"
+            let kind = match s.get("kind").string() {
+                "fn": if inner { 6 } else { 12 }
+                "struct": 23
+                "enum": 10
+                "interface": 11
+                "let": 14
+                else: if inner { 8 } else { 13 }
+            }
+            let line = s.get("line").number()
+            let column = s.get("column").number()
+            let range = "\{\"start\":\{\"line\":{line},\"character\":{column}},\"end\":\{\"line\":{line},\"character\":{column + len(s.get("name").string())}}}"
+            let one = "\"name\":{diag.quote(s.get("name").string())},\"detail\":{diag.quote(s.get("detail").string())},\"kind\":{kind},\"range\":{range},\"selectionRange\":{range}"
+            let n = len(out)
+            if inner and n > 0 { out[n - 1].1.push("\{{one}}") } else { out.push((one, [])) }
+        }
+        return "[{out.map((o) => "\{{o.0},\"children\":[{o.1.join(",")}]}").join(",")}]"
+    }
+}
+
+// El mensaje cuenta letras desde uno; el protocolo, unidades desde cero.
+fn spot(m: Node, line: text, column: text, lines: list[text]) -> text {
+    let l = max((m.get(line).number()) - 1, 0)
+    var c = max((m.get(column).number()) - 1, 0)
+    if l < len(lines) { for letter in lines[l].chars().slice(0, c) { if letter.byte_count() == 4 { c += 1 } } }
+    return "\{\"line\":{l},\"character\":{c}}"
+}
+
+pub fn serve(version: text) -> none or Error {
+    let folder = tool.cache()
+    try files.make_folder(folder)
+    var input = Input()
+    var s = Server(version: version, temp: "{folder}/pregunta-{tool.process_number()}.vamp")
+    while let m = input.next() {
+        let method = m.get("method").string()
+        if method == "exit" { break }
+        let result = s.handle(method, m.get("params"))
+        // Los avisos no llevan número ni esperan respuesta.
+        let id = m.get("id")
+        if id.is_null() or method == "" { continue }
+        send(if let r = result { "\{\"jsonrpc\":\"2.0\",\"id\":{id.to_text()},\"result\":{r}}" } else { "\{\"jsonrpc\":\"2.0\",\"id\":{id.to_text()},\"error\":\{\"code\":-32601,\"message\":\"no existe\"}}" })
+        tool.flush()
+    }
+    if files.exists(s.temp) { try files.delete(s.temp) }
+}

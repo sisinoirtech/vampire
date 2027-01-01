@@ -31,6 +31,8 @@ jobs:
       - name: Partes en C, ya compiladas
         run: ./vampire prepare linux && ./vampire prepare windows
       - run: ./vampire run tests/native.vamp ./vampire
+      - run: ./vampire format --check compiler lib tests/native.vamp
+      - run: for f in format project packages; do ./vampire test compiler/$f.vamp | tail -1; done
       - run: ./vampire run tests/run/entrada.vamp < tests/run/entrada.in | diff - tests/run/entrada.out
       - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do ./vampire test $f | tail -1; done
       - name: La herramienta para Windows

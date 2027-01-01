@@ -15,6 +15,7 @@ extern "kernel32" {
     fn GetEnvironmentVariableW(name: int, to: int, room: u32) -> u32
     fn GetModuleFileNameW(library: int, to: int, room: u32) -> u32
     fn GetCurrentProcessId() -> u32
+    fn GetCurrentDirectoryW(room: u32, to: int) -> u32
     fn GetTempPathW(room: u32, to: int) -> u32
     fn CreateJobObjectW(security: int, name: int) -> int
     fn SetInformationJobObject(job: int, kind: i32, data: int, size: u32) -> i32
@@ -194,6 +195,11 @@ pub fn proc_become() {
     proc_leave(code)
 }
 
+pub fn proc_flush() { core.flush() }
+
+// Escribe por la salida, sin agregar nada.
+pub fn proc_say(t: text) { core.write(native_address(t) + 24, t.byte_count()) }
+
 pub fn proc_error(t: text) {
     core.flush()
     core.say_error(t)
@@ -203,6 +209,20 @@ pub fn proc_leave(code: int) {
     core.flush()
     forget()
     core.leave(code)
+}
+
+pub fn proc_folder() -> text {
+    let w = core.take(8192)
+    let out = windows.from_wide(w, GetCurrentDirectoryW(4000, w))
+    core.give(w, 8192)
+    return out
+}
+
+pub fn proc_input(size: int) -> text {
+    var t = core.text_room(size)
+    let n = native_system(0, 0, t + 24, size, 0, 0, 0)
+    native_set(t + 8, max(n, 0))
+    return native_own(t)
 }
 
 pub fn proc_number() -> int { return GetCurrentProcessId() }

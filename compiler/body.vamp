@@ -10,6 +10,7 @@ struct Var {
     name: text
     id: int
     mutable: bool
+    span: diag.Span? = none
     // Se creó con `let`, así que se arregla cambiándolo por `var`.
     by_let: bool = false
     // Es la copia que guarda una función de una variable de afuera.
@@ -202,7 +203,7 @@ pub struct Body {
         for f in (self.outer + [self.f]).reversed() {
             for v in f.vars.reversed() {
                 if v.name == "" or out.any((h) => h.name == v.name) { continue }
-                out.push(decls.Hint(name: v.name, kind: "variable", detail: "{if v.mutable { "var" } else { "let" }} {v.name}: {self.d.show(f.locals[v.id].ty)}"))
+                out.push(decls.Hint(name: v.name, kind: "variable", detail: "{if v.mutable { "var" } else { "let" }} {v.name}: {self.d.show(f.locals[v.id].ty)}", span: v.span))
             }
         }
         self.d.hints += out + self.d.name_hints(self.file)
@@ -238,7 +239,7 @@ pub struct Body {
             }
         }
         self.f.locals.push(typed.Local(name: name.text, ty: ty))
-        self.f.vars.push(Var(name: name.text, id: id, mutable: mutable, by_let: by_let))
+        self.f.vars.push(Var(name: name.text, id: id, mutable: mutable, span: name.span, by_let: by_let))
         return id
     }
 

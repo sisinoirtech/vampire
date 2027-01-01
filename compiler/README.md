@@ -18,7 +18,11 @@ Hace lo mismo que `src`, con las mismas partes:
 | `elf.vamp` y `pe.vamp` | Arman el programa para Linux y para Windows |
 | `live.vamp` | Compara dos versiones de un programa y arma el cambio para el que está abierto |
 | `start.vamp` | Construye la herramienta cuando todavía no hay una |
-| `main.vamp` | La herramienta: `run`, `live`, `build`, `check` y `test` |
+| `main.vamp` | La herramienta y sus comandos; `tool.vamp` tiene lo que todos usan |
+| `format.vamp` y `doc.vamp` | `vampire format` y `vampire doc` |
+| `project.vamp`, `packages.vamp` y `pack.vamp` | El archivo del proyecto, las bibliotecas de otras personas y lo que va dentro del ejecutable |
+| `ide.vamp` y `server.vamp` | Lo que usan los editores |
+| `names.vamp` | La lista de bibliotecas incluidas |
 | `diag.vamp` | Los mensajes de error |
 
 Se compila a sí mismo, y el resultado es idéntico. Hay dos formas de generar un programa: la nativa, que funciona en Linux y Windows, y la que pasa por C, que se usa en los demás sistemas. Con `--target windows` se construye para Windows desde Linux. Lo que un programa nativo usa mientras corre (memoria, textos, listas, archivos, hilos) está en `lib/native/core.vamp`, y lo que cambia en Windows, en `lib/native/windows.vamp`.
