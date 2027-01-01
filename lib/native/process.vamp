@@ -236,6 +236,9 @@ pub fn proc_leave(code: int) {
     core.leave(code)
 }
 
+// Con qué número lo conoce el sistema.
+pub fn proc_number() -> int { return native_system(39, 0, 0, 0, 0, 0, 0) }
+
 pub fn proc_where() -> text {
     let room = core.take(4096)
     let link = core.path_of("/proc/self/exe")

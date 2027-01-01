@@ -17,6 +17,7 @@ extern "process.c" {
     fn proc_error(t: text)
     fn proc_leave(code: int)
     fn proc_where() -> text
+    fn proc_number() -> int
     fn proc_env(name: text) -> text
     fn proc_launch() -> int
     fn proc_ended(child: int) -> int
@@ -159,13 +160,17 @@ fn compiled(path: text, bundled: bool, os: text) -> text or Error {
     let out = "{store}/{if os == "linux" { "" } else { os + "-" }}{path.replace("/", "%").replace("\\", "%").replace(":", "%")}.o"
     let changed = max(try newest(folder(path)), try files.modified(path))
     if let made = files.modified(out) { if made > changed { return out } }
+    // Se escribe aparte y al final se le cambia el nombre: otro `vampire` puede estar
+    // preparando lo mismo.
+    var fresh = ""
+    unsafe { fresh = "{out}-{proc_number()}" }
     var flags = ["-std=gnu11", "-w", "-O2", "-fno-strict-aliasing", "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-U_FORTIFY_SOURCE", "-mpopcnt"]
     // Los de Windows llevan también las piezas de apoyo de su compilador.
-    if os == "windows" { flags += ["-U_UCRT", "-D__MSVCRT_VERSION__=0x600", "-r", "-nostdlib", path, "{library()}/windows_extra.c", "-o", out, "-lmingwex", "-lgcc", "-lgcc_eh"] } else { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", out] }
+    if os == "windows" { flags += ["-U_UCRT", "-D__MSVCRT_VERSION__=0x600", "-r", "-nostdlib", path, "{library()}/windows_extra.c", "-o", fresh, "-lmingwex", "-lgcc", "-lgcc_eh"] } else { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", fresh] }
     let (code, why) = open(if os == HOST { if os == "windows" { "gcc" } else { "cc" } } else { "x86_64-w64-mingw32-gcc" }, flags)
     if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C, como `gcc`") }
     if code > 0 { return Error("{why}\n`{path}` no compila") }
-    return out
+    return if files.move(fresh, out).error() == none { out } else { fresh }
 }
 
 // Deja listas las partes en C que vienen con Vampire, para entregarlas ya compiladas:

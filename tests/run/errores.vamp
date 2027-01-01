@@ -52,4 +52,5 @@ molly {
     print(files.exists("/no/existe"))
     print(files.read("/no/existe"))
     print(files.write("/no/existe", "x").error())
+    try files.delete(ruta)
 }

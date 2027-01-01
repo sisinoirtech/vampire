@@ -205,6 +205,8 @@ pub fn proc_leave(code: int) {
     core.leave(code)
 }
 
+pub fn proc_number() -> int { return GetCurrentProcessId() }
+
 pub fn proc_where() -> text {
     let w = core.take(8192)
     let out = windows.from_wide(w, GetModuleFileNameW(0, w, 4000))
