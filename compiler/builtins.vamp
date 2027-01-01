@@ -168,6 +168,7 @@ fn text_method(name: text) -> Signature? {
         "chars": gives(id, [], typed.Ty.List(typed.Ty.Text))
         "codes", "bytes": gives(id, [], typed.Ty.List(typed.Ty.Int))
         "byte_at": gives(id, [typed.Ty.Int], typed.Ty.Int)
+        "byte_index_of": gives(id, one, typed.Ty.Opt(typed.Ty.Int))
         "byte_count": gives(id, [], typed.Ty.Int)
         "byte_slice", "slice": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Text)
         "index_of": gives(id, one, typed.Ty.Opt(typed.Ty.Int))

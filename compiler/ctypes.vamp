@@ -329,7 +329,9 @@ pub struct Types {
 
     // ---- Definiciones ----
 
-    fn definitions(self) -> text {
+    fn definitions(var self) -> text {
+        self.runtime.lists = self.template(self.runtime.lists)
+        self.runtime.dicts = self.template(self.runtime.dicts)
         let types = self.types.keys().sorted_by((t) => sort_key(t))
         let keys = self.keys.keys().sorted_by((t) => sort_key(t))
         var out = ""
@@ -356,7 +358,8 @@ pub struct Types {
 
     // Una plantilla sin su comentario, y sin las copias si no hay tareas.
     fn template(self, code: text) -> text {
-        let body = code.after("*/").byte_slice(1, code.after("*/").byte_count())
+        let after = code.after("*/")
+        let body = after.byte_slice(1, after.byte_count())
         return if self.tasks { body } else { body.before("/* Solo en los programas con tareas") }
     }
 
@@ -371,8 +374,8 @@ pub struct Types {
         var s = ""
         match t {
             // `T` solo aparece como palabra suelta en la plantilla.
-            List(v): return out + self.template(self.runtime.lists).replace("(T)", "(@T)").replace("T v", "@T v").replace("T *", "@T *").replace("static T ", "static @T ").replace("@T", c_type(v)).replace("@", g).replace("#", tag(v))
-            Dict(k, v): return out + self.template(self.runtime.dicts).replace("KEY", c_type(k)).replace("VAL", c_type(v)).replace("$k", tag(k)).replace("$v", tag(v)).replace("$o", tag(typed.Ty.Opt(v))).replace("@", g)
+            List(v): return out + self.runtime.lists.replace("(T)", "(@T)").replace("T v", "@T v").replace("T *", "@T *").replace("static T ", "static @T ").replace("@T", c_type(v)).replace("@", g).replace("#", tag(v))
+            Dict(k, v): return out + self.runtime.dicts.replace("KEY", c_type(k)).replace("VAL", c_type(v)).replace("$k", tag(k)).replace("$v", tag(v)).replace("$o", tag(typed.Ty.Opt(v))).replace("@", g)
             Array(of, n): {
                 let c = c_type(of)
                 let v = tag(of)

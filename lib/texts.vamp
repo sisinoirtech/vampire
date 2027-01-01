@@ -35,13 +35,13 @@ fn missing(t: text, size: int, fill: text) -> text {
 
 // Lo que hay antes de la primera vez que aparece `mark`; todo si no está.
 pub fn before(t: text, mark: text) -> text {
-    if let i = t.index_of(mark) { return t.slice(0, i) }
+    if let i = t.byte_index_of(mark) { return t.byte_slice(0, i) }
     return t
 }
 
 // Lo que hay después de la primera vez que aparece `mark`; nada si no está.
 pub fn after(t: text, mark: text) -> text {
-    if let i = t.index_of(mark) { return t.slice(i + len(mark), len(t)) }
+    if let i = t.byte_index_of(mark) { return t.byte_slice(i + mark.byte_count(), t.byte_count()) }
     return ""
 }
 

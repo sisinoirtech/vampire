@@ -663,7 +663,7 @@ test "double of a number" {
 | `int(x)` `float(x)` | Convert. From `text`, or from `float` to `int`, they may give `none` |
 | `byte(n)` `float32(x)` | To those types |
 
-**Text:** `.contains(t)` `.starts_with(t)` `.ends_with(t)` `.trim()` `.trim_start()` `.trim_end()` `.replace(a, b)` `.split(sep)` `.chars()` `.slice(from, to)` `.index_of(t)` `.upper()` `.lower()` `.repeat(n)` `.lines()` `.words()` `.before(t)` `.after(t)` `.pad_left(n, letter)` `.pad_right(n, letter)` `.capitalized()` `.without_accents()` `.codes()` `.bytes()` `.byte_at(i)` `.byte_slice(from, to)` `.byte_count()`
+**Text:** `.contains(t)` `.starts_with(t)` `.ends_with(t)` `.trim()` `.trim_start()` `.trim_end()` `.replace(a, b)` `.split(sep)` `.chars()` `.slice(from, to)` `.index_of(t)` `.upper()` `.lower()` `.repeat(n)` `.lines()` `.words()` `.before(t)` `.after(t)` `.pad_left(n, letter)` `.pad_right(n, letter)` `.capitalized()` `.without_accents()` `.codes()` `.bytes()` `.byte_at(i)` `.byte_slice(from, to)` `.byte_count()` `.byte_index_of(t)`
 
 **Lists:** `.push(x)` `.pop()` `.insert(i, x)` `.remove(i)` `.contains(x)` `.index_of(x)` `.slice(from, to)` `.first()` `.last()` `.take(n)` `.skip(n)` `.sorted()` `.reversed()` `.distinct()` `.sum()` `.join(sep)` `.chunks(n)` `.windows(n)`
 

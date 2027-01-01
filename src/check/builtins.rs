@@ -136,6 +136,7 @@ pub fn method(ty: &Ty, name: &str) -> Option<Method> {
         (Ty::Text, "bytes") => m("text.bytes", vec![], list(Ty::Int)),
         (Ty::Text, "byte_at") => m("text.byte_at", vec![Ty::Int], Ty::Int),
         (Ty::Text, "byte_count") => m("text.byte_count", vec![], Ty::Int),
+        (Ty::Text, "byte_index_of") => m("text.byte_index_of", vec![Ty::Text], opt(Ty::Int)),
         (Ty::Text, "byte_slice") => m("text.byte_slice", vec![Ty::Int, Ty::Int], Ty::Text),
         (Ty::Text, "slice") => m("text.slice", vec![Ty::Int, Ty::Int], Ty::Text),
         (Ty::Text, "index_of") => m("text.index_of", vec![Ty::Text], opt(Ty::Int)),

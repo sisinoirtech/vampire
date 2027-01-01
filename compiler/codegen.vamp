@@ -1456,7 +1456,15 @@ struct Gen {
     }
 
     fn interp(var self, parts: list[typed.Expr]) -> text {
-        let t = self.temp(typed.Ty.Text, "vp_text_new(\"\", 0)")
+        // El lugar que seguramente va a ocupar, para no agrandarlo varias veces.
+        var room = 0
+        for p in parts {
+            room += match p.kind {
+                Text(s): s.byte_count()
+                else: 16
+            }
+        }
+        let t = self.temp(typed.Ty.Text, "vp_text_room({room})")
         self.pending.push(Held(name: t, ty: typed.Ty.Text))
         for p in parts {
             match p.kind {
@@ -1858,6 +1866,12 @@ struct Gen {
                 })
                 self.release(lent.owned)
                 return n
+            }
+            "text.byte_index_of": {
+                let lent = self.lend(args, -1)
+                let n = self.temp(typed.Ty.Int, "vp_find({lent.v[0]}, {lent.v[1]}, 0)")
+                self.release(lent.owned)
+                return self.temp(e.ty, "\{ .has = {n} >= 0, .v = {n} \}")
             }
             "text.byte_at", "text.byte_count", "text.byte_slice": {
                 let lent = self.lend(args, -1)

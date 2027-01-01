@@ -2422,7 +2422,10 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
             Kind::None => format!("(({}){{ .has = false }})", c_type(&e.ty)),
             Kind::Text(s) => self.text(s),
             Kind::Interp(parts) => {
-                let t = self.temp(&Ty::Text, "vp_text_new(\"\", 0)");
+                // El lugar que seguramente va a ocupar, para no agrandarlo varias veces.
+                let size = |p: &Expr| if let Kind::Text(s) = &p.kind { s.len() } else { 16 };
+                let room: usize = parts.iter().map(size).sum();
+                let t = self.temp(&Ty::Text, &format!("vp_text_room({room})"));
                 self.pending.push((t.clone(), Ty::Text));
                 for p in parts {
                     if let Kind::Text(s) = &p.kind {
@@ -2925,6 +2928,12 @@ static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g
                 self.release(owned);
                 return n;
             }
+        }
+        if let ("text.byte_index_of", [_, _]) = (name, args) {
+            let (v, owned) = self.lend(&args.iter().collect::<Vec<_>>());
+            let n = self.temp(&Ty::Int, &format!("vp_find({}, {}, 0)", v[0], v[1]));
+            self.release(owned);
+            return self.temp(&e.ty, &format!("{{ .has = {n} >= 0, .v = {n} }}"));
         }
         if let "text.byte_at" | "text.byte_count" | "text.byte_slice" = name {
             let (v, owned) = self.lend(&args.iter().collect::<Vec<_>>());

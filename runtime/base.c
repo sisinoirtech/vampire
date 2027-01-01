@@ -244,26 +244,39 @@ static inline void drop_t(VpText *t) {
     }
 }
 
+/* Un texto vacío con lugar para `cap` bytes. */
+static VpText *vp_text_room(int64_t cap) {
+    VpText *t = vp_get(vp_bytes(cap, 1, sizeof(VpText)));
+    t->rc = 1, t->len = 0, t->cap = cap;
+    return t;
+}
+
+/* Deja en `*t` un texto propio con lugar para `total` bytes. */
+__attribute__((noinline)) static void vp_grow(VpText **t, int64_t total) {
+    VpText *a = *t, *b;
+    int64_t cap = total < 16 ? 16 : total + total / 2;
+    if (a->rc == 1 && a->cap >= 0) {
+        b = vp_resize(a, sizeof(VpText) + a->cap, vp_bytes(cap, 1, sizeof(VpText)));
+    } else {
+        b = vp_get(vp_bytes(cap, 1, sizeof(VpText)));
+        b->rc = 1;
+        b->len = a->len;
+        memcpy(b->data, a->data, a->len);
+        drop_t(a);
+    }
+    b->cap = cap;
+    *t = b;
+}
+
 /* Agrega al final de `*t`, que cambia en su lugar si nadie más lo usa. */
-static void vp_put(VpText **t, const char *data, int64_t len) {
+static inline void vp_put(VpText **t, const char *data, int64_t len) {
     VpText *a = *t;
     int64_t total = a->len + len;
-    if (a->rc != 1 || total > a->cap) {
-        int64_t cap = total < 16 ? 16 : total + total / 2;
-        VpText *b;
-        if (a->rc == 1 && a->cap >= 0) {
-            b = vp_resize(a, sizeof(VpText) + a->cap, vp_bytes(cap, 1, sizeof(VpText)));
-        } else {
-            b = vp_get(vp_bytes(cap, 1, sizeof(VpText)));
-            b->rc = 1;
-            b->len = a->len;
-            memcpy(b->data, a->data, a->len);
-            drop_t(a);
-        }
-        b->cap = cap;
-        *t = a = b;
+    if (__builtin_expect(a->rc != 1 || total > a->cap, 0)) {
+        vp_grow(t, total);
+        a = *t;
     }
-    if (len) memcpy(a->data + a->len, data, len);
+    memcpy(a->data + a->len, data, (size_t)len);
     a->len = total;
 }
 

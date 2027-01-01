@@ -106,6 +106,7 @@ const TEXT_METHODS: &[&str] = &[
     "codes",
     "byte_at",
     "byte_count",
+    "byte_index_of",
     "byte_slice",
     "bytes",
     "slice",
