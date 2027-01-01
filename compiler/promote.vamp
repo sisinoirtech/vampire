@@ -1,0 +1,259 @@
+---
+import machine
+---
+
+// Pasa a variables los lugares de la memoria de una función que se pueden: un
+// `struct` chico que nadie más mira queda en los registros del procesador. También
+// saca las copias que sobran.
+
+// Hasta cuántos bytes conviene repartir en variables.
+let LIMIT = 96
+
+let INT = 1
+let FLOAT = 2
+let BOTH = 3
+
+pub fn improve(f: machine.Func) -> machine.Func { return shorten(promote(f)) }
+
+fn promote(given: machine.Func) -> machine.Func {
+    var f = given
+    let total = f.frame / 8
+    if total == 0 { return f }
+    // De cada palabra, a qué lugar pertenece, de qué clase es y su variable.
+    var owner = [-1; total]
+    for s, slot in f.slots { for w in slot.at / 8..(slot.at + slot.size) / 8 { owner[w] = s } }
+    var kind = [0; total]
+    var bad = f.slots.map((s) => f.fixed or s.size > LIMIT)
+    // De cada variable, a qué lugar apunta, o -1.
+    var points = [-1; len(f.floats)]
+    var defs = [0; len(f.floats)]
+    for i in f.code { if i.d >= 0 { defs[i.d] = defs[i.d] + 1 } }
+    var copies: list[(int, int, int)] = []
+    for i in f.code {
+        match i.op {
+            Address: {
+                let at = if i.a < 0 { i.n } elif points[i.a] >= 0 { points[i.a] + i.n } else { -1 }
+                if at >= 0 { if defs[i.d] == 1 { points[i.d] = at } else { bad[owner[at / 8]] = true } }
+            }
+            Load, Store: {
+                let at = if i.a < 0 { i.n } elif points[i.a] >= 0 { points[i.a] + i.n } else { -1 }
+                if at >= 0 {
+                    if i.c >= 0 or at % 8 != 0 { bad[owner[at / 8]] = true } else {
+                        let v = if i.op == machine.Op.Load { i.d } else { i.b }
+                        kind[at / 8] = kind[at / 8] | if f.floats[v] { FLOAT } else { INT }
+                    }
+                }
+                if i.op == machine.Op.Store and points[i.b] >= 0 { bad[owner[points[i.b] / 8]] = true }
+                if i.c >= 0 and points[i.c] >= 0 { bad[owner[points[i.c] / 8]] = true }
+            }
+            Copy: {
+                let to = if i.a < 0 { i.n } elif points[i.a] >= 0 { points[i.a] + i.n } else { -1 }
+                let from = if i.b < 0 { i.at } elif points[i.b] >= 0 { points[i.b] + i.at } else { -1 }
+                if to >= 0 and from >= 0 { copies.push((to / 8, from / 8, i.w / 8)) }
+            }
+            else: {
+                // Cualquier otro uso de su dirección: alguien más lo puede mirar.
+                if i.a >= 0 and points[i.a] >= 0 { bad[owner[points[i.a] / 8]] = true }
+                if i.b >= 0 and points[i.b] >= 0 { bad[owner[points[i.b] / 8]] = true }
+                if i.c >= 0 and points[i.c] >= 0 { bad[owner[points[i.c] / 8]] = true }
+            }
+        }
+    }
+    for a in f.args { for v in a { if points[v] >= 0 { bad[owner[points[v] / 8]] = true } } }
+    // Lo que solo se copia es de la misma clase que su origen o su destino.
+    for turn in 0..3 {
+        for (to, from, n) in copies {
+            for w in 0..n {
+                if kind[to + w] == 0 { kind[to + w] = kind[from + w] } elif kind[from + w] == 0 { kind[from + w] = kind[to + w] }
+            }
+        }
+    }
+    for w in 0..total { if owner[w] >= 0 and kind[w] == BOTH { bad[owner[w]] = true } }
+    var place = [-1; total]
+    for w in 0..total {
+        if owner[w] >= 0 and not bad[owner[w]] {
+            place[w] = len(f.floats)
+            f.floats.push(kind[w] == FLOAT)
+        }
+    }
+    // Un opcional vacío no le da valor a lo de adentro. Si lo primero que se le
+    // guarda está después de un salto, puede ser en un ciclo: se le da un valor al
+    // aparecer, para que dure desde ahí.
+    var labels = [0; len(f.code) + 1]
+    for k, i in f.code { labels[k + 1] = labels[k] + if i.op == machine.Op.Label { 1 } else { 0 } }
+    var first = [-1; total]
+    var copied = [false; total]
+    for k, i in f.code {
+        var at = -1
+        var n = 1
+        match i.op {
+            Store: at = if i.a < 0 { i.n } elif points[i.a] >= 0 { points[i.a] + i.n } else { -1 }
+            Copy: {
+                at = if i.a < 0 { i.n } elif points[i.a] >= 0 { points[i.a] + i.n } else { -1 }
+                n = i.w / 8
+                if at >= 0 { for w in at / 8..at / 8 + n { copied[w] = true } }
+            }
+            else: {}
+        }
+        if at >= 0 { for w in at / 8..at / 8 + n { if first[w] < 0 { first[w] = k } } }
+    }
+    var starts: dict[int, list[int]] = []
+    for w in 0..total {
+        if place[w] < 0 { continue }
+        let born = f.slots[owner[w]].born
+        if first[w] < 0 or labels[first[w]] != labels[min(born, first[w])] { starts[born] = (starts[born] ?? []) + [place[w]] }
+    }
+    // Los que quedan en la memoria vuelven a compartir lugares.
+    var frame = 0
+    for s, slot in f.slots { if not bad[s] { continue } else { frame = max(frame, slot.packed + slot.size) } }
+    var p = Pass(floats: f.floats)
+    for k, i in f.code {
+        if let all = starts[k] { for v in all { p.put(machine.Ins(op: if f.floats[v] { machine.Op.Float } else { machine.Op.Int }, d: v)) } }
+        match i.op {
+            Address: {
+                if i.a < 0 {
+                    let s = owner[i.n / 8]
+                    if bad[s] { p.put(moved(i, i.n - f.slots[s].at + f.slots[s].packed)) }
+                } elif points[i.a] < 0 or bad[owner[points[i.a] / 8]] { p.code.push(i) }
+            }
+            Load, Store: {
+                let at = if i.a < 0 { i.n } elif points[i.a] >= 0 { points[i.a] + i.n } else { -1 }
+                if at < 0 { p.code.push(i) } elif bad[owner[at / 8]] {
+                    let s = owner[at / 8]
+                    if i.a < 0 { p.put(moved(i, i.n - f.slots[s].at + f.slots[s].packed)) } else { p.code.push(i) }
+                } elif i.op == machine.Op.Load {
+                    // Un `bool` ocupa un byte; si vino copiado de la memoria, los demás pueden
+                    // tener cualquier cosa.
+                    if i.w == 1 and copied[at / 8] {
+                        p.put(machine.Ins(op: machine.Op.Int, d: len(p.floats), n: 255))
+                        p.put(machine.Ins(op: machine.Op.And, d: i.d, a: place[at / 8], b: len(p.floats)))
+                        p.floats.push(false)
+                    } else { p.move(i.d, place[at / 8]) }
+                } else { p.move(place[at / 8], i.b) }
+            }
+            Copy: {
+                let to = if i.a < 0 { i.n } elif points[i.a] >= 0 { points[i.a] + i.n } else { -1 }
+                let from = if i.b < 0 { i.at } elif points[i.b] >= 0 { points[i.b] + i.at } else { -1 }
+                let to_var = to >= 0 and not bad[owner[to / 8]]
+                let from_var = from >= 0 and not bad[owner[from / 8]]
+                var c = i
+                if i.a < 0 and not to_var { c.n = i.n - f.slots[owner[to / 8]].at + f.slots[owner[to / 8]].packed }
+                if i.b < 0 and not from_var { c.at = i.at - f.slots[owner[from / 8]].at + f.slots[owner[from / 8]].packed }
+                if not to_var and not from_var {
+                    p.code.push(c)
+                    continue
+                }
+                for w in 0..i.w / 8 {
+                    if to_var and from_var { p.move(place[to / 8 + w], place[from / 8 + w]) } elif to_var { p.put(machine.Ins(op: machine.Op.Load, d: place[to / 8 + w], a: c.b, n: c.at + w * 8)) } else { p.put(machine.Ins(op: machine.Op.Store, a: c.a, b: place[from / 8 + w], n: c.n + w * 8)) }
+                }
+            }
+            else: p.code.push(i)
+        }
+    }
+    f.code = p.code
+    f.floats = p.floats
+    f.frame = frame
+    return f
+}
+
+fn moved(i: machine.Ins, n: int) -> machine.Ins {
+    var out = i
+    out.n = n
+    return out
+}
+
+struct Pass {
+    code: list[machine.Ins] = []
+    floats: list[bool]
+
+    fn put(var self, i: machine.Ins) { self.code.push(i) }
+
+    fn move(var self, to: int, from: int) {
+        let op = if self.floats[to] == self.floats[from] { machine.Op.Move } elif self.floats[to] { machine.Op.FromBits } else { machine.Op.Bits }
+        self.code.push(machine.Ins(op: op, d: to, a: from))
+    }
+}
+
+// Saca copias: `b = a` y después se usa `b` mientras ninguna de las dos cambió, así
+// que sirve `a`. Y si algo se calcula para copiarlo enseguida, se calcula en su lugar.
+fn shorten(given: machine.Func) -> machine.Func {
+    var f = given
+    let count = len(f.floats)
+    var defs = [0; count]
+    var uses = [0; count]
+    for i in f.code {
+        if i.d >= 0 { defs[i.d] = defs[i.d] + 1 }
+        if i.a >= 0 { uses[i.a] = uses[i.a] + 1 }
+        if i.b >= 0 { uses[i.b] = uses[i.b] + 1 }
+        if i.c >= 0 { uses[i.c] = uses[i.c] + 1 }
+    }
+    for v in f.params { defs[v] = defs[v] + 1 }
+    for a in f.args { for v in a { uses[v] = uses[v] + 1 } }
+    // De qué es copia cada una, desde qué trozo sin saltos, y cuántas veces había
+    // cambiado el original.
+    var same = [-1; count]
+    var since = [-1; count]
+    var version = [0; count]
+    var seen = [0; count]
+    var part = 0
+    var out: list[machine.Ins] = []
+    for given in f.code {
+        var i = given
+        if i.op == machine.Op.Label { part += 1 }
+        if i.a >= 0 and same[i.a] >= 0 and since[i.a] == part and version[same[i.a]] == seen[i.a] {
+            uses[i.a] = uses[i.a] - 1
+            i.a = same[i.a]
+            uses[i.a] = uses[i.a] + 1
+        }
+        if i.b >= 0 and same[i.b] >= 0 and since[i.b] == part and version[same[i.b]] == seen[i.b] {
+            uses[i.b] = uses[i.b] - 1
+            i.b = same[i.b]
+            uses[i.b] = uses[i.b] + 1
+        }
+        if i.c >= 0 and same[i.c] >= 0 and since[i.c] == part and version[same[i.c]] == seen[i.c] {
+            uses[i.c] = uses[i.c] - 1
+            i.c = same[i.c]
+            uses[i.c] = uses[i.c] + 1
+        }
+        match i.op {
+            Call, CallAt, CallC, System, Spawn: {
+                for k in 0..len(f.args[i.at]) {
+                    let v = f.args[i.at][k]
+                    if same[v] >= 0 and since[v] == part and version[same[v]] == seen[v] {
+                        uses[v] = uses[v] - 1
+                        f.args[i.at][k] = same[v]
+                        uses[same[v]] = uses[same[v]] + 1
+                    }
+                }
+            }
+            else: {}
+        }
+        if i.d >= 0 { version[i.d] = version[i.d] + 1 }
+        if i.op == machine.Op.Move {
+            if i.d == i.a { continue }
+            let n = len(out)
+            // Lo anterior calculó `a` solo para esto.
+            if n > 0 and out[n - 1].d == i.a and defs[i.a] == 1 and uses[i.a] == 1 and can_aim(out[n - 1].op) {
+                out[n - 1].d = i.d
+                uses[i.a] = 0
+                continue
+            }
+            if defs[i.d] == 1 {
+                same[i.d] = i.a
+                since[i.d] = part
+                seen[i.d] = version[i.a]
+            }
+        }
+        out.push(i)
+    }
+    f.code = out
+    return f
+}
+
+// Si da lo mismo en qué variable deja su resultado.
+fn can_aim(op: machine.Op) -> bool {
+    return match op {
+        Int, Float, Address: false
+        else: true
+    }
+}

@@ -1,5 +1,5 @@
 ---
-import ast, body, decls, diag, elf, link, live, machine, typed, uses, x64
+import ast, body, decls, diag, elf, link, live, machine, promote, typed, uses, x64
 ---
 
 // Traduce el programa revisado a código del procesador, sin pasar por otro
@@ -296,7 +296,10 @@ struct Gen {
         return self.funcs - 1
     }
 
-    fn write_func(var self, id: int) { if self.live { self.made.push((id, self.s.f, self.s.refs)) } else { self.a.function(id, self.s.f) } }
+    fn write_func(var self, id: int) {
+        let f = promote.improve(self.s.f)
+        if self.live { self.made.push((id, f, self.s.refs)) } else { self.a.function(id, f) }
+    }
 
     // ---- Cambiarlo mientras está abierto ----
 
@@ -812,9 +815,10 @@ struct Gen {
 
     // Un lugar libre de la función. Vuelve a estarlo al terminar la instrucción.
     fn slot(var self, size: int) -> int {
-        let at = self.s.top
+        let at = self.s.f.frame
+        self.s.f.slots.push(machine.Slot(at: at, size: size, packed: self.s.top, born: len(self.s.f.code)))
         self.s.top += size
-        self.s.f.frame = max(self.s.f.frame, self.s.top)
+        self.s.f.frame += size
         return at
     }
 
@@ -1250,6 +1254,7 @@ struct Gen {
         self.s.out = self.fresh(false)
         self.s.env = self.fresh(false)
         self.s.f.params = [self.s.out, self.s.env]
+        self.s.f.fixed = true
         // usos, código, tabla, clase, y por dónde va.
         self.s.room = 40
         let choose = self.label()

@@ -108,7 +108,20 @@ pub struct Ins {
     w: int = 8
 }
 
+// Un lugar en la memoria de una función. `at` es solo suyo; `packed` es dónde va si
+// se queda en la memoria, que puede ser el mismo de otro que ya no se usa.
+pub struct Slot {
+    at: int
+    size: int
+    packed: int
+    // En qué instrucción apareció.
+    born: int
+}
+
 pub struct Func {
+    slots: list[Slot] = []
+    // Sus lugares tienen que quedarse en la memoria.
+    fixed: bool = false
     name: text = ""
     code: list[Ins] = []
     // De cada variable, si es un número con decimales.
