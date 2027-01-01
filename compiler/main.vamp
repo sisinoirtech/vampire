@@ -1,0 +1,223 @@
+---
+use files, args, time, c
+import check, diag, load, native, parser
+---
+
+// La herramienta `vampire`.
+
+extern "process.c" {
+    fn proc_start()
+    fn proc_word(word: text)
+    fn proc_run() -> int
+    fn proc_output() -> text
+    fn proc_home(folder: text)
+    fn proc_save(path: text, data: list[byte]) -> text
+    fn proc_hold(data: list[byte]) -> bool
+    fn proc_become()
+    fn proc_error(t: text)
+    fn proc_leave(code: int)
+    fn proc_where() -> text
+    fn proc_env(name: text) -> text
+}
+
+let VERSION = "0.12.0"
+
+let HELP = """
+    Vampire, un lenguaje de programación.
+
+    Uso:
+      vampire run [archivo] [...]     ejecuta un programa; el resto son sus argumentos
+      vampire build [archivo] [-o x]  crea un ejecutable
+      vampire check [archivo]         revisa el código sin ejecutarlo
+      vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
+      vampire test [archivo]          corre las pruebas del archivo
+
+    Sin archivo se usa `main.vamp`.
+    """
+
+fn fail(why: text) {
+    unsafe { proc_error("error: {why}\n") }
+    leave(1)
+}
+
+fn leave(code: int) { unsafe { proc_leave(code) } }
+
+fn folder(path: text) -> text {
+    var i = path.byte_count()
+    while i > 0 and path.byte_at(i - 1) != 47 { i -= 1 }
+    return path.byte_slice(0, i)
+}
+
+// Dónde están las bibliotecas: junto al programa, o donde diga `VAMPIRE_LIB`.
+fn library() -> text {
+    var given = ""
+    var here = ""
+    unsafe {
+        given = proc_env("VAMPIRE_LIB")
+        here = folder(proc_where())
+    }
+    if given != "" { return given }
+    for place in ["{here}lib", "{here}../lib"] { if files.exists("{place}/texts.vamp") { return place } }
+    fail("no se encontraron las bibliotecas; tienen que estar en `{here}lib`")
+    return ""
+}
+
+fn only_file(all: list[text]) -> text {
+    if len(all) > 1 { fail("este comando recibe un solo archivo") }
+    if len(all) == 0 { return "main.vamp" }
+    // La carpeta de un juego vale por su archivo principal.
+    return if files.exists("{all[0]}/main.vamp") { "{all[0]}/main.vamp" } else { all[0] }
+}
+
+// Lee y revisa todo lo que usa un programa.
+fn read(file: text, build: bool, tests: bool, release: bool) -> load.Program or Error {
+    let options = if build { check.Options(lazy: true, core: true) } else { check.Options(trust: true) }
+    return try load.load(file, library(), parser.Target(os: "linux", release: release, test_mode: tests), options)
+}
+
+// Muestra los errores y avisos.
+fn report(p: load.Program, json: bool) {
+    let all = p.checked.diags
+    for i, d in all {
+        let s = p.sources[d.span.file()]
+        if json { print(s.json(d)) } elif i < 30 { complain(s.render(d) + "\n") }
+    }
+    if not json and len(all) > 30 { complain("... y {len(all) - 30} mensajes más\n\n") }
+}
+
+fn complain(t: text) { unsafe { proc_error(t) } }
+
+// Un programa listo para ejecutar, y los nombres de sus pruebas.
+struct Made {
+    program: list[byte]
+    tests: list[text] = []
+    permissions: bool = false
+}
+
+fn make(file: text, tests: bool, release: bool) -> Made or Error {
+    let p = try read(file, true, tests, release)
+    report(p, false)
+    if let program = p.checked.program {
+        if not tests and program.molly_func == none { fail("`{file}` no tiene un bloque `molly`, que es donde empieza un programa") }
+        let o = native.generate(p.checked.body, program, p.sources, tests)
+        for d in o.diags { complain(p.sources[d.span.file()].render(d) + "\n") }
+        if len(o.diags) > 0 { leave(1) }
+        if len(o.missing) > 0 { fail("esto usa funciones escritas en C, que aquí no están: {o.missing.sorted().map((m) => m.replace("extern ", "")).join(", ")}") }
+        return Made(program: o.program, tests: program.tests.map((t) => t.0), permissions: program.has_permissions)
+    }
+    leave(1)
+    return Made(program: [])
+}
+
+// La carpeta de los archivos de un programa.
+fn home(file: text) -> text {
+    let f = folder(file)
+    return if f == "" { "." } else { f }
+}
+
+fn build(all: list[text]) -> none or Error {
+    var rest: list[text] = []
+    var out = ""
+    var i = 0
+    while i < len(all) {
+        if all[i] == "-o" {
+            if i + 1 == len(all) { fail("falta el nombre después de `-o`") }
+            out = all[i + 1]
+            i += 1
+        } else { rest.push(all[i]) }
+        i += 1
+    }
+    let file = only_file(rest)
+    if out == "" {
+        let name = file.byte_slice(folder(file).byte_count(), file.byte_count())
+        out = if name.ends_with(".vamp") { name.byte_slice(0, name.byte_count() - 5) } else { name + ".out" }
+    }
+    let made = try make(file, false, true)
+    unsafe {
+        let bad = proc_save(out, made.program)
+        if bad != "" { fail("no se pudo crear `{out}`: {bad}") }
+    }
+    print("Listo: {out}")
+}
+
+fn run(all: list[text]) -> none or Error {
+    let given = len(all) > 0 and all[0].ends_with(".vamp")
+    let file = if given { all[0] } else { "main.vamp" }
+    let made = try make(file, false, false)
+    unsafe {
+        if not proc_hold(made.program) { fail("el sistema no dejó abrir el programa") }
+        proc_home(home(file))
+        proc_start()
+        proc_word(file)
+        for a in all.slice(if given { 1 } else { 0 }, len(all)) { proc_word(a) }
+        proc_become()
+    }
+}
+
+fn test_all(file: text) -> none or Error {
+    let made = try make(file, true, false)
+    if len(made.tests) == 0 {
+        print("`{file}` no tiene pruebas.")
+        return
+    }
+    var failed = 0
+    unsafe {
+        if not proc_hold(made.program) { fail("el sistema no dejó abrir las pruebas") }
+        proc_home(home(file))
+    }
+    for i, name in made.tests {
+        // Cada prueba corre en su propio proceso: si una falla, las demás siguen.
+        var code = 0
+        var out = ""
+        unsafe {
+            proc_start()
+            proc_word("prueba")
+            proc_word("{i}")
+            code = proc_run()
+            out = proc_output()
+        }
+        if code == 0 {
+            print("bien   {name}")
+            continue
+        }
+        failed += 1
+        print("FALLA  {name}")
+        for l in out.lines() { print("       {l}") }
+    }
+    print("\n{len(made.tests) - failed} bien, {failed} con fallas")
+    if failed > 0 { leave(1) }
+}
+
+fn human(t: float) -> text { return if t < 0.01 { "{int(t * 1000000) ?? 0} µs" } else { "{int(t * 1000) ?? 0} ms" } }
+
+fn look(all: list[text]) -> none or Error {
+    let json = all.contains("--json")
+    let file = only_file(all.filter((a) => a != "--json"))
+    let start = time.now()
+    let p = try read(file, false, false, false)
+    report(p, json)
+    if p.checked.program == none { leave(1) }
+    if json { return }
+    var lines = 0
+    for s in p.sources { if not s.name.starts_with(load.LIBRARY) { lines += len(s.code.lines()) } }
+    print("Sin errores: {lines} líneas revisadas en {human(time.now() - start)}.")
+}
+
+molly {
+    let all = args.list()
+    let command = if len(all) == 0 { "help" } else { all[0] }
+    let rest = all.slice(min(1, len(all)), len(all))
+    if let e = obey(command, rest).error() { fail(e.message) }
+}
+
+fn obey(command: text, rest: list[text]) -> none or Error {
+    match command {
+        "run": try run(rest)
+        "build": try build(rest)
+        "check": try look(rest)
+        "test": try test_all(only_file(rest))
+        "help", "-h", "--help": print(HELP.trim_end())
+        "version", "-V", "--version": print("vampire {VERSION}")
+        else: fail("no existe el comando `{command}`; mira la lista con `vampire help`")
+    }
+}

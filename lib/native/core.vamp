@@ -220,12 +220,12 @@ pub fn print_text(t: text) {
     if state(OUT_LINES) != 0 { flush() }
 }
 
-fn say_error(t: text) {
+pub fn say_error(t: text) {
     let p = native_address(t)
     var n = native_system(1, 2, p + HEAD, native_get(p + 8), 0, 0, 0)
 }
 
-fn leave(code: int) { native_system(231, code, 0, 0, 0, 0, 0) }
+pub fn leave(code: int) { native_system(231, code, 0, 0, 0, 0, 0) }
 
 // Se detiene y explica qué pasó.
 pub fn fail(at: text, why: text) {
@@ -3321,6 +3321,12 @@ fn clone_function(f: int) -> int {
     native_set(b, 1)
     clone_fields(b, d + 48, native_get(d + 40))
     return b
+}
+
+// Qué prueba hay que hacer, según el primer argumento.
+pub fn asked() -> int {
+    let stack = state(ARGS)
+    return if native_get(stack) > 1 { to_int(from_c(native_get(stack + 16))) ?? -1 } else { -1 }
 }
 
 // ---- Para las bibliotecas ----

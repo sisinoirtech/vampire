@@ -8,6 +8,10 @@ import core
 let WORDS = 1
 let OUTPUT = 2
 let PROBLEM = 3
+// La carpeta de los archivos del programa que se abre, y el programa mismo si solo
+// está en la memoria.
+let HOME = 7
+let MEMORY = 208
 
 pub fn proc_start() { core.set_note(WORDS, "") }
 
@@ -51,8 +55,23 @@ fn places(name: text) -> list[int] {
 // Pasa a ser el otro programa. Si no puede, avisa por `end` y termina.
 fn become(where: list[int], words: list[int], end: int) {
     var code = -2
+    var given = core.env_list()
+    let home = core.note(HOME)
+    if home != "" {
+        var all = [core.path_of("VAMPIRE_DIR=" + home) + 24]
+        while native_get(given) != 0 {
+            all.push(native_get(given))
+            given += 8
+        }
+        given = native_hold(all + [0]) + 24
+    }
+    let file = core.state(MEMORY)
+    if file > 0 {
+        let empty = core.path_of("")
+        native_system(322, file, empty + 24, native_hold(words) + 24, given, 0x1000, 0)
+    }
     for p in where {
-        let c = native_system(59, p, native_hold(words) + 24, core.env_list(), 0, 0, 0)
+        let c = native_system(59, p, native_hold(words) + 24, given, 0, 0, 0)
         if c != -2 and c != -20 { code = c }
     }
     let room = native_cell(191)
@@ -156,3 +175,71 @@ pub fn proc_spawn() -> bool {
     if bad != 0 { core.set_note(PROBLEM, why(bad)) }
     return bad == 0
 }
+
+// ---- Para la herramienta `vampire` ----
+
+pub fn proc_home(folder: text) { core.set_note(HOME, folder) }
+
+fn write(f: int, data: list[byte]) -> bool {
+    let p = native_hold(data) + 24
+    var done = 0
+    while done < len(data) {
+        let n = native_system(1, f, p + done, len(data) - done, 0, 0, 0)
+        if n == -4 { continue }
+        if n <= 0 { return false }
+        done += n
+    }
+    return true
+}
+
+// Guarda un programa listo para abrir. Entrega qué salió mal, o nada.
+pub fn proc_save(path: text, data: list[byte]) -> text {
+    // Primero con otro nombre: el de antes puede estar abierto.
+    let other = path + ".nuevo"
+    let f = core.open(other, 0x80241)
+    if f < 0 { return core.reason(f) }
+    let fine = write(f, data)
+    native_system(91, f, 493, 0, 0, 0, 0)
+    close(f)
+    if not fine { return "no queda espacio en el disco" }
+    if let e = core.files_move(other, path).error() { return e.message }
+    return ""
+}
+
+// Deja un programa en la memoria, sin guardarlo: lo próximo que se abra es ese.
+pub fn proc_hold(data: list[byte]) -> bool {
+    let name = core.path_of("vampire")
+    let f = native_system(319, name + 24, 1, 0, 0, 0, 0)
+    core.release_text(name)
+    if f < 0 { return false }
+    core.set_state(MEMORY, f)
+    return write(f, data)
+}
+
+// Pasa a ser el programa pedido, con la misma consola. Solo vuelve si no pudo.
+pub fn proc_become() {
+    core.flush()
+    become(places(core.note(WORDS).before(zero())), words(), 2)
+}
+
+pub fn proc_error(t: text) {
+    core.flush()
+    core.say_error(t)
+}
+
+pub fn proc_leave(code: int) {
+    core.flush()
+    core.leave(code)
+}
+
+pub fn proc_where() -> text {
+    let room = core.take(4096)
+    let link = core.path_of("/proc/self/exe")
+    let n = native_system(89, link + 24, room, 4096, 0, 0, 0)
+    core.release_text(link)
+    let out = core.clean(room, max(n, 0))
+    core.give(room, 4096)
+    return out
+}
+
+pub fn proc_env(name: text) -> text { return core.env(name) }

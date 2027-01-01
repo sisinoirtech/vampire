@@ -62,8 +62,9 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
         }
         // Lo que las bibliotecas tienen en C está escrito también en Vampire, en un
         // archivo con el mismo nombre. El código nativo usa ese.
-        if o.core and bundled {
+        if o.core {
             for name in externals(m) {
+                if not bundled and files.exists("{folder(path)}{name}.c") { continue }
                 let to = "{LIBRARY}/native/{name}.vamp"
                 if name != "" and not known.contains(to) and files.exists("{lib}/native/{name}.vamp") {
                     known[to] = len(queue)

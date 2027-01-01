@@ -132,6 +132,7 @@ struct Gen {
     tables: dict[(int, typed.Ty), int] = []
     wraps: dict[int, int] = []
     saved: dict[typed.Ty, bool] = []
+    counters: dict[(typed.Ty, bool), int] = []
     copies: dict[(int, list[typed.Ty]), int] = []
     queue: list[Copy] = []
     funcs: int = 0
@@ -173,7 +174,14 @@ struct Gen {
         self.s.f.params = [stack]
         self.core_call("begin", [stack])
         if tests {
-            for t in self.p.tests { let v = self.emit_call(self.func_id(t.1, []), [], false, false) }
+            // El primer argumento es el número de la prueba.
+            let which = self.ask("asked", [])
+            for i, t in self.p.tests {
+                let skip = self.label()
+                self.go_if(which, machine.NE, self.number(i), skip)
+                let v = self.emit_call(self.func_id(t.1, []), [], false, false)
+                self.here(skip)
+            }
         } elif let i = self.p.molly_func { let v = self.emit_call(self.func_id(i, []), [], false, false) }
         self.core_call("finish", [])
         self.put(machine.Ins(op: machine.Op.Ret))
@@ -518,7 +526,7 @@ struct Gen {
     }
 
     fn copy(var self, to: At, from: int, size: int) {
-        if size <= 128 {
+        if size <= 256 {
             let at = if to.index >= 0 { At(base: self.address(to)) } else { to }
             self.put(machine.Ins(op: machine.Op.Copy, a: at.base, n: at.off, b: from, w: size))
         } else { self.core_call("copy", [self.address(to), from, self.number(size)]) }
@@ -555,7 +563,7 @@ struct Gen {
     fn retain(var self, t: typed.Ty, v: int) {
         if self.plain(t) { return }
         if not self.scalar(t) {
-            self.core_call("keep", [v, self.number(self.desc(t))])
+            self.count_uses(t, v, true)
             return
         }
         let skip = self.label()
@@ -569,7 +577,7 @@ struct Gen {
     fn release(var self, t: typed.Ty, v: int) {
         if self.plain(t) { return }
         if not self.scalar(t) {
-            self.core_call("drop", [v, self.number(self.desc(t))])
+            self.count_uses(t, v, false)
             return
         }
         let skip = self.label()
@@ -583,6 +591,89 @@ struct Gen {
         self.go_if(n, machine.LT, self.number(1), skip)
         self.set(v, 0, self.math(machine.Op.Sub, n, self.number(1)))
         self.here(skip)
+    }
+
+    // Anota o quita un uso de todo lo que hay en un valor compuesto. Si es poco, se
+    // escribe aquí mismo.
+    fn count_uses(var self, t: typed.Ty, v: int, more: bool) {
+        if self.held_in(t) > 6 {
+            let n = self.emit_call(self.counter(t, more), [v], false, false)
+            return
+        }
+        self.count_parts(t, v, more)
+    }
+
+    // La función que anota o quita los usos de un tipo.
+    fn counter(var self, t: typed.Ty, more: bool) -> int {
+        if let id = self.counters[(t, more)] { return id }
+        let saved = self.s
+        let id = self.new_func(if more { "anotar" } else { "soltar" })
+        self.counters[(t, more)] = id
+        self.enter(typed.Func(name: "usos"))
+        let v = self.fresh(false)
+        self.s.f.params = [v]
+        self.count_parts(t, v, more)
+        self.put(machine.Ins(op: machine.Op.Ret))
+        self.write_func(id)
+        self.s = saved
+        return id
+    }
+
+    fn count_parts(var self, t: typed.Ty, v: int, more: bool) {
+        match t {
+            Enum(i, ts): {
+                let end = self.label()
+                let tag = self.get(v, 0)
+                for c, types in self.cases(t) {
+                    if types.all((f) => is_simple(f)) { continue }
+                    let next = self.label()
+                    self.go_if(tag, machine.NE, self.number(c), next)
+                    for j, f in types { if not self.plain(f) { self.count_use(f, At(base: v, off: self.offset(types, j, 8)), more) } }
+                    self.go(end)
+                    self.here(next)
+                }
+                self.here(end)
+            }
+            Result(of): {
+                let bad = self.label()
+                let end = self.label()
+                self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), bad)
+                if not self.plain(of) { self.count_use(of, At(base: v, off: 8), more) }
+                self.go(end)
+                self.here(bad)
+                self.count_use(typed.Ty.Error, At(base: v, off: 8), more)
+                self.here(end)
+            }
+            Array(of, n): self.core_call(if more { "keep" } else { "drop" }, [v, self.number(self.desc(t))])
+            Struct(i, ts): {
+                let types = self.fields(t)
+                for j, f in types { if not self.plain(f) { self.count_use(f, At(base: v, off: self.offset(types, j, 0)), more) } }
+            }
+            Opt(of): {
+                let skip = self.label()
+                self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), skip)
+                self.count_use(of, At(base: v, off: 8), more)
+                self.here(skip)
+            }
+            else: {}
+        }
+    }
+
+    fn count_use(var self, t: typed.Ty, at: At, more: bool) { if more { self.retain(t, self.load(t, at)) } else { self.release(t, self.load(t, at)) } }
+
+    // Cuántas cosas con usos hay en un valor; muchas si no conviene escribirlo aquí.
+    fn held_in(var self, t: typed.Ty) -> int {
+        if self.plain(t) { return 0 }
+        if self.scalar(t) { return 1 }
+        match t {
+            Struct(i, ts): {
+                var n = 0
+                for f in self.fields(t) { n += self.held_in(f) }
+                return n
+            }
+            Opt(of): return self.held_in(of)
+            else: return 100
+        }
     }
 
     fn release_at(var self, at: At, t: typed.Ty) { if not self.plain(t) { self.release(t, self.load(t, at)) } }
@@ -2768,6 +2859,14 @@ fn is_param(t: typed.Ty) -> bool {
 fn is_boxed(t: typed.Ty) -> bool {
     return match t {
         Boxed(of): true
+        else: false
+    }
+}
+
+// Un tipo que seguro no guarda nada.
+fn is_simple(t: typed.Ty) -> bool {
+    return match t {
+        Int, Float, Float32, Byte, Bool, Pointer, Unit: true
         else: false
     }
 }
