@@ -16,6 +16,14 @@ extern "kernel32" {
     fn GetModuleFileNameW(library: int, to: int, room: u32) -> u32
     fn GetCurrentProcessId() -> u32
     fn GetCurrentDirectoryW(room: u32, to: int) -> u32
+    fn PeekNamedPipe(pipe: int, to: int, size: u32, read: int, waiting: int, left: int) -> i32
+    fn SuspendThread(thread: int) -> u32
+    fn ResumeThread(thread: int) -> u32
+    fn GetThreadContext(thread: int, context: int) -> i32
+    fn QueryThreadCycleTime(thread: int, to: int) -> i32
+    fn GetThreadTimes(thread: int, a: int, b: int, kernel: int, user: int) -> i32
+    fn ReadProcessMemory(child: int, from: int, to: int, size: int, done: int) -> i32
+    fn Sleep(ms: u32)
     fn GetTempPathW(room: u32, to: int) -> u32
     fn CreateJobObjectW(security: int, name: int) -> int
     fn SetInformationJobObject(job: int, kind: i32, data: int, size: u32) -> i32
@@ -31,6 +39,11 @@ let OUTPUT = 2
 let PROBLEM = 3
 let PROGRAM = 7
 let SHARED_AT = 210
+let PIPES = 211
+// El hilo principal del último programa que se abrió.
+let THREAD = 213
+// Lo que tenía en la pila el que se está midiendo.
+let SEEN = 214
 
 pub fn proc_start() { core.set_note(LINE, "") }
 
@@ -66,7 +79,7 @@ fn why() -> text { return if GetLastError_() == 2 { "no existe" } else { "el sis
 fn GetLastError_() -> int { return windows.last_error() }
 
 // Abre el programa pedido. Entrega su número, o 0. Lo que escriba va a `to`, si hay.
-fn launch(to: int, flags: int) -> int {
+fn launch(to: int, flags: int, bad: int = 0) -> int {
     let start = core.take(104)
     for i in 0..13 { native_set(start + i * 8, 0) }
     native_set(start, 104)
@@ -75,7 +88,7 @@ fn launch(to: int, flags: int) -> int {
         native_set(start + 56, 0x100 << 32)
         native_set(start + 80, windows.standard(0))
         native_set(start + 88, to)
-        native_set(start + 96, to)
+        native_set(start + 96, if bad != 0 { bad } else { to })
     }
     let out = core.take(32)
     let line = windows.wide_text(core.note(LINE))
@@ -84,7 +97,10 @@ fn launch(to: int, flags: int) -> int {
     if not fine { core.set_note(PROBLEM, why()) }
     windows.give_wide(line)
     let child = native_get(out)
-    if fine { windows.close(native_get(out + 8)) }
+    if fine {
+        if core.state(THREAD) != 0 { windows.close(core.state(THREAD)) }
+        core.set_state(THREAD, native_get(out + 8))
+    }
     core.give(start, 104)
     core.give(out, 32)
     return if fine { child } else { 0 }
@@ -236,10 +252,134 @@ pub fn proc_where() -> text {
 
 pub fn proc_env(name: text) -> text { return core.env(name) }
 
+pub fn proc_variable(name: text, value: text) { set_variable(name, value) }
+
+// Cuánto hay por leer, o -1 si no se sabe.
+fn ready(f: int) -> int {
+    let room = core.take(16)
+    native_set(room, 0)
+    let fine = PeekNamedPipe(f, 0, 0, 0, room, 0) != 0
+    let n = native_get(room) & 0xFFFFFFFF
+    core.give(room, 16)
+    return if fine { n } else { -1 }
+}
+
+// Espera hasta `ms` milésimas a que llegue algo por la entrada.
+pub fn proc_waiting(ms: int) -> bool {
+    for i in 0..max(ms, 1) {
+        if ready(windows.standard(0)) != 0 { return true }
+        Sleep(1)
+    }
+    return false
+}
+
+fn open_pipe() -> (int, int) {
+    let ends = core.take(40)
+    native_set(ends + 16, 24)
+    native_set(ends + 24, 0)
+    native_set(ends + 32, 1)
+    CreatePipe(ends, ends + 8, ends + 16, 0)
+    let out = (native_get(ends), native_get(ends + 8))
+    SetHandleInformation(out.0, 1, 0)
+    core.give(ends, 40)
+    return out
+}
+
+// Lo abre, y lo que escriba se pide con `proc_taken`. Entrega su número, o -1.
+pub fn proc_launch_piped() -> int {
+    let (out, into) = open_pipe()
+    let (bad, into_bad) = open_pipe()
+    let child = launch(into, 0, into_bad)
+    windows.close(into)
+    windows.close(into_bad)
+    core.set_state(PIPES, out)
+    core.set_state(PIPES + 1, bad)
+    return if child == 0 { -1 } else { together(child) }
+}
+
+// Lo que escribió desde la última vez, sin esperar: 1 es la salida y 2 los errores.
+pub fn proc_taken(which: int) -> text {
+    let f = core.state(PIPES + which - 1)
+    let n = min(ready(f), 8192)
+    if n <= 0 { return "" }
+    var t = core.text_room(n)
+    native_set(t + 8, max(native_system(0, f, t + 24, n, 0, 0, 0), 0))
+    return native_own(t)
+}
+
+// ---- Para medir ----
+
+pub fn proc_watch(child: int) -> bool { return true }
+
+// Cuánto usó el procesador, en segundos. Windows lleva esa cuenta muy de a saltos: se
+// calcula con los ciclos, y por eso es aproximado.
+pub fn proc_used(child: int) -> float {
+    let room = core.take(16)
+    native_set(room, 0)
+    QueryThreadCycleTime(core.state(THREAD), room)
+    let out = native_to_float(native_get(room)) / 3e9
+    core.give(room, 16)
+    return if out > 0 { out } else { proc_total(child) }
+}
+
+// Lo que usó en total, cuando ya terminó.
+pub fn proc_total(child: int) -> float {
+    let room = core.take(32)
+    for i in 0..4 { native_set(room + i * 8, 0) }
+    GetThreadTimes(core.state(THREAD), room, room + 8, room + 16, room + 24)
+    let out = native_to_float(native_get(room + 16) + native_get(room + 24)) / 1e7
+    core.give(room, 32)
+    return out
+}
+
+// Lo detiene un instante. Entrega qué estaba ejecutando, hasta dónde llega su pila y lo
+// que hay en ella; o un solo número, con qué terminó.
+pub fn proc_look(child: int) -> int {
+    let ended = proc_ended(child)
+    if ended >= 0 {
+        native_set(seen_room(), ended)
+        return 1
+    }
+    let thread = core.state(THREAD)
+    let room = core.take(1264)
+    let context = (room + 15) & -16
+    for i in 0..154 { native_set(context + i * 8, 0) }
+    native_set(context + 0x30, 0x100001)
+    SuspendThread(thread)
+    GetThreadContext(thread, context)
+    let at = native_get(context + 0xF8)
+    let top = native_get(context + 0x98)
+    let words = seen_room()
+    native_set(room, 0)
+    var size = 16384
+    if ReadProcessMemory(child, top, words + 16, size, room) == 0 {
+        size = 4096 - top % 4096
+        if ReadProcessMemory(child, top, words + 16, size, room) == 0 { size = 0 }
+    }
+    ResumeThread(thread)
+    core.give(room, 1264)
+    native_set(words, at)
+    native_set(words + 8, top)
+    return 2 + size / 8
+}
+
+// Lo que se vio la última vez, de a una palabra.
+pub fn proc_seen(i: int) -> int { return native_get(core.state(SEEN) + i * 8) }
+
+// Dónde se deja lo que se ve. Delante van dos palabras más.
+fn seen_room() -> int {
+    if core.state(SEEN) == 0 { core.set_state(SEEN, core.take(16400)) }
+    return core.state(SEEN)
+}
+
 // Abre un programa y no lo espera. Se cierra con este.
 pub fn proc_launch() -> int {
     let child = launch(0, 0)
-    if child == 0 { return -1 }
+    return if child == 0 { -1 } else { together(child) }
+}
+
+// Hace que se cierre cuando se cierre este.
+fn together(child: int) -> int {
     let job = CreateJobObjectW(0, 0)
     let rules = core.take(144)
     for i in 0..18 { native_set(rules + i * 8, 0) }

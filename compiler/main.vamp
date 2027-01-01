@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import builtins, check, diag, doc, format, ide, link, live, load, names, native, pack, packages, parser, project, server, tool
+import builtins, check, debug, diag, doc, format, ide, link, live, load, measure, names, native, pack, packages, parser, project, server, tool
 ---
 
 // La herramienta `vampire`.
@@ -45,6 +45,9 @@ let HELP = """
       vampire check --stdin <archivo> revisa el texto de la entrada como si fuera ese archivo
       vampire test [archivo]          corre las pruebas del archivo
       vampire format [archivos]       ordena espacios y sangrías; con --check solo avisa
+      vampire debug [archivo] [...]   lo ejecuta de a una línea, mostrando las variables
+      vampire profile [archivo] [...] ejecuta y muestra qué función tarda más
+      vampire memory [archivo] [...]  ejecuta y muestra quién usa la memoria
       vampire map [archivo]           resume permisos, tipos y funciones; `vampire map audio`
                                       muestra lo que trae una biblioteca
       vampire add <autor/nombre>      trae una biblioteca de otra persona, desde GitHub
@@ -474,6 +477,45 @@ fn look(given_all: list[text]) -> none or Error {
     print("Sin errores: {lines} líneas revisadas en {tool.human(time.now() - start)}.")
 }
 
+// ---- Depurar y medir ----
+
+// Un programa hecho para mirarlo mientras corre.
+fn watched(file: text, watch: native.Watch) -> measure.Program or Error {
+    let p = try read(file, true, false, false)
+    report(p, false)
+    if let program = p.checked.program {
+        if program.molly_func == none { return Error("`{file}` no tiene un bloque `molly`, que es donde empieza un programa") }
+        let o = native.generate(p.checked.body, program, p.sources, false, windows: tool.HOST == "windows", watch: watch)
+        for d in o.diags { tool.complain(p.sources[d.span.file()].render(d) + "\n") }
+        if len(o.diags) == 0 {
+            if len(o.missing) > 0 { return Error("esto todavía no funciona aquí: {o.missing.sorted().join(", ")}") }
+            let (made, outside) = try native.joined(o, try objects(o, p.sources), try libraries(o))
+            return measure.Program(code: o.code, made: made, funcs: o.funcs, frames: o.frames, outside: outside)
+        }
+    }
+    tool.leave(1)
+    return Error("no compila")
+}
+
+fn split_file(all: list[text]) -> (text, list[text]) { return if len(all) > 0 and all[0].ends_with(".vamp") { (all[0], all.skip(1)) } else { ("main.vamp", all) } }
+
+fn debug_it(all: list[text]) -> none or Error {
+    if len(all) > 0 and all[0] == "--dap" {
+        try debug.adapter((file) => step_program(file))
+        return
+    }
+    let (file, rest) = split_file(all)
+    try debug.terminal(try step_program(file), file, home(file), [file] + rest)
+}
+
+fn step_program(file: text) -> list[byte] or Error { return (try watched(file, native.Watch.Steps)).made }
+
+fn measured(all: list[text], watch: native.Watch) -> none or Error {
+    let (file, rest) = split_file(all)
+    let p = try watched(file, watch)
+    tool.leave(if watch == native.Watch.Time { try measure.profile(p, home(file), [file] + rest) } else { try measure.memory(p, home(file), [file] + rest) })
+}
+
 // ---- Otros comandos ----
 
 fn create(all: list[text]) -> none or Error {
@@ -608,6 +650,9 @@ fn obey(command: text, rest: list[text]) -> none or Error {
         "libs": tool.say(names.list_all())
         "guide": tool.say(try tool.bundled(if rest.contains("en") { "docs/en/language.md" } else { "docs/es/lenguaje.md" }))
         "clean": try clean()
+        "debug": try debug_it(rest)
+        "profile": try measured(rest, native.Watch.Time)
+        "memory": try measured(rest, native.Watch.Memory)
         "lsp": try server.serve(VERSION)
         "ask": try ide.ask(rest)
         "prepare": try prepare(if len(rest) > 0 { rest[0] } else { tool.HOST })

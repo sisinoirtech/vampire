@@ -107,7 +107,7 @@ pub fn native(name: text) -> Signature? {
         "native_set_here": gives(id, [typed.Ty.Int], typed.Ty.Unit)
         "native_find_in": gives(id, [typed.Ty.Int], typed.Ty.Int)
         "native_new_thread": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Bool)
-        "native_tasks", "native_live", "native_windows": gives(id, [], typed.Ty.Bool)
+        "native_tasks", "native_live", "native_windows", "native_debug", "native_measuring": gives(id, [], typed.Ty.Bool)
         "native_shared": gives(id, [typed.Ty.Int], typed.Ty.Int)
         "native_swap", "native_spawn": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
         "native_set_single": gives(id, [typed.Ty.Int, typed.Ty.Float], typed.Ty.Unit)

@@ -11,6 +11,12 @@ let PROBLEM = 3
 // La carpeta de los archivos del programa que se abre, y el programa mismo si solo
 // está en la memoria.
 let HOME = 7
+// Variables para el programa que se abre: `NOMBRE=valor`, terminadas en cero.
+let VARIABLES = 16
+// Por dónde escribe el que se está depurando.
+let PIPES = 211
+// Lo que tenía en la pila el que se está midiendo.
+let SEEN = 214
 let MEMORY = 208
 // Lo que se comparte con el programa abierto: cuál es, y dónde está aquí.
 let SHARED = 209
@@ -60,8 +66,10 @@ fn become(where: list[int], words: list[int], end: int) {
     var code = -2
     var given = core.env_list()
     let home = core.note(HOME)
-    if home != "" {
-        var all = [core.path_of("VAMPIRE_DIR=" + home) + 24]
+    let more = core.note(VARIABLES).split(zero()).filter((v) => v != "")
+    if home != "" or len(more) > 0 {
+        var all = more.map((v) => core.path_of(v) + 24)
+        if home != "" { all.push(core.path_of("VAMPIRE_DIR=" + home) + 24) }
         if core.state(SHARED) > 0 { all.push(core.path_of("VAMPIRE_LIVE={core.state(SHARED)}") + 24) }
         while native_get(given) != 0 {
             all.push(native_get(given))
@@ -273,6 +281,121 @@ pub fn proc_where() -> text {
 
 pub fn proc_env(name: text) -> text { return core.env(name) }
 
+pub fn proc_variable(name: text, value: text) { core.set_note(VARIABLES, core.note(VARIABLES) + name + "=" + value + zero()) }
+
+// Espera hasta `ms` milésimas a que llegue algo por la entrada.
+pub fn proc_waiting(ms: int) -> bool {
+    let room = core.take(16)
+    native_set(room, 1 << 32)
+    let n = native_system(7, room, 1, ms, 0, 0, 0)
+    core.give(room, 16)
+    return n > 0
+}
+
+// Lo abre, y lo que escriba se pide con `proc_taken`. Entrega su número, o -1.
+pub fn proc_launch_piped() -> int {
+    core.flush()
+    let all = words()
+    let where = places(core.note(WORDS).before(zero()))
+    let (out, into) = pipe()
+    let (bad, into_bad) = pipe()
+    let child = if bad < 0 { -1 } else { native_system(57, 0, 0, 0, 0, 0, 0) }
+    if child == 0 {
+        native_system(157, 1, 9, 0, 0, 0, 0)
+        native_system(33, core.open("/dev/null", 2), 0, 0, 0, 0, 0)
+        native_system(33, into, 1, 0, 0, 0, 0)
+        native_system(33, into_bad, 2, 0, 0, 0, 0)
+        become(where, all, 2)
+    }
+    close(into)
+    close(into_bad)
+    for f in [out, bad] { native_system(72, f, 4, 0x800, 0, 0, 0) }
+    core.set_state(PIPES, out)
+    core.set_state(PIPES + 1, bad)
+    return max(child, -1)
+}
+
+// Lo que escribió desde la última vez, sin esperar: 1 es la salida y 2 los errores.
+pub fn proc_taken(which: int) -> text { return read_now(core.state(PIPES + which - 1)) }
+
+fn read_now(f: int) -> text {
+    var t = core.text_room(8192)
+    let n = native_system(0, f, t + 24, 8192, 0, 0, 0)
+    native_set(t + 8, max(n, 0))
+    return native_own(t)
+}
+
+// ---- Para medir ----
+
+// Empieza a mirar un programa que se acaba de abrir.
+pub fn proc_watch(child: int) -> bool { return native_system(101, 0x4206, child, 0, 0, 0, 0) == 0 }
+
+// Cuánto usó el procesador, en segundos.
+pub fn proc_used(child: int) -> float {
+    let room = core.take(16)
+    native_set(room, 0)
+    native_set(room + 8, 0)
+    native_system(228, ((-child - 1) << 3) | 2, room, 0, 0, 0, 0)
+    let out = native_to_float(native_get(room)) + native_to_float(native_get(room + 8)) / 1e9
+    core.give(room, 16)
+    return out
+}
+
+// Lo que usó en total, cuando ya terminó. Cero si no se sabe.
+pub fn proc_total(child: int) -> float { return 0.0 }
+
+// Lo detiene un instante. Entrega qué estaba ejecutando, hasta dónde llega su pila y lo
+// que hay en ella; o un solo número, con qué terminó.
+pub fn proc_look(child: int) -> int {
+    native_system(101, 0x4207, child, 0, 0, 0, 0)
+    let room = core.take(4096)
+    defer core.give(room, 4096)
+    var signal = 0
+    while true {
+        native_set(room, 0)
+        let n = native_system(61, child, room, 0x40000000, 0, 0, 0)
+        if n == -4 { continue }
+        let status = native_get(room) & 0xFFFFFFFF
+        if n < 0 or status & 255 != 127 {
+            native_set(seen_room(), if n < 0 { 0 } elif status & 127 == 0 { status >> 8 & 255 } else { 128 + (status & 127) })
+            return 1
+        }
+        if status >> 16 == 128 { break }
+        // Se detuvo por otra cosa: se le pasa lo que le llegó, y se espera.
+        signal = status >> 8 & 255
+        native_system(101, 7, child, 0, if status >> 16 == 0 { signal } else { 0 }, 0, 0)
+    }
+    native_system(101, 12, child, 0, room, 0, 0)
+    let at = native_get(room + 128)
+    let top = native_get(room + 152)
+    let words = seen_room()
+    native_set(room, words + 16)
+    native_set(room + 8, 16384)
+    native_set(room + 16, top)
+    native_set(room + 24, 16384)
+    var size = native_system(310, child, room, 1, room + 16, 1, 0)
+    // Cerca del final de la pila hay menos.
+    if size < 0 {
+        size = 4096 - top % 4096
+        native_set(room + 8, size)
+        native_set(room + 24, size)
+        size = max(native_system(310, child, room, 1, room + 16, 1, 0), 0)
+    }
+    native_system(101, 7, child, 0, 0, 0, 0)
+    native_set(words, at)
+    native_set(words + 8, top)
+    return 2 + size / 8
+}
+
+// Lo que se vio la última vez, de a una palabra.
+pub fn proc_seen(i: int) -> int { return native_get(core.state(SEEN) + i * 8) }
+
+// Dónde se deja lo que se ve. Delante van dos palabras más.
+fn seen_room() -> int {
+    if core.state(SEEN) == 0 { core.set_state(SEEN, core.take(16400)) }
+    return core.state(SEEN)
+}
+
 // ---- Para `vampire live` ----
 
 // Abre un programa y no lo espera. Entrega su número, o -1. Se cierra con este.
@@ -296,6 +419,11 @@ pub fn proc_ended(child: int) -> int {
     let status = native_get(room) & 0xFFFF
     core.give(room, 16)
     if n == 0 or n == -4 { return -1 }
+    if status & 255 == 127 {
+        // Solo se detuvo, porque se lo está midiendo: sigue, con lo que le haya llegado.
+        native_system(101, 7, child, 0, if status >> 8 == 5 { 0 } else { status >> 8 }, 0, 0)
+        return -1
+    }
     return if status & 127 == 0 { status >> 8 } else { 128 + (status & 127) }
 }
 

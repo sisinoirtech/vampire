@@ -1,0 +1,41 @@
+Depurando tests/tools/pasos.vamp. Escribe `h` para ver qué se puede hacer.
+→   13 │     var p = P(x: 1, nombre: "ñandú")
+(molly) →   14 │     let l = [1, 2, 3]
+(molly) →   15 │     for i, n in l {
+(molly)   l: list[int] = [1, 2, 3]
+  p: P = P(x: 1, nombre: "ñandú")
+(molly) Parada en tests/tools/pasos.vamp:9
+(molly) Parada en tests/tools/pasos.vamp:9
+→    9 │     let c = a + b
+(sumar)   b: int = 0
+  a: int = 1
+(sumar)   sumar  tests/tools/pasos.vamp:9
+  molly  tests/tools/pasos.vamp:16
+(sumar) →   16 │         p.x += sumar(n, i)
+(molly)     11 │ }
+    12 │ molly {
+    13 │     var p = P(x: 1, nombre: "ñandú")
+    14 │     let l = [1, 2, 3]
+    15 │     for i, n in l {
+→   16 │         p.x += sumar(n, i)
+    17 │     }
+    18 │     let j = try json.parse("[1, 2]")
+    19 │     if let q = l.first() {
+    20 │         print("{q} {p}")
+    21 │     }
+(molly) Sin parada en tests/tools/pasos.vamp:9
+(molly) →   16 │         p.x += sumar(n, i)
+(molly) →   18 │     let j = try json.parse("[1, 2]")
+(molly)   l: list[int] = [1, 2, 3]
+(molly) Parada en tests/tools/pasos.vamp:20
+(molly) Parada en tests/tools/pasos.vamp:20
+→   20 │         print("{q} {p}")
+(molly)   q: int = 1
+  j: Json = Json(value: Value.List([Json(value: Value.Number(1.0)), Json(value: Value.Number(2.0))]))
+  l: list[int] = [1, 2, 3]
+  p: P = P(x: 19, nombre: "ñandú")
+(molly) 1 P(x: 19, nombre: "ñandú")
+El programa está por cerrarse por ese error.
+→   23 │     print(l[p.x])
+(molly)   molly  tests/tools/pasos.vamp:23
+(molly) El programa terminó con un error.

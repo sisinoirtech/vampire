@@ -92,6 +92,17 @@ fn big_size(class: int) -> int {
 }
 
 pub fn take(size: int) -> int {
+    if native_measuring() {
+        // Cada trozo lleva adelante qué función lo pidió.
+        let p = take_plain(size + 16)
+        native_set(p, site())
+        count_memory(native_get(p), size, 1)
+        return p + 16
+    }
+    return take_plain(size)
+}
+
+fn take_plain(size: int) -> int {
     if size <= 512 {
         let c = (size + 15) >> 4
         let cell = native_cell(POOLS + c)
@@ -116,6 +127,13 @@ pub fn take(size: int) -> int {
 }
 
 pub fn give(p: int, size: int) {
+    if native_measuring() {
+        count_memory(native_get(p - 16), -size, -1)
+        give_plain(p - 16, size + 16)
+    } else { give_plain(p, size) }
+}
+
+fn give_plain(p: int, size: int) {
     if size <= 512 {
         let cell = native_cell(POOLS + ((size + 15) >> 4))
         native_set(p, native_get(cell))
@@ -128,6 +146,12 @@ pub fn give(p: int, size: int) {
 }
 
 fn resize(p: int, old: int, size: int) -> int {
+    if native_measuring() {
+        let q = take(size)
+        copy(q, p, min(old, size))
+        give(p, old)
+        return q
+    }
     if old >= HUGE and size >= HUGE {
         let moved = native_system(25, p, (old + 4095) & -4096, (size + 4095) & -4096, 1, 0, 0)
         if moved < 0 and moved > -4096 { no_memory() }
@@ -240,6 +264,7 @@ pub fn fail(at: text, why: text) {
     let line = "error en {at}: {why}\n"
     say_error(line)
     warn(line)
+    if native_debug() { debug_stop("error {line.trim()}", "") }
     leave(101)
 }
 
@@ -297,9 +322,11 @@ pub fn begin(stack: int) {
     native_set(room + 24, 0)
     native_system(13, 11, room, 0, 8, 0, 0)
     native_system(13, 7, room, 0, 8, 0, 0)
+    if native_debug() { debug_start() }
 }
 
 pub fn finish() {
+    if native_measuring() { save_measures() }
     flush()
     leave(if state(OUT_FAILED) != 0 { 1 } else { 0 })
 }
@@ -3589,4 +3616,250 @@ pub fn apply_change(stack: int, code: int) {
         native_set(if at < CODE_AT { state(HERE) + at } else { at }, 0)
     }
     native_set(m, 2)
+}
+
+// ---- Depurar y medir ----
+//
+// `vampire debug` y `vampire memory` anotan cada función al entrar: hasta dónde llega su
+// pila, su nombre, su archivo y su línea. Para depurar se conversa por archivos en la
+// carpeta VAMPIRE_DEBUG: aquí se lee `orden` y se escribe `parada`.
+
+let NOTED = 300
+let NOTED_COUNT = 301
+let NOTED_ROOM = 302
+let MODE = 303
+let DEPTH = 304
+// Dónde hay que parar: línea y archivo.
+let POINTS = 305
+let POINT_COUNT = 306
+let STEPS = 307
+let LOOKED = 308
+let SHOWN_AT = 309
+
+let GO_ON = 0
+let STEP = 1
+let NEXT_LINE = 2
+let STEP_OUT = 3
+let PAUSE = 4
+
+pub fn note_entry(stack: int, name: int, file: int) {
+    var n = state(NOTED_COUNT)
+    let all = state(NOTED)
+    while n > 0 and native_get(all + n * 32 - 32) <= stack { n -= 1 }
+    if n * 32 + 32 > state(NOTED_ROOM) {
+        let old = state(NOTED_ROOM)
+        let fresh = pages(max(old * 2, 65536))
+        if old > 0 {
+            copy(fresh, all, n * 32)
+            native_system(11, all, old, 0, 0, 0, 0)
+        }
+        set_state(NOTED, fresh)
+        set_state(NOTED_ROOM, max(old * 2, 65536))
+    }
+    let at = state(NOTED) + n * 32
+    native_set(at, stack)
+    native_set(at + 8, name)
+    native_set(at + 16, file)
+    native_set(at + 24, 0)
+    set_state(NOTED_COUNT, n + 1)
+}
+
+pub fn note_exit() { set_state(NOTED_COUNT, state(NOTED_COUNT) - 1) }
+
+// Si hay que parar antes de esta línea.
+pub fn debug_at(line: int, stack: int) -> bool {
+    // Las tareas siguen de largo.
+    if state(IN_TASK) != 0 { return false }
+    var n = state(NOTED_COUNT)
+    let all = state(NOTED)
+    while n > 1 and native_get(all + n * 32 - 32) < stack { n -= 1 }
+    set_state(NOTED_COUNT, n)
+    let here = all + n * 32 - 32
+    native_set(here + 24, line)
+    let steps = state(STEPS) + 1
+    set_state(STEPS, steps)
+    // Cada tanto se mira si llegó una orden nueva.
+    if steps & 63 == 0 {
+        let now = native_to_int(time_now() * 1e6)
+        if now - state(LOOKED) > 20000 {
+            set_state(LOOKED, now)
+            let before = state(MODE)
+            if not debug_order() { set_state(MODE, before) }
+        }
+    }
+    let mode = state(MODE)
+    if mode == PAUSE or mode == STEP or mode == NEXT_LINE and n <= state(DEPTH) or mode == STEP_OUT and n < state(DEPTH) { return true }
+    for i in 0..state(POINT_COUNT) {
+        let p = state(POINTS) + i * 16
+        if native_get(p) == line {
+            let a: text = native_held(native_get(p + 8))
+            let b: text = native_held(native_get(here + 16))
+            if a == b { return true }
+        }
+    }
+    return false
+}
+
+fn debug_folder() -> text { return env("VAMPIRE_DEBUG") }
+
+// Lee la orden: las paradas y qué hacer. `false` si no hay ninguna.
+fn debug_order() -> bool {
+    let path = debug_folder() + "/orden"
+    var act = false
+    if let order = files_read(path) {
+        if files_delete(path).error() != none { return false }
+        for i in 0..state(POINT_COUNT) { let gone: text = native_taken(native_get(state(POINTS) + i * 16 + 8)) }
+        set_state(POINT_COUNT, 0)
+        if state(POINTS) == 0 { set_state(POINTS, pages(65536)) }
+        for l in order.split("\n") {
+            if l.starts_with("b ") {
+                var at = l.byte_count() - 1
+                while at > 2 and l.byte_at(at) != 58 { at -= 1 }
+                let n = state(POINT_COUNT)
+                if n < 4096 {
+                    native_set(state(POINTS) + n * 16, int(l.byte_slice(at + 1, l.byte_count())) ?? 0)
+                    native_set(state(POINTS) + n * 16 + 8, native_hold(l.byte_slice(2, at)))
+                    set_state(POINT_COUNT, n + 1)
+                }
+                continue
+            }
+            if l == "quit" { native_system(231, 0, 0, 0, 0, 0, 0) }
+            if l == "same" { act = true }
+            let mode = match l {
+                "run": GO_ON
+                "step": STEP
+                "next": NEXT_LINE
+                "out": STEP_OUT
+                "pause": PAUSE
+                else: -1
+            }
+            if mode >= 0 {
+                set_state(MODE, mode)
+                act = true
+            }
+        }
+        set_state(DEPTH, state(NOTED_COUNT))
+    }
+    return act
+}
+
+fn debug_start() {
+    set_state(MODE, PAUSE)
+    if debug_folder() == "" { set_state(MODE, GO_ON) } else { while not debug_order() { time_wait(0.003) } }
+}
+
+// Cuenta dónde quedó y espera. `vars` trae una variable por renglón.
+fn debug_stop(why: text, vars: text) {
+    let folder = debug_folder()
+    if folder == "" or state(IN_TASK) != 0 { return }
+    flush()
+    var out = why + "\n"
+    var n = state(NOTED_COUNT)
+    while n > 0 and n > state(NOTED_COUNT) - 200 {
+        n -= 1
+        let at = state(NOTED) + n * 32
+        let name: text = native_held(native_get(at + 8))
+        let file: text = native_held(native_get(at + 16))
+        out += "f {name}\t{file}:{native_get(at + 24)}\n"
+    }
+    out += vars
+    if files_write(folder + "/parada.tmp", out).error() != none { return }
+    if files_move(folder + "/parada.tmp", folder + "/parada").error() != none { return }
+    while not debug_order() { time_wait(0.003) }
+}
+
+// El texto con las variables: `v nombre <tab> tipo <tab> valor`, sin saltos de línea
+// adentro.
+pub fn debug_begin() -> int { return text_room(256) }
+
+pub fn debug_variable(t: int, name: int, type_: int) -> int {
+    let out = add_text(add_text(add_text(add_text(add_text(t, native_address("v ")), name), native_address("\t")), type_), native_address("\t"))
+    set_state(SHOWN_AT, native_get(out + 8))
+    return out
+}
+
+pub fn debug_end(t: int) -> int {
+    var out = t
+    let from = state(SHOWN_AT)
+    if native_get(out + 8) > from + 4000 {
+        // Sin cortar una letra por la mitad.
+        var n = from + 4000
+        while native_get_byte(out + HEAD + n) & 0xC0 == 0x80 { n -= 1 }
+        native_set(out + 8, n)
+        out = add_text(out, native_address("..."))
+    }
+    for i in from..native_get(out + 8) {
+        let b = native_get_byte(out + HEAD + i)
+        if b == 10 or b == 9 { native_set_byte(out + HEAD + i, 32) }
+    }
+    return add_text(out, native_address("\n"))
+}
+
+pub fn debug_done(t: int) { debug_stop(if state(MODE) == GO_ON { "breakpoint" } else { "step" }, native_own(t)) }
+
+// Por cada función: su nombre, lo que tiene, en cuántos trozos, lo que pidió en total, en
+// cuántas veces, y lo que tenía en el peor momento. Es de todos los hilos.
+let SITES = 30
+let MEMORY_LOCK = 31
+let MEMORY_NOW = 32
+let MEMORY_PEAK = 33
+let MEMORY_SEEN = 34
+let SITE_COUNT = 4096
+
+fn site() -> int {
+    let n = state(NOTED_COUNT)
+    let stack = native_stack()
+    var name = 0
+    var i = n - 1
+    while i >= 0 {
+        let at = state(NOTED) + i * 32
+        // Las que quedaron más adentro ya terminaron.
+        if native_get(at) > stack {
+            name = native_get(at + 8)
+            break
+        }
+        i -= 1
+    }
+    while native_swap(native_shared(MEMORY_LOCK), 1) != 0 {}
+    if shared(SITES) == 0 { set_shared(SITES, pages(SITE_COUNT * 48)) }
+    var k = (name >> 3) & (SITE_COUNT - 1)
+    while native_get(shared(SITES) + k * 48) != name and native_get(shared(SITES) + k * 48 + 32) != 0 { k = (k + 1) & (SITE_COUNT - 1) }
+    native_set(shared(SITES) + k * 48, name)
+    native_set(native_shared(MEMORY_LOCK), 0)
+    return shared(SITES) + k * 48
+}
+
+fn count_memory(s: int, bytes: int, pieces: int) {
+    while native_swap(native_shared(MEMORY_LOCK), 1) != 0 {}
+    native_set(s + 8, native_get(s + 8) + bytes)
+    native_set(s + 16, native_get(s + 16) + pieces)
+    if bytes >= 0 and pieces > 0 {
+        native_set(s + 24, native_get(s + 24) + bytes)
+        native_set(s + 32, native_get(s + 32) + 1)
+    }
+    let now = shared(MEMORY_NOW) + bytes
+    set_shared(MEMORY_NOW, now)
+    if now > shared(MEMORY_PEAK) {
+        set_shared(MEMORY_PEAK, now)
+        // Copiar todo en cada pequeño aumento sería lentísimo.
+        if now >= shared(MEMORY_SEEN) + shared(MEMORY_SEEN) / 64 {
+            set_shared(MEMORY_SEEN, now)
+            for i in 0..SITE_COUNT { native_set(shared(SITES) + i * 48 + 40, native_get(shared(SITES) + i * 48 + 8)) }
+        }
+    }
+    native_set(native_shared(MEMORY_LOCK), 0)
+}
+
+fn save_measures() {
+    let path = env("VAMPIRE_MEASURE")
+    if path == "" { return }
+    var out = "{shared(MEMORY_PEAK)} {shared(MEMORY_NOW)}\n"
+    for i in 0..SITE_COUNT {
+        let s = shared(SITES) + i * 48
+        if native_get(s + 32) == 0 { continue }
+        var name = ""
+        if native_get(s) != 0 { name = native_held(native_get(s)) }
+        out += "{native_get(s + 8)} {native_get(s + 16)} {native_get(s + 24)} {native_get(s + 32)} {native_get(s + 40)} {name}\n"
+    }
+    let bad = files_write(path, out).error()
 }

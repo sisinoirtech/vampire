@@ -163,6 +163,19 @@ pub struct Linker {
         self.objects.push(o)
     }
 
+    // Dónde quedó cada función de C, en orden.
+    fn functions(self) -> list[(text, int)] {
+        var out: list[(text, int)] = []
+        for o in self.objects {
+            for s in o.symbols {
+                if s.name == "" or s.section <= 0 or s.section >= len(o.sections) { continue }
+                let part = o.sections[s.section]
+                if part.place >= 0 and part.flags & 4 != 0 and not s.name.starts_with(".") { out.push((s.name, elf.CODE + part.place + s.value)) }
+            }
+        }
+        return out.sorted_by((f) => f.1)
+    }
+
     // Pide una función de C. Entrega su dirección, o -1 si es del sistema: entonces
     // estará en el lugar que da `slot`.
     fn want(var self, name: text) -> int {

@@ -1,0 +1,364 @@
+---
+use files, time, c
+import diag, server, tool
+---
+
+// `vampire debug`: detener el programa, mirar las variables y avanzar de a una línea. En
+// la terminal, o desde un editor con `--dap`. El otro lado está en `lib/native/core.vamp`.
+
+struct Frame {
+    name: text
+    file: text
+    line: int
+}
+
+struct Variable {
+    name: text
+    type_: text
+    value: text
+}
+
+struct Stop {
+    // `step`, `breakpoint` o `error` con su mensaje.
+    why: text = ""
+    // Desde la función de más adentro.
+    frames: list[Frame] = []
+    vars: list[Variable] = []
+}
+
+// Un programa abierto para depurarlo.
+struct Session {
+    child: int
+    folder: text
+    // Archivo y línea de cada parada.
+    points: list[(text, int)] = []
+
+    // Le dice qué hacer: `run`, `step`, `next`, `out`, `pause`, `same` o `quit`.
+    fn order(self, what: text) {
+        let all = self.points.map((p) => "b {p.0}:{p.1}\n").join("") + what + "\n"
+        let temp = self.folder + "/orden.tmp"
+        if files.write(temp, all).error() == none { if files.move(temp, self.folder + "/orden").error() != none { tool.complain("error: no se pudo hablar con el programa\n") } }
+    }
+
+    // Dónde se detuvo, si hay novedades.
+    fn stopped(self) -> Stop? {
+        let path = self.folder + "/parada"
+        if let told = files.read(path) {
+            if files.delete(path).error() != none { return none }
+            let lines = told.split("\n")
+            var stop = Stop(why: lines[0])
+            for l in lines.skip(1) {
+                if l.byte_count() < 2 { continue }
+                let rest = l.byte_slice(2, l.byte_count())
+                if l.starts_with("f ") {
+                    let place = rest.after("\t")
+                    var at = place.byte_count() - 1
+                    while at > 0 and place.byte_at(at) != 58 { at -= 1 }
+                    stop.frames.push(Frame(name: rest.before("\t"), file: place.byte_slice(0, at), line: int(place.byte_slice(at + 1, place.byte_count())) ?? 0))
+                } elif l.starts_with("v ") {
+                    let more = rest.after("\t")
+                    stop.vars.push(Variable(name: rest.before("\t"), type_: more.before("\t"), value: more.after("\t")))
+                }
+            }
+            return stop
+        }
+        return none
+    }
+
+    fn close(self) { if files.exists(self.folder) { if tool.delete_folder(self.folder).error() != none { tool.complain("aviso: quedó la carpeta `{self.folder}`\n") } } }
+}
+
+fn start(program: list[byte], home: text, arguments: list[text], piped: bool) -> Session or Error {
+    let folder = tool.whole(try tool.temporary())
+    tool.set_variable("VAMPIRE_DEBUG", folder)
+    return Session(child: try tool.launch(program, home, arguments, piped), folder: folder)
+}
+
+// ---- En la terminal ----
+
+let COMMANDS = """
+      n          avanza una línea
+      s          avanza, entrando en la función que se llama
+      o          sigue hasta salir de esta función
+      c          sigue hasta la próxima parada
+      b 12       pone o quita una parada en la línea 12; `b jefe.vamp:12` en otro archivo
+      v          muestra las variables; `v vida` muestra una
+      w          por dónde se llegó hasta aquí
+      l          muestra el código cercano
+      q          termina
+    """
+
+// Lo que se escribe, de a un renglón.
+struct Lines {
+    left: text = ""
+
+    fn next(var self) -> text? {
+        while not self.left.contains("\n") {
+            let part = tool.input_part(4096)
+            if part == "" {
+                if self.left == "" { return none }
+                self.left += "\n"
+            }
+            self.left += part
+        }
+        let out = self.left.before("\n")
+        self.left = self.left.byte_slice(out.byte_count() + 1, self.left.byte_count())
+        return out.trim()
+    }
+}
+
+pub fn terminal(program: list[byte], main: text, home: text, arguments: list[text]) -> none or Error {
+    var s = try start(program, home, arguments, false)
+    print("Depurando {main}. Escribe `h` para ver qué se puede hacer.")
+    s.order("step")
+    var lines = Lines()
+    var last = "n"
+    while true {
+        var stop = Stop()
+        while true {
+            if let now = s.stopped() {
+                stop = now
+                break
+            }
+            let code = tool.ended(s.child)
+            if code >= 0 {
+                print("El programa terminó{if code == 0 { "" } else { " con un error" }}.")
+                s.close()
+                return
+            }
+            time.wait(0.003)
+        }
+        let here = stop.frames.first() ?? Frame(name: "", file: "", line: 0)
+        if stop.why.starts_with("error") { print("El programa está por cerrarse por ese error.") } elif stop.why == "breakpoint" { print("Parada en {here.file}:{here.line}") }
+        show_code(here.file, here.line, 0)
+        while true {
+            tool.say("({here.name}) ")
+            tool.flush()
+            var line = lines.next() ?? "q"
+            // Enter solo repite lo anterior.
+            if line == "" { line = last }
+            last = line
+            let word = line.before(" ")
+            let rest = if line.contains(" ") { line.after(" ").trim() } else { "" }
+            let order = match word {
+                "n", "next": "next"
+                "s", "step": "step"
+                "o", "out": "out"
+                "c", "continue": "run"
+                "q", "quit": "quit"
+                else: ""
+            }
+            if order != "" {
+                s.order(order)
+                break
+            }
+            match word {
+                "b", "break": s.points = change_point(s.points, rest, here.file, main)
+                "v", "vars", "p": {
+                    let all = stop.vars.filter((v) => rest == "" or v.name == rest)
+                    for v in all { print("  {v.name}: {v.type_} = {v.value}") }
+                    if len(all) == 0 { print("  no hay ninguna{if rest == "" { "" } else { " `{rest}` a la vista" }}") }
+                }
+                "w", "where": for f in stop.frames { print("  {f.name}  {f.file}:{f.line}") }
+                "l", "list": show_code(here.file, here.line, 5)
+                else: print(COMMANDS.trim_end())
+            }
+        }
+    }
+}
+
+// Pone o quita una parada.
+fn change_point(points: list[(text, int)], given: text, here: text, main: text) -> list[(text, int)] {
+    let other = given.contains(":")
+    var file = if other { given.before(":") } else { here }
+    if let n = int(if other { given.after(":") } else { given }) {
+        // En otro archivo se escribe solo su nombre.
+        let near = tool.inside(tool.folder(main), file)
+        if file != here and files.exists(near) { file = near }
+        if points.contains((file, n)) {
+            print("Sin parada en {file}:{n}")
+            return points.filter((p) => p != (file, n))
+        }
+        print("Parada en {file}:{n}")
+        return points + [(file, n)]
+    }
+    for p in points { print("  {p.0}:{p.1}") }
+    return points
+}
+
+fn show_code(file: text, line: int, around: int) {
+    for k, l in (files.read(file) ?? "").lines() {
+        let i = k + 1
+        if i + around >= line and i <= line + around { print("{if i == line { "→" } else { " " }} {"{i}".pad_left(4, " ")} │ {l}") }
+    }
+}
+
+// ---- Para editores: el protocolo DAP ----
+
+struct Adapter {
+    sent: int = 0
+    session: Session? = none
+    stop: Stop = Stop()
+    // Lo que pidió el editor antes de que el programa existiera.
+    points: list[(text, int)] = []
+    // Letras que llegaron por la mitad, de la salida y de los errores.
+    halves: list[text] = ["", ""]
+
+    // Cada mensaje lleva su número y su largo.
+    fn send(var self, body: text) {
+        self.sent += 1
+        server.send("\{\"seq\":{self.sent},{body}}")
+        tool.flush()
+    }
+
+    fn event(var self, name: text, body: text) { self.send("\"type\":\"event\",\"event\":\"{name}\",\"body\":{body}") }
+
+    fn order(var self, what: text) {
+        if let s = self.session {
+            var now = s
+            now.points = self.points
+            self.session = now
+            now.order(what)
+        }
+    }
+
+    // Lo que escribió el programa va a la consola del editor.
+    fn pass_output(var self) {
+        for k in 0..2 {
+            while true {
+                let more = tool.taken(k + 1)
+                let all = self.halves[k] + more
+                let whole = all.byte_slice(0, complete(all))
+                self.halves[k] = all.byte_slice(whole.byte_count(), all.byte_count())
+                if whole != "" { self.event("output", "\{\"category\":\"{if k == 0 { "stdout" } else { "stderr" }}\",\"output\":{diag.quote(whole)}}") }
+                if more == "" { break }
+            }
+        }
+    }
+
+    // Mira si el programa se detuvo o terminó.
+    fn look(var self) {
+        if let s = self.session {
+            self.pass_output()
+            if let stop = s.stopped() {
+                self.pass_output()
+                self.stop = stop
+                let bad = stop.why.starts_with("error ")
+                let more = if bad { ",\"text\":{diag.quote(stop.why.byte_slice(6, stop.why.byte_count()))}" } else { "" }
+                self.event("stopped", "\{\"reason\":\"{if bad { "exception" } else { stop.why }}\",\"threadId\":1,\"allThreadsStopped\":true{more}}")
+                return
+            }
+            let code = tool.ended(s.child)
+            if code >= 0 {
+                // Lo último que escribió puede venir en camino.
+                time.wait(0.02)
+                self.pass_output()
+                s.close()
+                self.session = none
+                self.event("exited", "\{\"exitCode\":{code}}")
+                self.event("terminated", "\{}")
+            }
+        }
+    }
+}
+
+// Hasta dónde llega la última letra entera.
+fn complete(t: text) -> int {
+    let n = t.byte_count()
+    var i = n
+    while i > 0 and n - i < 4 {
+        i -= 1
+        let b = t.byte_at(i)
+        if b < 128 { return n }
+        if b >= 192 {
+            let wide = if b >= 240 { 4 } elif b >= 224 { 3 } else { 2 }
+            return if i + wide <= n { n } else { i }
+        }
+    }
+    return n
+}
+
+// `make` arma un programa; se separa para no depender de la herramienta.
+pub fn adapter(make: fn(text) -> list[byte] or Error) -> none or Error {
+    var a = Adapter()
+    var input = server.Input()
+    var ready: list[byte] = []
+    var home = ""
+    var file = ""
+    var arguments: list[text] = []
+    var entry = false
+    while true {
+        a.look()
+        if input.left == "" and not tool.waiting(5) { continue }
+        var m = server.Node()
+        if let next = input.next() { m = next } else { break }
+        let command = m.get("command").string()
+        let p = m.get("arguments")
+        var body = "\{}"
+        var problem = ""
+        var order = ""
+        match command {
+            "initialize": body = "\{\"supportsConfigurationDoneRequest\":true,\"supportsTerminateRequest\":true}"
+            "launch": {
+                file = p.get("program").string()
+                arguments = p.get("args").items().map((x) => x.string())
+                entry = p.get("stopOnEntry").to_text() == "true"
+                // Los errores del programa cerrarían al adaptador: se buscan antes en otro proceso.
+                let (code, told) = tool.open(tool.me(), ["check", file])
+                if code != 0 { problem = told } else {
+                    let made = make(file)
+                    if let e = made.error() { problem = e.message } else {
+                        ready = made ?? []
+                        home = tool.folder(file)
+                    }
+                }
+            }
+            "setBreakpoints": {
+                let path = p.get("source").get("path").string()
+                let lines = p.get("breakpoints").items().map((b) => b.get("line").number())
+                body = "\{\"breakpoints\":[{lines.map((l) => "\{\"verified\":true,\"line\":{l}}").join(",")}]}"
+                a.points = a.points.filter((q) => q.0 != path) + lines.map((l) => (path, l))
+                // Con el programa detenido no hace falta que siga.
+                order = "same"
+            }
+            "configurationDone": {
+                if len(ready) > 0 {
+                    a.session = try start(ready, if home == "" { "." } else { home }, [file] + arguments, true)
+                    ready = []
+                    order = if entry { "step" } else { "run" }
+                }
+            }
+            "threads": body = "\{\"threads\":[\{\"id\":1,\"name\":\"molly\"}]}"
+            "stackTrace": {
+                var all: list[text] = []
+                for i, f in a.stop.frames { all.push("\{\"id\":{i},\"name\":{diag.quote(f.name)},\"line\":{f.line},\"column\":1,\"source\":\{\"name\":{diag.quote(tool.name_of(f.file))},\"path\":{diag.quote(tool.whole(f.file))}}}") }
+                body = "\{\"stackFrames\":[{all.join(",")}],\"totalFrames\":{len(all)}}"
+            }
+            // Solo se conocen las variables de la función donde se detuvo.
+            "scopes": body = "\{\"scopes\":[{if p.get("frameId").number() == 0 { "\{\"name\":\"Variables\",\"variablesReference\":1,\"expensive\":false}" } else { "" }}]}"
+            "variables": body = "\{\"variables\":[{a.stop.vars.map((v) => "\{\"name\":{diag.quote(v.name)},\"value\":{diag.quote(v.value)},\"type\":{diag.quote(v.type_)},\"variablesReference\":0}").join(",")}]}"
+            "evaluate": {
+                let name = p.get("expression").string().trim()
+                if let v = a.stop.vars.find((v) => v.name == name) { body = "\{\"result\":{diag.quote(v.value)},\"type\":{diag.quote(v.type_)},\"variablesReference\":0}" } else { problem = "no hay ninguna variable con ese nombre a la vista" }
+            }
+            "continue": order = "run"
+            "next": order = "next"
+            "stepIn": order = "step"
+            "stepOut": order = "out"
+            "pause": order = "pause"
+            "disconnect", "terminate": if let s = a.session {
+                tool.kill(s.child)
+                s.close()
+                a.session = none
+                if command == "terminate" { a.event("terminated", "\{}") }
+            }
+            else: problem = "no existe `{command}`"
+        }
+        let head = "\"type\":\"response\",\"request_seq\":{m.get("seq").number()},\"command\":{diag.quote(command)}"
+        a.send(if problem == "" { "{head},\"success\":true,\"body\":{body}" } else { "{head},\"success\":false,\"message\":{diag.quote(problem)}" })
+        // Recién ahora puede mandar las paradas.
+        if command == "launch" and problem == "" { a.event("initialized", "\{}") }
+        if order != "" { a.order(order) }
+        if command == "disconnect" { break }
+    }
+}

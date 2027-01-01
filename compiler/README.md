@@ -22,6 +22,7 @@ Hace lo mismo que `src`, con las mismas partes:
 | `format.vamp` y `doc.vamp` | `vampire format` y `vampire doc` |
 | `project.vamp`, `packages.vamp` y `pack.vamp` | El archivo del proyecto, las bibliotecas de otras personas y lo que va dentro del ejecutable |
 | `ide.vamp` y `server.vamp` | Lo que usan los editores |
+| `debug.vamp` y `measure.vamp` | `vampire debug`, `profile` y `memory` |
 | `names.vamp` | La lista de bibliotecas incluidas |
 | `diag.vamp` | Los mensajes de error |
 

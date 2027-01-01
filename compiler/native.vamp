@@ -25,6 +25,8 @@ pub struct Output {
     missing: list[text]
     diags: list[diag.Diag]
     funcs: list[(text, int)]
+    // Cuánto ocupa cada función en la pila, para saber quién la llamó.
+    frames: list[x64.Frame] = []
     // Para cambiarlo mientras está abierto.
     memory: live.Memory = live.Memory()
     change: live.Change = live.Change()
@@ -51,6 +53,7 @@ struct Block {
     again: int = -1
     out: int = -1
     pending: int = 0
+    seen: int = 0
 }
 
 struct Held {
@@ -107,6 +110,12 @@ struct State {
     refs: list[int] = []
     // Tiene un ciclo que puede no terminar nunca.
     loops: bool = false
+    // Las variables a la vista, al depurar; y si está a medio calcular un valor: ahí
+    // una variable puede estar vacía.
+    seen: list[int] = []
+    halfway: int = 0
+    // Se anota cuando se entra, para depurarla o medirla.
+    noted: bool = false
 }
 
 struct Copy {
@@ -122,10 +131,24 @@ struct Shape {
     plain: bool
 }
 
+// Qué se quiere saber mientras corre.
+pub enum Watch {
+    Nothing
+    // Detenerse en cada instrucción de los archivos propios.
+    Steps
+    // Qué función pide la memoria.
+    Memory
+    // Cuánto tarda cada una. El programa es el mismo; solo cambian sus nombres.
+    Time
+}
+
 // Arma el programa. `objects` son los archivos de C ya compilados, y `libraries` las
 // bibliotecas del sistema.
-pub fn join(o: Output, objects: list[(text, list[int])], libraries: list[text]) -> list[byte] or Error {
-    if len(o.wants) == 0 and not o.windows { return elf.build(o.code, o.data, 0, o.entry, none) }
+pub fn join(o: Output, objects: list[(text, list[int])], libraries: list[text]) -> list[byte] or Error { return (try joined(o, objects, libraries)).0 }
+
+// También entrega dónde quedó cada función de C.
+pub fn joined(o: Output, objects: list[(text, list[int])], libraries: list[text]) -> (list[byte], list[(text, int)]) or Error {
+    if len(o.wants) == 0 and not o.windows { return (elf.build(o.code, o.data, 0, o.entry, none), []) }
     var l = link.Linker(code: o.code, data: o.data)
     l.given["vp_crash"] = elf.DATA + SHARED + 12 * 8
     for (path, data) in objects { l.add(path, data) }
@@ -156,14 +179,15 @@ pub fn join(o: Output, objects: list[(text, list[int])], libraries: list[text]) 
     if o.windows { (l.data, first, size_of) = pe.imports(l.data, brought) }
     l.finish()
     if len(l.problems) > 0 { return Error("no se pudo unir el código en C: {l.problems.join("; ")}") }
-    if o.windows { return pe.build(l.code, l.data, l.empty, o.entry, first, size_of, false) }
-    return elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(libraries: libraries, finders: [("dlsym", elf.DATA + SHARED + 13 * 8), ("dlopen", elf.DATA + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size))
+    let inside = l.functions()
+    if o.windows { return (pe.build(l.code, l.data, l.empty, o.entry, first, size_of, false), inside) }
+    return (elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(libraries: libraries, finders: [("dlsym", elf.DATA + SHARED + 13 * 8), ("dlopen", elf.DATA + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size)), inside)
 }
 
 // Con `memory`, el programa se podrá cambiar mientras está abierto. Si ya lo está,
 // entrega el cambio que hay que hacerle.
-pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool, memory: live.Memory? = none, windows: bool = false) -> Output {
-    var g = Gen(b: b, p: p, sources: sources, windows: windows)
+pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool, memory: live.Memory? = none, windows: bool = false, watch: Watch = Watch.Nothing) -> Output {
+    var g = Gen(b: b, p: p, sources: sources, windows: windows, watch: watch)
     g.a.windows = windows
     if let m = memory {
         g.live = true
@@ -198,6 +222,7 @@ struct Gen {
     // La que usa C para llamar a una función de Vampire.
     from_c: int = -1
     windows: bool = false
+    watch: Watch = Watch.Nothing
     // Las funciones que hablan con Windows.
     system: dict[text, int] = []
     core: int = -1
@@ -207,6 +232,8 @@ struct Gen {
     named: dict[text, int] = []
     // Las que reemplazan a una escrita en C.
     ported: dict[text, int] = []
+    // Las que solo hacen algo más cuando se mide, y cuál se usa si no.
+    instead: dict[int, int] = []
     a: x64.Assembler = x64.Assembler()
     data: list[byte] = []
     // Direcciones de funciones que hay que escribir en los datos.
@@ -254,7 +281,8 @@ struct Gen {
         for i, f in self.p.funcs {
             if f.file == self.core { self.named[f.name] = i } elif self.sources[self.p.files[f.file]].name == "<vampire>/native/windows.vamp" { self.system[f.name] = i } elif f.external == none and self.sources[self.p.files[f.file]].name.starts_with("<vampire>/native/") { self.ported[f.name] = i }
         }
-        if self.live { self.name_funcs() }
+        if self.live or self.watch != Watch.Nothing { self.name_funcs() }
+        if self.watch != Watch.Memory { for n in ["take", "give"] { if let a = self.named[n] { if let b = self.named[n + "_plain"] { self.instead[a] = b } } } }
         if not self.mem.open { self.data = [0; CELLS * 8] }
         self.a.traps = [self.core_id("fail_big"), self.core_id("fail_zero"), self.core_id("fail_index"), self.core_id("fail_array")]
         self.a.helpers = [self.core_id("own_list"), self.core_id("push"), self.core_id("free_text"), self.core_id("free")]
@@ -276,7 +304,7 @@ struct Gen {
         }
         if self.live { self.remember() }
         let names = self.names.map((n) => (n.0, self.a.starts[n.1]))
-        return Output(code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, windows: self.windows, missing: self.missing, diags: self.diags, funcs: names, memory: self.mem, change: self.change)
+        return Output(code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, windows: self.windows, missing: self.missing, diags: self.diags, funcs: names, frames: self.a.frames, memory: self.mem, change: self.change)
     }
 
     fn start(var self, tests: bool) -> int {
@@ -503,7 +531,8 @@ struct Gen {
         return out.func
     }
 
-    fn func_id(var self, i: int, types: list[typed.Ty]) -> int {
+    fn func_id(var self, given: int, types: list[typed.Ty]) -> int {
+        let i = self.instead[given] ?? given
         if let id = self.copies[(i, types)] { return id }
         if self.p.funcs[i].external != none { if let to = self.ported[self.p.funcs[i].name] { return self.func_id(to, types) } }
         var key = ""
@@ -511,7 +540,7 @@ struct Gen {
             let f = self.p.funcs[i]
             key = "{self.owners[i]}[{self.type_keys(types)}]({self.type_keys(f.locals.take(f.params).map((l) => l.ty))}){self.type_key(f.ret)}{f.changes_self}"
         }
-        let id = self.new_func(self.p.funcs[i].name, key, if key == "" { "" } else { self.owners[i].after(":").before("~") })
+        let id = self.new_func(if self.watch == Watch.Nothing { self.p.funcs[i].name } else { self.owners[i].after(":").before("~") }, key, if key == "" { "" } else { self.owners[i].after(":").before("~") })
         self.copies[(i, types)] = id
         // Las bibliotecas no cambian mientras se edita un programa.
         if self.live and self.sources[self.p.files[self.p.funcs[i].file]].name.starts_with("<vampire>") and self.is_known(id) { return id }
@@ -782,7 +811,11 @@ struct Gen {
 
     // ---- Instrucciones ----
 
-    fn put(var self, i: machine.Ins) { self.s.f.code.push(i) }
+    fn put(var self, i: machine.Ins) {
+        // Al medir la memoria importa saber también cuándo termina cada una.
+        if self.watch == Watch.Memory and self.s.noted and i.op == machine.Op.Ret { self.core_call("note_exit", []) }
+        self.s.f.code.push(i)
+    }
 
     fn fresh(var self, float: bool) -> int {
         self.s.f.floats.push(float)
@@ -1050,7 +1083,7 @@ struct Gen {
     // La función, si es una sola cuenta corta: no conviene ir hasta ella y volver.
     fn short(var self, i: int, types: list[typed.Ty]) -> typed.Func? {
         // Lo que está en un ciclo largo no se podría cambiar mientras corre.
-        if len(self.inside_of) >= 5 or self.s.loops or self.inside_of.contains(i) { return none }
+        if self.watch == Watch.Steps or self.watch == Watch.Memory or len(self.inside_of) >= 5 or self.s.loops or self.inside_of.contains(i) { return none }
         if let known = self.small[(i, types)] { return known.first() }
         var out: list[typed.Func] = []
         if self.p.funcs[i].external == none and self.p.files[self.p.funcs[i].file] != self.core {
@@ -1136,8 +1169,102 @@ struct Gen {
             self.s.f.params.push(self.s.out)
         }
         self.params(f)
+        self.note_entry(f)
         self.body(f)
         self.write_func(id)
+    }
+
+    // ---- Depurar y medir ----
+
+    // Al entrar se anota la función y hasta dónde llegaba la pila. No hace falta avisar
+    // al salir: las que quedaron más adentro ya terminaron.
+    fn note_entry(var self, f: typed.Func) {
+        let file = self.sources[self.p.files[f.file]].name
+        if self.watch == Watch.Nothing or self.watch == Watch.Time or self.s.raw { return }
+        if self.watch == Watch.Steps and file.starts_with("<vampire>") { return }
+        self.s.noted = true
+        let name = if f.name == "" or f.name == "fn" { "(función)" } elif self.watch == Watch.Memory { self.names[self.s.id].0 } else { f.name }
+        self.core_call("note_entry", [self.stack_end(), self.number(self.static_text(name)), self.number(self.static_text(file))])
+        for i in 0..f.params { self.s.seen.push(i) }
+    }
+
+    fn stack_end(var self) -> int {
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Stack, d: d))
+        return d
+    }
+
+    // Antes de una instrucción, muestra las variables si hay que parar.
+    fn ask_debugger(var self, s: typed.Stmt) {
+        if self.watch != Watch.Steps or not self.s.noted or self.s.halfway > 0 { return }
+        if let span = span_of(s) {
+            let skip = self.label()
+            self.go_if(self.ask("debug_at", [self.number(line_of(self.starts[span.file()], span.start())), self.stack_end()]), machine.EQ, self.number(0), skip)
+            let t = self.ask("debug_begin", [])
+            var names: list[text] = []
+            for id in self.s.seen.reversed() {
+                let l = self.s.func.locals[id]
+                // Una variable puede tapar a otra con el mismo nombre.
+                if l.name == "" or l.name == "_" or l.name == "tmp" or names.contains(l.name) or not self.shows(l.ty, 0) { continue }
+                names.push(l.name)
+                let to = self.ask("debug_variable", [t, self.number(self.static_text(l.name)), self.number(self.static_text(self.type_name(l.ty)))])
+                self.put(machine.Ins(op: machine.Op.Move, d: t, a: to))
+                self.show(t, self.load(l.ty, self.s.vars[id]), l.ty)
+                let end = self.ask("debug_end", [t])
+                self.put(machine.Ins(op: machine.Op.Move, d: t, a: end))
+            }
+            self.core_call("debug_done", [t])
+            self.here(skip)
+        }
+    }
+
+    // Si un valor de este tipo se puede escribir.
+    fn shows(var self, t: typed.Ty, deep: int) -> bool {
+        if deep > 20 { return true }
+        return match t {
+            Fn(a, b): false
+            Pointer, Unit, Bad: false
+            Interface(i): false
+            Result(of): false
+            List(of): self.shows(of, deep + 1)
+            Opt(of): self.shows(of, deep + 1)
+            Boxed(of): self.shows(of, deep + 1)
+            Array(of, n): self.shows(of, deep + 1)
+            Dict(k, v): self.shows(k, deep + 1) and self.shows(v, deep + 1)
+            Struct(i, ts): {
+                var all = true
+                for f in self.fields(t) { all = all and self.shows(f, deep + 1) }
+                all
+            }
+            Enum(i, ts): {
+                var all = true
+                for c in self.cases(t) { for d in c { all = all and self.shows(d, deep + 1) } }
+                all
+            }
+            else: true
+        }
+    }
+
+    // El nombre de un tipo, para quien depura.
+    fn type_name(self, t: typed.Ty) -> text {
+        return match t {
+            List(of): "list[{self.type_name(of)}]"
+            Array(of, n): "array[{self.type_name(of)}, {n}]"
+            Dict(k, v): "dict[{self.type_name(k)}, {self.type_name(v)}]"
+            Opt(of): "{self.type_name(of)}?"
+            Boxed(of): self.type_name(of)
+            Struct(i, ts): if self.p.structs[i].tuple { "({ts.map((x) => self.type_name(x)).join(", ")})" } else { self.p.structs[i].name }
+            Enum(i, ts): self.p.enums[i].name
+            Interface(i): self.p.interfaces[i].name
+            Int: "int"
+            Float: "float"
+            Float32: "float32"
+            Byte: "byte"
+            Bool: "bool"
+            Text: "text"
+            Error: "error"
+            else: "?"
+        }
     }
 
     fn call_c(var self, code: int, args: list[int], gives: bool, float: bool) -> int {
@@ -1579,25 +1706,31 @@ struct Gen {
         }
     }
 
-    fn open(var self, again: int = -1, out: int = -1) { self.s.scopes.push(Block(again: again, out: out, pending: len(self.s.pending))) }
+    fn open(var self, again: int = -1, out: int = -1) { self.s.scopes.push(Block(again: again, out: out, pending: len(self.s.pending), seen: len(self.s.seen))) }
 
     fn close(var self) {
         self.leave(len(self.s.scopes) - 1)
-        self.s.scopes.pop()
+        if let b = self.s.scopes.pop() { while len(self.s.seen) > b.seen { self.s.seen.pop() } }
     }
 
     fn block(var self, b: list[typed.Stmt], again: int, out: int) {
         self.open(again, out)
         let outside = self.s.last
         let here = len(self.s.scopes) - 1
-        let found = if self.s.env >= 0 { [] } else { uses.last_uses(b) }
+        let found = if self.s.env >= 0 or self.watch == Watch.Steps { [] } else { uses.last_uses(b) }
         let start = self.s.top
         for i, s in b {
             self.s.last = []
             if i < len(found) { for id in found[i] { if self.owner_of(id, here, here) >= 0 { self.s.last[id] = here } } }
             let top = self.s.top
+            self.ask_debugger(s)
+            let seen = len(self.s.seen)
             self.stmt(s)
-            if not is_let(s) { self.s.top = top }
+            if not is_let(s) {
+                self.s.top = top
+                // Las variables de un ciclo terminan con él.
+                while len(self.s.seen) > seen { self.s.seen.pop() }
+            }
         }
         self.s.last = outside
         self.close()
@@ -1620,7 +1753,7 @@ struct Gen {
     fn giving(var self, e: typed.Expr) {
         self.s.last = []
         let from = if self.s.into.on { self.s.into.scope } else { 0 }
-        if self.s.env >= 0 or self.s.scopes.skip(from).any((b) => b.owned.any((c) => is_defer(c))) { return }
+        if self.s.env >= 0 or self.watch == Watch.Steps or self.s.scopes.skip(from).any((b) => b.owned.any((c) => is_defer(c))) { return }
         var u = uses.Uses()
         u.expr(e, false)
         for id, n in u.times {
@@ -1636,6 +1769,7 @@ struct Gen {
         var at = At()
         if self.s.env >= 0 { at = self.env_place(t) } elif self.scalar(t) and not self.changes_itself(t) { at = At(reg: self.fresh_for(t)) } else { at = At(off: self.slot(self.shape(t).size)) }
         self.s.vars[id] = at
+        if self.s.noted { self.s.seen.push(id) }
         return at
     }
 
@@ -1664,9 +1798,12 @@ struct Gen {
             Let(id, value): {
                 let t = self.s.func.locals[id].ty
                 let at = self.variable(id)
+                // Mientras se calcula, todavía no tiene nada.
+                if self.s.noted { self.s.seen.pop() }
                 let top = self.s.top
                 self.into(value, at)
                 self.s.top = top
+                if self.s.noted { self.s.seen.push(id) }
                 self.own(at, t)
             }
             Set(id, value): self.into(value, self.s.vars[id])
@@ -1698,6 +1835,10 @@ struct Gen {
                 self.release_all(lent.owned)
             }
             If(c, then, other): {
+                if let known = self.settled(c) {
+                    self.block(if known { then } else { other }, -1, -1)
+                    return
+                }
                 let end = self.label()
                 self.cond(c, then, -1, -1, end)
                 self.block(other, -1, -1)
@@ -1728,6 +1869,21 @@ struct Gen {
                 if stops { self.put(machine.Ins(op: machine.Op.Gone)) }
             }
         }
+    }
+
+    // Lo que se sabe de antemano: cómo se está construyendo el programa.
+    fn settled(self, c: typed.Cond) -> bool? {
+        match c {
+            Bool(e): match e.kind {
+                Builtin(name, args): {
+                    if name == "native.debug" { return self.watch == Watch.Steps }
+                    if name == "native.measuring" { return self.watch == Watch.Memory }
+                }
+                else: {}
+            }
+            else: {}
+        }
+        return none
     }
 
     // En cada vuelta de un `while` se mira si hay un cambio para aplicar.
@@ -2478,13 +2634,12 @@ struct Gen {
             List(items): return self.list_value(items, e.ty)
             Repeat(value, count): return self.repeat(value, count, e)
             Block(b, slot): {
-                if let id = slot {
-                    let at = self.variable(id)
-                    self.block(b, -1, -1)
-                    return self.load(e.ty, at)
-                }
+                self.s.halfway += 1
+                var out = At()
+                if let id = slot { out = self.variable(id) }
                 self.block(b, -1, -1)
-                return self.number(0)
+                self.s.halfway -= 1
+                return if slot == none { self.number(0) } else { self.load(e.ty, out) }
             }
             Object(v): return match e.ty {
                 Interface(i): self.object(v.ty, i, self.expr(v))
@@ -3356,6 +3511,8 @@ struct Gen {
             "cell": return self.math(machine.Op.Add, if self.tasks { self.here_at(0) } else { self.number(elf.DATA) }, self.math(machine.Op.Shl, v[0], self.number(3)))
             "shared": return self.math(machine.Op.Add, self.number(elf.DATA + SHARED), self.math(machine.Op.Shl, v[0], self.number(3)))
             "live": return self.number(if self.live { 1 } else { 0 })
+            "debug": return self.number(if self.watch == Watch.Steps { 1 } else { 0 })
+            "measuring": return self.number(if self.watch == Watch.Memory { 1 } else { 0 })
             "tasks": return self.number(if self.tasks { 1 } else { 0 })
             "swap": {
                 let d = self.fresh(false)
@@ -3793,5 +3950,33 @@ fn fold_ints(op: ast.BinOp, a: int, b: int) -> int? {
         Shl: if b >= 0 and b < 64 { a << b } else { none }
         Shr: if b >= 0 and b < 64 { a >> b } else { none }
         else: none
+    }
+}
+
+// Dónde está una instrucción, para quien depura.
+fn span_of(s: typed.Stmt) -> diag.Span? {
+    return match s {
+        Let(id, e): e.span
+        Set(id, e): e.span
+        Yield(e): e.span
+        Assert(e, at): e.span
+        Expr(e): e.span
+        Assign(place, op, e, at): e.span
+        AssignCall(place, f, types, e): e.span
+        Match(e, arms, other): e.span
+        If(c, a, b): of_cond(c)
+        While(c, b): of_cond(c)
+        Range(r): r.from.span
+        Each(index, id, e, b): e.span
+        Pairs(k, v, e, b): e.span
+        Return(e): if let v = e { v.span } else { none }
+        else: none
+    }
+}
+
+fn of_cond(c: typed.Cond) -> diag.Span {
+    return match c {
+        Bool(e): e.span
+        Let(id, e): e.span
     }
 }

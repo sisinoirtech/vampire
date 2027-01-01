@@ -1,0 +1,297 @@
+---
+use files, time, c
+import elf, native, tool, x64
+---
+
+// `vampire profile` y `vampire memory`: en qué se van el tiempo y la memoria.
+
+pub struct Program {
+    code: list[byte]
+    made: list[byte]
+    funcs: list[(text, int)]
+    frames: list[x64.Frame]
+    outside: list[(text, int)]
+}
+
+// Dónde está una función, y su nombre.
+struct Spots {
+    names: list[text] = []
+    starts: list[int] = []
+
+    fn find(self, at: int) -> int {
+        var a = 0
+        var b = len(self.starts)
+        while a < b {
+            let m = (a + b) / 2
+            if self.starts[m] <= at { a = m + 1 } else { b = m }
+        }
+        return a - 1
+    }
+}
+
+fn spots(all: list[(text, int)]) -> Spots {
+    let sorted = all.filter((f) => f.1 >= 0).sorted_by((f) => f.1)
+    return Spots(names: sorted.map((f) => f.0), starts: sorted.map((f) => f.1))
+}
+
+// Una foto: la función de más adentro primero. `.nombre` es algo que no está escrito en
+// Vampire.
+struct Camera {
+    own: Spots
+    outside: Spots
+    frames: list[x64.Frame]
+    starts: list[int]
+    size: int
+    code: list[byte]
+    maps: list[(int, int, text)] = []
+    child: int
+
+    fn frame(self, at: int) -> int {
+        let i = Spots(starts: self.starts).find(at)
+        return if i >= 0 and at < self.frames[i].end { i } else { -1 }
+    }
+
+    // Si es la dirección a la que vuelve una llamada.
+    fn returns(self, word: int) -> bool {
+        if word < elf.CODE + 7 or word >= elf.CODE + self.size { return false }
+        let at = word - elf.CODE
+        let b = int(self.code[at - 3])
+        return int(self.code[at - 5]) == 0xE8 or int(self.code[at - 2]) == 0xFF or b == 0xFF or int(self.code[at - 4]) == 0xFF
+    }
+
+    fn name_outside(var self, at: int) -> text {
+        if at >= elf.CODE and at < elf.DATA {
+            let i = self.outside.find(at)
+            return if i >= 0 { self.outside.names[i] } else { "?" }
+        }
+        for again in 0..2 {
+            for (a, b, name) in self.maps { if at >= a and at < b { return name } }
+            self.maps = []
+            if let all = files.read("/proc/{self.child}/maps") {
+                for l in all.lines() {
+                    let w = l.split(" ")
+                    // Las más altas son del sistema mismo.
+                    if w[0].before("-").byte_count() > 15 { continue }
+                    self.maps.push((from_hex(w[0].before("-")), from_hex(w[0].after("-")), tool.name_of(w.last() ?? "")))
+                }
+            }
+        }
+        return "el sistema"
+    }
+
+    fn shot(var self, seen: list[int]) -> list[text] {
+        var out: list[text] = []
+        var at = if seen[0] >= elf.CODE and seen[0] < elf.DATA { seen[0] - elf.CODE } else { -1 }
+        // Cuál es la palabra de más arriba de la pila.
+        var k = 2
+        if at < 0 or at >= self.size {
+            out.push("." + self.name_outside(seen[0]))
+            at = -1
+        }
+        while len(out) < 200 {
+            var found = false
+            if at >= 0 {
+                let i = self.own.find(at)
+                if i >= 0 and self.own.names[i] == "main" { break }
+                if i >= 0 { out.push(self.own.names[i]) }
+                // Se sabe cuánto ocupa cada función en la pila.
+                let f = self.frame(at)
+                if f >= 0 {
+                    var to = k + self.frames[f].size / 8
+                    let saved = self.frames[f].saved
+                    if saved == -2 { break }
+                    if saved >= 0 and k + saved / 8 < len(seen) and seen[k + saved / 8] > seen[1] { to = 2 + (seen[k + saved / 8] - seen[1] + self.frames[f].size) / 8 }
+                    if to >= k and to < len(seen) and self.returns(seen[to]) {
+                        at = seen[to] - elf.CODE - 1
+                        k = to + 1
+                        found = true
+                    }
+                }
+            }
+            // El código en C, o una función que recién empieza: se busca la siguiente.
+            if not found {
+                while k < len(seen) and not self.returns(seen[k]) { k += 1 }
+                if k >= len(seen) { break }
+                at = seen[k] - elf.CODE - 1
+                k += 1
+            }
+        }
+        return out
+    }
+}
+
+fn from_hex(t: text) -> int {
+    var n = 0
+    for b in t.bytes() { n = n * 16 + if b >= 97 { b - 87 } else { b - 48 } }
+    return n
+}
+
+pub fn profile(p: Program, home: text, arguments: list[text]) -> int or Error {
+    var camera = Camera(own: spots(p.funcs), outside: spots(p.outside), frames: p.frames, starts: p.frames.map((f) => f.at), size: len(p.code), code: p.code, child: 0)
+    let start = time.now()
+    camera.child = try tool.launch(p.made, home, arguments, false)
+    if not tool.watch(camera.child) { return Error("el sistema no deja medir este programa") }
+    var shots: list[list[text]] = []
+    var last = 0.0
+    var code = -1
+    while true {
+        time.wait(0.001)
+        let used = tool.used(camera.child)
+        // Solo cuenta mientras usa el procesador.
+        if used - last < 0.0005 {
+            code = tool.ended(camera.child)
+            if code >= 0 { break }
+            continue
+        }
+        let seen = tool.look(camera.child)
+        if len(seen) == 1 {
+            code = seen[0]
+            break
+        }
+        last = used
+        let shot = camera.shot(seen)
+        if len(shot) > 0 { shots.push(shot) }
+    }
+    let spent = tool.total_used(camera.child)
+    print("")
+    show_time(shots, time.now() - start, if spent > 0 { spent } else { last })
+    return code
+}
+
+fn bar(part: float) -> text {
+    let full = max(0, min(int(part * 20 + 0.5) ?? 0, 20))
+    return "█".repeat(full) + "·".repeat(20 - full)
+}
+
+// Un número con decimales, alineado a la derecha.
+fn fixed(n: float, decimals: int, width: int) -> text {
+    var by = 1
+    for i in 0..decimals { by *= 10 }
+    let whole = int(max(n, -n) * float(by) + 0.5) ?? 0
+    let end = if decimals == 0 { "" } else { ".{"{whole % by}".pad_left(decimals, "0")}" }
+    return "{if n < 0 { "-" } else { "" }}{whole / by}{end}".pad_left(width, " ")
+}
+
+fn show_time(shots: list[list[text]], all_time: float, cpu: float) {
+    if len(shots) < 20 {
+        print("El programa usó el procesador muy poco tiempo para medirlo: {len(shots)} fotos.")
+        return
+    }
+    let all = float(len(shots))
+    // Lo propio es de la función más de adentro; lo total, de todas las abiertas.
+    var own: dict[text, int] = []
+    var total: dict[text, int] = []
+    var inner: dict[text, int] = []
+    var callers: dict[text, dict[text, int]] = []
+    for s in shots {
+        let names = s.filter((n) => not n.starts_with("."))
+        if len(names) > 0 { own[names[0]] = (own[names[0]] ?? 0) + 1 }
+        if s[0].starts_with(".") {
+            let n = s[0].byte_slice(1, s[0].byte_count())
+            inner[n] = (inner[n] ?? 0) + 1
+        }
+        var seen: dict[text, bool] = []
+        for i, n in names {
+            if seen.contains(n) { continue }
+            seen[n] = true
+            total[n] = (total[n] ?? 0) + 1
+            if i + 1 < len(names) and names[i + 1] != n {
+                var from = callers[n] ?? []
+                from[names[i + 1]] = (from[names[i + 1]] ?? 0) + 1
+                callers[n] = from
+            }
+        }
+    }
+    print("{fixed(all_time, 2, 0)} s en total, {fixed(cpu, 2, 0)} s usando el procesador\n")
+    print("  propio   total   función")
+    let rows = total.keys().sorted().sorted_by((n) => -(total[n] ?? 0)).sorted_by((n) => -(own[n] ?? 0))
+    for name in rows.filter((n) => float(total[n] ?? 0) / all >= 0.005).take(25) {
+        let o = float(own[name] ?? 0) / all
+        var from = ""
+        var most = 0
+        for n, times in callers[name] ?? [] { if times > most {
+            most = times
+            from = "  ← {n}"
+        } }
+        print("  {fixed(o * 100, 1, 5)}%  {fixed(float(total[name] ?? 0) / all * 100, 1, 5)}%  {bar(o)} {name}{from}")
+    }
+    let others = inner.keys().filter((n) => float(inner[n] ?? 0) / all >= 0.02).sorted_by((n) => -(inner[n] ?? 0))
+    if len(others) > 0 {
+        print("\nDe eso, dentro de lo que no está escrito en Vampire:")
+        for n in others.take(8) { print("  {fixed(float(inner[n] ?? 0) / all * 100, 1, 5)}%  {about(n)}") }
+    }
+    print("\nPropio es lo que tarda la función misma; total suma lo que ella llama.")
+}
+
+// Qué hace una función que no es de Vampire.
+fn about(name: text) -> text {
+    for (start, what) in [("SDL_", "dibujar la ventana"), ("vw_", "dibujar la ventana"), ("libSDL", "dibujar la ventana"), ("r3_", "dibujar en 3D"), ("ma_", "el sonido"), ("snd_", "el sonido"), ("stbi_", "abrir imágenes"), ("stbtt_", "dibujar letras"), ("libc.so", "el sistema"), ("libm.so", "senos, potencias y esas cuentas")] { if name.starts_with(start) { return "{name}: {what}" } }
+    return name
+}
+
+// ---- Memoria ----
+
+fn size(bytes: float) -> text {
+    let b = max(bytes, -bytes)
+    if b < 1024 { return "{fixed(bytes, 0, 0)} B" }
+    if b < 1048576 { return "{fixed(bytes / 1024, 1, 0)} KB" }
+    if b < 1073741824 { return "{fixed(bytes / 1048576, 1, 0)} MB" }
+    return "{fixed(bytes / 1073741824, 2, 0)} GB"
+}
+
+let BEFORE = "(antes de empezar)"
+
+// Lo que tiene, en cuántos trozos, lo que pidió en total, en cuántas veces, y lo que
+// tenía en el peor momento.
+struct Row {
+    name: text
+    n: list[float]
+}
+
+pub fn memory(p: Program, home: text, arguments: list[text]) -> int or Error {
+    let folder = try tool.temporary()
+    let out = folder + "/medida"
+    tool.set_variable("VAMPIRE_MEASURE", tool.whole(out))
+    let child = try tool.launch(p.made, home, arguments, false)
+    var code = tool.ended(child)
+    while code < 0 {
+        time.wait(0.002)
+        code = tool.ended(child)
+    }
+    let told = files.read(out)
+    try tool.delete_folder(folder)
+    if let t = told {
+        print("")
+        show_memory(t)
+    } else { return Error("el programa se cerró sin terminar, así que no quedó nada medido") }
+    return code
+}
+
+fn show_memory(told: text) {
+    let lines = told.lines()
+    let first = lines[0].split(" ").map((t) => float(t) ?? 0.0)
+    let peak = first[0]
+    // Una función con tipos por elegir aparece una vez por cada uno.
+    var rows: list[Row] = []
+    for l in lines.skip(1) {
+        let w = l.split(" ")
+        if len(w) < 6 { continue }
+        let n = w.take(5).map((t) => float(t) ?? 0.0)
+        let name = if w[5] == "" { BEFORE } else { w.skip(5).join(" ") }
+        if not rows.any((r) => r.name == name) { rows.push(Row(name: name, n: [0.0, 0.0, 0.0, 0.0, 0.0])) }
+        for i, r in rows { if r.name == name { for k in 0..5 { rows[i].n[k] += n[k] } } }
+    }
+    print("Lo más que usó a la vez: {size(peak)}\n")
+    print("En ese momento, por la función que la pidió:")
+    for r in rows.filter((r) => r.n[4] >= peak * 0.005 and r.n[4] > 0).sorted_by((r) => -r.n[4]).take(15) { print("  {size(r.n[4]).pad_left(9, " ")}  {bar(r.n[4] / max(peak, 1.0))} {r.name}") }
+    print("\nLa que más pidió en total, contando la que después soltó:")
+    for r in rows.filter((r) => r.n[2] > 0).sorted_by((r) => -r.n[2]).take(10) { print("  {size(r.n[2]).pad_left(9, " ")}  en {fixed(r.n[3], 0, 9)} veces  {r.name}") }
+    // Lo de antes de empezar es de Vampire, y dura lo que dura el programa.
+    let left = rows.filter((r) => r.n[0] > 0 and r.name != BEFORE).sorted_by((r) => -r.n[0])
+    if len(left) == 0 {
+        print("\nAl cerrar no quedó nada sin soltar.")
+        return
+    }
+    print("\nAl cerrar seguía en uso: {size(left.map((r) => r.n[0]).sum())}")
+    for r in left.take(10) { print("  {size(r.n[0]).pad_left(9, " ")}  en {fixed(r.n[1], 0, 9)} trozos  {r.name}") }
+}

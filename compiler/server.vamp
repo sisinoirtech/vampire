@@ -7,7 +7,7 @@ import diag, doc, format, json, load, parser, tool
 // salida, con el protocolo LSP.
 
 // Un mensaje, o una parte. Lo que no está vale como vacío, para no preguntar a cada paso.
-struct Node {
+pub struct Node {
     j: json.Json = json.null()
 
     fn get(self, name: text) -> Node { return Node(j: self.j.get(name) ?? json.null()) }
@@ -76,12 +76,12 @@ fn uri_of(given: text) -> text {
 
 fn path_letter(b: int) -> text { return [b].to_text() }
 
-fn send(body: text) { tool.say("Content-Length: {body.byte_count()}\r\n\r\n{body}") }
+pub fn send(body: text) { tool.say("Content-Length: {body.byte_count()}\r\n\r\n{body}") }
 
 fn publish(uri: text, all: text) { send("\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{diag.quote(uri)},\"diagnostics\":[{all}]}}") }
 
 // Lo que llega, todavía sin separar en mensajes.
-struct Input {
+pub struct Input {
     left: text = ""
     ended: bool = false
 

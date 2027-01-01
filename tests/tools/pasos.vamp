@@ -1,0 +1,24 @@
+---
+import json
+---
+struct P {
+    x: int
+    nombre: text
+}
+fn sumar(a: int, b: int) -> int {
+    let c = a + b
+    return c * 2
+}
+molly {
+    var p = P(x: 1, nombre: "ñandú")
+    let l = [1, 2, 3]
+    for i, n in l {
+        p.x += sumar(n, i)
+    }
+    let j = try json.parse("[1, 2]")
+    if let q = l.first() {
+        print("{q} {p}")
+    }
+    let d = ["a": 1.5]
+    print(l[p.x])
+}

@@ -20,6 +20,20 @@ extern "process.c" {
     fn proc_folder() -> text
     fn proc_env(name: text) -> text
     fn proc_input(size: int) -> text
+    fn proc_launch() -> int
+    fn proc_launch_piped() -> int
+    fn proc_taken(which: int) -> text
+    fn proc_waiting(ms: int) -> bool
+    fn proc_variable(name: text, value: text)
+    fn proc_ended(child: int) -> int
+    fn proc_kill(child: int)
+    fn proc_watch(child: int) -> bool
+    fn proc_used(child: int) -> float
+    fn proc_total(child: int) -> float
+    fn proc_look(child: int) -> int
+    fn proc_seen(i: int) -> int
+    fn proc_hold(data: list[byte]) -> bool
+    fn proc_home(folder: text)
 }
 
 // En qué sistema corre esta herramienta.
@@ -85,6 +99,55 @@ pub fn start(program: text, arguments: list[text]) -> bool {
         for a in arguments { proc_word(a) }
         return proc_spawn()
     }
+}
+
+// ---- Programas abiertos ----
+
+pub fn set_variable(name: text, value: text) { unsafe { proc_variable(name, value) } }
+
+// Abre un programa recién hecho. Con `piped`, lo que escriba se pide con `taken`.
+pub fn launch(program: list[byte], home: text, arguments: list[text], piped: bool) -> int or Error {
+    unsafe {
+        if not proc_hold(program) { return Error("el sistema no dejó abrir el programa") }
+        proc_home(home)
+        proc_start()
+        for a in arguments { proc_word(a) }
+        let child = if piped { proc_launch_piped() } else { proc_launch() }
+        if child < 0 { return Error("el sistema no dejó abrir el programa") }
+        return child
+    }
+}
+
+pub fn taken(which: int) -> text { unsafe { return proc_taken(which) } }
+
+// Espera hasta `ms` milésimas a que llegue algo por la entrada.
+pub fn waiting(ms: int) -> bool { unsafe { return proc_waiting(ms) } }
+
+// Con qué terminó, o -1 si sigue abierto.
+pub fn ended(child: int) -> int { unsafe { return proc_ended(child) } }
+
+pub fn kill(child: int) { unsafe { proc_kill(child) } }
+
+pub fn watch(child: int) -> bool { unsafe { return proc_watch(child) } }
+
+// Lo que usó en total, cuando ya terminó, o cero si no se sabe.
+pub fn total_used(child: int) -> float { unsafe { return proc_total(child) } }
+
+pub fn used(child: int) -> float { unsafe { return proc_used(child) } }
+
+// Lo detiene un instante: qué estaba ejecutando, hasta dónde llega su pila y lo que hay
+// en ella; o un solo número, con qué terminó.
+pub fn look(child: int) -> list[int] {
+    var out: list[int] = []
+    unsafe { for i in 0..proc_look(child) { out.push(proc_seen(i)) } }
+    return out
+}
+
+// Una carpeta nueva, para trabajar y borrar después.
+pub fn temporary() -> text or Error {
+    let out = "{cache()}/temporal-{process_number()}"
+    try files.make_folder(out)
+    return out
 }
 
 // ---- Rutas ----
