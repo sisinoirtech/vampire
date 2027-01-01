@@ -47,6 +47,20 @@ pub fn parse(tokens: lexer.Tokens, target: Target) -> ast.Module or Error {
     return try p.items(false)
 }
 
+// Lee el contenido de una función que se había dejado para después.
+pub fn finish(f: ast.Func, code: text, target: Target) -> ast.Func or Error {
+    if let span = f.later {
+        var p = parser(try lexer.lex_part(code, span), target)
+        p.yields = Yields.No
+        var g = f
+        g.body = try p.block()
+        g.yields = p.yields == Yields.Yes
+        g.later = none
+        return g
+    }
+    return f
+}
+
 fn describe(t: lexer.Token) -> text {
     return match t.sym {
         Ident: "`{t.word}`"
@@ -479,6 +493,10 @@ struct Parser {
         if this != ast.SelfKind.None and not method { return diag.error("`self` solo existe en las funciones de un `struct`", start) }
         let params = try self.params()
         let ret = try self.ret()
+        if self.at(Sym.Later) {
+            self.next()
+            return ast.Func(public: public, name: name, generics: generics, this: this, params: params, ret: ret, later: self.prev_span())
+        }
         let outside = self.yields
         self.yields = Yields.No
         let body = try self.block()

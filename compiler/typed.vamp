@@ -264,6 +264,8 @@ pub struct Func {
     external: External? = none
     // Usa `yield`, y esto es lo que entrega cada vez.
     yields: Ty? = none
+    // Es de una biblioteca y todavía no se revisó: solo se sabe cómo se la llama.
+    later: bool = false
 
     // La misma función con `args` en lugar de sus tipos por elegir.
     fn with(self, args: list[Ty]) -> Func {

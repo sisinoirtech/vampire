@@ -123,6 +123,9 @@ pub fn has_hole(t: typed.Ty) -> bool {
     }
 }
 
+// Cuántas palabras puede ocupar un dato dentro de un `enum`.
+let LARGE = 8
+
 // Más allá de esto, un tipo que se usa a sí mismo crecería sin fin.
 pub let MAX_TYPE_DEPTH = 24
 
@@ -189,7 +192,7 @@ pub struct Decls {
             for u in file.uses { self.permission(m, u) }
         }
         self.tuples = len(self.structs)
-        if self.modules.any((m) => m.tuples) { self.add_tuples() }
+        if self.modules.any((m) => m.tuples or m.code != "") { self.add_tuples() }
         for i in 0..len(self.aliases) {
             let a = self.aliases[i]
             if self.alias_loops(a.file, a.alias.ty, [i]) {
@@ -239,6 +242,7 @@ pub struct Decls {
 
         // Lo que solo se puede revisar cuando todos los tipos están completos.
         self.sizes(structs, enums)
+        if self.diags.all((d) => d.warning) { self.box_large() }
         next = 0
         for m, file in self.modules {
             for f in file.funcs {
@@ -769,6 +773,59 @@ pub struct Decls {
     }
 
     fn infinite(var self, n: ast.Name) { self.error("`{n.text}` se contiene a sí mismo, así que su tamaño sería infinito", n.span, "hazlo opcional, `{n.text}?`, o guárdalo en una lista: `list[{n.text}]`") }
+
+    // Un `enum` ocupa lo que su caso más grande. Los datos que pasan de `LARGE`
+    // palabras se guardan aparte, para que los demás casos no paguen por ellos.
+    fn box_large(var self) {
+        for i in 0..len(self.enums) {
+            var boxed = self.enums[i].boxed
+            for c, case in self.enums[i].cases {
+                for j, d in case.data { if not boxed.contains((c, j)) and self.words(d.1, 0) > LARGE and not self.is_plain(d.1, 0) { boxed.push((c, j)) } }
+            }
+            self.enums[i].boxed = boxed
+        }
+    }
+
+    // Cuántas palabras de memoria ocupa un valor.
+    fn words(self, t: typed.Ty, depth: int) -> int {
+        if depth > MAX_TYPE_DEPTH { return 1 }
+        match t {
+            Opt(t): return 1 + self.words(t, depth + 1)
+            Result(t): return 1 + self.words(t, depth + 1)
+            Array(t, n): return self.words(t, depth + 1) * n
+            Struct(i, ts): {
+                var size = 0
+                for f in self.structs[i].fields { size += if f.boxed { 1 } else { self.words(f.ty.with(ts), depth + 1) } }
+                return size
+            }
+            Enum(i, ts): {
+                var most = 0
+                for c, case in self.enums[i].cases {
+                    var size = 0
+                    for j, d in case.data {
+                        let n = if self.enums[i].boxed.contains((c, j)) { 1 } else { self.words(d.1.with(ts), depth + 1) }
+                        size += if n <= LARGE or self.is_plain(d.1, 0) { n } else { 1 }
+                    }
+                    most = max(most, size)
+                }
+                return 1 + most
+            }
+            else: return 1
+        }
+    }
+
+    // Si copiarlo es solo copiar sus bytes.
+    fn is_plain(self, t: typed.Ty, depth: int) -> bool {
+        return match t {
+            Int, Float, Bool, Unit, Pointer, Float32, Byte: true
+            Param(i, b, n): true
+            Opt(t): self.is_plain(t, depth + 1)
+            Array(t, n): self.is_plain(t, depth + 1)
+            Struct(i, ts): depth <= MAX_TYPE_DEPTH and self.parts(t).all((t) => self.is_plain(t, depth + 1))
+            Enum(i, ts): depth <= MAX_TYPE_DEPTH and self.parts(t).all((t) => self.is_plain(t, depth + 1))
+            else: false
+        }
+    }
 
     // Si guarda dentro otro valor de su mismo tipo. Las listas no cuentan,
     // porque su contenido vive aparte.

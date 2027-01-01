@@ -14,6 +14,8 @@ pub enum Sym {
     Fence
     Newline
     Eof
+    // El contenido de una función que se leerá si alguien la usa; ver `lex_outline`.
+    Later
     // Signos
     Open
     Close
@@ -303,6 +305,21 @@ pub fn lex(code: text, file: int) -> Tokens or Error {
     return Tokens(list: l.out, floats: l.floats, texts: l.texts)
 }
 
+// Como `lex`, pero sin leer lo que hay dentro de las funciones: deja una pieza
+// `Later` con el lugar donde está. Así las bibliotecas casi no cuestan.
+pub fn lex_outline(code: text, file: int) -> Tokens or Error {
+    var l = Lexer(code: code, file: file, outline: true)
+    try l.all()
+    return Tokens(list: l.out, floats: l.floats, texts: l.texts)
+}
+
+// Lee el contenido de una función que se había dejado para después.
+pub fn lex_part(code: text, span: diag.Span) -> Tokens or Error {
+    var l = Lexer(code: code.byte_slice(span.start(), span.end()), file: span.file(), base: span.start())
+    try l.all()
+    return Tokens(list: l.out, floats: l.floats, texts: l.texts)
+}
+
 fn is_digit(c: int) -> bool { return c >= 48 and c <= 57 }
 
 struct Lexer {
@@ -314,6 +331,9 @@ struct Lexer {
     out: list[Token] = []
     floats: list[float] = []
     texts: list[list[Part]] = []
+    // Lo que se lee es un trozo del archivo, que empieza en ese byte.
+    base: int = 0
+    outline: bool = false
 
     fn byte(self, ahead: int = 0) -> int { return self.code.byte_at(self.pos + ahead) }
 
@@ -369,12 +389,14 @@ struct Lexer {
         while is_digit(self.byte()) or self.byte() == 95 { self.pos += 1 }
     }
 
-    fn span(self, start: int) -> diag.Span { return diag.span(self.file, start, self.pos) }
+    fn span(self, start: int) -> diag.Span { return diag.span(self.file, self.base + start, self.base + self.pos) }
 
     fn all(var self) -> none or Error {
         // Signos abiertos: dentro de ( ) y [ ] la línea continúa.
         var open: list[bool] = []
         var line_start = true
+        // Con cuántos signos abiertos empezó la función que se está leyendo, o -1.
+        var func = -1
         while true {
             self.skip_spaces()
             let start = self.pos
@@ -402,10 +424,51 @@ struct Lexer {
                 self.add(Sym.Fence, start)
                 continue
             }
+            if c == 123 and func == len(open) {
+                self.skip_block()
+                self.add(Sym.Later, start)
+                func = -1
+                line_start = false
+                continue
+            }
+            let was_start = line_start or len(self.out) > 0 and self.starts_item(self.out[len(self.out) - 1].sym)
             line_start = false
             try self.token(c, 0)
+            if self.outline and was_start and c == 102 and self.out[len(self.out) - 1].sym == Sym.Fn { func = len(open) }
             if c == 40 or c == 91 { open.push(true) } elif c == 123 { open.push(false) } elif c == 41 or c == 93 or c == 125 { open.pop() }
         }
+    }
+
+    // Lo que puede ir delante de `fn` en una declaración.
+    fn starts_item(self, s: Sym) -> bool { return s == Sym.Pub or s == Sym.OpenBlock }
+
+    // Salta hasta después del `}` que cierra, sin confundirse con textos ni
+    // comentarios. Dentro de un texto puede haber código, y ahí otros textos.
+    fn skip_block(var self) {
+        // Para cada nivel, si es un texto.
+        var texts = [false]
+        var in_text = false
+        var at = self.pos + 1
+        while true {
+            let c = self.code.byte_at(at)
+            at += 1
+            if c == -1 { break }
+            if c == 34 {
+                if in_text { texts.pop() } else { texts.push(true) }
+                in_text = not in_text
+                if not in_text { in_text = texts[len(texts) - 1] }
+            } elif c == 123 {
+                texts.push(false)
+                in_text = false
+            } elif c == 125 and not in_text {
+                texts.pop()
+                if len(texts) == 0 { break }
+                in_text = texts[len(texts) - 1]
+            } elif c == 92 and in_text { at += 1 } elif c == 47 and not in_text and self.code.byte_at(at) == 47 {
+                while self.code.byte_at(at) != 10 and self.code.byte_at(at) != -1 { at += 1 }
+            }
+        }
+        self.pos = at
     }
 
     fn is_fence(self) -> bool {

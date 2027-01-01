@@ -64,6 +64,7 @@ let INDEX_NAMES = ["?0", "?1", "?2", "?3", "?4", "?5"]
 
 pub struct Body {
     d: decls.Decls
+    target: parser.Target
     file: int = 0
     // Los tipos por elegir de esta función.
     generics: list[typed.Ty] = []
@@ -136,6 +137,23 @@ pub struct Body {
         self.out = before
         self.d.diags = diags
         return out
+    }
+
+    // Revisa una función de biblioteca que se había dejado para cuando se use.
+    fn finish(var self, index: int) -> decls.Out {
+        let part = self.d.code[index]
+        match part.code {
+            Const(i): {
+                let t = self.const_type(i)
+                return self.d.consts[i].out ?? decls.Out()
+            }
+            Func(f): {
+                let read = parser.finish(f, self.d.modules[part.file].code, self.target)
+                if let f = read { self.d.code[index].code = decls.Code.Func(f) } elif let e = read.error() { if let d = diag.Diag.from(e) { return decls.Out(diags: [d]) } }
+            }
+            else: {}
+        }
+        return self.check(index)
     }
 
     fn function(var self, f: ast.Func, sig: decls.Sig) -> list[typed.Stmt] {

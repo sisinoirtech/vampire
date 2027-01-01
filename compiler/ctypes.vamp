@@ -1,0 +1,749 @@
+---
+import ast, decls, typed
+---
+
+// Cómo se guarda cada tipo en C, y las funciones que lo copian, liberan,
+// comparan, muestran, guardan y leen.
+
+// La biblioteca de ejecución, escrita en C: ver `runtime`.
+pub struct Runtime {
+    base: text
+    math: text
+    tasks: text
+    debug: text
+    data: text
+    lists: text
+    dicts: text
+    text_list: text
+    int_list: text
+}
+
+// Nombre corto de un tipo, único para cada uno.
+pub fn tag(t: typed.Ty) -> text {
+    return match t {
+        Int: "i"
+        Float: "f"
+        Bool: "b"
+        Float32: "h"
+        Byte: "y"
+        Text: "t"
+        Error: "e"
+        Pointer: "p"
+        Unit: "u"
+        Bad: "u"
+        Array(t, n): "A{n}{tag(t)}"
+        Boxed(t): "B{tag(t)}"
+        Interface(i): "I{i}$"
+        List(t): "L{tag(t)}"
+        Dict(k, v): "D{tag(k)}{tag(v)}"
+        Opt(t): "O{tag(t)}"
+        Result(t): "R{tag(t)}"
+        Struct(i, ts): "S{i}${tags(ts)}"
+        Enum(i, ts): "E{i}${tags(ts)}"
+        Fn(ps, r): "F{len(ps)}{tags(ps)}{tag(r)}"
+        // Ya no puede quedar ninguno sin elegir.
+        Param(i, b, n): "?"
+    }
+}
+
+pub fn tags(ts: list[typed.Ty]) -> text { return if len(ts) == 0 { "" } else { ts.map((t) => tag(t)).join("") } }
+
+pub fn c_type(t: typed.Ty) -> text {
+    return match t {
+        Int: "int64_t"
+        Float: "double"
+        Bool: "bool"
+        Float32: "float"
+        Byte: "uint8_t"
+        Text, Error: "VpText *"
+        Unit, Bad: "char"
+        Pointer: "void *"
+        Interface(i): "VpObj *"
+        Fn(ps, r): "VpFn *"
+        Boxed(of): "struct {tag(t)} *"
+        List(of): "struct {tag(t)} *"
+        Dict(k, v): "struct {tag(t)} *"
+        else: "struct {tag(t)}"
+    }
+}
+
+pub fn ret_type(t: typed.Ty) -> text { return if t == typed.Ty.Unit { "void" } else { c_type(t) } }
+
+// Un texto que ordena los tipos siempre igual, sin importar cuál se usó antes.
+fn sort_key(t: typed.Ty) -> text {
+    return match t {
+        Int: "A"
+        Float: "B"
+        Float32: "C"
+        Byte: "D"
+        Bool: "E"
+        Text: "F"
+        Error: "G"
+        Pointer: "H"
+        List(t): "I" + sort_key(t)
+        Array(t, n): "J{sort_key(t)}{digits(n)}"
+        Dict(k, v): "K{sort_key(k)}{sort_key(v)}"
+        Interface(i): "L{digits(i)}"
+        Boxed(t): "M" + sort_key(t)
+        Opt(t): "N" + sort_key(t)
+        Result(t): "O" + sort_key(t)
+        Struct(i, ts): "P{digits(i)}{sort_keys(ts)}"
+        Enum(i, ts): "Q{digits(i)}{sort_keys(ts)}"
+        Fn(ps, r): "R{sort_keys(ps)}{sort_key(r)}"
+        Param(i, b, n): "S"
+        Unit: "T"
+        Bad: "U"
+    }
+}
+
+fn sort_keys(ts: list[typed.Ty]) -> text { return ts.map((t) => sort_key(t)).join("") + "!" }
+
+fn digits(n: int) -> text { return "{n}".pad_left(8, "0") }
+
+// Convierte un nombre de Vampire en uno que C acepte.
+pub fn c_name(s: text) -> text {
+    if is_plain_name(s) { return s }
+    var out = ""
+    for c in s.codes() { out += if c < 128 and is_word(c) { [c].to_text() } else { "_u{hex(c)}_" } }
+    return out
+}
+
+fn is_word(c: int) -> bool { return c >= 97 and c <= 122 or c >= 65 and c <= 90 or c >= 48 and c <= 57 or c == 95 }
+
+// Si son solo letras, números y `_`.
+pub fn is_plain_name(s: text) -> bool {
+    for i in 0..s.byte_count() { if not is_word(s.byte_at(i)) { return false } }
+    return true
+}
+
+fn hex(n: int) -> text { return if n < 16 { "0123456789abcdef".byte_slice(n, n + 1) } else { hex(n / 16) + hex(n % 16) } }
+
+pub fn c_string(s: text) -> text {
+    var out = "\""
+    var from = 0
+    for i in 0..s.byte_count() {
+        let b = s.byte_at(i)
+        // `?` se escapa para no formar los trígrafos de C.
+        if b >= 32 and b <= 126 and b != 34 and b != 92 and b != 63 { continue }
+        if i > from { out += s.byte_slice(from, i) }
+        from = i + 1
+        if b == 34 { out += "\\\"" } elif b == 92 { out += "\\\\" } else { out += "\\{b / 64}{b / 8 % 8}{b % 8}" }
+        // Una letra con tilde ocupa varios bytes: se escriben todos.
+    }
+    if s.byte_count() > from { out += s.byte_slice(from, s.byte_count()) }
+    return out + "\""
+}
+
+// Una función por escribir, con sus tipos elegidos y su número.
+pub struct Copy {
+    func: int
+    types: list[typed.Ty]
+    n: int
+}
+
+pub struct CaseOf {
+    name: text
+    data: list[typed.Ty]
+}
+
+pub struct Types {
+    p: typed.Program
+    runtime: Runtime
+    // Usa tareas en paralelo.
+    tasks: bool
+    types: dict[typed.Ty, bool] = []
+    // Los tipos ya averiguados con `is_plain`.
+    plain: dict[typed.Ty, bool] = []
+    big: dict[typed.Ty, bool] = []
+    // Los que se usan como clave de un diccionario.
+    keys: dict[typed.Ty, bool] = []
+    // Funciones para guardar y para leer cada tipo, ya escritas.
+    saved: dict[text, bool] = []
+    save_heads: text = ""
+    save_bodies: text = ""
+    // Copias de cada función, una por combinación de tipos, y su número.
+    copies: dict[(int, list[typed.Ty]), int] = []
+    queue: list[Copy] = []
+    // Un tipo o función que crece sin fin.
+    endless: text = ""
+    // La función que se está escribiendo.
+    writing: text = ""
+
+    // Los valores simples se copian sin contar cuántos los usan, y no hay que
+    // liberarlos.
+    fn is_plain(var self, t: typed.Ty) -> bool {
+        match t {
+            Int, Float, Bool, Unit, Pointer, Float32, Byte: return true
+            Opt(t): return self.is_plain(t)
+            Array(t, n): return self.is_plain(t)
+            Struct(i, ts): {}
+            Enum(i, ts): {}
+            else: return false
+        }
+        if let known = self.plain[t] { return known }
+        // Mientras se averigua, la respuesta segura.
+        self.plain[t] = false
+        for p in self.parts(t) { if not self.is_plain(p) { return false } }
+        self.plain[t] = true
+        return true
+    }
+
+    // Si ocupa más de cuatro palabras: conviene pasar su dirección y no una copia.
+    fn is_big(var self, t: typed.Ty) -> bool {
+        match t {
+            Struct(i, ts): {}
+            Enum(i, ts): {}
+            Array(of, n): {}
+            Opt(of): {}
+            Result(of): {}
+            else: return false
+        }
+        if let known = self.big[t] { return known }
+        let big = self.room(t, 4) < 0
+        self.big[t] = big
+        return big
+    }
+
+    // Cuántas palabras quedan de `left` después de guardar un valor. Negativo si
+    // no alcanzan.
+    fn room(self, t: typed.Ty, left: int) -> int {
+        if left < 0 { return left }
+        match t {
+            Struct(i, ts): return self.room_all(self.parts(t), left)
+            Enum(i, ts): return self.room_all(self.parts(t), left)
+            Opt(of): return self.room(of, left - 1)
+            Result(of): return self.room(of, left - 1)
+            Array(of, n): return self.room(of, left - 1)
+            else: return left - 1
+        }
+    }
+
+    fn room_all(self, ts: list[typed.Ty], left: int) -> int {
+        var n = left
+        for t in ts { n = self.room(t, n) }
+        return n
+    }
+
+    // Una copia de un valor que tiene otro dueño.
+    fn retain(var self, t: typed.Ty, value: text) -> text { return if self.is_plain(t) { value } else { "retain_{tag(t)}({value})" } }
+
+    fn need(var self, t: typed.Ty) {
+        match t {
+            Int, Float, Bool, Unit, Bad, Pointer, Float32, Byte, Text, Error: return
+            else: {}
+        }
+        if self.types.contains(t) { return }
+        self.types[t] = true
+        if t.depth() > decls.MAX_TYPE_DEPTH {
+            if self.endless == "" { self.endless = self.writing }
+            return
+        }
+        match t {
+            List(t): self.need(t)
+            Opt(t): self.need(t)
+            Result(t): self.need(t)
+            Array(t, n): self.need(t)
+            Boxed(t): self.need(t)
+            Dict(k, v): {
+                self.need_hash(k)
+                // Sus funciones entregan listas de claves y de valores.
+                self.need(typed.Ty.List(k))
+                self.need(typed.Ty.List(v))
+                self.need(typed.Ty.Opt(v))
+            }
+            Struct(i, ts): for p in self.parts(t) { self.need(p) }
+            Enum(i, ts): for p in self.parts(t) { self.need(p) }
+            Fn(ps, r): {
+                for p in ps { self.need(p) }
+                self.need(r)
+            }
+            else: {}
+        }
+    }
+
+    // Los tipos de los campos de un `struct`, ya elegidos.
+    fn fields(self, t: typed.Ty) -> list[typed.Ty] {
+        return match t {
+            Struct(i, args): self.p.structs[i].fields.map((f) => if f.boxed { typed.Ty.Boxed(f.ty.with(args)) } else { f.ty.with(args) })
+            else: []
+        }
+    }
+
+    // Los casos de un `enum` y los tipos de sus datos.
+    fn cases(self, t: typed.Ty) -> list[CaseOf] {
+        var out: list[CaseOf] = []
+        match t {
+            Enum(i, args): {
+                let boxed = self.p.enums[i].boxed
+                for c, case in self.p.enums[i].cases {
+                    var data: list[typed.Ty] = []
+                    for j, d in case.data { data.push(if len(boxed) > 0 and boxed.contains((c, j)) { typed.Ty.Boxed(d.1.with(args)) } else { d.1.with(args) }) }
+                    out.push(CaseOf(name: case.name, data: data))
+                }
+            }
+            else: {}
+        }
+        return out
+    }
+
+    fn parts(self, t: typed.Ty) -> list[typed.Ty] {
+        return match t {
+            Struct(i, ts): self.fields(t)
+            else: self.cases(t).flat_map((c) => c.data)
+        }
+    }
+
+    // Anota un tipo que se usa como clave, o dentro de una.
+    fn need_hash(var self, t: typed.Ty) {
+        if self.keys.contains(t) { return }
+        self.keys[t] = true
+        match t {
+            List(t): self.need_hash(t)
+            Opt(t): self.need_hash(t)
+            Array(t, n): self.need_hash(t)
+            Boxed(t): self.need_hash(t)
+            Struct(i, ts): for p in self.parts(t) { self.need_hash(p) }
+            Enum(i, ts): for p in self.parts(t) { self.need_hash(p) }
+            else: {}
+        }
+    }
+
+    fn ty(var self, t: typed.Ty) -> text {
+        self.need(t)
+        return c_type(t)
+    }
+
+    // Nombre en C de una función con ciertos tipos. La primera vez la deja en
+    // la lista por escribir.
+    fn func_name(var self, i: int, types: list[typed.Ty]) -> text {
+        let name = self.p.funcs[i].name
+        let key = (i, types)
+        var n = self.copies[key] ?? -1
+        if n < 0 {
+            n = len(self.copies)
+            self.copies[key] = n
+            if types.any((t) => t.depth() > decls.MAX_TYPE_DEPTH) { if self.endless == "" { self.endless = name } } else { self.queue.push(Copy(func: i, types: types, n: n)) }
+        }
+        return "fn{n}_{c_name(name)}"
+    }
+
+    // ---- Definiciones ----
+
+    fn definitions(self) -> text {
+        let types = self.types.keys().sorted_by((t) => sort_key(t))
+        let keys = self.keys.keys().sorted_by((t) => sort_key(t))
+        var out = ""
+        for t in types {
+            let g = tag(t)
+            let c = c_type(t)
+            out += "struct {g};\n"
+            // Se declaran antes de completar los tipos; C lo permite.
+            out += "static {c} retain_{g}({c} v);\nstatic void drop_{g}({c} v);\nstatic bool eq_{g}({c} a, {c} b);\nstatic void show_{g}(VpText **out, {c} v);\n"
+            if self.tasks { out += "static {c} copy_{g}({c} v);\n" }
+        }
+        for t in keys { out += "static uint64_t hash_{tag(t)}(uint64_t h, {c_type(t)} v);\n" }
+        // Primero la forma de cada tipo y después sus funciones, porque un tipo
+        // tiene que estar completo antes de guardarse dentro de otro.
+        var s = Shapes(t: self)
+        for t in types { s.shape(t) }
+        out += s.out
+        // Los diccionarios usan las listas, así que van después.
+        for t in types { if not is_dict(t) { out += self.functions(t) } }
+        for t in types { if is_dict(t) { out += self.functions(t) } }
+        for t in keys { out += self.hash_function(t) }
+        return out
+    }
+
+    // Una plantilla sin su comentario, y sin las copias si no hay tareas.
+    fn template(self, code: text) -> text {
+        let body = code.after("*/").byte_slice(1, code.after("*/").byte_count())
+        return if self.tasks { body } else { body.before("/* Solo en los programas con tareas") }
+    }
+
+    fn functions(self, t: typed.Ty) -> text {
+        let g = tag(t)
+        let c = c_type(t)
+        var out = ""
+        // Cuerpos de retain, drop, eq y show.
+        var r = ""
+        var d = ""
+        var e = ""
+        var s = ""
+        match t {
+            // `T` solo aparece como palabra suelta en la plantilla.
+            List(v): return out + self.template(self.runtime.lists).replace("(T)", "(@T)").replace("T v", "@T v").replace("T *", "@T *").replace("static T ", "static @T ").replace("@T", c_type(v)).replace("@", g).replace("#", tag(v))
+            Dict(k, v): return out + self.template(self.runtime.dicts).replace("KEY", c_type(k)).replace("VAL", c_type(v)).replace("$k", tag(k)).replace("$v", tag(v)).replace("$o", tag(typed.Ty.Opt(v))).replace("@", g)
+            Array(of, n): {
+                let c = c_type(of)
+                let v = tag(of)
+                let each = "for (int i = 0; i < {n}; i++)"
+                r = "{each} retain_{v}(v.v[i]);"
+                d = "{each} drop_{v}(v.v[i]);"
+                e = "{each} if (!eq_{v}(a.v[i], b.v[i])) return false; return true;"
+                s = "{each} \{ vp_puts(out, i ? \", \" : \"[\"); show_{v}(out, v.v[i]); \} vp_puts(out, \"]\");"
+                out += "static inline {c} *at_{g}(struct {g} *a, int64_t i, const char *at) \{ if (__builtin_expect((uint64_t)i >= {n}, 0)) vp_fail(at, \"la posición %lld no existe en un array de largo {n}\", (long long)i); return &a->v[i]; \}\n"
+            }
+            Interface(i): {
+                r = "v->rc++;"
+                d = "if (--v->rc == 0) v->table->release(v);"
+                e = "return a == b || (a->table->id == b->table->id && a->table->eq(a, b));"
+                s = "v->table->show(out, v);"
+            }
+            Boxed(inner): {
+                let c = c_type(inner)
+                let v = tag(inner)
+                // Un opcional vacío no ocupa nada.
+                let empty = if inner.inside_opt() != none { "if (!v.has) return NULL; " } else { "" }
+                r = "if (v) v->rc++;"
+                d = "if (v && --v->rc == 0) \{ drop_{v}(v->v); vp_give(v, sizeof *v); \}"
+                e = "return a == b || (a && b && eq_{v}(a->v, b->v));"
+                s = "if (v) show_{v}(out, v->v); else vp_puts(out, \"none\");"
+                out += "static struct {g} *box_{g}({c} v) \{ {empty}struct {g} *b = vp_get(sizeof *b); b->rc = 1, b->v = v; return b; \}\nstatic inline {c} *peek_{g}(struct {g} *b) \{ static {c} empty; return b ? &b->v : &empty; \}\nstatic {c} *own_{g}(struct {g} **p) \{ struct {g} *b = *p; if (!b || b->rc > 1) \{ struct {g} *n = vp_get(sizeof *n); n->rc = 1; if (b) n->v = retain_{v}(b->v), b->rc--; else memset(&n->v, 0, sizeof n->v); *p = b = n; \} return &b->v; \}\n"
+            }
+            Opt(of): {
+                let v = tag(of)
+                r = "if (v.has) retain_{v}(v.v);"
+                d = "if (v.has) drop_{v}(v.v);"
+                e = "return a.has == b.has && (!a.has || eq_{v}(a.v, b.v));"
+                s = "if (v.has) show_{v}(out, v.v); else vp_puts(out, \"none\");"
+            }
+            Result(of): {
+                let v = tag(of)
+                r = "if (v.ok) retain_{v}(v.v); else retain_t(v.err);"
+                d = "if (v.ok) drop_{v}(v.v); else drop_t(v.err);"
+                e = "return a.ok == b.ok && (a.ok ? eq_{v}(a.v, b.v) : eq_t(a.err, b.err));"
+                s = "if (v.ok) show_{v}(out, v.v); else show_e(out, v.err);"
+            }
+            Fn(ps, ret): {
+                r = "vp_fn_retain(v);"
+                d = "vp_fn_drop(v);"
+                e = "return a == b;"
+                s = "vp_puts(out, \"fn\");"
+            }
+            Struct(i, ts): {
+                let def = self.p.structs[i]
+                e = "return true"
+                s = "vp_puts(out, {c_string(if def.tuple { "(" } else { "{def.name}(" })}); "
+                for j, of in self.fields(t) {
+                    let v = tag(of)
+                    r += "retain_{v}(v.m{j}); "
+                    d += "drop_{v}(v.m{j}); "
+                    e += " && eq_{v}(a.m{j}, b.m{j})"
+                    s += "vp_puts(out, {c_string("{if j > 0 { ", " } else { "" }}{if def.tuple { "" } else { "{def.fields[j].name}: " }}")}); show_{v}(out, v.m{j}); "
+                }
+                e += ";"
+                s += "vp_put(out, \")\", 1);"
+            }
+            Enum(i, ts): {
+                let def = self.p.enums[i]
+                e = "if (a.tag != b.tag) return false; switch (a.tag) \{ "
+                r = "switch (v.tag) \{ "
+                d = r
+                s = r
+                for k, case in self.cases(t) {
+                    r += "case {k}: "
+                    d += "case {k}: "
+                    s += "case {k}: vp_puts(out, {c_string("{def.name}.{case.name}")}); "
+                    e += "case {k}: return true"
+                    for j, of in case.data {
+                        let v = tag(of)
+                        r += "retain_{v}(v.u.c{k}.m{j}); "
+                        d += "drop_{v}(v.u.c{k}.m{j}); "
+                        e += " && eq_{v}(a.u.c{k}.m{j}, b.u.c{k}.m{j})"
+                        s += "vp_puts(out, \"{if j > 0 { ", " } else { "(" }}\"); show_{v}(out, v.u.c{k}.m{j}); "
+                    }
+                    if len(case.data) > 0 { s += "vp_put(out, \")\", 1); " }
+                    e += "; "
+                    r += "break; "
+                    d += "break; "
+                    s += "break; "
+                }
+                r += "\}"
+                d += "\}"
+                s += "\}"
+                e += "\} return true;"
+            }
+            else: return ""
+        }
+        return out + "static {c} retain_{g}({c} v) \{ {r} return v; \}\nstatic void drop_{g}({c} v) \{ {d} \}\nstatic bool eq_{g}({c} a, {c} b) \{ {e} \}\nstatic void show_{g}(VpText **out, {c} v) \{ {s} \}\n{if self.tasks { self.copy_function(t) } else { "" }}"
+    }
+
+    // Una copia que no comparte nada con el original, para otra tarea.
+    fn copy_function(self, t: typed.Ty) -> text {
+        var body = ""
+        match t {
+            Opt(i): body = "if (v.has) v.v = copy_{tag(i)}(v.v);"
+            Result(i): body = "if (v.ok) v.v = copy_{tag(i)}(v.v); else v.err = copy_e(v.err);"
+            Fn(ps, r): body = "v = copy_fn(v);"
+            Interface(i): body = "v = v->table->copy(v);"
+            Array(i, n): body = "for (int i = 0; i < {n}; i++) v.v[i] = copy_{tag(i)}(v.v[i]);"
+            Boxed(i): body = "if (v) v = box_{tag(t)}(copy_{tag(i)}(v->v));"
+            Struct(i, ts): for j, f in self.fields(t) { body += "v.m{j} = copy_{tag(f)}(v.m{j}); " }
+            Enum(i, ts): {
+                body = "switch (v.tag) \{ "
+                for k, case in self.cases(t) {
+                    body += "case {k}: "
+                    for j, d in case.data { body += "v.u.c{k}.m{j} = copy_{tag(d)}(v.u.c{k}.m{j}); " }
+                    body += "break; "
+                }
+                body += "\}"
+            }
+            else: return ""
+        }
+        let c = c_type(t)
+        return "static {c} copy_{tag(t)}({c} v) \{ {body} return v; \}\n"
+    }
+
+    // Dos valores iguales según `eq` tienen que dar el mismo número.
+    fn hash_function(self, t: typed.Ty) -> text {
+        var body = ""
+        match t {
+            List(v): body = "for (int64_t i = 0; i < v->len; i++) h = hash_{tag(v)}(h, v->data[i]); h = vp_mix(h, v->len);"
+            Array(v, n): body = "for (int i = 0; i < {n}; i++) h = hash_{tag(v)}(h, v.v[i]);"
+            Boxed(v): body = "h = v ? hash_{tag(v)}(vp_mix(h, 1), v->v) : vp_mix(h, 0);"
+            Opt(v): body = "h = v.has ? hash_{tag(v)}(vp_mix(h, 1), v.v) : vp_mix(h, 0);"
+            Struct(i, ts): for j, f in self.fields(t) { body += "h = hash_{tag(f)}(h, v.m{j}); " }
+            Enum(i, ts): {
+                body = "h = vp_mix(h, v.tag); switch (v.tag) \{ "
+                for k, case in self.cases(t) {
+                    body += "case {k}: "
+                    for j, d in case.data { body += "h = hash_{tag(d)}(h, v.u.c{k}.m{j}); " }
+                    body += "break; "
+                }
+                body += "\}"
+            }
+            else: return ""
+        }
+        return "static uint64_t hash_{tag(t)}(uint64_t h, {c_type(t)} v) \{ {body} return h; \}\n"
+    }
+
+    // ---- Guardar y leer ----
+
+    // Escribe las funciones que guardan (`write`) o leen un tipo, y todo lo que
+    // lleva dentro.
+    fn save(var self, t: typed.Ty, write: bool) {
+        match t {
+            Int, Float, Bool, Float32, Byte, Text, Unit, Bad: return
+            else: {}
+        }
+        let g = tag(t)
+        let key = "{write}{g}"
+        if self.saved.contains(key) { return }
+        self.saved[key] = true
+        self.need(t)
+        let c = c_type(t)
+        let head = if write { "static void wr_{g}(VpText **out, {c} v)" } else { "static bool rd_{g}(struct VpRead *r, {c} *v)" }
+        self.save_heads += "{head};\n"
+        var s = ""
+        match t {
+            List(e): {
+                self.save(e, write)
+                let x = tag(e)
+                s = if write { "vp_puts(out, \"[\"); for (int64_t i = 0; i < v->len; i++) \{ if (i) vp_puts(out, \",\"); wr_{x}(out, v->data[i]); \} vp_puts(out, \"]\");" } else {
+                    "if (!vd_open(r, '[')) return false; struct {g} *l = new_{g}(0); bool first = true; while (vd_more(r, &first, ']')) \{ {c_type(e)} x; if (!rd_{x}(r, &x)) break; add_{g}(l, x); \} if (r->problem) return drop_{g}(l), false; return *v = l, true;"
+                }
+            }
+            Array(e, n): {
+                self.save(e, write)
+                let x = tag(e)
+                s = if write { "vp_puts(out, \"[\"); for (int i = 0; i < {n}; i++) \{ if (i) vp_puts(out, \",\"); wr_{x}(out, v.v[i]); \} vp_puts(out, \"]\");" } else {
+                    "if (!vd_open(r, '[')) return false; int n = 0; bool first = true; while (vd_more(r, &first, ']')) \{ if (n == {n}) \{ vd_bad(r, \"sobran valores en un array\", \"\", \"\"); break; \} if (!rd_{x}(r, &v->v[n])) break; n++; \} if (!r->problem && n == {n}) return true; while (n) drop_{x}(v->v[--n]); return vd_bad(r, \"faltan valores en un array\", \"\", \"\");"
+                }
+            }
+            Dict(k, e): s = self.save_dict(g, k, e, write)
+            Opt(e): if can_save(e) {
+                self.save(e, write)
+                let x = tag(e)
+                // Un opcional dentro de otro va entre corchetes, para distinguirlos.
+                let twice = e.inside_opt() != none
+                s = if write {
+                    if twice { "if (v.has) \{ vp_puts(out, \"[\"); wr_{x}(out, v.v); vp_puts(out, \"]\"); \} else vp_puts(out, \"null\");" } else { "if (v.has) wr_{x}(out, v.v); else vp_puts(out, \"null\");" }
+                } elif twice { "memset(v, 0, sizeof *v); if (vd_word(r, \"null\")) return true; if (!vd_open(r, '[') || !rd_{x}(r, &v->v)) return false; r->depth--; return v->has = vd_eat(r, ']') || vd_bad(r, \"falta `]`\", \"\", \"\");" } else { "memset(v, 0, sizeof *v); if (vd_word(r, \"null\")) return true; return v->has = rd_{x}(r, &v->v);" }
+            }
+            Boxed(e): {
+                self.save(e, write)
+                let x = tag(e)
+                s = if write { "wr_{x}(out, *peek_{g}(v));" } else { "{c_type(e)} x; return rd_{x}(r, &x) ? (*v = box_{g}(x), true) : false;" }
+            }
+            Struct(i, args): s = self.save_struct(t, i, args, write)
+            Enum(i, args): s = self.save_enum(t, i, write)
+            else: {}
+        }
+        // Una función o un puntero no se pueden guardar.
+        if s == "" { s = if write { "(void)v, vp_puts(out, \"null\");" } else { "(void)v; return vd_bad(r, \"una función o un puntero no se pueden leer\", \"\", \"\");" } }
+        self.save_bodies += "{head} \{ {s} \}\n"
+    }
+
+    fn save_dict(var self, g: text, k: typed.Ty, e: typed.Ty, write: bool) -> text {
+        self.save(k, write)
+        self.save(e, write)
+        let kt = tag(k)
+        let x = tag(e)
+        // Con claves de texto es un objeto; con otras, una lista de pares.
+        let named = k == typed.Ty.Text
+        let open = if named { "\{" } else { "[" }
+        let close = if named { "\}" } else { "]" }
+        if write {
+            let pair = if named { "wr_t(out, v->items[i].k); vp_puts(out, \":\"); wr_{x}(out, v->items[i].v);" } else { "vp_puts(out, \"[\"); wr_{kt}(out, v->items[i].k); vp_puts(out, \",\"); wr_{x}(out, v->items[i].v); vp_puts(out, \"]\");" }
+            return "vp_puts(out, \"{open}\"); bool first = true; for (int64_t i = 0; i < v->used; i++) \{ if (!v->items[i].live) continue; if (!first) vp_puts(out, \",\"); first = false; {pair} \} vp_puts(out, \"{close}\");"
+        }
+        let pair = if named { "if (!vd_key(r, &k)) break; if (!rd_{x}(r, &x)) \{ drop_t(k); break; \}" } else {
+            "bool one = true; if (!vd_open(r, '[') || !vd_more(r, &one, ']') || !rd_{kt}(r, &k)) break; if (!vd_more(r, &one, ']') || !rd_{x}(r, &x)) \{ drop_{kt}(k); break; \} if (vd_more(r, &one, ']') || r->problem) \{ vd_bad(r, \"un par lleva dos valores\", \"\", \"\"); drop_{kt}(k); drop_{x}(x); break; \}"
+        }
+        return "if (!vd_open(r, '{open}')) return false; struct {g} *d = new_{g}(0); bool first = true; while (vd_more(r, &first, '{close}')) \{ {c_type(k)} k; {c_type(e)} x; {pair} put_{g}(&d, k, x); \} if (r->problem) return drop_{g}(d), false; return *v = d, true;"
+    }
+
+    fn save_struct(var self, t: typed.Ty, i: int, args: list[typed.Ty], write: bool) -> text {
+        let def = self.p.structs[i]
+        let fields = self.fields(t)
+        for f in fields { if can_save(f) { self.save(f, write) } }
+        if def.tuple { return if write { write_row(fields, "") } else { "bool ok = false; {read_row(fields, "")} return ok;" } }
+        if write {
+            var s = "vp_puts(out, \"\{\"); "
+            var some = false
+            for j, f in fields {
+                if not can_save(f) { continue }
+                s += "vp_puts(out, {c_string("{if some { "," } else { "" }}\"{def.fields[j].name}\":")}); wr_{tag(f)}(out, v.m{j}); "
+                some = true
+            }
+            return s + "vp_puts(out, \"\}\");"
+        }
+        var s = "bool got[{max(len(fields), 1)}]; memset(got, 0, sizeof got); bool first = true; if (!vd_open(r, '\{')) return false; while (vd_more(r, &first, '\}')) \{ VpText *k; if (!vd_key(r, &k)) break; int j = -1; "
+        for j, f in fields { if can_save(f) { s += "if (vd_is(k, {c_string(def.fields[j].name)})) j = {j}; else " } }
+        s += "\{\} drop_t(k); switch (j) \{ "
+        for j, f in fields { if can_save(f) { s += "case {j}: if (got[{j}]) drop_{tag(f)}(v->m{j}); got[{j}] = rd_{tag(f)}(r, &v->m{j}); break; " } }
+        s += "default: vd_skip(r); \} \} "
+        // Lo que falta toma su valor inicial, como al crear uno nuevo.
+        for j, f in fields {
+            var set = ""
+            let is_boxed = match f {
+                Boxed(of): true
+                else: false
+            }
+            if let d = def.fields[j].default {
+                let value = "{self.func_name(d, args)}()"
+                set = if is_boxed { "v->m{j} = box_{tag(f)}({value})" } else { "v->m{j} = {value}" }
+            } elif f.inside_opt() != none { set = "memset(&v->m{j}, 0, sizeof v->m{j})" } else {
+                s += "if (!r->problem && !got[{j}]) vd_bad(r, \"falta el campo `\", {c_string(def.fields[j].name)}, {c_string("` de `{def.name}`")}); "
+                continue
+            }
+            s += "if (!r->problem && !got[{j}]) {set}, got[{j}] = true; "
+        }
+        s += "if (!r->problem) return true; "
+        for j, f in fields { s += "if (got[{j}]) drop_{tag(f)}(v->m{j}); " }
+        return s + "return false;"
+    }
+
+    fn save_enum(var self, t: typed.Ty, i: int, write: bool) -> text {
+        let name = self.p.enums[i].name
+        let cases = self.cases(t)
+        for c in cases { for d in c.data { self.save(d, write) } }
+        if write {
+            var s = "switch (v.tag) \{ "
+            for k, c in cases {
+                s += if len(c.data) == 0 { "case {k}: vp_puts(out, {c_string("\"{c.name}\"")}); break; " } else { "case {k}: vp_puts(out, {c_string("\{\"{c.name}\":")}); {write_row(c.data, "u.c{k}.")} vp_puts(out, \"\}\"); break; " }
+            }
+            return s + "\}"
+        }
+        var s = "memset(v, 0, sizeof *v); VpText *k; bool ok = false, data = vd_peek(r) == '\{'; if (data ? !vd_open(r, '\{') || !vd_key(r, &k) : !rd_t(r, &k)) return false; int c = -1; "
+        for k, c in cases { s += "if (vd_is(k, {c_string(c.name)})) c = {k}; else " }
+        s += "vd_bad(r, \"`{name}` no tiene el caso `\", k->data ? \"\" : \"\", \"\"), vp_put(&r->problem, k->data, k->len), vp_puts(&r->problem, \"`\"); drop_t(k); v->tag = c; switch (c) \{ "
+        for k, c in cases {
+            s += if len(c.data) == 0 { "case {k}: ok = !data || vd_bad(r, \"ese caso no lleva datos\", \"\", \"\"); break; " } else { "case {k}: if (!data) \{ vd_bad(r, \"a ese caso le faltan sus datos\", \"\", \"\"); break; \} \{ {read_row(c.data, "u.c{k}.")} \} break; " }
+        }
+        return s + "\} if (ok && data) \{ r->depth--; ok = vd_eat(r, '\}'); if (!ok) drop_{tag(t)}(*v), vd_bad(r, \"falta `\}`\", \"\", \"\"); \} return ok;"
+    }
+}
+
+// Escribe la forma de cada tipo, primero las de los que lleva dentro.
+struct Shapes {
+    t: Types
+    done: dict[typed.Ty, bool] = []
+    out: text = ""
+
+    fn shape(var self, t: typed.Ty) {
+        if self.done.contains(t) { return }
+        self.done[t] = true
+        let g = tag(t)
+        match t {
+            Opt(v): {
+                self.shape(v)
+                self.out += "struct {g} \{ bool has; {c_type(v)} v; \};\n"
+            }
+            Result(v): {
+                self.shape(v)
+                self.out += "struct {g} \{ bool ok; {c_type(v)} v; VpText *err; \};\n"
+            }
+            Array(v, n): {
+                self.shape(v)
+                self.out += "struct {g} \{ {c_type(v)} v[{n}]; \};\n"
+            }
+            Boxed(v): {
+                self.shape(v)
+                self.out += "struct {g} \{ int64_t rc; {c_type(v)} v; \};\n"
+            }
+            Struct(i, ts): {
+                let fields = self.t.fields(t)
+                self.inline(fields)
+                var body = ""
+                for j, f in fields { body += "{c_type(f)} m{j}; " }
+                self.out += "struct {g} \{ {if body == "" { "char empty; " } else { body }}\};\n"
+            }
+            Enum(i, ts): {
+                let cases = self.t.cases(t)
+                for c in cases { self.inline(c.data) }
+                var body = ""
+                for k, c in cases {
+                    if len(c.data) == 0 { continue }
+                    body += "struct \{ "
+                    for j, d in c.data { body += "{c_type(d)} m{j}; " }
+                    body += "\} c{k}; "
+                }
+                self.out += "struct {g} \{ int32_t tag; union \{ char empty; {body}\} u; \};\n"
+            }
+            else: {}
+        }
+    }
+
+    // Lo que se guarda aparte puede contener este mismo tipo, así que espera.
+    fn inline(var self, ts: list[typed.Ty]) {
+        for t in ts {
+            match t {
+                Boxed(of): {}
+                else: self.shape(t)
+            }
+        }
+    }
+}
+
+fn is_dict(t: typed.Ty) -> bool {
+    return match t {
+        Dict(k, v): true
+        else: false
+    }
+}
+
+// Lo que se puede guardar en un archivo.
+fn can_save(t: typed.Ty) -> bool {
+    return match t {
+        Fn(ps, r): false
+        Interface(i): false
+        Pointer: false
+        else: true
+    }
+}
+
+// Un valor tras otro entre corchetes: tuplas y datos de un caso.
+fn write_row(types: list[typed.Ty], at: text) -> text {
+    var w = "vp_puts(out, \"[\");"
+    for j, t in types { w += " {if j > 0 { "vp_puts(out, \",\");" } else { "" }} wr_{tag(t)}(out, v.{at}m{j});" }
+    return w + " vp_puts(out, \"]\");"
+}
+
+fn read_row(types: list[typed.Ty], at: text) -> text {
+    var r = "int got = 0; bool first = true; if (vd_open(r, '[')) \{ do \{ "
+    for j, t in types { r += "if (!vd_more(r, &first, ']') || !rd_{tag(t)}(r, &v->{at}m{j})) break; got++; " }
+    r += "if (vd_more(r, &first, ']')) vd_bad(r, \"sobran valores\", \"\", \"\"); if (r->problem) break; ok = true; \} while (0); \} if (!ok) \{ if (!r->problem) vd_bad(r, \"faltan valores\", \"\", \"\"); "
+    for j, t in types { r += "if (got > {j}) drop_{tag(t)}(v->{at}m{j}); " }
+    return r + "\} "
+}

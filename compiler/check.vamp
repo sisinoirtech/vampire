@@ -1,5 +1,5 @@
 ---
-import ast, body, decls, diag, typed
+import ast, body, decls, diag, parser, typed
 ---
 
 // Revisa nombres, tipos y permisos.
@@ -14,6 +14,8 @@ pub struct Checked {
     // Resumen de cada archivo para `vampire map`.
     outline: list[list[decls.Line]] = []
     hints: list[decls.Hint] = []
+    // Para terminar de revisar lo que se dejó para cuando se use.
+    body: body.Body
 }
 
 pub struct Options {
@@ -24,17 +26,19 @@ pub struct Options {
     // No se revisa por dentro lo que viene con Vampire, que ya está probado:
     // alcanza para buscar errores, no para compilar.
     trust: bool = false
+    // Lo de las bibliotecas se lee y se revisa recién cuando alguien lo usa.
+    lazy: bool = false
 }
 
 // `files` dice en qué archivo está cada módulo.
-pub fn check(modules: list[ast.Module], files: list[int], o: Options) -> Checked {
+pub fn check(modules: list[ast.Module], files: list[int], target: parser.Target, o: Options) -> Checked {
     var d = decls.Decls(modules: modules, auto_lists: o.auto_lists, auto_texts: o.auto_texts)
     d.declare()
     var diags = d.diags
     d.diags = []
-    var b = body.Body(d: d)
+    var b = body.Body(d: d, target: target)
     d = decls.Decls(modules: [], auto_lists: -1, auto_texts: -1)
-    for i in 0..len(b.d.consts) { let t = b.const_type(i) }
+    for i in 0..len(b.d.consts) { if not (o.lazy and modules[b.d.consts[i].file].bundled) { let t = b.const_type(i) } }
 
     var funcs: list[typed.Func] = []
     var used: dict[(int, text), bool] = []
@@ -42,8 +46,8 @@ pub fn check(modules: list[ast.Module], files: list[int], o: Options) -> Checked
         let file = b.d.code[i].file
         var out = decls.Out()
         match b.d.code[i].code {
-            Const(n): out = b.d.consts[n].out ?? out
-            else: if not (o.trust and modules[file].bundled) { out = b.check(i) }
+            Const(n): out = b.d.consts[n].out ?? decls.Out(func: outline(b.d.sigs[i]))
+            else: if not modules[file].bundled { out = b.check(i) } elif o.lazy { out.func = outline(b.d.sigs[i]) } elif not o.trust { out = b.check(i) }
         }
         diags += out.diags
         for p in out.used { used[(file, p)] = true }
@@ -65,10 +69,13 @@ pub fn check(modules: list[ast.Module], files: list[int], o: Options) -> Checked
     diags = diags.sorted_by((d) => d.span.bits >> 25 | if d.warning { 1 << 50 } else { 0 })
     var outline: list[list[decls.Line]] = []
     if o.outline { for m in 0..len(modules) { outline.push(b.d.outline(m)) } }
-    if diags.any((d) => not d.warning) { return Checked(program: none, diags: diags, outline: outline, hints: b.d.hints) }
+    if diags.any((d) => not d.warning) { return Checked(program: none, diags: diags, outline: outline, hints: b.d.hints, body: b) }
     let program = typed.Program(has_permissions: b.d.scopes.any((s) => len(s.uses) > 0), structs: b.d.structs, enums: b.d.enums, interfaces: b.d.interfaces, files: files, funcs: funcs, consts: b.d.consts.map((c) => c.func), molly_func: molly_func, tests: tests)
-    return Checked(program: program, diags: diags, outline: outline, hints: b.d.hints)
+    return Checked(program: program, diags: diags, outline: outline, hints: b.d.hints, body: b)
 }
+
+// Lo que se sabe de una función sin leer su contenido.
+fn outline(s: decls.Sig) -> typed.Func { return typed.Func(name: s.name, file: s.file, params: len(s.params), changes_self: s.this == ast.SelfKind.Change, locals: s.params, ret: s.ret, external: s.external, later: s.external == none) }
 
 // Quien importa un archivo tiene que declarar también sus permisos.
 fn permissions(modules: list[ast.Module], d: decls.Decls, seen: dict[(int, text), bool]) -> list[diag.Diag] {

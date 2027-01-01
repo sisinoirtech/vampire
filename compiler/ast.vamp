@@ -35,6 +35,8 @@ pub struct Module {
     shared: bool = false
     // Viene con Vampire, así que puede usar funciones `native_...`.
     bundled: bool = false
+    // Su texto, si tiene funciones por leer.
+    code: text = ""
 }
 
 pub struct Inner {
@@ -141,6 +143,8 @@ pub struct Func {
     params: list[Param] = []
     ret: Ret = Ret()
     body: list[Stmt] = []
+    // Dónde está su contenido, si todavía no se leyó.
+    later: diag.Span? = none
 }
 
 pub struct Ret {

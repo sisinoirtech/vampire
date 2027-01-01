@@ -1,6 +1,6 @@
 ---
 use files
-import ast, check, diag, lexer, parser
+import ast, body, check, decls, diag, lexer, parser
 ---
 
 // Lee el archivo principal y todo lo que importa.
@@ -46,7 +46,7 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
             if let span = queue[i].from { diags.push(diag.Diag(msg: e.message, span: span)) } else { return Error(e.message) }
         }
         sources.push(diag.Source(name: path, code: code))
-        let made = parse(code, i, target)
+        let made = parse(code, i, target, bundled and o.lazy)
         if let p = made { m = p } elif let e = made.error() { if let d = diag.Diag.from(e) { diags.push(d) } }
         m.bundled = bundled
         for k, import_ in m.imports {
@@ -61,16 +61,16 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
             m.imports[k].file = known[to] ?? 0
         }
         modules.push(m)
-        if len(modules) == len(queue) and o.auto_lists < 0 and modules.any((m) => m.needs_lists) {
+        if len(modules) == len(queue) and o.auto_lists < 0 and (o.lazy or modules.any((m) => m.needs_lists)) {
             o.auto_lists = len(queue)
             queue.push(Pending(path: "{LIBRARY}/lists.vamp", from: none))
         }
-        if len(modules) == len(queue) and o.auto_texts < 0 and modules.any((m) => m.needs_texts) {
+        if len(modules) == len(queue) and o.auto_texts < 0 and (o.lazy or modules.any((m) => m.needs_texts)) {
             o.auto_texts = len(queue)
             queue.push(Pending(path: "{LIBRARY}/texts.vamp", from: none))
         }
     }
-    if len(diags) > 0 { return Program(sources: sources, checked: check.Checked(program: none, diags: diags)) }
+    if len(diags) > 0 { return Program(sources: sources, checked: check.Checked(program: none, diags: diags, body: body.Body(d: decls.Decls(modules: [], auto_lists: -1, auto_texts: -1), target: target))) }
     // Un `module` dentro de un archivo es como otro archivo, con sus permisos y
     // lo que importa.
     var at: list[int] = []
@@ -82,13 +82,19 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
             inner.uses = modules[m].uses
             inner.imports = modules[m].imports
             inner.shared = true
+            inner.code = modules[m].code
             modules[m].imports.push(ast.Import(name: i.name, path: i.name, file: len(modules)))
             modules.push(inner)
             at.push(m)
         }
         modules[m].inner = []
     }
-    return Program(sources: sources, checked: check.check(modules, at, o))
+    return Program(sources: sources, checked: check.check(modules, at, target, o))
 }
 
-fn parse(code: text, file: int, target: parser.Target) -> ast.Module or Error { return try parser.parse(try lexer.lex(code, file), target) }
+fn parse(code: text, file: int, target: parser.Target, outline: bool) -> ast.Module or Error {
+    if not outline { return try parser.parse(try lexer.lex(code, file), target) }
+    var m = try parser.parse(try lexer.lex_outline(code, file), target)
+    m.code = code
+    return m
+}

@@ -526,6 +526,9 @@ fn declare<'a>(
             );
         }
     }
+    if diags.iter().all(|d| d.warning) {
+        d.box_large();
+    }
     let sig_types = |f: &'a ast::Func| f.params.iter().map(|p| &p.ty).chain(&f.ret.ty);
     let funcs = modules.iter().enumerate().flat_map(|(m, module)| module.funcs.iter().map(move |f| (m, f)));
     for (i, (m, f)) in funcs.enumerate().filter(|(_, (_, f))| !f.external) {
@@ -1212,6 +1215,65 @@ impl Decls<'_> {
         }
     }
 
+    /// Un `enum` ocupa lo que su caso más grande. Los datos que pasan de `LARGE`
+    /// palabras se guardan aparte, para que los demás casos no paguen por ellos.
+    fn box_large(&mut self) {
+        for i in 0..self.enums.len() {
+            let mut boxed = self.enums[i].boxed.clone();
+            for (c, case) in self.enums[i].cases.iter().enumerate() {
+                for (j, (_, ty)) in case.1.iter().enumerate() {
+                    if !boxed.contains(&(c, j)) && self.words(ty, 0) > LARGE && !self.is_plain(ty, 0) {
+                        boxed.push((c, j));
+                    }
+                }
+            }
+            self.enums[i].boxed = boxed;
+        }
+    }
+
+    /// Cuántas palabras de memoria ocupa un valor.
+    fn words(&self, t: &Ty, depth: usize) -> usize {
+        if depth > MAX_TYPE_DEPTH {
+            return 1;
+        }
+        let of = |t: &Ty| self.words(t, depth + 1);
+        match t {
+            Ty::Opt(t) | Ty::Result(t) => 1 + of(t),
+            Ty::Array(t, n) => of(t) * n,
+            Ty::Struct(i, ts) => {
+                let fields = self.structs[*i].fields.iter();
+                fields.map(|f| if f.boxed { 1 } else { of(&f.ty.with(ts)) }).sum()
+            }
+            Ty::Enum(i, ts) => {
+                let e = &self.enums[*i];
+                let data = |c: usize, j: usize, t: &Ty| match e.boxed.contains(&(c, j)) {
+                    true => 1,
+                    false => {
+                        Some(of(&t.with(ts))).filter(|n| *n <= LARGE || self.is_plain(t, 0)).unwrap_or(1)
+                    }
+                };
+                let size = |(c, case): (usize, &Case)| {
+                    case.1.iter().enumerate().map(|(j, d)| data(c, j, &d.1)).sum::<usize>()
+                };
+                1 + e.cases.iter().enumerate().map(size).max().unwrap_or(0)
+            }
+            _ => 1,
+        }
+    }
+
+    /// Si copiarlo es solo copiar sus bytes.
+    fn is_plain(&self, t: &Ty, depth: usize) -> bool {
+        match t {
+            Ty::Int | Ty::Float | Ty::Bool | Ty::Unit | Ty::Pointer | Ty::Float32 | Ty::Byte => true,
+            Ty::Param(..) => true,
+            Ty::Opt(t) | Ty::Array(t, _) => self.is_plain(t, depth + 1),
+            Ty::Struct(..) | Ty::Enum(..) if depth <= MAX_TYPE_DEPTH => {
+                self.parts(t).iter().all(|t| self.is_plain(t, depth + 1))
+            }
+            _ => false,
+        }
+    }
+
     /// Si guarda dentro otro valor de su mismo tipo. Las listas no cuentan,
     /// porque su contenido vive aparte.
     fn contains_itself(&self, item: Item) -> bool {
@@ -1245,6 +1307,9 @@ impl Decls<'_> {
 }
 
 static NO_TYPES: Vec<Ty> = Vec::new();
+
+/// Cuántas palabras puede ocupar un dato dentro de un `enum`.
+const LARGE: usize = 8;
 
 /// Más allá de esto, un tipo que se usa a sí mismo crecería sin fin.
 pub const MAX_TYPE_DEPTH: usize = 24;

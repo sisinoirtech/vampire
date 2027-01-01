@@ -1,0 +1,189 @@
+---
+import ast, typed
+---
+
+// Cuántas veces usa un trozo de código cada variable, para saber cuándo se la
+// usa por última vez. Las que no se pueden entregar, porque su uso depende de una
+// condición o es solo de una parte, cuentan por dos.
+
+pub struct Uses {
+    times: dict[int, int] = []
+
+    fn add(var self, id: int, n: int) { self.times[id] = (self.times[id] ?? 0) + n }
+
+    fn all(var self, es: list[typed.Expr], maybe: bool) { for e in es { self.expr(e, maybe) } }
+
+    fn expr(var self, e: typed.Expr, maybe: bool) {
+        match e.kind {
+            Local(id): self.add(id, if maybe { 2 } else { 1 })
+            Int(n): {}
+            Float(x): {}
+            Bool(b): {}
+            None: {}
+            Text(s): {}
+            Const(i): {}
+            Func(f, ts): {}
+            Field(v, i): self.expr(v, true)
+            Index(a, b): {
+                self.expr(a, true)
+                self.expr(b, maybe)
+            }
+            Binary(op, a, b): {
+                self.expr(a, maybe)
+                self.expr(b, maybe or op == ast.BinOp.And or op == ast.BinOp.Or or op == ast.BinOp.Default)
+            }
+            Interp(es): self.all(es, maybe)
+            List(es): self.all(es, maybe)
+            Case(i, es): self.all(es, maybe)
+            Builtin(n, es): self.all(es, maybe)
+            CallObject(i, es): self.all(es, maybe)
+            Call(f, ts, es): self.all(es, maybe)
+            CallValue(f, es): {
+                self.expr(f, maybe)
+                self.all(es, maybe)
+            }
+            CallObjectChange(i, p, es): {
+                self.place(p)
+                self.all(es, maybe)
+            }
+            CallChange(f, ts, p, es): {
+                self.place(p)
+                self.all(es, maybe)
+            }
+            Change(n, p, es): {
+                self.place(p)
+                self.all(es, maybe)
+            }
+            // El valor repetido se usa muchas veces.
+            Repeat(a, b): {
+                self.expr(a, true)
+                self.expr(b, maybe)
+            }
+            ErrorWith(a, b): {
+                self.expr(a, true)
+                self.expr(b, true)
+            }
+            Dict(pairs): for p in pairs {
+                self.expr(p.key, maybe)
+                self.expr(p.value, maybe)
+            }
+            New(fields): for f in fields { self.expr(f.value, maybe) }
+            Block(b, id): {
+                self.block(b)
+                if let id = id { self.add(id, 2) }
+            }
+            Closure(f): for (outside, inside) in f.captures { self.add(outside, 2) }
+            Neg(v): self.expr(v, maybe)
+            Not(v): self.expr(v, maybe)
+            Flip(v): self.expr(v, maybe)
+            Some(v): self.expr(v, maybe)
+            Ok(v): self.expr(v, maybe)
+            Fail(v): self.expr(v, maybe)
+            Try(v): self.expr(v, maybe)
+            Object(v): self.expr(v, maybe)
+            Unwrap(v): self.expr(v, maybe)
+        }
+    }
+
+    fn place(var self, p: typed.Place) {
+        self.add(p.id, 2)
+        for s in p.steps {
+            match s {
+                Index(e, span): self.expr(e, true)
+                Key(e, span): self.expr(e, true)
+                else: {}
+            }
+        }
+    }
+
+    fn block(var self, b: list[typed.Stmt]) { for s in b { self.stmt(s, true) } }
+
+    fn cond(var self, c: typed.Cond) {
+        match c {
+            Bool(e): self.expr(e, true)
+            Let(id, e): self.expr(e, true)
+        }
+    }
+
+    fn stmt(var self, s: typed.Stmt, maybe: bool) {
+        match s {
+            Let(id, e): self.expr(e, maybe)
+            Set(id, e): self.expr(e, maybe)
+            Expr(e): self.expr(e, maybe)
+            Yield(e): self.expr(e, true)
+            Assert(e, span): self.expr(e, true)
+            Return(e): if let e = e { self.expr(e, maybe) }
+            Assign(p, op, e, span): {
+                self.place(p)
+                self.expr(e, maybe)
+            }
+            AssignCall(p, f, ts, e): {
+                self.place(p)
+                self.expr(e, maybe)
+            }
+            If(c, then, other): {
+                self.cond(c)
+                self.block(then)
+                self.block(other)
+            }
+            While(c, body): {
+                self.cond(c)
+                self.block(body)
+            }
+            Range(r): {
+                self.expr(r.from, true)
+                self.expr(r.to, true)
+                if let e = r.step { self.expr(e, true) }
+                self.block(r.body)
+            }
+            Each(i, id, e, body): {
+                self.expr(e, true)
+                self.block(body)
+            }
+            Pairs(k, v, e, body): {
+                self.expr(e, true)
+                self.block(body)
+            }
+            Match(v, arms, other): {
+                self.expr(v, true)
+                for a in arms {
+                    if let g = a.guard { self.expr(g, true) }
+                    self.block(a.body)
+                }
+                self.block(other)
+            }
+            Block(b): self.block(b)
+            Defer(b): self.block(b)
+            Break(n): {}
+            Continue(n): {}
+        }
+    }
+}
+
+// Las variables que cada instrucción de un bloque usa por última vez, una sola
+// vez y siempre.
+pub fn last_uses(b: list[typed.Stmt]) -> list[list[int]] {
+    var later: dict[int, int] = []
+    // Lo que se deja para el final se ejecuta después de todo.
+    for s in b {
+        match s {
+            Defer(d): {
+                var u = Uses()
+                u.block(d)
+                for id, n in u.times { later[id] = n }
+            }
+            else: {}
+        }
+    }
+    var out: list[list[int]] = [[]; len(b)]
+    for i in len(b) - 1..=0 step -1 {
+        var u = Uses()
+        u.stmt(b[i], false)
+        for id, n in u.times {
+            if later.contains(id) { continue }
+            later[id] = n
+            if n == 1 { out[i].push(id) }
+        }
+    }
+    return out
+}

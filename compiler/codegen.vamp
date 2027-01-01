@@ -1,0 +1,2320 @@
+---
+import ast, body, ctypes, decls, diag, typed, uses
+---
+
+// Traduce el programa revisado a C.
+//
+// Cada expresión se escribe como una serie de instrucciones que dejan su valor
+// en una variable temporal. Así el orden de evaluación es siempre el que se
+// lee, y cada valor tiene un dueño claro que lo consume o lo libera.
+
+pub struct Options {
+    // `molly` o las pruebas.
+    tests: bool = false
+    // Se compilará por partes, para probarlo.
+    parts: bool = false
+    // Con una pregunta antes de cada instrucción, para `vampire debug`.
+    debug: bool = false
+}
+
+// El código C de un programa.
+pub struct Output {
+    code: text
+    // Las llamadas a funciones de C, que van en un archivo aparte: así sus
+    // nombres no chocan con los de este código.
+    bridge: text
+    // Bibliotecas y archivos `.c` que usa, y el archivo que los nombra.
+    links: list[(text, int)]
+    tasks: bool
+    // Nombre de cada función, con sus tipos, y el archivo donde está.
+    funcs: list[text] = []
+    files: list[int] = []
+    consts: list[text] = []
+    const_files: list[int] = []
+    structs: list[text] = []
+    enums: list[text] = []
+    interfaces: list[text] = []
+    // Errores de una biblioteca, que se revisa recién al usarla.
+    diags: list[diag.Diag] = []
+}
+
+// Lo que se hace al salir de un bloque, de lo último a lo primero.
+enum Cleanup {
+    Drop(name: text, ty: typed.Ty)
+    Defer(body: list[typed.Stmt])
+}
+
+struct Block {
+    owned: list[Cleanup] = []
+    // El número del ciclo, o -1 si no lo es.
+    loop_id: int = -1
+    // Cuántos valores esperaban al abrirlo.
+    pending: int = 0
+    // Cuántas variables estaban a la vista.
+    seen: int = 0
+    // Es un caso de un `switch` de C: ahí `break` no sale del ciclo.
+    switch: bool = false
+}
+
+// Un valor ya calculado, con su nombre en C.
+struct Held {
+    name: text
+    ty: typed.Ty
+}
+
+// Una función que entrega sus valores de a uno. Cada `yield` es un estado, y
+// al volver se salta justo después de él.
+struct Steps {
+    fields: text = ""
+    known: dict[text, bool] = []
+    // Qué liberar si se abandona en cada estado.
+    frees: text = ""
+    state: int = 0
+}
+
+// Los valores prestados para una operación, y los que hay que liberar después.
+struct Lent {
+    v: list[text]
+    owned: list[Held]
+}
+
+// Dónde empieza cada línea de un archivo.
+struct Lines {
+    name: text
+    starts: list[int] = []
+}
+
+pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], runtime: ctypes.Runtime, o: Options) -> Output or Error {
+    let tasks = sources.any((s) => s.name == "<vampire>/parallel.vamp")
+    var g = Gen(b: b, t: ctypes.Types(p: p, runtime: runtime, tasks: tasks), sources: sources, lines: sources.map((s) => Lines(name: s.name)), tasks: tasks, parts: o.parts, debug: o.debug)
+    return try g.program(o.tests)
+}
+
+fn is_library(name: text) -> bool { return name.starts_with("<vampire>") }
+
+struct Gen {
+    // Para revisar las funciones de biblioteca recién cuando se usan.
+    b: body.Body
+    t: ctypes.Types
+    sources: list[diag.Source]
+    lines: list[Lines]
+    tasks: bool
+    parts: bool
+    debug: bool
+    diags: list[diag.Diag] = []
+    // Las variables a la vista en este punto; solo se anotan al depurar.
+    seen: list[int] = []
+    // Está a medio calcular un valor: ahí una variable puede estar vacía.
+    halfway: int = 0
+    // Partes de tareas, canales e interfaces ya escritas.
+    jobs: dict[text, bool] = []
+    out: text = ""
+    // Textos fijos del programa.
+    texts: text = ""
+    temps: int = 0
+    protos: text = ""
+    // Funciones guardadas como valor y constantes, que van antes que las demás.
+    lifted: text = ""
+    // Número de la función que se está escribiendo, y cuántos textos y
+    // funciones guardadas lleva: con eso se nombran.
+    owner: int = 0
+    inner: int = 0
+    consts: dict[int, bool] = []
+    // Función con nombre que ya tiene su versión como valor.
+    wrapped: dict[int, bool] = []
+    bridge: text = ""
+    links: list[(text, int)] = []
+    // ---- La función que se está escribiendo ----
+    cur: typed.Func = typed.Func()
+    // Cuáles de sus parámetros llegan como dirección.
+    by_address: list[bool] = []
+    // Variables vivas de cada bloque, para liberarlas al salir.
+    scopes: list[Block] = []
+    // Valores ya calculados que esperan a que se calcule otro.
+    pending: list[Held] = []
+    // Saltos usados para salir de varios ciclos a la vez.
+    jumps: dict[text, bool] = []
+    // Usa `yield`: sus variables viven en `g`, para que sigan ahí la próxima vez
+    // que se la llame.
+    stepping: bool = false
+    steps: Steps = Steps()
+    // Variables que la instrucción actual usa por última vez, y el bloque que
+    // las liberaría: su valor se entrega en vez de anotar otro uso.
+    last: dict[int, int] = []
+
+    // ---- El programa ----
+
+    fn program(var self, tests: bool) -> Output or Error {
+        self.t.need(typed.Ty.List(typed.Ty.Text))
+        // Se parte de `molly` y se escribe solo lo que se llega a usar.
+        self.start(tests)
+        while let c = self.t.queue.pop() {
+            let f = self.function(c.func)
+            self.t.writing = f.name
+            self.func(f.with(c.types), c.n)
+        }
+        if self.t.endless != "" { return Error("`{self.t.endless}` se usa a sí mismo con tipos cada vez más grandes, sin fin") }
+        let types = self.t.definitions()
+        let r = self.t.runtime
+        var base = if self.parts { "" } else { runtime(r, self.tasks) }
+        if self.debug { base += r.debug.replace("VP_LOCAL ", if self.tasks { "_Thread_local " } else { "" }) }
+        let ints = if self.t.types.contains(typed.Ty.List(typed.Ty.Int)) { r.int_list } else { "" }
+        // Las funciones que guardan valores usan las de los campos, así que van después.
+        let saves = len(self.t.saved) > 0 or self.out.contains("struct VpRead") or self.out.contains("wr_")
+        let data = if saves { "{r.data}\n{self.t.save_heads}{self.t.save_bodies}" } else { "" }
+        let out = Output(code: [base, types, r.text_list, ints, self.texts, self.protos, data, self.lifted, self.out].join("\n"), bridge: self.bridge, links: self.links, tasks: self.tasks, diags: self.diags)
+        return if self.parts { self.named(out) } else { out }
+    }
+
+    // Los nombres de todo lo que se escribió, para dividirlo en partes.
+    fn named(self, made: Output) -> Output {
+        var out = made
+        let p = self.t.p
+        // Dos funciones pueden llamarse igual si están en archivos distintos.
+        var seen: dict[text, int] = []
+        var numbers: list[int] = []
+        for f in p.funcs {
+            seen[f.name] = (seen[f.name] ?? 0) + 1
+            numbers.push(seen[f.name] ?? 0)
+        }
+        // El `struct` de cada método.
+        var owners = [""; len(p.funcs)]
+        for s in p.structs { for n, i in s.methods { owners[i] = s.name } }
+        for e in p.enums { for n, i in e.methods { owners[i] = e.name } }
+        out.funcs = [""; len(self.t.copies)]
+        out.files = [0; len(self.t.copies)]
+        for (i, types), n in self.t.copies {
+            let name = ctypes.c_name(if owners[i] == "" { p.funcs[i].name } else { "{owners[i]}.{p.funcs[i].name}" })
+            out.funcs[n] = "{name}${numbers[i]}${ctypes.tags(types)}"
+            out.files[n] = p.files[p.funcs[i].file]
+        }
+        out.consts = p.consts.map((i) => ctypes.c_name(p.funcs[i].name))
+        out.const_files = p.consts.map((i) => p.files[p.funcs[i].file])
+        out.structs = p.structs.map((s) => ctypes.c_name(s.name))
+        out.enums = p.enums.map((e) => ctypes.c_name(e.name))
+        out.interfaces = p.interfaces.map((i) => ctypes.c_name(i.name))
+        return out
+    }
+
+    // La función número `i`, ya revisada.
+    fn function(var self, i: int) -> typed.Func {
+        if not self.t.p.funcs[i].later { return self.t.p.funcs[i] }
+        let out = self.b.finish(i)
+        for d in out.diags { if not d.warning { self.diags.push(d) } }
+        self.t.p.funcs[i] = out.func
+        return out.func
+    }
+
+    fn start(var self, tests: bool) {
+        self.put("int main(int argc, char **argv) \{\nvp_start(argc, argv);{if self.debug { "\nvd_start();" } else { "" }}")
+        if tests {
+            // El primer argumento es el número de la prueba.
+            self.put("int test = argc > 1 ? atoi(argv[1]) : -1;\nvp_argc = 0;\nswitch (test) \{")
+            for n, (name, i) in self.t.p.tests { self.put("case {n}: {self.t.func_name(i, [])}(); break;") }
+            self.put("\}")
+        } elif let i = self.t.p.molly_func { self.put("{self.t.func_name(i, [])}();") }
+        self.put("return vp_end();\n\}")
+    }
+
+    // ---- Escribir ----
+
+    fn put(var self, line: text) {
+        self.out += line
+        self.out += "\n"
+    }
+
+    fn lift(var self, code: text) { self.lifted += code }
+
+    fn new_id(var self) -> int {
+        self.temps += 1
+        return self.temps
+    }
+
+    fn temp(var self, t: typed.Ty, value: text) -> text {
+        let name = "t{self.new_id()}"
+        self.t.need(t)
+        self.put("{ctypes.c_type(t)} {name} = {value};")
+        return name
+    }
+
+    // Reserva un lugar para una variable que se usa en varias instrucciones.
+    // Entrega cómo se escribe, y lo que va delante al darle su primer valor.
+    fn place_for(var self, name: text, c: text) -> (text, text) {
+        if not self.stepping { return (name, "{c} {name}") }
+        if not self.steps.known.contains(name) {
+            self.steps.known[name] = true
+            self.steps.fields += " {c} {name};"
+        }
+        return ("g->{name}", "g->{name}")
+    }
+
+    // Como `temp`, pero el valor sigue ahí después de un `yield`.
+    fn keep(var self, t: typed.Ty, value: text) -> text {
+        if not self.stepping { return self.temp(t, value) }
+        let id = self.new_id()
+        let (name, set) = self.place_for("t{id}", self.t.ty(t))
+        self.put("{set} = {value};")
+        return name
+    }
+
+    // Dónde está algo, para los mensajes del programa.
+    fn at(var self, s: diag.Span) -> text {
+        let line = self.line(s)
+        return if self.parts { "AT${s.file()}${line}" } else { ctypes.c_string("{self.lines[s.file()].name}:{line}") }
+    }
+
+    fn line(var self, s: diag.Span) -> int {
+        let f = s.file()
+        if len(self.lines[f].starts) == 0 { self.lines[f].starts = line_starts(self.sources[f].code) }
+        var low = 0
+        var high = len(self.lines[f].starts)
+        while low < high {
+            let middle = (low + high) / 2
+            if self.lines[f].starts[middle] <= s.start() { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    fn text(var self, s: text) -> text {
+        self.inner += 1
+        let i = "{self.owner}_{self.inner}"
+        self.texts += "static struct \{ int64_t rc, len, cap; char data[{s.byte_count() + 1}]; \} text{i} = \{ -1, {s.byte_count()}, 0, {ctypes.c_string(s)} \};\n"
+        return "((VpText *)&text{i})"
+    }
+
+    // ---- Funciones ----
+
+    // Si el parámetro `id`, de tipo `t`, llega como dirección en vez de una copia,
+    // porque es grande. Mientras se ejecuta nadie más lo puede cambiar. Las
+    // funciones sin nombre se llaman sin saber cuáles son, así que reciben todo igual.
+    fn takes_address(var self, f: typed.Func, id: int, t: typed.Ty) -> bool { return not (id == 0 and f.changes_self) and f.name != "fn" and f.external == none and self.t.is_big(t) }
+
+    // Cómo se escribe una variable en C.
+    fn local(self, id: int) -> text {
+        let name = "v{id}_{ctypes.c_name(self.cur.locals[id].name)}"
+        if self.stepping { return "g->{name}" }
+        return if id < len(self.by_address) and self.by_address[id] { "(*{name})" } else { name }
+    }
+
+    // Cómo se pasan los valores `v` a la función `i`, desde su parámetro `first`.
+    // `es` son las expresiones de las que salieron.
+    fn pass(var self, i: int, types: list[typed.Ty], first: int, v: list[text], es: list[typed.Expr]) -> list[text] {
+        let f = self.t.p.funcs[i]
+        var out = v
+        for k in 0..len(v) {
+            let t = f.locals[first + k].ty.with(types)
+            if not self.takes_address(f, first + k, t) { continue }
+            if k < len(es) and not ctypes.is_plain_name(v[k]) and not is_place(es[k]) { out[k] = "&{self.temp(es[k].ty, v[k])}" } else { out[k] = "&{v[k]}" }
+        }
+        return out
+    }
+
+    fn params(var self, f: typed.Func) -> list[text] {
+        var out: list[text] = []
+        for id in 0..f.params {
+            let l = f.locals[id]
+            let by_ref = if id == 0 and f.changes_self or self.takes_address(f, id, l.ty) { "*" } else { "" }
+            out.push("{ctypes.c_type(l.ty)} {by_ref}v{id}_{ctypes.c_name(l.name)}")
+        }
+        return out
+    }
+
+    // Empieza a escribir una función.
+    fn enter(var self, f: typed.Func) {
+        self.cur = f
+        self.by_address = []
+        for id in 0..f.params { self.by_address.push(id == 0 and f.changes_self or self.takes_address(f, id, f.locals[id].ty)) }
+        self.t.need(f.ret)
+        for l in f.locals { self.t.need(l.ty) }
+        self.scopes = [Block()]
+    }
+
+    fn func(var self, f: typed.Func, n: int) {
+        self.owner = n
+        self.inner = 0
+        self.temps = 0
+        let params = self.params(f)
+        let head = "static {ctypes.ret_type(f.ret)} fn{n}_{ctypes.c_name(f.name)}({if len(params) == 0 { "void" } else { params.join(", ") }})"
+        self.protos += "{head};\n"
+        self.put("{head} \{")
+        if let e = f.external {
+            for l in f.locals { self.t.need(l.ty) }
+            self.t.need(f.ret)
+            self.external(f, e, n)
+        } elif f.yields != none { self.stepped(f, n) } else { self.body(f, "") }
+        self.put("\}\n")
+    }
+
+    // Una función con `yield`. Llamarla solo guarda sus parámetros; el trabajo
+    // lo hace la función que entrega, un paso cada vez.
+    fn stepped(var self, f: typed.Func, n: int) {
+        self.enter(f)
+        let make = self.out
+        self.out = ""
+        self.stepping = true
+        self.steps = Steps()
+        var sets = ""
+        for id in 0..f.params {
+            let t = f.locals[id].ty
+            let name = "v{id}_{ctypes.c_name(f.locals[id].name)}"
+            let (place, set) = self.place_for(name, ctypes.c_type(t))
+            sets += "{place} = {self.t.retain(t, if self.by_address[id] { "(*{name})" } else { name })};\n"
+            self.own(place, t)
+        }
+        self.free_state(0)
+        self.block(f.body, -1)
+        self.leave(0)
+        let item = ctypes.c_type(item_of(f.ret))
+        let body = self.out
+        self.out = make
+        self.stepping = false
+        let s = self.steps
+        self.lift("struct env{n}_g \{ VpFn base; int64_t state;{s.fields} \};\nstatic void free_env{n}_g(VpFn *f) \{ struct env{n}_g *g = (struct env{n}_g *)f;\nswitch (g->state) \{\n{s.frees}\}\nvp_give(g, sizeof *g); \}\nstatic {item} lam{n}_g(VpFn *env) \{ struct env{n}_g *g = (struct env{n}_g *)env;\nswitch (g->state) \{\ncase 0:;\n{body}\}\ng->state = -1;\nreturn ({item})\{ .has = false \}; \}\n")
+        self.put("struct env{n}_g *g = vp_get(sizeof *g);\ng->base = (VpFn)\{ 1, free_env{n}_g, (void (*)(void))lam{n}_g \};\ng->state = 0;\n{sets}return &g->base;")
+    }
+
+    // Anota qué hay que liberar si la función se abandona en este punto.
+    fn free_state(var self, state: int) {
+        let out = self.out
+        self.out = ""
+        self.leave(0)
+        self.steps.frees += "case {state}: \{ {self.out}break; \}\n"
+        self.out = out
+    }
+
+    // Escribe el contenido de una función. `before` va al comienzo. Los
+    // parámetros y las copias de una función guardada son prestados: siguen
+    // siendo de quien llamó, así que no se liberan aquí.
+    fn body(var self, f: typed.Func, before: text) {
+        self.enter(f)
+        self.out += before
+        self.seen = []
+        if self.debug_here() {
+            let name = if f.name == "" or f.name == "fn" { "(función)" } else { f.name }
+            self.put("VdFrame vd_f; VdFrame *vd_p __attribute__((cleanup(vd_leave))) = vd_enter(&vd_f, {ctypes.c_string(name)}, {ctypes.c_string(self.lines[self.t.p.files[f.file]].name)}, 0);")
+            for id in 0..f.params { self.seen.push(id) }
+        }
+        self.block(f.body, -1)
+        if f.ret == typed.Ty.Unit { self.leave(0) } elif f.ret == typed.Ty.Result(typed.Ty.Unit) {
+            self.leave(0)
+            self.put("return ({ctypes.c_type(f.ret)})\{ .ok = true \};")
+        } else { self.put("__builtin_unreachable();") }
+    }
+
+    // Pasa los argumentos a una función de C y trae su resultado, revisando
+    // todo lo que se puede revisar desde este lado.
+    fn external(var self, f: typed.Func, e: typed.External, n: int) {
+        for l in e.links { if not self.links.contains(l) { self.links.push(l) } }
+        let at = self.at(e.span)
+        // La ventana, los dibujos y el sonido son de un solo hilo.
+        let from = self.lines[e.span.file()].name
+        if self.tasks and is_library(from) and e.links.any((l) => l.0 == "window.c" or l.0 == "image.c" or l.0 == "sound.c" or l.0 == "font.c") {
+            self.put("if (vp_in_task) vp_fail(\"parallel\", \"`{from.after("/").before(".vamp")}` no se puede usar dentro de una tarea; úsalo en el programa principal\");")
+        }
+        var ret = "void"
+        if let t = e.ret { ret = outside_type(t) }
+        let types = e.params.map((t) => outside_type(t))
+        self.protos += "{ret} vampire_c{n}({if len(types) == 0 { "void" } else { types.join(", ") }});\n"
+        // Una lista ocupa dos parámetros.
+        var params: list[text] = []
+        var names: list[text] = []
+        for t in types {
+            for part in t.split(", ") {
+                params.push("{part} a{len(names)}")
+                names.push("a{len(names)}")
+            }
+        }
+        let list = if len(params) == 0 { "void" } else { params.join(", ") }
+        self.bridge += "extern {ret} real{n}({list}) __asm__(VP_SYMBOL(\"{f.name}\"));\n{ret} vampire_c{n}({list}) \{ {if e.ret != none { "return " } else { "" }}real{n}({names.join(", ")}); \}\n"
+        var args: list[text] = []
+        var after = ""
+        for id, t in e.params {
+            let v = "v{id}_{ctypes.c_name(f.locals[id].name)}"
+            match t {
+                Int(signed, bits): {
+                    if not (signed and bits == 64) {
+                        let fails = if bits == 64 { "{v} < 0" } else { "({outside_type(t)}){v} != {v}" }
+                        self.put("if ({fails}) vp_fail({at}, \"%lld no cabe en `{if signed { "i" } else { "u" }}{bits}`\", (long long){v});")
+                    }
+                    args.push(v)
+                }
+                F64, Bool, Pointer: args.push(v)
+                Func: args.push("(void *){v}->code, {v}")
+                F32: args.push("(float){v}")
+                OptPointer: args.push("({v}.has ? {v}.v : NULL)")
+                Text: {
+                    self.put("char *s{id} = vp_to_c({v}, {at});")
+                    after += "vp_give(s{id}, {v}->len + 1);\n"
+                    args.push("s{id}")
+                }
+                OptText: {
+                    self.put("char *s{id} = {v}.has ? vp_to_c({v}.v, {at}) : NULL;")
+                    after += "if (s{id}) vp_give(s{id}, {v}.v->len + 1);\n"
+                    args.push("s{id}")
+                }
+                Ints, Floats, Floats32, Bytes: args.push("{v}->data, {v}->len")
+            }
+        }
+        // Lo que C escriba en la consola va después de lo que ya escribió Vampire.
+        self.put("if (vp_out_len) vp_flush();")
+        let call = "vampire_c{n}({args.join(", ")})"
+        if let t = e.ret {
+            self.put("{ret} r = {call};")
+            let opt = ctypes.c_type(f.ret)
+            var value = "r"
+            match t {
+                Int(signed, bits): if not signed and bits == 64 {
+                    self.put("if (r > INT64_MAX) vp_fail({at}, \"%llu no cabe en un `int`\", (unsigned long long)r);")
+                    value = "(int64_t)r"
+                }
+                Text: {
+                    self.put("if (!r) vp_fail({at}, \"`{f.name}` entregó un puntero nulo\");")
+                    value = "vp_text_clean(r, (int64_t)strlen(r))"
+                }
+                Pointer: self.put("if (!r) vp_fail({at}, \"`{f.name}` entregó un puntero nulo\");")
+                OptText: value = "r ? ({opt})\{ .has = true, .v = vp_text_clean(r, (int64_t)strlen(r)) \} : ({opt})\{ .has = false \}"
+                OptPointer: value = "({opt})\{ .has = r != NULL, .v = r \}"
+                else: {}
+            }
+            // Se copia antes de soltar los argumentos: C puede entregar uno de ellos.
+            self.put("{opt} out = {value};\n{after}return out;")
+        } else { self.put("{call};\n{after}") }
+    }
+
+    // Una función escrita como valor. Lleva consigo una copia de las variables
+    // de afuera que usa.
+    fn closure(var self, f: typed.Func) -> text {
+        self.inner += 1
+        let n = "{self.owner}_{self.inner}"
+        var copies: list[text] = []
+        for (o, i) in f.captures { copies.push("retain_{ctypes.tag(f.locals[i].ty)}({self.local(o)})") }
+        // Se escribe aparte, y después se retoma la función actual.
+        let out = self.out
+        let scopes = self.scopes
+        let pending = self.pending
+        let stepping = self.stepping
+        let cur = self.cur
+        let by_address = self.by_address
+        let last = self.last
+        self.out = ""
+        self.pending = []
+        self.stepping = false
+        self.last = []
+        var fields = ""
+        var drops = ""
+        var loads = ""
+        var clones = ""
+        for j, (o, id) in f.captures {
+            let c = ctypes.c_type(f.locals[id].ty)
+            let g = ctypes.tag(f.locals[id].ty)
+            fields += " {c} c{j};"
+            drops += " drop_{g}(((struct env{n} *)f)->c{j});"
+            clones += " r->c{j} = copy_{g}(((struct env{n} *)f)->c{j});"
+            loads += "{c} v{id}_{ctypes.c_name(f.locals[id].name)} = ((struct env{n} *)env)->c{j};\n"
+        }
+        self.body(f, loads)
+        let body = self.out
+        self.out = out
+        self.scopes = scopes
+        self.pending = pending
+        self.stepping = stepping
+        self.cur = cur
+        self.by_address = by_address
+        self.last = last
+        let head = "static {ctypes.ret_type(f.ret)} lam{n}(VpFn *env{self.params(f).map((p) => ", {p}").join("")})"
+        if len(copies) == 0 {
+            self.lift("{head} \{\n{body}\}\n{static_fn("lam{n}")}")
+            return "(&value_lam{n})"
+        }
+        self.lift("struct env{n} \{ VpFn base;{fields} \};\nstatic void free_env{n}(VpFn *f) \{{drops} vp_give(f, sizeof(struct env{n})); \}\n{head} \{\n{body}\}\n")
+        var copy = ""
+        if self.tasks {
+            copy = ", copy_env{n}"
+            self.lift("static VpFn *copy_env{n}(VpFn *f) \{ struct env{n} *r = vp_get(sizeof *r); r->base = *f, r->base.rc = 1;{clones} return &r->base; \}\n")
+        }
+        let t = "t{self.new_id()}"
+        self.put("struct env{n} *{t} = vp_get(sizeof *{t});")
+        self.put("{t}->base = (VpFn)\{ 1, free_env{n}, (void (*)(void))lam{n}{copy} \};")
+        for j, c in copies { self.put("{t}->c{j} = {c};") }
+        return "((VpFn *){t})"
+    }
+
+    // Una función con nombre usada como valor.
+    fn func_value(var self, i: int, types: list[typed.Ty], ty: typed.Ty) -> text {
+        let name = self.t.func_name(i, types)
+        let n = self.t.copies[(i, types)] ?? 0
+        if not self.wrapped.contains(n) {
+            self.wrapped[n] = true
+            match ty {
+                Fn(ps, r): {
+                    var params = ""
+                    var args: list[text] = []
+                    let f = self.t.p.funcs[i]
+                    for j, t in ps {
+                        params += ", {ctypes.c_type(t)} a{j}"
+                        args.push("{if self.takes_address(f, j, f.locals[j].ty.with(types)) { "&" } else { "" }}a{j}")
+                    }
+                    self.lift("static {ctypes.ret_type(r)} wrap{n}(VpFn *env{params}) \{ {if r == typed.Ty.Unit { "" } else { "return " }}{name}({args.join(", ")}); \}\n{static_fn("wrap{n}")}")
+                }
+                else: {}
+            }
+        }
+        return "(&value_wrap{n})"
+    }
+
+    // ---- Constantes ----
+
+    // Lee una constante. Las simples se escriben directo; las demás se
+    // calculan la primera vez que se usan.
+    fn constant(var self, i: int, t: typed.Ty) -> text {
+        let func = self.t.p.consts[i]
+        let f = self.function(func)
+        let e = returned(f)
+        // Al probar un programa ninguna se escribe directo: así cambiar una no
+        // cambia a las funciones que la usan.
+        if not self.parts { if let k = self.fold(e, 0) { return self.expr(typed.Expr(kind: k, ty: e.ty, span: e.span)) } }
+        if not self.consts.contains(i) {
+            self.consts[i] = true
+            let make = self.t.func_name(func, [])
+            let c = ctypes.c_type(t)
+            let local = if self.tasks { "_Thread_local " } else { "" }
+            self.lift("static {c} const{i}(void) \{\nstatic {local}{c} value;\nstatic {local}char state;\nif (__builtin_expect(state != 2, 0)) \{\nif (state) vp_fail({self.at(e.span)}, \"%s\", {ctypes.c_string("`{f.name}` se calcula a partir de sí misma")});\nstate = 1, value = {make}(), state = 2;\n\}\nreturn retain_{ctypes.tag(t)}(value);\n\}\n")
+        }
+        return self.temp(t, "const{i}()")
+    }
+
+    // Calcula al compilar lo que ya se puede saber, como `60 * 60 * 24`.
+    fn fold(var self, e: typed.Expr, depth: int) -> typed.Kind? {
+        if depth > 64 { return none }
+        match e.kind {
+            Int(n): return e.kind
+            Float(x): return e.kind
+            Bool(b): return e.kind
+            Text(s): return e.kind
+            Const(i): return self.fold(returned(self.function(self.t.p.consts[i])), depth + 1)
+            Neg(v): if let k = self.fold(v, depth + 1) {
+                match k {
+                    Int(n): if n != SMALLEST { return typed.Kind.Int(-n) }
+                    Float(x): return typed.Kind.Float(-x)
+                    else: {}
+                }
+            }
+            Not(v): if let k = self.fold(v, depth + 1) {
+                match k {
+                    Bool(b): return typed.Kind.Bool(not b)
+                    else: {}
+                }
+            }
+            Binary(op, l, r): if let a = self.fold(l, depth + 1) { if let b = self.fold(r, depth + 1) { return fold_two(op, a, b, e.ty == typed.Ty.Float) } }
+            else: {}
+        }
+        return none
+    }
+
+    // ---- Bloques ----
+
+    fn own(var self, name: text, t: typed.Ty) { if not self.t.is_plain(t) { self.scopes[len(self.scopes) - 1].owned.push(Cleanup.Drop(name, t)) } }
+
+    // Sale de los bloques desde `from` hacia adentro: libera lo que esperaba y
+    // sus variables, y ejecuta sus `defer`.
+    fn leave(var self, from: int) {
+        for i in len(self.pending) - 1..=self.scopes[from].pending step -1 { self.put("drop_{ctypes.tag(self.pending[i].ty)}({self.pending[i].name});") }
+        for i in len(self.scopes) - 1..=from step -1 {
+            for j in len(self.scopes[i].owned) - 1..=0 step -1 {
+                match self.scopes[i].owned[j] {
+                    Drop(name, t): self.put("drop_{ctypes.tag(t)}({name});")
+                    Defer(b): {
+                        self.put("\{")
+                        self.block(b, -1)
+                        self.put("\}")
+                    }
+                }
+            }
+        }
+    }
+
+    fn open(var self, loop_id: int = -1, switch: bool = false) { self.scopes.push(Block(loop_id: loop_id, pending: len(self.pending), seen: len(self.seen), switch: switch)) }
+
+    fn close(var self) {
+        self.leave(len(self.scopes) - 1)
+        if let b = self.scopes.pop() { while len(self.seen) > b.seen { self.seen.pop() } }
+    }
+
+    fn block(var self, b: list[typed.Stmt], loop_id: int) {
+        self.open(loop_id)
+        let outside = self.last
+        let here = len(self.scopes) - 1
+        let found = if self.debug or self.stepping { [] } else { uses.last_uses(b) }
+        for i, s in b {
+            self.last = []
+            if i < len(found) { for id in found[i] { if self.owner_of(id, here, here) >= 0 { self.last[id] = here } } }
+            if self.debug { self.ask_debugger(s) }
+            let before = len(self.seen)
+            self.stmt(s)
+            // Las variables de un ciclo terminan con él.
+            if not is_let(s) { while len(self.seen) > before { self.seen.pop() } }
+        }
+        self.last = outside
+        self.close()
+    }
+
+    // Cuál de los bloques, del `first` al `end`, libera una variable. -1 si ninguno.
+    fn owner_of(self, id: int, first: int, end: int) -> int {
+        let name = self.local(id)
+        for i in first..=end {
+            for c in self.scopes[i].owned {
+                match c {
+                    Drop(n, t): if n == name { return i }
+                    else: {}
+                }
+            }
+        }
+        return -1
+    }
+
+    // Al salir de la función, lo que entrega `e` se puede sacar de sus variables.
+    fn giving(var self, e: typed.Expr) {
+        self.last = []
+        if self.debug or self.stepping or self.scopes.any((b) => b.owned.any((c) => is_defer(c))) { return }
+        var u = uses.Uses()
+        u.expr(e, false)
+        for id, n in u.times {
+            if n != 1 { continue }
+            let block = self.owner_of(id, 0, len(self.scopes) - 1)
+            if block >= 0 { self.last[id] = block }
+        }
+    }
+
+    // ---- Depurar ----
+
+    // Solo se para en el código de quien programa, no en las bibliotecas.
+    fn debug_here(self) -> bool { return self.debug and not self.stepping and not is_library(self.lines[self.t.p.files[self.cur.file]].name) }
+
+    // Antes de una instrucción, muestra las variables si hay que parar.
+    fn ask_debugger(var self, s: typed.Stmt) {
+        if self.halfway > 0 or not self.debug_here() { return }
+        if let span = span_of(s) {
+            self.put("if (vd_here({self.line(span)})) \{ VpText *vd = vp_text_new(\"\", 0); int64_t vn;")
+            var names: list[text] = []
+            for id in self.seen.reversed() {
+                let l = self.cur.locals[id]
+                let c = l.name.byte_at(0)
+                // Una variable puede tapar a otra con el mismo nombre.
+                if c == 63 or c == 95 or names.contains(l.name) or not self.shows(l.ty, 0) { continue }
+                names.push(l.name)
+                self.t.need(l.ty)
+                self.put("vn = vd_variable(&vd, {ctypes.c_string(l.name)}, {ctypes.c_string(self.type_name(l.ty))});")
+                self.show("vd", self.local(id), l.ty)
+                self.put("vd_value_end(&vd, vn);")
+            }
+            self.put("vd_done(vd); \}")
+        }
+    }
+
+    // Si un valor de este tipo se puede escribir.
+    fn shows(self, t: typed.Ty, deep: int) -> bool {
+        if deep > 20 { return true }
+        return match t {
+            Fn(ps, r): false
+            Pointer, Unit, Bad: false
+            Interface(i): false
+            Result(t): false
+            Param(i, b, n): false
+            List(t): self.shows(t, deep + 1)
+            Opt(t): self.shows(t, deep + 1)
+            Array(t, n): self.shows(t, deep + 1)
+            Boxed(t): self.shows(t, deep + 1)
+            Dict(k, v): self.shows(k, deep + 1) and self.shows(v, deep + 1)
+            Struct(i, ts): self.t.p.structs[i].fields.all((f) => self.shows(f.ty.with(ts), deep + 1))
+            Enum(i, ts): self.t.p.enums[i].cases.all((c) => c.data.all((d) => self.shows(d.1.with(ts), deep + 1)))
+            else: true
+        }
+    }
+
+    // El nombre de un tipo, para quien depura.
+    fn type_name(self, t: typed.Ty) -> text {
+        return match t {
+            List(t): "list[{self.type_name(t)}]"
+            Array(t, n): "array[{self.type_name(t)}, {n}]"
+            Dict(k, v): "dict[{self.type_name(k)}, {self.type_name(v)}]"
+            Opt(t): "{self.type_name(t)}?"
+            Boxed(t): self.type_name(t)
+            Struct(i, ts): if self.t.p.structs[i].tuple { "({ts.map((t) => self.type_name(t)).join(", ")})" } else { self.t.p.structs[i].name }
+            Enum(i, ts): self.t.p.enums[i].name
+            Interface(i): self.t.p.interfaces[i].name
+            else: "{t}".after(".").lower()
+        }
+    }
+
+    // El lugar al que salta un `break` o `continue` que cruza varios ciclos.
+    fn landing(var self, what: text, id: int) {
+        let label = "{what}{id}"
+        if self.jumps.contains(label) {
+            self.jumps.remove(label)
+            self.put("{label}:;")
+        }
+    }
+
+    fn declare(var self, id: int, value: text) {
+        let t = self.cur.locals[id].ty
+        let (name, set) = self.variable(id, self.t.ty(t))
+        self.put("{set} = {value};")
+        self.own(name, t)
+    }
+
+    fn variable(var self, id: int, c: text) -> (text, text) {
+        if self.debug { self.seen.push(id) }
+        return self.place_for("v{id}_{ctypes.c_name(self.cur.locals[id].name)}", c)
+    }
+
+    // ---- Instrucciones ----
+
+    fn stmt(var self, s: typed.Stmt) {
+        match s {
+            Let(id, value): self.declare(id, self.expr(value))
+            Set(id, value): {
+                let v = self.expr(value)
+                self.put("{self.local(id)} = {v};")
+            }
+            Defer(b): self.scopes[len(self.scopes) - 1].owned.push(Cleanup.Defer(b))
+            Yield(value): {
+                let v = self.expr(value)
+                self.steps.state += 1
+                let state = self.steps.state
+                self.free_state(state)
+                self.put("g->state = {state};\nreturn ({ctypes.c_type(item_of(self.cur.ret))})\{ .has = true, .v = {v} \};\ncase {state}:;")
+            }
+            Assign(place, op, value, span): {
+                let steps = self.indices(place)
+                let v = self.expr(value)
+                if let o = op {
+                    let p = self.pointer(place, steps)
+                    self.put("*{p} = {self.arith(o, place.ty, "*{p}", v, span)};")
+                } else { self.store(place, steps, v) }
+            }
+            AssignCall(place, func, types, value): {
+                let steps = self.indices(place)
+                let lent = self.lend([value], -1)
+                let p = self.pointer(place, steps)
+                let name = self.t.func_name(func, types)
+                let all = self.pass(func, types, 0, ["(*{p})", lent.v[0]], [])
+                let new = self.temp(place.ty, "{name}({all.join(", ")})")
+                self.release([Held(name: "*{p}", ty: place.ty)])
+                self.put("*{p} = {new};")
+                self.release(lent.owned)
+            }
+            If(c, then, other): {
+                self.put("\{")
+                self.cond(c, then, -1)
+                if len(other) > 0 { self.block(other, -1) }
+                self.put("\}\n\}")
+            }
+            While(c, body): {
+                self.put("while (1) \{")
+                if self.parts { self.put("if (vp_live_ready) vp_live_apply();") }
+                let id = self.new_id()
+                self.cond(c, body, id)
+                self.put("break;\n\}")
+                self.landing("cont", id)
+                self.put("\}")
+                self.landing("brk", id)
+            }
+            Range(r): self.range(r)
+            Each(index, id, items, body): self.each(index, id, items, body)
+            Pairs(key, value, items, body): self.pairs(key, value, items, body)
+            Block(b): {
+                self.put("\{")
+                self.block(b, -1)
+                self.put("\}")
+            }
+            Match(value, arms, other): self.matching(value, arms, other)
+            Return(value): self.returning(value)
+            Break(level): self.jump("break", "brk", level)
+            Continue(level): self.jump("continue", "cont", level)
+            Assert(e, span): self.assert_(e, span)
+            Expr(e): {
+                let v = self.expr(e)
+                if not self.t.is_plain(e.ty) { self.put("drop_{ctypes.tag(e.ty)}({v});") }
+            }
+        }
+    }
+
+    fn range(var self, r: typed.Range) {
+        self.put("\{")
+        let a = self.temp(typed.Ty.Int, self.expr(r.from))
+        let b = self.keep(typed.Ty.Int, self.expr(r.to))
+        let id = self.new_id()
+        let (k, start) = self.place_for("k{id}", "int64_t")
+        let eq = if r.inclusive { "=" } else { "" }
+        var go = "{k} <{eq} {b}"
+        var next = "{k}++"
+        if let e = r.step {
+            var fixed = 0
+            match e.kind {
+                Int(n): fixed = n
+                else: {}
+            }
+            if fixed != 0 {
+                go = "{k} {if fixed > 0 { "<" } else { ">" }}{eq} {b}"
+                next = "{k} += {int_(fixed)}"
+            } else {
+                let s = self.keep(typed.Ty.Int, self.expr(e))
+                self.put("if (!{s}) vp_fail({self.at(r.span)}, \"con `step 0` este ciclo no avanzaría nunca\");")
+                go = "{s} > 0 ? {k} <{eq} {b} : {k} >{eq} {b}"
+                next = "{k} += {s}"
+            }
+        }
+        self.put("for ({start} = {a}; {go}; {next}) \{")
+        self.open(id)
+        self.declare(r.id, k)
+        self.block(r.body, -1)
+        self.close()
+        self.landing("cont", id)
+        self.put("\}\n\}")
+        self.landing("brk", id)
+    }
+
+    fn each(var self, index: int?, item: int, items: typed.Expr, body: list[typed.Stmt]) {
+        self.put("\{")
+        self.open()
+        var l = self.expr(items)
+        if self.stepping { l = self.keep(items.ty, l) }
+        self.own(l, items.ty)
+        let id = self.new_id()
+        let (k, start) = self.place_for("k{id}", "int64_t")
+        var value = ""
+        match items.ty {
+            List(t): {
+                self.put("for ({start} = 0; {k} < {l}->len; {k}++) \{")
+                value = self.t.retain(t, "{l}->data[{k}]")
+            }
+            Array(t, n): {
+                self.put("for ({start} = 0; {k} < {n}; {k}++) \{")
+                value = self.t.retain(t, "{l}.v[{k}]")
+            }
+            Fn(ps, r): {
+                self.put("for ({start} = 0;; {k}++) \{")
+                let t = self.temp(r, "(({ctypes.c_type(r)} (*)(VpFn *)){l}->code)({l})")
+                self.put("if (!{t}.has) break;")
+                value = "{t}.v"
+            }
+            else: {}
+        }
+        self.open(id)
+        if let i = index { self.declare(i, k) }
+        self.declare(item, value)
+        self.block(body, -1)
+        self.close()
+        self.landing("cont", id)
+        self.put("\}")
+        self.landing("brk", id)
+        self.close()
+        self.put("\}")
+    }
+
+    fn pairs(var self, key: int, value: int, items: typed.Expr, body: list[typed.Stmt]) {
+        self.put("\{")
+        self.open()
+        var d = self.expr(items)
+        if self.stepping { d = self.keep(items.ty, d) }
+        self.own(d, items.ty)
+        let id = self.new_id()
+        let (i, start) = self.place_for("k{id}", "int64_t")
+        self.put("for ({start} = 0; {i} < {d}->used; {i}++) \{\nif (!{d}->items[{i}].live) continue;")
+        self.open(id)
+        match items.ty {
+            Dict(kt, vt): {
+                let k = self.t.retain(kt, "{d}->items[{i}].k")
+                let v = self.t.retain(vt, "{d}->items[{i}].v")
+                self.declare(key, k)
+                self.declare(value, v)
+            }
+            else: {}
+        }
+        self.block(body, -1)
+        self.close()
+        self.landing("cont", id)
+        self.put("\}")
+        self.landing("brk", id)
+        self.close()
+        self.put("\}")
+    }
+
+    fn returning(var self, value: typed.Expr?) {
+        let ret = self.cur.ret
+        if let e = value {
+            self.giving(e)
+            let scopes = self.scopes
+            let v = self.expr(e)
+            // Se guarda antes de liberar las variables.
+            let t = self.temp(ret, v)
+            self.leave(0)
+            self.put("return {t};")
+            // El código que sigue es de otro camino: ahí siguen vivas.
+            self.last = []
+            self.scopes = scopes
+            return
+        }
+        self.leave(0)
+        if self.stepping { self.put("g->state = -1;\nreturn ({ctypes.c_type(item_of(ret))})\{ .has = false \};") } elif ret == typed.Ty.Unit { self.put("return;") } else { self.put("return ({ctypes.c_type(ret)})\{ .ok = true \};") }
+    }
+
+    fn jump(var self, word: text, label: text, level: int) {
+        var left = level
+        var from = len(self.scopes) - 1
+        while from > 0 {
+            if self.scopes[from].loop_id >= 0 {
+                if left == 0 { break }
+                left -= 1
+            }
+            from -= 1
+        }
+        let id = self.scopes[from].loop_id
+        self.leave(from)
+        var inside = false
+        if word == "break" { for i in from..len(self.scopes) { if self.scopes[i].switch { inside = true } } }
+        if level == 0 and not inside { self.put("{word};") } else {
+            self.put("goto {label}{id};")
+            self.jumps["{label}{id}"] = true
+        }
+    }
+
+    // Escribe `if (cond) { then } else {`. Falta el resto y su llave.
+    fn cond(var self, c: typed.Cond, then: list[typed.Stmt], loop_id: int) {
+        match c {
+            Bool(e): {
+                let v = self.expr(e)
+                self.put("if ({v}) \{")
+                self.block(then, loop_id)
+                self.put("\} else \{")
+            }
+            Let(id, e): {
+                let v = self.expr(e)
+                let fails = e.ty.inside_result() != none
+                self.put("if ({v}.{if fails { "ok" } else { "has" }}) \{")
+                self.open(loop_id)
+                self.declare(id, "{v}.v")
+                self.block(then, -1)
+                self.close()
+                self.put("\} else \{")
+                if fails { self.put("drop_t({v}.err);") }
+            }
+        }
+    }
+
+    fn assert_(var self, e: typed.Expr, span: diag.Span) {
+        let at = self.at(span)
+        // En una comparación se muestran los dos lados.
+        match e.kind {
+            Binary(op, l, r): if op != ast.BinOp.And and op != ast.BinOp.Or and op != ast.BinOp.Default {
+                let lent = self.lend([l, r], -1)
+                let a = lent.v[0]
+                let b = lent.v[1]
+                let g = ctypes.tag(l.ty)
+                self.put("if (!({compare(op, l.ty, a, b)})) \{\nVpText *a = vp_text_new(\"\", 0), *b = vp_text_new(\"\", 0);")
+                self.put("show_{g}(&a, {a}); show_{g}(&b, {b});")
+                self.put("vp_fail({at}, \"no se cumple: %.*s {op.symbol()} %.*s\", (int)a->len, a->data, (int)b->len, b->data);\n\}")
+                self.release(lent.owned)
+                return
+            }
+            else: {}
+        }
+        let v = self.expr(e)
+        self.put("if (!{v}) vp_fail({at}, \"no se cumple la condición\");")
+    }
+
+    // ---- match ----
+
+    fn matching(var self, value: typed.Expr, arms: list[typed.Arm], other: list[typed.Stmt]) {
+        self.put("\{")
+        self.open()
+        // Con condiciones, un caso que no se cumple tiene que probar los que siguen.
+        let guarded = arms.any((a) => a.guard != none)
+        let simple = not guarded and not self.stepping
+        var v = ""
+        if simple and not self.t.is_plain(value.ty) and is_place(value) and not changes(value) {
+            // Solo se mira antes de entrar a un caso, así que no hace falta una copia.
+            self.t.need(value.ty)
+            let path = self.read(value, false)
+            let p = "p{self.new_id()}"
+            self.put("{ctypes.c_type(value.ty)} *{p} = &{path};")
+            v = "(*{p})"
+        } else {
+            v = self.expr(value)
+            if self.stepping { v = self.keep(value.ty, v) }
+            self.own(v, value.ty)
+        }
+        if simple and can_switch(value.ty, arms) {
+            self.switch_(v, value.ty, arms, other)
+            self.close()
+            self.put("\}")
+            return
+        }
+        let end = self.new_id()
+        for arm in arms {
+            var tests: list[text] = []
+            for p in arm.patterns {
+                match p {
+                    Case(c, data): tests.push("{v}.tag == {c}")
+                    Int(n): tests.push("{v} == {int_(n)}")
+                    Range(a, b): tests.push("({v} >= {int_(a)} && {v} <= {int_(b)})")
+                    Bool(b): tests.push("{v} == {b}")
+                    Text(s): tests.push("eq_t({v}, {self.text(s)})")
+                }
+            }
+            self.put("if ({tests.join(" || ")}) \{")
+            self.open()
+            self.bind(v, value.ty, arm)
+            if let g = arm.guard {
+                let g = self.expr(g)
+                self.put("if ({g}) \{")
+                self.block(arm.body, -1)
+                self.leave(len(self.scopes) - 1)
+                self.put("goto end{end};\n\}")
+                self.close()
+                self.put("\}")
+                continue
+            }
+            self.block(arm.body, -1)
+            self.close()
+            self.put(if guarded { "goto end{end};\n\}" } else { "\} else" })
+        }
+        self.put("\{")
+        self.block(other, -1)
+        self.put("\}")
+        if guarded { self.put("end{end}:;") }
+        self.close()
+        self.put("\}")
+    }
+
+    // Guarda en variables los datos del caso, los que se usan.
+    fn bind(var self, v: text, t: typed.Ty, arm: typed.Arm) {
+        if len(arm.patterns) != 1 { return }
+        match arm.patterns[0] {
+            Case(c, locals): {
+                if len(locals) == 0 { return }
+                var u = uses.Uses()
+                if let g = arm.guard { u.expr(g, true) }
+                u.block(arm.body)
+                let types = self.t.cases(t)[c].data
+                for j, id in locals {
+                    if not self.debug and not u.times.contains(id) { continue }
+                    var part = "{v}.u.c{c}.m{j}"
+                    if is_boxed(types[j]) { part = "(*peek_{ctypes.tag(types[j])}({part}))" }
+                    self.declare(id, self.t.retain(self.cur.locals[id].ty, part))
+                }
+            }
+            else: {}
+        }
+    }
+
+    // Un `match` escrito como un `switch`, que salta directo al caso.
+    fn switch_(var self, v: text, t: typed.Ty, arms: list[typed.Arm], other: list[typed.Stmt]) {
+        var left = -1
+        var of = v
+        match t {
+            Enum(i, ts): {
+                left = len(self.t.p.enums[i].cases)
+                of = "{v}.tag"
+            }
+            else: {}
+        }
+        self.put("switch ({of}) \{")
+        for arm in arms {
+            left -= len(arm.patterns)
+            var cases = ""
+            for p in arm.patterns {
+                match p {
+                    Case(c, data): cases += "case {c}: "
+                    Int(n): cases += "case {int_(n)}: "
+                    Range(a, b): cases += "case {int_(a)} ... {int_(b)}: "
+                    else: {}
+                }
+            }
+            self.put("{cases}\{")
+            self.open(-1, true)
+            self.bind(v, t, arm)
+            self.block(arm.body, -1)
+            self.close()
+            self.put("\} break;")
+        }
+        if left == 0 {
+            self.put("default: __builtin_unreachable();\n\}")
+            return
+        }
+        self.put("default: \{")
+        self.open(-1, true)
+        self.block(other, -1)
+        self.close()
+        self.put("\}\n\}")
+    }
+
+    // ---- Lugares que se pueden cambiar ----
+
+    // Calcula las posiciones y claves de un lugar, antes de tocar nada. Las
+    // claves quedan pendientes hasta que `path` las usa.
+    fn indices(var self, p: typed.Place) -> list[text] {
+        var out: list[text] = []
+        for s in p.steps {
+            match s {
+                Index(e, span): out.push(self.index(e))
+                Key(e, span): out.push(self.index(e))
+                else: {}
+            }
+        }
+        return out
+    }
+
+    fn index(var self, e: typed.Expr) -> text {
+        let i = self.temp(e.ty, self.expr(e))
+        if not self.t.is_plain(e.ty) { self.pending.push(Held(name: i, ty: e.ty)) }
+        return i
+    }
+
+    // Escribe en C el camino hasta un lugar, separando antes las listas y
+    // diccionarios compartidos. Consume las claves que calculó `indices`.
+    fn path(var self, p: typed.Place, steps: list[typed.Step], indices: list[text]) -> text {
+        for s in p.steps {
+            match s {
+                Key(e, span): if not self.t.is_plain(e.ty) { self.pending.pop() }
+                else: {}
+            }
+        }
+        var path = self.local(p.id)
+        var t = self.cur.locals[p.id].ty
+        var next = 0
+        for s in steps {
+            match s {
+                Field(f): {
+                    path = "{path}.m{f}"
+                    t = self.t.fields(t)[f]
+                    match t {
+                        Boxed(inside): {
+                            path = "(*own_{ctypes.tag(t)}(&{path}))"
+                            t = inside
+                        }
+                        else: {}
+                    }
+                }
+                Index(e, span): {
+                    (path, t) = self.path_at(path, t, indices[next], span)
+                    next += 1
+                }
+                Key(e, span): {
+                    (path, t) = self.path_at(path, t, indices[next], span)
+                    next += 1
+                }
+            }
+        }
+        return path
+    }
+
+    fn path_at(var self, path: text, t: typed.Ty, i: text, span: diag.Span) -> (text, typed.Ty) {
+        let g = ctypes.tag(t)
+        return match t {
+            Array(e, n): ("(*at_{g}(&{path}, {i}, {self.at(span)}))", e)
+            List(e): ("(*at_{g}(own_{g}(&{path}), {i}, {self.at(span)}))", e)
+            Dict(k, v): ("(*at_{g}(own_{g}(&{path}), {i}, {self.at(span)}))", v)
+            else: (path, t)
+        }
+    }
+
+    // Deja un puntero al lugar.
+    fn pointer(var self, p: typed.Place, indices: list[text]) -> text {
+        let path = self.path(p, p.steps, indices)
+        let name = "p{self.new_id()}"
+        self.put("{self.t.ty(p.ty)} *{name} = &{path};")
+        return name
+    }
+
+    // Guarda `v` en el lugar. En un diccionario, la última clave puede ser nueva.
+    fn store(var self, p: typed.Place, indices: list[text], v: text) {
+        if len(p.steps) > 0 {
+            match p.steps[len(p.steps) - 1] {
+                Key(k, span): {
+                    let path = self.path(p, p.steps.take(len(p.steps) - 1), indices)
+                    self.put("put_{ctypes.tag(typed.Ty.Dict(k.ty, p.ty))}(&{path}, {indices[len(indices) - 1]}, {v});")
+                    return
+                }
+                else: {}
+            }
+        }
+        let to = self.pointer(p, indices)
+        if self.t.is_plain(p.ty) {
+            self.put("*{to} = {v};")
+            return
+        }
+        let old = self.temp(p.ty, "*{to}")
+        self.put("*{to} = {v};\ndrop_{ctypes.tag(p.ty)}({old});")
+    }
+
+    // ---- Expresiones ----
+
+    // Calcula varios valores en orden.
+    fn operands(var self, es: list[typed.Expr]) -> list[text] {
+        let start = len(self.pending)
+        var out: list[text] = []
+        for e in es {
+            let v = self.expr(e)
+            if not self.t.is_plain(e.ty) { self.pending.push(Held(name: v, ty: e.ty)) }
+            out.push(v)
+        }
+        while len(self.pending) > start { self.pending.pop() }
+        return out
+    }
+
+    // Como `operands`, pero para usar los valores sin quedárselos: lo que está
+    // en una variable se presta en vez de anotar otro uso. Lo que queda en `owned`
+    // se libera después con `release`. Si se está por cambiar algo de la variable
+    // `changing`, lo que sale de ella no se presta.
+    fn lend(var self, es: list[typed.Expr], changing: int) -> Lent {
+        // Si calcular uno puede cambiar una variable, no se puede prestar otro.
+        let safe = not es.any((e) => changes(e))
+        let start = len(self.pending)
+        var out: list[text] = []
+        for e in es {
+            if safe and not self.t.is_plain(e.ty) and is_place(e) and (changing < 0 or root(e) != changing) {
+                self.t.need(e.ty)
+                out.push(self.read(e, false))
+                continue
+            }
+            let v = self.expr(e)
+            if not self.t.is_plain(e.ty) { self.pending.push(Held(name: v, ty: e.ty)) }
+            out.push(v)
+        }
+        let owned = self.pending.skip(start)
+        while len(self.pending) > start { self.pending.pop() }
+        return Lent(v: out, owned: owned)
+    }
+
+    fn release(var self, owned: list[Held]) { for h in owned { if not self.t.is_plain(h.ty) { self.put("drop_{ctypes.tag(h.ty)}({h.name});") } } }
+
+    // Escribe el cálculo de `e` y entrega el nombre de su valor, que pasa a
+    // ser de quien llamó.
+    fn expr(var self, e: typed.Expr) -> text {
+        self.t.need(e.ty)
+        match e.kind {
+            Int(n): return int_(n)
+            Float(x): return float_(x, e.ty == typed.Ty.Float32)
+            Bool(b): return "{b}"
+            None: return "(({ctypes.c_type(e.ty)})\{ .has = false \})"
+            Text(s): return self.text(s)
+            Interp(parts): return self.interp(parts)
+            Local(id): {
+                let v = self.local(id)
+                if self.t.is_plain(e.ty) { return v }
+                if let block = self.last[id] {
+                    self.last.remove(id)
+                    self.scopes[block].owned = self.scopes[block].owned.filter((c) => not is_drop_of(c, v))
+                    return v
+                }
+                return self.temp(e.ty, "retain_{ctypes.tag(e.ty)}({v})")
+            }
+            List(items): return self.list_value(items, e.ty)
+            Repeat(value, count): return self.repeat(value, count, e)
+            Block(b, slot): {
+                var name = "0"
+                if let id = slot {
+                    let c = self.t.ty(self.cur.locals[id].ty)
+                    let (n, set) = self.variable(id, c)
+                    name = n
+                    if not self.stepping { self.put("{c} {name};") }
+                }
+                self.put("\{")
+                self.halfway += 1
+                self.block(b, -1)
+                self.halfway -= 1
+                self.put("\}")
+                return name
+            }
+            Object(v): {
+                let x = self.expr(v)
+                return match e.ty {
+                    Interface(i): self.object(v.ty, i, x)
+                    else: x
+                }
+            }
+            ErrorWith(v, message): {
+                let x = self.operands([v, message])
+                let object = self.object(v.ty, -1, x[0])
+                return self.temp(typed.Ty.Error, "vp_error_with({x[1]}, {object})")
+            }
+            Unwrap(v): return self.unwrap(v, e.ty)
+            CallObject(n, args): {
+                let lent = self.lend(args, -1)
+                let types = args.skip(1).map((a) => ", {ctypes.c_type(a.ty)}").join("")
+                let r = self.call(e.ty, "(({ctypes.ret_type(e.ty)} (*)(VpObj *{types})){lent.v[0]}->table->calls[{n}])({lent.v.join(", ")})")
+                self.release(lent.owned)
+                return r
+            }
+            CallObjectChange(n, place, args): {
+                let steps = self.indices(place)
+                let v = self.operands(args)
+                let p = self.pointer(place, steps)
+                let types = args.map((a) => ", {ctypes.c_type(a.ty)}").join("")
+                let r = self.call(e.ty, "(({ctypes.ret_type(e.ty)} (*)(VpObj *{types}))vp_obj_own({p})->table->calls[{n}])(*{p}{v.map((a) => ", {a}").join("")})")
+                for i, a in args { self.release([Held(name: v[i], ty: a.ty)]) }
+                return r
+            }
+            Dict(pairs): {
+                let g = ctypes.tag(e.ty)
+                let d = self.temp(e.ty, "new_{g}({len(pairs)})")
+                self.pending.push(Held(name: d, ty: e.ty))
+                for p in pairs {
+                    let v = self.operands([p.key, p.value])
+                    self.put("put_{g}(&{d}, {v[0]}, {v[1]});")
+                }
+                self.pending.pop()
+                return d
+            }
+            Const(i): return self.constant(i, e.ty)
+            Func(i, types): return self.func_value(i, types, e.ty)
+            Closure(f): return self.closure(f)
+            Call(i, types, args): {
+                // Quien recibe un parámetro no lo cambia ni lo libera.
+                let lent = self.lend(args, -1)
+                let v = self.pass(i, types, 0, lent.v, args)
+                let r = self.call(e.ty, "{self.t.func_name(i, types)}({v.join(", ")})")
+                self.release(lent.owned)
+                return r
+            }
+            CallChange(i, types, place, args): {
+                let steps = self.indices(place)
+                // No se presta lo que puede ser parte del lugar que cambia.
+                let lent = self.lend(args, place.id)
+                let v = self.pass(i, types, 1, lent.v, args)
+                let p = self.pointer(place, steps)
+                let r = self.call(e.ty, "{self.t.func_name(i, types)}({([p] + v).join(", ")})")
+                self.release(lent.owned)
+                return r
+            }
+            CallValue(f, args): {
+                let lent = self.lend([f] + args, -1)
+                let types = match f.ty {
+                    Fn(ps, r): ps.map((t) => ", {ctypes.c_type(t)}").join("")
+                    else: ""
+                }
+                let r = self.call(e.ty, "(({ctypes.ret_type(e.ty)} (*)(VpFn *{types})){lent.v[0]}->code)({lent.v.join(", ")})")
+                self.release(lent.owned)
+                return r
+            }
+            New(fields): {
+                let v = self.operands(fields.map((f) => f.value))
+                let types = self.t.fields(e.ty)
+                var set: list[text] = []
+                for i, f in fields { set.push(".m{f.field} = {stored(types[f.field], v[i])}") }
+                return self.temp(e.ty, "\{ {if len(set) == 0 { "0" } else { set.join(", ") }} \}")
+            }
+            Case(c, data): {
+                let v = self.operands(data)
+                if len(v) == 0 { return self.temp(e.ty, "\{ .tag = {c} \}") }
+                let types = self.t.cases(e.ty)[c].data
+                var set: list[text] = []
+                for i, x in v { set.push(stored(types[i], x)) }
+                return self.temp(e.ty, "\{ .tag = {c}, .u.c{c} = \{ {set.join(", ")} \} \}")
+            }
+            Builtin(name, args): return self.builtin(name, args, e)
+            Change(name, place, args): return self.change(name, place, args, e)
+            Field(r, i): return self.read(e, true)
+            Index(r, i): return self.read(e, true)
+            Neg(v): {
+                let x = self.expr(v)
+                return self.temp(e.ty, if v.ty == typed.Ty.Int { "vp_sub(0, {x}, {self.at(e.span)})" } else { "-({x})" })
+            }
+            Flip(v): {
+                let x = self.expr(v)
+                return self.temp(typed.Ty.Int, "~{x}")
+            }
+            Not(v): {
+                let x = self.expr(v)
+                return self.temp(typed.Ty.Bool, "!{x}")
+            }
+            Some(v): {
+                let x = self.expr(v)
+                return self.temp(e.ty, "\{ .has = true, .v = {x} \}")
+            }
+            Ok(v): {
+                let x = self.expr(v)
+                return self.temp(e.ty, "\{ .ok = true, .v = {x} \}")
+            }
+            Fail(v): {
+                let x = self.expr(v)
+                return self.temp(e.ty, "\{ .ok = false, .err = {x} \}")
+            }
+            Try(v): {
+                let r = self.expr(v)
+                self.put("if (!{r}.ok) \{")
+                if self.cur.ret.inside_result() != none {
+                    self.leave(0)
+                    self.put("return ({ctypes.c_type(self.cur.ret)})\{ .ok = false, .err = {r}.err \};")
+                } else { self.put("vp_uncaught({r}.err, {self.at(e.span)});") }
+                self.put("\}")
+                return "{r}.v"
+            }
+            Binary(op, l, r): return self.binary(op, l, r, e)
+        }
+    }
+
+    fn interp(var self, parts: list[typed.Expr]) -> text {
+        let t = self.temp(typed.Ty.Text, "vp_text_new(\"\", 0)")
+        self.pending.push(Held(name: t, ty: typed.Ty.Text))
+        for p in parts {
+            match p.kind {
+                Text(s): self.put("vp_put(&{t}, {ctypes.c_string(s)}, {s.byte_count()});")
+                else: {
+                    let lent = self.lend([p], -1)
+                    self.show(t, lent.v[0], p.ty)
+                    self.release(lent.owned)
+                }
+            }
+        }
+        self.pending.pop()
+        return t
+    }
+
+    fn list_value(var self, items: list[typed.Expr], t: typed.Ty) -> text {
+        match t {
+            Array(of, n): {
+                let v = self.operands(items)
+                return self.temp(t, "\{ .v = \{ {v.join(", ")} \} \}")
+            }
+            else: {}
+        }
+        let g = ctypes.tag(t)
+        let l = self.temp(t, "new_{g}({len(items)})")
+        self.pending.push(Held(name: l, ty: t))
+        for i in items {
+            let v = self.expr(i)
+            self.put("add_{g}({l}, {v});")
+        }
+        self.pending.pop()
+        return l
+    }
+
+    fn repeat(var self, value: typed.Expr, count: typed.Expr, e: typed.Expr) -> text {
+        let v = self.operands([value, count])
+        let first = self.temp(value.ty, v[0])
+        let again = self.t.retain(value.ty, first)
+        var out = ""
+        match e.ty {
+            Array(of, n): {
+                out = "t{self.new_id()}"
+                self.put("{ctypes.c_type(e.ty)} {out};\nfor (int64_t i = 0; i < {n}; i++) {out}.v[i] = {again};")
+            }
+            else: {
+                let n = self.temp(typed.Ty.Int, v[1])
+                self.put("if ({n} < 0) vp_fail({self.at(e.span)}, \"una lista no puede tener %lld elementos\", (long long){n});")
+                out = self.temp(e.ty, "new_{ctypes.tag(e.ty)}({n})")
+                self.put("for (int64_t i = 0; i < {n}; i++) {out}->data[i] = {again};\n{out}->len = {n};")
+            }
+        }
+        self.release([Held(name: first, ty: value.ty)])
+        return out
+    }
+
+    fn unwrap(var self, v: typed.Expr, ty: typed.Ty) -> text {
+        let want = ty.inside_opt() ?? ty
+        let x = self.temp(v.ty, self.expr(v))
+        let o = "o{self.new_id()}"
+        self.object_type(want)
+        self.put("VpObj *{o} = {if v.ty == typed.Ty.Error { "vp_error_object({x})" } else { x }};")
+        let r = self.temp(ty, "\{ .has = false \}")
+        let inside = self.t.retain(want, "((struct obj_{ctypes.tag(want)} *){o})->v")
+        self.put("if ({o} && {o}->table->id == {self.type_id(want)}) {r}.has = true, {r}.v = {inside};")
+        self.release([Held(name: x, ty: v.ty)])
+        return r
+    }
+
+    fn change(var self, name: text, place: typed.Place, args: list[typed.Expr], e: typed.Expr) -> text {
+        let steps = self.indices(place)
+        let v = self.operands(args)
+        let p = self.pointer(place, steps)
+        let g = ctypes.tag(place.ty)
+        match name {
+            "push": self.put("add_{g}(own_{g}({p}), {v[0]});")
+            "pop": {
+                let r = self.temp(e.ty, "\{ .has = false \}")
+                self.put("if ((*{p})->len) {r}.has = true, {r}.v = remove_{g}({p}, (*{p})->len - 1, \"\");")
+                return r
+            }
+            "insert": self.put("insert_{g}({p}, {v[0]}, {v[1]}, {self.at(e.span)});")
+            "dict.remove": return self.temp(e.ty, "remove_{g}({p}, {v[0]})")
+            else: return self.temp(e.ty, "remove_{g}({p}, {v[0]}, {self.at(e.span)})")
+        }
+        return "0"
+    }
+
+    fn binary(var self, op: ast.BinOp, l: typed.Expr, r: typed.Expr, e: typed.Expr) -> text {
+        if op == ast.BinOp.And or op == ast.BinOp.Or {
+            let t = self.temp(typed.Ty.Bool, self.expr(l))
+            self.put("if ({if op == ast.BinOp.And { "" } else { "!" }}{t}) \{")
+            let v = self.expr(r)
+            self.put("{t} = {v};\n\}")
+            return t
+        }
+        if op == ast.BinOp.Default {
+            let v = self.expr(l)
+            let t = "t{self.new_id()}"
+            self.put("{ctypes.c_type(e.ty)} {t};")
+            self.put(if l.ty.inside_result() != none { "if ({v}.ok) {t} = {v}.v; else \{\ndrop_t({v}.err);" } else { "if ({v}.has) {t} = {v}.v; else \{" })
+            let stops = match r.kind {
+                Builtin(name, args): name == "panic"
+                else: false
+            }
+            let x = self.expr(r)
+            self.put("{if stops { "" } else { "{t} = {x};" }}\n\}")
+            return t
+        }
+        if e.ty == typed.Ty.Bool {
+            let lent = self.lend([l, r], -1)
+            let t = self.temp(typed.Ty.Bool, compare(op, l.ty, lent.v[0], lent.v[1]))
+            self.release(lent.owned)
+            return t
+        }
+        let v = self.operands([l, r])
+        return self.temp(e.ty, self.arith(op, e.ty, v[0], v[1], e.span))
+    }
+
+    fn call(var self, ret: typed.Ty, call: text) -> text {
+        if ret != typed.Ty.Unit { return self.temp(ret, call) }
+        self.put("{call};")
+        return "0"
+    }
+
+    fn arith(var self, op: ast.BinOp, t: typed.Ty, a: text, b: text, span: diag.Span) -> text {
+        match op {
+            BitAnd, BitOr, BitXor: return "{a} {op.symbol()} {b}"
+            Shl: return "vp_shl({a}, {b})"
+            Shr: return "vp_shr({a}, {b})"
+            else: {}
+        }
+        let name = match op {
+            Add: "add"
+            Sub: "sub"
+            Mul: "mul"
+            Div: "div"
+            else: "rem"
+        }
+        return match t {
+            Int: "vp_{name}({a}, {b}, {self.at(span)})"
+            Float, Float32: if op == ast.BinOp.Rem { "fmod({a}, {b})" } else { "{a} {op.symbol()} {b}" }
+            Text: "vp_text_add({a}, {b})"
+            else: "sum_{ctypes.tag(t)}({a}, {b})"
+        }
+    }
+
+    // Lee un campo o elemento sin copiar lo que lo contiene.
+    // Con `keep` en `false` solo lo presta, y tiene que salir de una variable.
+    fn read(var self, e: typed.Expr, keep: bool) -> text {
+        match e.kind {
+            Local(id): if not keep { return self.local(id) }
+            else: {}
+        }
+        var chain: list[typed.Expr] = []
+        var base = e
+        while true {
+            match base.kind {
+                Field(r, i): {
+                    chain.push(base)
+                    base = r
+                }
+                Index(r, i): {
+                    chain.push(base)
+                    base = r
+                }
+                else: break
+            }
+        }
+        var owned = false
+        var path = ""
+        match base.kind {
+            Local(id): path = self.local(id)
+            else: {
+                path = self.temp(base.ty, self.expr(base))
+                self.pending.push(Held(name: path, ty: base.ty))
+                owned = true
+            }
+        }
+        let held = path
+        // Primero todas las posiciones, porque calcularlas puede cambiar listas.
+        var indices: list[text] = []
+        for i in len(chain) - 1..=0 step -1 {
+            match chain[i].kind {
+                Index(r, at): indices.push(self.temp(typed.Ty.Int, self.expr(at)))
+                else: {}
+            }
+        }
+        var next = 0
+        for i in len(chain) - 1..=0 step -1 {
+            match chain[i].kind {
+                Field(r, f): {
+                    let boxed = match r.ty {
+                        Struct(s, ts): self.t.p.structs[s].fields[f].boxed
+                        else: false
+                    }
+                    path = if boxed { "(*peek_B{ctypes.tag(chain[i].ty)}({path}.m{f}))" } else { "{path}.m{f}" }
+                }
+                Index(r, at): {
+                    let by = match r.ty {
+                        Array(t, n): "&"
+                        else: ""
+                    }
+                    path = "(*at_{ctypes.tag(r.ty)}({by}{path}, {indices[next]}, {self.at(chain[i].span)}))"
+                    next += 1
+                }
+                else: {}
+            }
+        }
+        let t = self.temp_or_path(e.ty, path, keep)
+        if owned {
+            self.pending.pop()
+            self.release([Held(name: held, ty: base.ty)])
+        }
+        return t
+    }
+
+    fn temp_or_path(var self, t: typed.Ty, path: text, keep: bool) -> text { return self.temp(t, if keep { self.t.retain(t, path) } else { path }) }
+
+    // ---- Interfaces y errores con datos ----
+
+    // Lo que se necesita para usar un tipo como `interface`: cómo se guarda y
+    // las operaciones comunes a todos.
+    fn object_type(var self, t: typed.Ty) {
+        self.t.need(t)
+        let g = ctypes.tag(t)
+        if self.jobs.contains("obj_{g}") { return }
+        self.jobs["obj_{g}"] = true
+        let copy = if self.tasks { "static VpObj *objcopy_{g}(VpObj *o) \{ struct obj_{g} *r = vp_get(sizeof *r); *r = *(struct obj_{g} *)o; r->base.rc = 1, r->v = copy_{g}(r->v); return &r->base; \}\n" } else { "" }
+        self.lift("struct obj_{g} \{ VpObj base; {ctypes.c_type(t)} v; \};\nstatic void objdrop_{g}(VpObj *o) \{ drop_{g}(((struct obj_{g} *)o)->v); vp_give(o, sizeof(struct obj_{g})); \}\nstatic VpObj *objclone_{g}(VpObj *o) \{ struct obj_{g} *r = vp_get(sizeof *r); *r = *(struct obj_{g} *)o; r->base.rc = 1, retain_{g}(r->v); return &r->base; \}\nstatic bool objeq_{g}(VpObj *a, VpObj *b) \{ return eq_{g}(((struct obj_{g} *)a)->v, ((struct obj_{g} *)b)->v); \}\nstatic void objshow_{g}(VpText **out, VpObj *o) \{ show_{g}(out, ((struct obj_{g} *)o)->v); \}\n{copy}")
+    }
+
+    // Un número que reconoce a un tipo. No depende de qué más hay en el
+    // programa, para que siga siendo el mismo al cambiarlo mientras corre.
+    fn type_id(self, t: typed.Ty) -> text {
+        var name = ctypes.tag(t)
+        match t {
+            Struct(i, ts): {
+                let own = self.t.p.structs[i].name
+                name = "S{own}#{self.t.p.structs.take(i).count((s) => s.name == own)}"
+            }
+            Enum(i, ts): {
+                let own = self.t.p.enums[i].name
+                name = "E{own}#{self.t.p.enums.take(i).count((e) => e.name == own)}"
+            }
+            else: {}
+        }
+        return "UINT64_C({fingerprint(name + t.args().map((a) => self.type_id(a)).join(""))})"
+    }
+
+    // Guarda `value` como `interface` número `i`, o dentro de un error si es -1.
+    fn object(var self, t: typed.Ty, i: int, value: text) -> text {
+        self.object_type(t)
+        let g = ctypes.tag(t)
+        let table = if i < 0 { "table_{g}" } else { "table{i}_{g}" }
+        if not self.jobs.contains(table) {
+            self.jobs[table] = true
+            let args = t.args()
+            var calls: list[text] = []
+            if i >= 0 {
+                for n, m in self.t.p.interfaces[i].methods {
+                    let func = self.method(t, m.name)
+                    let f = self.t.p.funcs[func]
+                    for p in m.params { self.t.need(p.1) }
+                    self.t.need(m.ret)
+                    let name = self.t.func_name(func, args)
+                    var params = ""
+                    var given = ""
+                    for j, p in m.params {
+                        params += ", {ctypes.c_type(p.1)} a{j}"
+                        given += ", {if self.takes_address(f, j + 1, p.1) { "&" } else { "" }}a{j}"
+                    }
+                    let by_ref = if f.changes_self or self.takes_address(f, 0, t) { "&" } else { "" }
+                    self.lift("static {ctypes.ret_type(m.ret)} call{n}_{table}(VpObj *o{params}) \{ {if m.ret == typed.Ty.Unit { "" } else { "return " }}{name}({by_ref}((struct obj_{g} *)o)->v{given}); \}\n")
+                    calls.push("(void (*)(void))call{n}_{table}")
+                }
+            }
+            calls.push("NULL")
+            self.lift("static const VpTable {table} = \{ {self.type_id(t)}, objdrop_{g}, objclone_{g}, objeq_{g}, objshow_{g}, {if self.tasks { "objcopy_{g}" } else { "NULL" }}, \{ {calls.join(", ")} \} \};\n")
+        }
+        let o = "o{self.new_id()}"
+        self.put("struct obj_{g} *{o} = vp_get(sizeof *{o});")
+        self.put("{o}->base = (VpObj)\{ 1, &{table} \}, {o}->v = {value};")
+        return "((VpObj *){o})"
+    }
+
+    fn method(self, t: typed.Ty, name: text) -> int {
+        return match t {
+            Struct(i, ts): self.t.p.structs[i].methods[name] ?? 0
+            Enum(i, ts): self.t.p.enums[i].methods[name] ?? 0
+            else: 0
+        }
+    }
+
+    // ---- Tareas ----
+
+    // Empieza una tarea. El valor que queda es una función: con `true` espera
+    // el resultado, y con `false` lo entrega solo si ya está.
+    fn task(var self, input: text, result: typed.Ty) -> text {
+        let c = ctypes.c_type(result)
+        let g = ctypes.tag(result)
+        let opt = typed.Ty.Opt(result)
+        self.t.need(opt)
+        self.t.need(typed.Ty.Fn([], result))
+        let o = ctypes.c_type(opt)
+        if not self.jobs.contains("job_{g}") {
+            self.jobs["job_{g}"] = true
+            self.lift("""
+                struct job_{g} \{ VpFn base; VpJob *job; \};
+                static void run_{g}(VpJob *j) \{
+                VpFn *f = j->input;
+                {c} v = (({c} (*)(VpFn *))f->code)(f);
+                {c} *out = vp_get(sizeof *out);
+                vp_fn_drop(f);
+                *out = copy_{g}(v);
+                drop_{g}(v);
+                j->output = out;
+                \}
+                static void discard_{g}(VpJob *j) \{ {c} *out = j->output; drop_{g}(*out); vp_give(out, sizeof *out); \}
+                static {o} ask_{g}(VpFn *f, bool wait) \{
+                VpJob *j = ((struct job_{g} *)f)->job;
+                if (!vp_job_ready(j, wait)) return ({o})\{ .has = false \};
+                return ({o})\{ .has = true, .v = retain_{g}(*({c} *)j->output) \};
+                \}
+                static void free_job_{g}(VpFn *f) \{ vp_job_leave(((struct job_{g} *)f)->job); vp_give(f, sizeof(struct job_{g})); \}
+
+                """)
+        }
+        let t = "t{self.new_id()}"
+        self.put("struct job_{g} *{t} = vp_get(sizeof *{t});")
+        self.put("{t}->base = (VpFn)\{ 1, free_job_{g}, (void (*)(void))ask_{g} \};")
+        self.put("{t}->job = vp_job_start(run_{g}, discard_{g}, copy_fn({input}));")
+        self.put("vp_fn_drop({input});")
+        return "((VpFn *){t})"
+    }
+
+    // Un canal. También es una función: recibe qué hacer y el valor por enviar.
+    fn channel(var self, item: typed.Ty) -> text {
+        let c = ctypes.c_type(item)
+        let g = ctypes.tag(item)
+        let opt = typed.Ty.Opt(item)
+        self.t.need(opt)
+        let o = ctypes.c_type(opt)
+        if not self.jobs.contains("chan_{g}") {
+            self.jobs["chan_{g}"] = true
+            self.lift("""
+                struct chan_{g} \{ VpFn base; VpChannel *channel; \};
+                static {o} use_{g}(VpFn *f, int64_t what, {o} value) \{
+                VpChannel *ch = ((struct chan_{g} *)f)->channel;
+                if (what == 0) \{
+                {c} *cell = vp_get(sizeof *cell);
+                *cell = copy_{g}(value.v);
+                if (vp_channel_put(ch, cell)) return ({o})\{ .has = true, .v = retain_{g}(value.v) \};
+                drop_{g}(*cell), vp_give(cell, sizeof *cell);
+                return ({o})\{ .has = false \};
+                \}
+                if (what == 3) \{ vp_channel_close(ch); return ({o})\{ .has = false \}; \}
+                {c} *cell = vp_channel_take(ch, what == 2);
+                if (!cell) return ({o})\{ .has = false \};
+                {o} out = \{ .has = true, .v = *cell \};
+                vp_give(cell, sizeof *cell);
+                return out;
+                \}
+                static void free_chan_{g}(VpFn *f) \{
+                VpChannel *ch = ((struct chan_{g} *)f)->channel;
+                if (vp_channel_leave(ch)) \{
+                for ({c} *cell; (cell = vp_channel_take(ch, false));) drop_{g}(*cell), vp_give(cell, sizeof *cell);
+                free(ch);
+                \}
+                vp_give(f, sizeof(struct chan_{g}));
+                \}
+                static VpFn *copy_chan_{g}(VpFn *f) \{
+                struct chan_{g} *r = vp_get(sizeof *r), *o = (struct chan_{g} *)f;
+                *r = *o, r->base.rc = 1;
+                vp_channel_join(o->channel);
+                return &r->base;
+                \}
+
+                """)
+        }
+        let t = "t{self.new_id()}"
+        self.put("struct chan_{g} *{t} = vp_get(sizeof *{t});")
+        self.put("{t}->base = (VpFn)\{ 1, free_chan_{g}, (void (*)(void))use_{g}, copy_chan_{g} \};")
+        self.put("{t}->channel = vp_channel_new();")
+        return "((VpFn *){t})"
+    }
+
+    // ---- Funciones incluidas ----
+
+    // Agrega un valor al texto `out`. No lo consume.
+    fn show(var self, out: text, v: text, t: typed.Ty) { self.put(if t == typed.Ty.Text { "vp_put(&{out}, {v}->data, {v}->len);" } else { "show_{ctypes.tag(t)}(&{out}, {v});" }) }
+
+    fn builtin(var self, name: text, args: list[typed.Expr], e: typed.Expr) -> text {
+        match name {
+            "len": if args[0].ty != typed.Ty.Text {
+                let lent = self.lend(args, -1)
+                let n = self.temp(typed.Ty.Int, match args[0].ty {
+                    Array(t, n): "{n}"
+                    else: "{lent.v[0]}->len"
+                })
+                self.release(lent.owned)
+                return n
+            }
+            "text.byte_at", "text.byte_count", "text.byte_slice": {
+                let lent = self.lend(args, -1)
+                let v = lent.v
+                let r = self.temp(e.ty, match name {
+                    "text.byte_count": "{v[0]}->len"
+                    "text.byte_at": "vp_byte_at({v[0]}, {v[1]})"
+                    else: "vp_byte_slice({v[0]}, {v[1]}, {v[2]}, {self.at(e.span)})"
+                })
+                self.release(lent.owned)
+                return r
+            }
+            "native.write": {
+                self.t.save(args[0].ty, true)
+                let out = self.temp(typed.Ty.Text, "vp_text_new(\"\", 0)")
+                self.pending.push(Held(name: out, ty: typed.Ty.Text))
+                let lent = self.lend(args, -1)
+                self.put("wr_{ctypes.tag(args[0].ty)}(&{out}, {lent.v[0]});")
+                self.release(lent.owned)
+                self.pending.pop()
+                return out
+            }
+            "native.read": return self.read_value(args, e.ty)
+            "print": if args[0].ty != typed.Ty.Text {
+                let out = self.temp(typed.Ty.Text, "vp_text_new(\"\", 0)")
+                self.pending.push(Held(name: out, ty: typed.Ty.Text))
+                let lent = self.lend(args, -1)
+                self.show(out, lent.v[0], args[0].ty)
+                self.release(lent.owned)
+                self.pending.pop()
+                self.put("vp_print({out});")
+                return "0"
+            }
+            else: {}
+        }
+        let v = self.operands(args)
+        let t = if len(args) > 0 { args[0].ty } else { typed.Ty.Unit }
+        return self.simple_builtin(name, v, t, e)
+    }
+
+    fn read_value(var self, args: list[typed.Expr], ty: typed.Ty) -> text {
+        let t = ty.inside_result() ?? ty
+        self.t.save(t, false)
+        let g = ctypes.tag(t)
+        let lent = self.lend(args, -1)
+        let c = self.t.ty(ty)
+        let out = "t{self.new_id()}"
+        let v = lent.v[0]
+        self.put("{c} {out};\n\{ struct VpRead r = \{ {v}->data, {v}->data + {v}->len, NULL, 0 \};")
+        self.put("{out}.ok = rd_{g}(&r, &{out}.v);")
+        self.put("if ({out}.ok && vd_peek(&r)) \{ drop_{g}({out}.v); {out}.ok = vd_bad(&r, \"sobra algo al final\", \"\", \"\"); \}")
+        self.put("if (!{out}.ok) {out}.err = r.problem; \}")
+        self.release(lent.owned)
+        return out
+    }
+
+    fn simple_builtin(var self, name: text, v: list[text], t: typed.Ty, e: typed.Expr) -> text {
+        let g = ctypes.tag(t)
+        var value = ""
+        match name {
+            "print": {
+                self.put("vp_print({v[0]});")
+                return "0"
+            }
+            "panic": {
+                self.put("vp_panic({v[0]}, {self.at(e.span)});")
+                return "0"
+            }
+            "input": {
+                let prompt = if len(v) == 0 { self.text("") } else { v[0] }
+                let l = self.temp(typed.Ty.Text, "vp_input({prompt})")
+                value = "\{ .has = {l} != NULL, .v = {l} \}"
+            }
+            "len": value = "vp_text_len({v[0]})"
+            "abs": value = if t == typed.Ty.Int { "{v[0]} < 0 ? vp_sub(0, {v[0]}, {self.at(e.span)}) : {v[0]}" } else { "fabs({v[0]})" }
+            "max": value = "{v[0]} > {v[1]} ? {v[0]} : {v[1]}"
+            "min": value = "{v[0]} < {v[1]} ? {v[0]} : {v[1]}"
+            "float32": value = "(float){v[0]}"
+            "byte": value = "vp_byte({v[0]}, {self.at(e.span)})"
+            "array.to_list": {
+                let n = match t {
+                    Array(of, n): n
+                    else: 0
+                }
+                let l = self.temp(e.ty, "new_{ctypes.tag(e.ty)}({n})")
+                // Los valores pasan a la lista, así que no hay que liberarlos.
+                self.put("memcpy({l}->data, {v[0]}.v, sizeof {v[0]}.v);\n{l}->len = {n};")
+                return l
+            }
+            "int", "float": {
+                if name == "int" and t == typed.Ty.Byte { value = "(int64_t){v[0]}" } elif name == "float" and (t == typed.Ty.Int or t == typed.Ty.Byte or t == typed.Ty.Float32) { value = "(double){v[0]}" } else {
+                    let r = self.temp(e.ty, "\{ .has = false \}")
+                    self.put("{r}.has = vp_{if t == typed.Ty.Text { "text" } else { "float" }}_to_{name}({v[0]}, &{r}.v);")
+                    return r
+                }
+            }
+            "Error", "Error.message": return v[0]
+            "result.error": {
+                self.put("if ({v[0]}.ok) drop_{ctypes.tag(t.inside_result() ?? t)}({v[0]}.v);")
+                value = "\{ .has = !{v[0]}.ok, .v = {v[0]}.err \}"
+            }
+            "files.read": {
+                let err = self.temp(typed.Ty.Text, "NULL")
+                let r = self.temp(typed.Ty.Text, "vp_file_read({v[0]}, &{err})")
+                value = "\{ .ok = {r} != NULL, .v = {r}, .err = {err} \}"
+            }
+            "files.write", "files.append", "files.delete", "files.copy", "files.move", "files.make_folder": {
+                let err = self.temp(typed.Ty.Text, "vp_file_{name.after(".")}({v.join(", ")})")
+                value = "\{ .ok = {err} == NULL, .err = {err} \}"
+            }
+            "files.size", "files.modified": {
+                let r = self.temp(e.ty, "\{ .ok = false \}")
+                self.put("{r}.err = vp_file_{name.after(".")}({v[0]}, &{r}.v), {r}.ok = !{r}.err;")
+                return r
+            }
+            "files.list", "files.read_bytes": {
+                let names = name == "files.list"
+                let err = self.temp(typed.Ty.Text, "NULL")
+                let r = self.temp(typed.Ty.Text, "{if names { "vp_file_names" } else { "vp_file_bytes" }}({v[0]}, &{err})")
+                value = "\{ .ok = {r} != NULL, .v = {r} ? {if names { "vp_names" } else { "vp_text_bytes" }}({r}) : NULL, .err = {err} \}"
+            }
+            "files.write_bytes": {
+                let raw = self.temp(typed.Ty.Text, "vp_list_raw({v[1]}, {self.at(e.span)})")
+                let err = self.temp(typed.Ty.Text, "vp_file_write({v[0]}, {raw})")
+                value = "\{ .ok = {err} == NULL, .err = {err} \}"
+            }
+            "files.is_folder": value = "vp_file_is_folder({v[0]})"
+            "files.exists": value = "vp_file_exists({v[0]})"
+            "text.index_of": {
+                let n = self.temp(typed.Ty.Int, "vp_text_index_of({v[0]}, {v[1]})")
+                value = "\{ .has = {n} >= 0, .v = {n} \}"
+            }
+            "text.slice": value = "vp_text_slice({v[0]}, {v[1]}, {v[2]}, {self.at(e.span)})"
+            "text.split": value = "vp_text_split({v[0]}, {v[1]}, {self.at(e.span)})"
+            "list.to_text": value = "vp_list_to_text({v[0]}, {self.at(e.span)})"
+            "list.join": value = "vp_list_join({v[0]}, {v[1]})"
+            "args.list": value = "vp_args()"
+            "time.zone": value = "vp_time_zone()"
+            "time.now": value = "vp_time_now()"
+            "time.wait": {
+                self.put("vp_time_wait({v[0]});")
+                return "0"
+            }
+            "dict.get": value = "get_{g}({v[0]}, {v[1]})"
+            "dict.keys": value = "keys_{g}({v[0]})"
+            "dict.values": value = "values_{g}({v[0]})"
+            "dict.contains", "list.contains": value = "contains_{g}({v[0]}, {v[1]})"
+            "list.slice": value = "slice_{g}({v[0]}, {v[1]}, {v[2]}, {self.at(e.span)})"
+            "list.sorted": {
+                let l = self.temp(t, v[0])
+                let of = match t {
+                    List(of): of
+                    else: t
+                }
+                self.put("if ({l}->len > 1) qsort(own_{g}(&{l})->data, {l}->len, sizeof *{l}->data, vp_sort_{ctypes.tag(of)});")
+                return l
+            }
+            "native.start": return match t {
+                Fn(ps, r): self.task(v[0], r)
+                else: "0"
+            }
+            "native.channel": return match e.ty {
+                Fn(ps, r): self.channel(r.inside_opt() ?? r)
+                else: "0"
+            }
+            "native.cores": value = "vp_cores()"
+            "native.sin", "native.cos", "native.pow", "native.atan2", "native.log": value = "vm_{name.after(".")}({v.join(", ")})"
+            "native.sqrt", "native.floor": value = "{name.after(".")}({v.join(", ")})"
+            // Las demás funciones de `text` se llaman igual en la biblioteca.
+            else: value = "vp_{name.replace(".", "_")}({v.join(", ")})"
+        }
+        return self.temp(e.ty, value)
+    }
+}
+
+let SMALLEST = -9223372036854775808
+
+// La biblioteca de ejecución. Lo que cada hilo tiene por separado solo cuesta
+// algo en los programas con tareas.
+pub fn runtime(r: ctypes.Runtime, tasks: bool) -> text { return if tasks { r.base.replace("VP_LOCAL ", "_Thread_local ") + r.math + r.tasks } else { r.base.replace("VP_LOCAL ", "") + r.math } }
+
+fn line_starts(code: text) -> list[int] {
+    var out = [0]
+    for i in 0..code.byte_count() { if code.byte_at(i) == 10 { out.push(i + 1) } }
+    return out
+}
+
+fn int_(n: int) -> text { return if n == SMALLEST { "INT64_MIN" } else { "INT64_C({n})" } }
+
+// Un número con decimales, con todas las cifras que hacen falta y ninguna más.
+fn float_(x: float, half: bool) -> text {
+    let shown = "{x}"
+    let negative = shown.starts_with("-")
+    let number = if negative { shown.byte_slice(1, shown.byte_count()) } else { shown }
+    var power = 0
+    var digits = number
+    if number.contains("e") {
+        digits = number.before("e")
+        power = int(number.after("e").replace("+", "")) ?? 0
+    }
+    let whole = if digits.contains(".") { digits.before(".") } else { digits }
+    let rest = if digits.contains(".") { digits.after(".") } else { "" }
+    var all = whole + rest
+    power += whole.byte_count() - 1
+    while all.byte_count() > 1 and all.starts_with("0") {
+        all = all.byte_slice(1, all.byte_count())
+        power -= 1
+    }
+    while all.byte_count() > 1 and all.ends_with("0") { all = all.byte_slice(0, all.byte_count() - 1) }
+    if all == "0" { power = 0 }
+    let after = all.byte_slice(1, all.byte_count())
+    let out = "{all.byte_slice(0, 1)}{if after == "" { "" } else { "." + after }}e{power}{if half { "f" } else { "" }}"
+    return if negative { "(-{out})" } else { out }
+}
+
+// Un número de 64 bits que resume un texto, escrito sin signo. Se calcula en dos
+// mitades porque un `int` no puede pasarse de su tamaño.
+fn fingerprint(s: text) -> text {
+    var high = 0xCBF29CE4
+    var low = 0x84222325
+    for b in s.bytes() {
+        low = low ^ b
+        let m = low * 435
+        high = high * 435 + (m >> 32) + (low << 8) & 0xFFFFFFFF
+        low = m & 0xFFFFFFFF
+    }
+    // La última cifra va aparte, para que el resto quepa.
+    let rest = high % 10 << 32 | low
+    let most = (high / 10 << 32) + rest / 10
+    return "{if most > 0 { "{most}" } else { "" }}{rest % 10}"
+}
+
+fn compare(op: ast.BinOp, t: typed.Ty, a: text, b: text) -> text {
+    return match t {
+        Int, Float, Bool, Float32, Byte: "{a} {op.symbol()} {b}"
+        else: if op == ast.BinOp.Eq { "eq_{ctypes.tag(t)}({a}, {b})" } elif op == ast.BinOp.Ne { "!eq_{ctypes.tag(t)}({a}, {b})" } else { "cmp_t({a}, {b}) {op.symbol()} 0" }
+    }
+}
+
+fn is_boxed(t: typed.Ty) -> bool {
+    return match t {
+        Boxed(of): true
+        else: false
+    }
+}
+
+// Cómo se guarda `v` en un campo de tipo `t`, que puede ir aparte.
+fn stored(t: typed.Ty, v: text) -> text { return if is_boxed(t) { "box_{ctypes.tag(t)}({v})" } else { v } }
+
+// Un valor que apunta a `code`, no guarda nada y nunca se libera.
+fn static_fn(code: text) -> text { return "static VpFn value_{code} = \{ -1, NULL, (void (*)(void)){code} \};\n" }
+
+// Lo que entrega cada vez una función con `yield`.
+fn item_of(t: typed.Ty) -> typed.Ty {
+    return match t {
+        Fn(ps, r): r
+        else: t
+    }
+}
+
+// El valor de una constante: la función que la calcula es un solo `return`.
+fn returned(f: typed.Func) -> typed.Expr {
+    if len(f.body) > 0 {
+        match f.body[0] {
+            Return(e): if let e = e { return e }
+            else: {}
+        }
+    }
+    return typed.Expr(kind: typed.Kind.None, ty: typed.Ty.Bad, span: diag.Span())
+}
+
+fn is_let(s: typed.Stmt) -> bool {
+    return match s {
+        Let(id, e): true
+        else: false
+    }
+}
+
+fn is_defer(c: Cleanup) -> bool {
+    return match c {
+        Defer(b): true
+        else: false
+    }
+}
+
+fn is_drop_of(c: Cleanup, name: text) -> bool {
+    return match c {
+        Drop(n, t): n == name
+        else: false
+    }
+}
+
+// En qué parte del código está una instrucción. Las que no tienen valores no lo
+// saben.
+fn span_of(s: typed.Stmt) -> diag.Span? {
+    return match s {
+        Let(id, e): e.span
+        Set(id, e): e.span
+        Yield(e): e.span
+        Assert(e, span): e.span
+        Expr(e): e.span
+        Assign(p, op, e, span): e.span
+        AssignCall(p, f, ts, e): e.span
+        Match(e, arms, other): e.span
+        If(c, a, b): cond_span(c)
+        While(c, b): cond_span(c)
+        Range(r): r.from.span
+        Each(i, id, e, b): e.span
+        Pairs(k, v, e, b): e.span
+        Return(e): if let e = e { e.span } else { none }
+        else: none
+    }
+}
+
+fn cond_span(c: typed.Cond) -> diag.Span {
+    return match c {
+        Bool(e): e.span
+        Let(id, e): e.span
+    }
+}
+
+// Si un `match` se puede escribir como un `switch`. C no deja que dos casos
+// incluyan el mismo número.
+fn can_switch(t: typed.Ty, arms: list[typed.Arm]) -> bool {
+    let fits = match t {
+        Enum(i, ts): true
+        Int: true
+        else: false
+    }
+    if not fits or len(arms) < 2 { return false }
+    var seen: list[(int, int)] = []
+    for a in arms {
+        for p in a.patterns {
+            match p {
+                Case(c, data): seen.push((c, c))
+                Int(n): seen.push((n, n))
+                Range(a, b): seen.push((a, b))
+                else: return false
+            }
+        }
+    }
+    let sorted = seen.sorted_by((s) => s.0)
+    for i in 1..len(sorted) { if sorted[i - 1].1 >= sorted[i].0 { return false } }
+    return true
+}
+
+// La variable de la que sale un lugar, o -1.
+fn root(e: typed.Expr) -> int {
+    return match e.kind {
+        Local(id): id
+        Field(r, i): root(r)
+        Index(r, i): root(r)
+        else: -1
+    }
+}
+
+// Si `e` es una variable o una parte de ella.
+fn is_place(e: typed.Expr) -> bool { return root(e) >= 0 }
+
+// Si calcular `e` puede cambiar alguna variable de la función actual.
+fn changes(e: typed.Expr) -> bool {
+    return match e.kind {
+        Change(n, p, es): true
+        CallChange(f, ts, p, es): true
+        CallObjectChange(i, p, es): true
+        Block(b, id): true
+        CallObject(i, es): any_changes(es)
+        Interp(es): any_changes(es)
+        List(es): any_changes(es)
+        Case(i, es): any_changes(es)
+        Builtin(n, es): any_changes(es)
+        Call(f, ts, es): any_changes(es)
+        CallValue(f, es): changes(f) or any_changes(es)
+        Dict(pairs): pairs.any((p) => changes(p.key) or changes(p.value))
+        New(fields): fields.any((f) => changes(f.value))
+        Index(a, b): changes(a) or changes(b)
+        Binary(op, a, b): changes(a) or changes(b)
+        Repeat(a, b): changes(a) or changes(b)
+        ErrorWith(a, b): changes(a) or changes(b)
+        Field(v, i): changes(v)
+        Neg(v): changes(v)
+        Not(v): changes(v)
+        Some(v): changes(v)
+        Ok(v): changes(v)
+        Fail(v): changes(v)
+        Try(v): changes(v)
+        Flip(v): changes(v)
+        Object(v): changes(v)
+        Unwrap(v): changes(v)
+        // El contenido de una función guardada no se ejecuta aquí.
+        else: false
+    }
+}
+
+fn any_changes(es: list[typed.Expr]) -> bool { return es.any((e) => changes(e)) }
+
+fn fold_two(op: ast.BinOp, a: typed.Kind, b: typed.Kind, floats: bool) -> typed.Kind? {
+    match a {
+        Int(x): match b {
+            Int(y): if let n = fold_ints(op, x, y) { return typed.Kind.Int(n) }
+            else: {}
+        }
+        Float(x): match b {
+            Float(y): if floats {
+                let n = match op {
+                    Add: x + y
+                    Sub: x - y
+                    Mul: x * y
+                    Div: x / y
+                    else: 1.0 / 0.0
+                }
+                if n - n == 0 { return typed.Kind.Float(n) }
+            }
+            else: {}
+        }
+        Text(x): match b {
+            Text(y): if op == ast.BinOp.Add { return typed.Kind.Text(x + y) }
+            else: {}
+        }
+        else: {}
+    }
+    return none
+}
+
+// El resultado, si cabe en un `int`.
+fn fold_ints(op: ast.BinOp, a: int, b: int) -> int? {
+    let big = float(a)
+    let other = float(b)
+    let fits = (x: float) => x > -9.2e18 and x < 9.2e18
+    return match op {
+        Add: if fits(big + other) { a + b } else { none }
+        Sub: if fits(big - other) { a - b } else { none }
+        Mul: if fits(big * other) { a * b } else { none }
+        Div: if b == 0 or b == -1 and a == SMALLEST { none } else { a / b }
+        Rem: if b == 0 or b == -1 { none } else { a % b }
+        BitAnd: a & b
+        BitOr: a | b
+        BitXor: a ^ b
+        Shl: if b >= 0 and b < 64 { a << b } else { none }
+        Shr: if b >= 0 and b < 64 { a >> b } else { none }
+        else: none
+    }
+}
+
+// Cómo se escribe en C un tipo de una función de C.
+fn outside_type(t: typed.CType) -> text {
+    return match t {
+        Int(signed, bits): "{if signed { "" } else { "u" }}int{bits}_t"
+        F32: "float"
+        F64: "double"
+        Bool: "bool"
+        Text, OptText: "const char *"
+        Pointer, OptPointer: "void *"
+        Ints: "const int64_t *, int64_t"
+        Floats: "const double *, int64_t"
+        Floats32: "const float *, int64_t"
+        Bytes: "const uint8_t *, int64_t"
+        Func: "void *, void *"
+    }
+}

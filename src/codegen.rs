@@ -796,9 +796,6 @@ impl Gen<'_> {
     fn type_functions(&self, t: &Ty, out: &mut String) {
         let g = tag(t);
         let c = c_type(t);
-        if self.tasks {
-            self.copy_function(t, out);
-        }
         // Cuerpos de retain, drop, eq y show.
         let (mut r, mut d, mut e, mut s) = (String::new(), String::new(), String::new(), String::new());
         match t {
@@ -944,6 +941,9 @@ impl Gen<'_> {
              static bool eq_{g}({c} a, {c} b) {{ {e} }}\n\
              static void show_{g}(VpText **out, {c} v) {{ {s} }}\n"
         );
+        if self.tasks {
+            self.copy_function(t, out);
+        }
     }
 
     /// Una copia que no comparte nada con el original, para otra tarea.
@@ -1116,15 +1116,16 @@ return &r->base;
         format!("fn{n}_{}", c_name(name))
     }
 
-    /// Si recibe la dirección de su `self` en vez de una copia, porque es grande.
-    /// Mientras se ejecuta nadie más lo puede cambiar.
-    fn by_address(&self, f: &Func) -> bool {
-        let mut left = 4;
-        f.params > 0
-            && f.locals[0].0 == "self"
-            && !f.changes_self
+    /// Si recibe la dirección de su parámetro `id` en vez de una copia, porque es
+    /// grande. Mientras se ejecuta nadie más lo puede cambiar. Las funciones sin
+    /// nombre se llaman sin saber cuáles son, así que reciben todo igual.
+    fn by_address(&self, f: &Func, id: usize) -> bool {
+        id < f.params
+            && !(id == 0 && f.changes_self)
+            && f.name != "fn"
             && f.yields.is_none()
-            && !self.fits(&f.locals[0].1, &mut left)
+            && f.external.is_none()
+            && !self.fits(&f.locals[id].1, &mut 4)
     }
 
     /// Si un valor ocupa hasta `left` palabras; le resta las que usa.
@@ -1141,25 +1142,38 @@ return &r->base;
         parts.iter().all(|t| self.fits(t, left))
     }
 
-    /// Cómo se pasa `v`, el `self` de la función `i`. `e` es la expresión de la que salió.
-    fn pass_self(&mut self, i: usize, types: &[Ty], v: String, e: Option<&Expr>) -> String {
+    /// Cómo se pasan los valores `v` a la función `i`, desde su parámetro `first`.
+    /// `es` son las expresiones de las que salieron.
+    fn pass(&mut self, i: usize, types: &[Ty], first: usize, v: Vec<String>, es: &[Expr]) -> Vec<String> {
         let f = self.p.funcs[i].clone();
-        if f.params == 0 || f.locals[0].0 != "self" || f.changes_self {
-            return v;
-        }
         // Solo importan sus variables, no su contenido.
-        let locals = f.locals.iter().map(|l| (l.0, l.1.with(types))).collect();
-        if !self.by_address(&Func { params: f.params, locals, yields: f.yields.clone(), ..Func::default() }) {
-            return v;
-        }
-        let named = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        match e {
-            Some(e) if !named && !is_place(e) => {
-                let t = self.temp(&e.ty, &v);
-                format!("&{t}")
+        let locals = f.locals[..f.params].iter().map(|l| (l.0, l.1.with(types))).collect();
+        let (yields, external) = (f.yields.clone(), f.external.clone());
+        let f = Func {
+            name: f.name,
+            params: f.params,
+            changes_self: f.changes_self,
+            locals,
+            yields,
+            external,
+            ..Func::default()
+        };
+        let mut out = vec![];
+        for (k, v) in v.into_iter().enumerate() {
+            if !self.by_address(&f, first + k) {
+                out.push(v);
+                continue;
             }
-            _ => format!("&{v}"),
+            let named = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            out.push(match es.get(k) {
+                Some(e) if !named && !is_place(e) => {
+                    let t = self.temp(&e.ty, &v);
+                    format!("&{t}")
+                }
+                _ => format!("&{v}"),
+            });
         }
+        out
     }
 
     /// Cómo se escribe una variable en C.
@@ -1168,7 +1182,7 @@ return &r->base;
         let name = format!("v{id}_{}", c_name(f.locals[id].0));
         if self.steps.is_some() {
             format!("g->{name}")
-        } else if id == 0 && (f.changes_self || self.by_address(f)) {
+        } else if (id == 0 && f.changes_self) || self.by_address(f, id) {
             format!("(*{name})")
         } else {
             name
@@ -1232,7 +1246,7 @@ return &r->base;
     fn params(&self, f: &Func) -> Vec<String> {
         let mut params = vec![];
         for (id, (name, t)) in f.locals[..f.params].iter().enumerate() {
-            let by_ref = if id == 0 && (f.changes_self || self.by_address(f)) { "*" } else { "" };
+            let by_ref = if (id == 0 && f.changes_self) || self.by_address(f, id) { "*" } else { "" };
             params.push(format!("{} {by_ref}v{id}_{}", c_type(t), c_name(name)));
         }
         params
@@ -1528,7 +1542,10 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
         if self.wrapped.insert(n) {
             let params: String =
                 ps.iter().enumerate().map(|(j, t)| format!(", {} a{j}", c_type(t))).collect();
-            let args: Vec<_> = (0..ps.len()).map(|j| format!("a{j}")).collect();
+            let f = self.p.funcs[i].with(types);
+            let args: Vec<_> = (0..ps.len())
+                .map(|j| format!("{}a{j}", if self.by_address(&f, j) { "&" } else { "" }))
+                .collect();
             let back = if **r == Ty::Unit { "" } else { "return " };
             let (ret, args) = (ret_type(r), args.join(", "));
             writeln!(self.lifted, "static {ret} wrap{n}(VpFn *env{params}) {{ {back}{name}({args}); }}")
@@ -1855,8 +1872,8 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
                 let (v, owned) = self.lend(&[value]);
                 let p = self.pointer(place, steps);
                 let name = self.func_name(*func, types);
-                let own = self.pass_self(*func, types, format!("(*{p})"), None);
-                let new = self.temp(&place.ty, &format!("{name}({own}, {})", v[0]));
+                let all = self.pass(*func, types, 0, vec![format!("(*{p})"), v[0].clone()], &[]);
+                let new = self.temp(&place.ty, &format!("{name}({})", all.join(", ")));
                 self.release(vec![(format!("*{p}"), place.ty.clone())]);
                 put!(self, "*{p} = {new};");
                 self.release(owned);
@@ -2352,12 +2369,18 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
     /// en una variable se presta en vez de anotar otro uso. El segundo resultado
     /// son los valores que hay que liberar después con `release`.
     fn lend(&mut self, es: &[&Expr]) -> (Vec<String>, Vec<(String, Ty)>) {
+        self.lend_apart(es, None)
+    }
+
+    /// Lo mismo, cuando se está por cambiar algo de la variable `changing`: lo que
+    /// sale de ella no se presta.
+    fn lend_apart(&mut self, es: &[&Expr], changing: Option<usize>) -> (Vec<String>, Vec<(String, Ty)>) {
         // Si calcular uno puede cambiar una variable, no se puede prestar otro.
         let safe = !es.iter().any(|e| changes(e));
         let start = self.pending.len();
         let mut out = vec![];
         for e in es {
-            if safe && !self.is_plain(&e.ty) && is_place(e) {
+            if safe && !self.is_plain(&e.ty) && is_place(e) && (changing.is_none() || root(e) != changing) {
                 self.need(&e.ty);
                 out.push(self.read(e, false));
                 continue;
@@ -2548,10 +2571,8 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
             Kind::Closure(f) => self.closure(f),
             Kind::Call(i, types, args) => {
                 // Quien recibe un parámetro no lo cambia ni lo libera.
-                let (mut v, owned) = self.lend(&args.iter().collect::<Vec<_>>());
-                if let Some(own) = args.first() {
-                    v[0] = self.pass_self(*i, types, std::mem::take(&mut v[0]), Some(own));
-                }
+                let (v, owned) = self.lend(&args.iter().collect::<Vec<_>>());
+                let v = self.pass(*i, types, 0, v, args);
                 let call = format!("{}({})", self.func_name(*i, types), v.join(", "));
                 let r = self.call(&e.ty, &call);
                 self.release(owned);
@@ -2559,15 +2580,14 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
             }
             Kind::CallChange(i, types, place, args) => {
                 let steps = self.indices(place);
-                // Aquí no se presta: el lugar que cambia puede ser parte de un argumento.
-                let v = self.operands(&args.iter().collect::<Vec<_>>());
+                // No se presta lo que puede ser parte del lugar que cambia.
+                let (v, owned) = self.lend_apart(&args.iter().collect::<Vec<_>>(), Some(place.local));
+                let v = self.pass(*i, types, 1, v, args);
                 let p = self.pointer(place, steps);
                 let all: String = v.iter().map(|a| format!(", {a}")).collect();
                 let call = format!("{}({p}{all})", self.func_name(*i, types));
                 let r = self.call(&e.ty, &call);
-                let plain: Vec<bool> = args.iter().map(|a| self.is_plain(&a.ty)).collect();
-                let owned = v.into_iter().zip(args).zip(plain).filter(|a| !a.1).map(|a| a.0);
-                self.release(owned.map(|(v, a)| (v, a.ty.clone())).collect());
+                self.release(owned);
                 r
             }
             Kind::CallValue(f, args) => {
@@ -2853,12 +2873,14 @@ static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g
             for (n, m) in i.iter().flat_map(|i| self.p.interfaces[*i].methods.iter().enumerate()) {
                 let func = own[m.name];
                 let f = self.p.funcs[func].with(args);
-                let by_ref = if f.changes_self || self.by_address(&f) { "&" } else { "" };
+                let by_ref = if f.changes_self || self.by_address(&f, 0) { "&" } else { "" };
                 m.params.iter().map(|p| &p.1).chain([&m.ret]).for_each(|t| self.need(t));
                 let name = self.func_name(func, args);
                 let params: String =
                     m.params.iter().enumerate().map(|(j, p)| format!(", {} a{j}", c_type(&p.1))).collect();
-                let given: String = (0..m.params.len()).map(|j| format!(", a{j}")).collect();
+                let given: String = (0..m.params.len())
+                    .map(|j| format!(", {}a{j}", if self.by_address(&f, j + 1) { "&" } else { "" }))
+                    .collect();
                 let back = if m.ret == Ty::Unit { "" } else { "return " };
                 let call = format!("call{n}_{table}");
                 writeln!(
@@ -3125,6 +3147,15 @@ fn ret_type(t: &Ty) -> String {
 /// Un valor que apunta a `code`, no guarda nada y nunca se libera.
 fn static_fn(code: &str) -> String {
     format!("static VpFn value_{code} = {{ -1, NULL, (void (*)(void)){code} }};\n")
+}
+
+/// La variable de la que sale un lugar.
+fn root(e: &Expr) -> Option<usize> {
+    match &e.kind {
+        Kind::Local(id) => Some(*id),
+        Kind::Field(r, _) | Kind::Index(r, _) => root(r),
+        _ => None,
+    }
 }
 
 /// Si `e` es una variable o una parte de ella.
