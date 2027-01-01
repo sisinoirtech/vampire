@@ -949,8 +949,10 @@ pub struct Assembler {
             self.memory(true, 8, 0, DATA, -1, ask + 8 - self.data_at)
             // Si todavía no está, el registro vale lo de antes.
             self.read(HERE, 8)
-            self.put(0xB4000000 | 3 << 5 | TWO)
+            self.put(0xB4000000 | 4 << 5 | TWO)
             self.two(0xD63F0000, 0, TWO)
+            // Un hilo que no es nuestro no tiene nada propio.
+            self.put(0xB4000000 | 2 << 5)
             self.move(HERE, 0)
             for i in 0..PASS {
                 self.read(i, 16 + i * 8)

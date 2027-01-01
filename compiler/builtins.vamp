@@ -103,7 +103,7 @@ pub fn native(name: text) -> Signature? {
         "native_system", "native_ask": gives(id, [typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
         "native_address": gives(id, [typed.Ty.Text], typed.Ty.Int)
         "native_own": gives(id, [typed.Ty.Int], typed.Ty.Text)
-        "native_handler", "native_watcher", "native_task", "native_channel_use", "native_worker", "native_exception", "native_stack", "native_shared_memory": gives(id, [], typed.Ty.Int)
+        "native_handler", "native_watcher", "native_keeper", "native_task", "native_channel_use", "native_worker", "native_exception", "native_stack", "native_shared_memory": gives(id, [], typed.Ty.Int)
         "native_set_here": gives(id, [typed.Ty.Int], typed.Ty.Unit)
         "native_find_in": gives(id, [typed.Ty.Int], typed.Ty.Int)
         "native_new_thread": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Bool)

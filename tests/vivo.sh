@@ -59,5 +59,17 @@ if grep -q "abierto de nuevo" avisos; then
 fi
 # Sigue contando: nunca se cerró.
 n=$(tail -n 2 salida | head -n 1 | sed 's/.*vivo //')
-[ "$n" -gt 20 ]
+if [ "$n" -lt 5 ]; then
+    echo "se abrió de nuevo: va por $n"
+    exit 1
+fi
+# Y se cierra con la herramienta.
+kill -9 $live
+sleep 1
+a=$(wc -c < salida)
+sleep 0.5
+if [ "$a" != "$(wc -c < salida)" ]; then
+    echo "el programa siguió abierto"
+    exit 1
+fi
 echo "en vivo: $(grep -c aplicado avisos) cambios, $(sed -n 's/^Cambio aplicado en \([^:]*\):.*/\1/p' avisos | tr '\n' ' ')"

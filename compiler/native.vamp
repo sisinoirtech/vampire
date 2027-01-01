@@ -3765,10 +3765,10 @@ struct Gen {
                 return v[0]
             }
             "own": return v[0]
-            "handler", "watcher": {
-                let id = self.core_id(if name == "watcher" { "on_tick" } else { "on_signal" })
+            "handler", "watcher", "keeper": {
+                let id = self.core_id(if name == "watcher" { "on_tick" } elif name == "keeper" { "keep_watch" } else { "on_signal" })
                 if not self.target.arm { return self.code_of(id) }
-                return self.code_of(self.receive(if name == "watcher" { "foto" } else { "aviso" }, id))
+                return self.code_of(self.receive("para_{name}", id))
             }
             "task": return self.code_of(self.core_id("task_ask"))
             "channel_use": return self.code_of(self.core_id("use_channel"))

@@ -3630,9 +3630,22 @@ fn connect() {
     set_shared(CHANGES, if m < 0 and m > -4096 { pages(4096) } else { m })
     native_system(9, native_shared(0) - 4096 + 0x3C000000, CHANGES_ROOM, 3, 0x4032, -1, 0)
     // En una Mac el código ya empezó en una memoria que se puede cambiar.
-    if native_mac() { return }
+    if native_mac() {
+        // Linux cierra este programa con la herramienta; aquí hay que fijarse.
+        let room = take(32)
+        native_set(room, 0)
+        native_set(room + 8, 200000000)
+        native_c(find_one("pthread_create"), room + 16, 0, native_keeper(), room)
+        return
+    }
     native_system(9, changes_code(), if native_arm() { 0x1C00000 } else { CHANGES_ROOM }, 7, 0x4032, -1, 0)
     native_system(10, CODE_AT, (shared(CODE_SIZE) + 4095) & -4096, 7, 0, 0, 0)
+}
+
+// En otro hilo: cuando la herramienta ya no está, se cierra.
+fn keep_watch(room: int) {
+    while native_system(110, 0, 0, 0, 0, 0, 0) != 1 { native_system(35, room, 0, 0, 0, 0, 0) }
+    native_system(231, 0, 0, 0, 0, 0, 0)
 }
 
 // Dónde está en la pila la primera de las funciones que cambian, si alguna está a

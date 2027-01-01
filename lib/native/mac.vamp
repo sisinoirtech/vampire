@@ -29,6 +29,7 @@ extern "System" {
     fn dup2(f: i32, to: i32) -> i32
     fn nanosleep(time: int, left: int) -> i32
     fn getpid() -> i32
+    fn getppid() -> i32
     fn fork() -> i32
     fn socket(family: i32, kind: i32, which: i32) -> i32
     fn connect(s: i32, to: int, size: u32) -> i32
@@ -297,6 +298,7 @@ pub fn system_call(what: int, a: int, b: int, c: int, d: int, e: int, f: int) ->
         91: told(fchmod(a, b))
         97: told(getrlimit(a, b))
         131: other_stack(a)
+        110: getppid()
         157: 0
         158: {
             native_set_here(b)
