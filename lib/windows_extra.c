@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int _CRT_MT = 1;
 void __mingw_raise_matherr(int a, const char *b, double c, double d, double e) { (void)a, (void)b, (void)c, (void)d, (void)e; }
@@ -17,3 +18,13 @@ unsigned long long strtoull(const char *s, char **end, int base) { return _strto
 #undef strdup
 char *strdup(const char *s) { return _strdup(s); }
 double nextafter(double a, double b) { return _nextafter(a, b); }
+/* A través de un puntero: si no, el compilador las junta y se llamaría a sí misma. */
+void sincos(double x, double *s, double *c) {
+    double (*volatile sine)(double) = sin, (*volatile cosine)(double) = cos;
+    *s = sine(x), *c = cosine(x);
+}
+void sincosf(float x, float *s, float *c) {
+    double a, b;
+    sincos(x, &a, &b);
+    *s = (float)a, *c = (float)b;
+}

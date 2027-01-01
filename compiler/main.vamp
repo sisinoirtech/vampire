@@ -161,7 +161,7 @@ fn compiled(path: text, bundled: bool, os: text) -> text or Error {
     if let made = files.modified(out) { if made > changed { return out } }
     var flags = ["-std=gnu11", "-w", "-O2", "-fno-strict-aliasing", "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-U_FORTIFY_SOURCE", "-mpopcnt"]
     // Los de Windows llevan también las piezas de apoyo de su compilador.
-    if os == "windows" { flags += ["-r", "-nostdlib", path, "{library()}/windows_extra.c", "-o", out, "-lmingwex", "-lgcc", "-lgcc_eh"] } else { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", out] }
+    if os == "windows" { flags += ["-U_UCRT", "-D__MSVCRT_VERSION__=0x600", "-r", "-nostdlib", path, "{library()}/windows_extra.c", "-o", out, "-lmingwex", "-lgcc", "-lgcc_eh"] } else { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", out] }
     let (code, why) = open(if os == HOST { if os == "windows" { "gcc" } else { "cc" } } else { "x86_64-w64-mingw32-gcc" }, flags)
     if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C, como `gcc`") }
     if code > 0 { return Error("{why}\n`{path}` no compila") }

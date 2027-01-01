@@ -358,9 +358,10 @@ pub fn new_thread(f: int, data: int) -> bool {
     return t != 0
 }
 
-// Dónde buscar lo que usa el código en C.
+// Dónde buscar lo que usa el código en C. La última es la más nueva de Windows, y solo
+// se usa para lo que le falta a la primera.
 pub fn find_in(name: int) -> int {
-    for library in ["msvcrt.dll", "kernel32.dll", "ws2_32.dll", "user32.dll", "shell32.dll", "advapi32.dll", "ole32.dll", "winmm.dll"] {
+    for library in ["msvcrt.dll", "kernel32.dll", "ws2_32.dll", "user32.dll", "shell32.dll", "advapi32.dll", "ole32.dll", "winmm.dll", "ucrtbase.dll"] {
         let c = core.to_c(library, "")
         let p = GetProcAddress(LoadLibraryA(c), name)
         core.free_c(c, library)
