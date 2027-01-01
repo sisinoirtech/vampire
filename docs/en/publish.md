@@ -19,7 +19,7 @@ The result goes into the `export` folder.
 | `android` | An `.apk`, and the `.aab` that Google Play asks for | Windows, Linux, macOS |
 | `ios` | An `.ipa` | Only a Mac with Xcode, as Apple requires |
 
-Without `--target` it uses the system you are on. To choose the processor, write `windows-arm64`, `linux-arm64`, `macos-x64` and so on.
+Without `--target` it uses the system you are on. `windows` and `linux` are for x64 processors, and `macos` is for Macs with an Apple chip. For another processor, write `windows-arm64`, `linux-arm64` or `macos-x64`.
 
 ## Describing your game
 
@@ -39,7 +39,9 @@ If a drawing or a sound is missing in the exported game, its folder is probably 
 
 ## Before the first time
 
-For Windows, Linux and macOS, one command is enough:
+For `windows`, `linux` and `macos` there is nothing to install, on any of the three systems.
+
+A C compiler is needed only for `macos-x64` and `windows-arm64`, or if your project has C files and you export to another system. Get it with:
 
 ```bash
 vampire setup

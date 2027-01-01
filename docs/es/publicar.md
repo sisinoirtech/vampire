@@ -19,7 +19,7 @@ El resultado queda en la carpeta `export`.
 | `android` | Un `.apk`, y el `.aab` que pide Google Play | Windows, Linux, macOS |
 | `ios` | Un `.ipa` | Solo una Mac con Xcode, porque Apple lo exige |
 
-Sin `--target` usa el sistema en que estás. Para elegir el procesador se escribe `windows-arm64`, `linux-arm64`, `macos-x64` y así.
+Sin `--target` usa el sistema en que estás. `windows` y `linux` son para procesadores x64, y `macos` para las Mac con chip de Apple. Para otro procesador se escribe `windows-arm64`, `linux-arm64` o `macos-x64`.
 
 ## Los datos de tu juego
 
@@ -39,7 +39,9 @@ Si en el juego exportado falta un dibujo o un sonido, seguramente su carpeta no 
 
 ## Antes de la primera vez
 
-Para Windows, Linux y macOS basta un comando:
+Para `windows`, `linux` y `macos` no hay que instalar nada, en ninguno de los tres sistemas.
+
+Hace falta un compilador de C solo para `macos-x64` y `windows-arm64`, o si tu proyecto tiene archivos en C y exportas a otro sistema. Se trae con:
 
 ```bash
 vampire setup

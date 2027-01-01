@@ -27,7 +27,8 @@ said=$(SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software vampire run ventana.vam
 echo "$said"
 [ "$said" = "Color(r: 10, g: 20, b: 30, a: 255)" ]
 cp ventana.vamp main.vamp
-# Para crear juegos de otros sistemas.
+# Los sistemas más comunes salen sin instalar nada más; para el resto, un compilador de C.
+vampire export --target windows-x64,linux-x64,linux-arm64,macos-arm64
 vampire setup
-vampire export --target windows-x64,linux-x64,linux-arm64,macos-arm64,macos-x64
+vampire export --target macos-x64
 ls export
