@@ -1,11 +1,12 @@
 ---
 use files, time, c
-import elf, native, registers, tool
+import machine, native, registers, tool
 ---
 
 // `vampire profile` y `vampire memory`: en qué se van el tiempo y la memoria.
 
 pub struct Program {
+    target: machine.Target
     code: list[byte]
     made: list[byte]
     funcs: list[(text, int)]
@@ -37,6 +38,7 @@ fn spots(all: list[(text, int)]) -> Spots {
 // Una foto: la función de más adentro primero. `.nombre` es algo que no está escrito en
 // Vampire.
 struct Camera {
+    target: machine.Target
     own: Spots
     outside: Spots
     frames: list[registers.Frame]
@@ -53,14 +55,18 @@ struct Camera {
 
     // Si es la dirección a la que vuelve una llamada.
     fn returns(self, word: int) -> bool {
-        if word < elf.CODE + 7 or word >= elf.CODE + self.size { return false }
-        let at = word - elf.CODE
+        if word < self.target.code() + 7 or word >= self.target.code() + self.size { return false }
+        let at = word - self.target.code()
+        if self.target.arm {
+            // bl, o blr.
+            return at % 4 == 0 and (int(self.code[at - 1]) >> 2 == 0x25 or int(self.code[at - 1]) == 0xD6 and int(self.code[at - 2]) == 0x3F)
+        }
         let b = int(self.code[at - 3])
         return int(self.code[at - 5]) == 0xE8 or int(self.code[at - 2]) == 0xFF or b == 0xFF or int(self.code[at - 4]) == 0xFF
     }
 
     fn name_outside(var self, at: int) -> text {
-        if at >= elf.CODE and at < elf.DATA {
+        if at >= self.target.code() and at < self.target.data() {
             let i = self.outside.find(at)
             return if i >= 0 { self.outside.names[i] } else { "?" }
         }
@@ -81,7 +87,7 @@ struct Camera {
 
     fn shot(var self, seen: list[int]) -> list[text] {
         var out: list[text] = []
-        var at = if seen[0] >= elf.CODE and seen[0] < elf.DATA { seen[0] - elf.CODE } else { -1 }
+        var at = if seen[0] >= self.target.code() and seen[0] < self.target.data() { seen[0] - self.target.code() } else { -1 }
         // Cuál es la palabra de más arriba de la pila.
         var k = 2
         if at < 0 or at >= self.size {
@@ -102,7 +108,7 @@ struct Camera {
                     if saved == -2 { break }
                     if saved >= 0 and k + saved / 8 < len(seen) and seen[k + saved / 8] > seen[1] { to = 2 + (seen[k + saved / 8] - seen[1] + self.frames[f].size) / 8 }
                     if to >= k and to < len(seen) and self.returns(seen[to]) {
-                        at = seen[to] - elf.CODE - 1
+                        at = seen[to] - self.target.code() - 1
                         k = to + 1
                         found = true
                     }
@@ -112,7 +118,7 @@ struct Camera {
             if not found {
                 while k < len(seen) and not self.returns(seen[k]) { k += 1 }
                 if k >= len(seen) { break }
-                at = seen[k] - elf.CODE - 1
+                at = seen[k] - self.target.code() - 1
                 k += 1
             }
         }
@@ -127,7 +133,7 @@ fn from_hex(t: text) -> int {
 }
 
 pub fn profile(p: Program, home: text, arguments: list[text]) -> int or Error {
-    var camera = Camera(own: spots(p.funcs), outside: spots(p.outside), frames: p.frames, starts: p.frames.map((f) => f.at), size: len(p.code), code: p.code, child: 0)
+    var camera = Camera(target: p.target, own: spots(p.funcs), outside: spots(p.outside), frames: p.frames, starts: p.frames.map((f) => f.at), size: len(p.code), code: p.code, child: 0)
     let start = time.now()
     camera.child = try tool.launch(p.made, home, arguments, false)
     if not tool.watch(camera.child) { return Error("el sistema no deja medir este programa") }

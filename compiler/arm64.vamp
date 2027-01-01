@@ -1,5 +1,5 @@
 ---
-import elf, machine, registers
+import machine, registers
 ---
 
 // Escribe el código para procesadores ARM de 64 bits: los de las Mac con chip de Apple,
@@ -13,7 +13,7 @@ import elf, machine, registers
 let ONE = 16
 let TWO = 17
 let THREE = 15
-let DATA = 27
+pub let DATA = 27
 let HERE = 28
 let LINK = 30
 // Según la instrucción, es la pila o un cero.
@@ -100,6 +100,8 @@ struct Rare {
 }
 
 pub struct Assembler {
+    // Dónde empiezan los datos.
+    data_at: int = 0
     frames: list[registers.Frame] = []
     code: list[byte] = []
     // Dónde empieza cada función; las llamadas por completar, y los lugares donde se
@@ -146,8 +148,8 @@ pub struct Assembler {
 
     fn number(var self, r: int, n: int) {
         // Una dirección de los datos, desde donde empiezan.
-        if n >= elf.DATA and n < elf.DATA + 0x1000000 {
-            self.add(r, DATA, n - elf.DATA)
+        if n >= self.data_at and n < self.data_at + 0x1000000 {
+            self.add(r, DATA, n - self.data_at)
             return
         }
         var zeros = 0
@@ -455,7 +457,7 @@ pub struct Assembler {
         if self.where[a] == registers.SLOT { return (SP, self.value[a] + n + self.base) }
         if self.where[a] == registers.CONSTANT {
             let at = self.value[a]
-            if at >= elf.DATA and at < elf.DATA + 0x1000000 { return (DATA, at - elf.DATA + n) }
+            if at >= self.data_at and at < self.data_at + 0x1000000 { return (DATA, at - self.data_at + n) }
         }
         return (self.use_(a, ONE), n)
     }
@@ -909,11 +911,9 @@ pub struct Assembler {
         for w in words { self.put(w) }
     }
 
-    // Lo primero que se ejecuta.
-    fn start(var self, main: int, mac: bool) {
-        // La pila como la dejó el sistema. En Mac, `main` recibe dónde están los
-        // argumentos, y antes de ellos está cuántos son.
-        if mac { self.add(0, 1, -8) } else { self.put(0x91000000 | SP << 5) }
+    // Lo primero que se ejecuta en Linux, con la pila como la dejó el sistema.
+    fn start(var self, main: int) {
+        self.put(0x91000000 | SP << 5)
         self.data_base()
         self.call(main)
     }
@@ -921,7 +921,7 @@ pub struct Assembler {
     // Anota dónde empiezan los datos.
     fn data_base(var self) {
         for k in 0..4 {
-            let part = elf.DATA >> k * 16 & 0xFFFF
+            let part = self.data_at >> k * 16 & 0xFFFF
             if k == 0 { self.put(0xD2800000 | part << 5 | DATA) } elif part != 0 { self.put(0xF2800000 | k << 21 | part << 5 | DATA) }
         }
         self.move(HERE, DATA)
@@ -945,8 +945,8 @@ pub struct Assembler {
                 self.write(80 + i * 8, FLOAT + i)
             }
             self.data_base()
-            self.memory(true, 8, TWO, DATA, -1, ask - elf.DATA)
-            self.memory(true, 8, 0, DATA, -1, ask + 8 - elf.DATA)
+            self.memory(true, 8, TWO, DATA, -1, ask - self.data_at)
+            self.memory(true, 8, 0, DATA, -1, ask + 8 - self.data_at)
             // Si todavía no está, el registro vale lo de antes.
             self.read(HERE, 8)
             self.put(0xB4000000 | 3 << 5 | TWO)

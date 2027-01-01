@@ -1,5 +1,5 @@
 ---
-import elf, machine, registers
+import machine, registers
 ---
 
 // Cambiar un programa mientras está abierto.
@@ -9,14 +9,8 @@ import elf, machine, registers
 // manda lo que cambió. La función vieja pasa a saltar a la nueva, y los valores
 // siguen donde estaban.
 
-// Dónde van los cambios en la memoria del programa. `core` usa los mismos lugares. En
-// ARM, una llamada llega a 128 MB: el código nuevo va cerca del otro.
-pub let DATA = 0x40000000
+// Cuánto lugar hay para los cambios. `core` usa el mismo.
 pub let ROOM = 0x4000000
-
-pub fn code_at(arm: bool) -> int { return if arm { 0x2200000 } else { 0x30000000 } }
-
-pub fn code_room(arm: bool) -> int { return if arm { 0x1C00000 } else { ROOM } }
 
 // Una función que está en el programa abierto.
 pub struct Known {
@@ -29,8 +23,8 @@ pub struct Known {
 pub struct Memory {
     open: bool = false
     // Dónde sigue lo que se agregue.
-    code: int = elf.CODE
-    data: int = elf.DATA
+    code: int = 0
+    data: int = 0
     // Cada dato fijo y cada función por su nombre, para que una versión nueva use
     // los mismos.
     places: dict[text, int] = []
@@ -54,6 +48,8 @@ pub struct Change {
     jumps: list[(int, int)] = []
     resets: list[int] = []
     words: list[(int, int)] = []
+    // Dónde quedó escrita una dirección del código: en Mac hay que corregirlas.
+    slides: list[int] = []
     // Las que no pueden estar a medio ejecutar.
     busy: list[(int, int)] = []
     names: list[text] = []
@@ -171,10 +167,12 @@ pub fn message(c: Change, frames: list[registers.Frame]) -> list[byte] {
     words.push(len(frames))
     for f in frames { words += [f.at, f.end, f.size, f.saved] }
     // Los trozos por copiar van al final.
-    let size = len(words) + 7 + 1 + len(c.words) * 2 + 1 + len(c.jumps) * 2 + 1 + len(c.resets)
+    let size = len(words) + 7 + 1 + len(c.words) * 2 + 1 + len(c.slides) + 1 + len(c.jumps) * 2 + 1 + len(c.resets)
     words += [2, c.code_at, size * 8, len(c.code), c.data_at, size * 8 + len(c.code), len(c.data)]
     words.push(len(c.words))
     for (at, n) in c.words { words += [at, n] }
+    words.push(len(c.slides))
+    for at in c.slides { words.push(at) }
     words.push(len(c.jumps))
     for (from, to) in c.jumps { words += [from, to] }
     words.push(len(c.resets))

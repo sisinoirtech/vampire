@@ -117,7 +117,7 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
                 if not bundled and files.exists("{folder(path)}{name}.c") { continue }
                 // Estas le hablan directo a Linux.
                 // Algunas tienen otra para Windows; si no, se usa la que está en C.
-                let here = if target.os == "windows" and LINUX.contains(name) { name + "_windows" } else { name }
+                let here = if target.os == "windows" and LINUX.contains(name) { name + "_windows" } elif target.os == "macos" and name == "network" { "network_mac" } else { name }
                 let to = "{LIBRARY}/native/{here}.vamp"
                 if name != "" and not known.contains(to) and files.exists("{lib}/native/{here}.vamp") {
                     known[to] = len(queue)

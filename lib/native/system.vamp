@@ -6,10 +6,10 @@ import core
 
 // La carpeta donde los programas guardan sus datos, o "" si no se sabe.
 pub fn sys_data_folder() -> text {
-    let data = core.env("XDG_DATA_HOME")
+    let data = if native_mac() { "" } else { core.env("XDG_DATA_HOME") }
     if data.starts_with("/") { return data }
     let home = core.env("HOME")
-    return if home == "" { "" } else { home + "/.local/share" }
+    return if home == "" { "" } elif native_mac() { home + "/Library/Application Support" } else { home + "/.local/share" }
 }
 
 // El idioma del equipo, como `es` o `es-CL`, o "" si no se sabe.

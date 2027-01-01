@@ -285,7 +285,7 @@ pub fn console_panic(why: text, at: text) { fail(at, why) }
 pub fn uncaught(e: int, at: text) { fail(at, native_own(native_get(e + 8))) }
 
 fn on_signal(sig: int, info: int) {
-    let at = native_get(info + 16)
+    let at = native_get(info + if native_mac() { 24 } else { 16 })
     let end = state(STACK_END)
     broken(state(IN_TASK) != 0 or end == 0 or at > end - 1048576 and at < end + 1048576)
 }
@@ -306,6 +306,15 @@ pub fn begin(stack: int) {
     if shared(C_TABLE) != 0 {
         find_c()
         if native_arm() and native_tasks() { share_places() }
+    }
+    if native_mac() {
+        // Un programa que solo estaba para abrirse una vez se borra solo.
+        let once = env("VAMPIRE_ONCE")
+        if once != "" {
+            let p = path_of(once)
+            native_system(87, p + HEAD, 0, 0, 0, 0, 0)
+            release_text(p)
+        }
     }
     if native_live() {
         set_shared(STACK_TOP, native_stack())
@@ -3060,6 +3069,7 @@ let CODE_SIZE = 18
 let STACK_TOP = 19
 // En ARM, con qué se encuentra lo propio de un hilo. El código que recibe lo que C
 // nos llama usa los mismos números.
+let MOVED = 28
 let PLACE_ASK = 24
 let PLACE_KEY = 25
 let PLACE_GIVE = 26
@@ -3235,10 +3245,17 @@ fn new_thread() -> bool {
     let place = new_place()
     if shared(C_TABLE) != 0 and not native_windows() {
         // Un hilo que también pueda usar las bibliotecas en C.
-        let room = take(16)
-        let fine = native_c(find_one("pthread_create"), room, 0, native_worker(), place) & 0xFFFFFFFF == 0
+        let room = take(80)
+        var how = 0
+        if native_mac() {
+            // Ahí un hilo tiene muy poca pila si no se pide más.
+            how = room + 16
+            native_c(find_one("pthread_attr_init"), how, 0, 0, 0)
+            native_c(find_one("pthread_attr_setstacksize"), how, 8388608, 0, 0)
+        }
+        let fine = native_c(find_one("pthread_create"), room, how, native_worker(), place) & 0xFFFFFFFF == 0
         if fine { native_c(find_one("pthread_detach"), native_get(room), 0, 0, 0) }
-        give(room, 16)
+        give(room, 80)
         return fine
     }
     if native_windows() { return native_new_thread(native_worker(), place) }
@@ -3512,7 +3529,7 @@ fn find_one(name: text) -> int {
     return p
 }
 
-fn look_for(name: int) -> int { return if native_windows() { native_find_in(name) } else { native_c(shared(C_FIND), 0, name, 0, 0) } }
+fn look_for(name: int) -> int { return if native_windows() { native_find_in(name) } else { native_c(shared(C_FIND), if native_mac() { -2 } else { 0 }, name, 0, 0) } }
 
 fn find_c() {
     let table = shared(C_TABLE)
@@ -3565,7 +3582,6 @@ pub fn fail_whole(at: text, n: int) { fail(at, "{native_ushr(n, 1) / 5}{n - nati
 // la pila de la última función que no dejó aplicarlo. Lo que sigue lo escribe `compiler/live.vamp`.
 
 let CODE_AT = 0x400000
-let CHANGES_DATA = 0x40000000
 let CHANGES_ROOM = 0x4000000
 
 fn changes_code() -> int { return if native_arm() { 0x2200000 } else { 0x30000000 } }
@@ -3576,8 +3592,10 @@ fn connect() {
     if f >= 0 { m = native_system(9, 0, CHANGES_ROOM, 3, 1, f, 0) }
     if native_windows() { m = native_shared_memory() }
     set_shared(CHANGES, if m < 0 and m > -4096 { pages(4096) } else { m })
+    native_system(9, native_shared(0) - 4096 + 0x3C000000, CHANGES_ROOM, 3, 0x4032, -1, 0)
+    // En una Mac el código ya empezó en una memoria que se puede cambiar.
+    if native_mac() { return }
     native_system(9, changes_code(), if native_arm() { 0x1C00000 } else { CHANGES_ROOM }, 7, 0x4032, -1, 0)
-    native_system(9, CHANGES_DATA, CHANGES_ROOM, 3, 0x4032, -1, 0)
     native_system(10, CODE_AT, (shared(CODE_SIZE) + 4095) & -4096, 7, 0, 0, 0)
 }
 
@@ -3600,18 +3618,24 @@ fn is_running(stack: int, code: int, busy: int, many: int, frames: int, count: i
         if saved == -2 { return found }
         if saved >= 0 { sp = native_get(sp + saved) }
         sp += native_get(f + 16)
-        at = native_get(sp)
+        at = native_get(sp) - moved_by()
         sp += 8
     }
     // En el medio hay código en C, que no dice cuánto ocupa: se mira todo lo que
     // queda.
     while sp < shared(STACK_TOP) {
-        let v = native_get(sp)
+        let v = native_get(sp) - moved_by()
         for i in 0..many { if v > native_get(busy + i * 16) and v < native_get(busy + i * 16 + 8) { found = sp } }
         sp += 8
     }
     return found
 }
+
+// Cuánto se corrió el código de donde dice el pedido. Solo pasa en una Mac.
+fn moved_by() -> int { return if native_mac() { shared(MOVED) } else { 0 } }
+
+// En una Mac, la memoria del código se puede escribir o ejecutar, pero no las dos cosas.
+fn open_code(now: bool) { if native_mac() { native_c(find_one("pthread_jit_write_protect_np"), if now { 0 } else { 1 }, 0, 0, 0) } }
 
 pub fn apply_change(stack: int, code: int) {
     // Los cambios los recibe el programa principal.
@@ -3623,7 +3647,8 @@ pub fn apply_change(stack: int, code: int) {
     let many = native_get(busy)
     let frames = busy + 8 + many * 16
     let count = native_get(frames)
-    let found = is_running(stack, code, busy + 8, many, frames + 8, count)
+    let by = moved_by()
+    let found = is_running(stack, code - by, busy + 8, many, frames + 8, count)
     if found != 0 {
         native_set(m + 8, found)
         return
@@ -3631,9 +3656,11 @@ pub fn apply_change(stack: int, code: int) {
     var p = frames + 8 + count * 32
     let copies = native_get(p)
     p += 8
+    open_code(true)
     for i in 0..copies {
-        copy(native_get(p), busy + native_get(p + 8), native_get(p + 16))
-        if i == 0 and native_get(p + 16) > 0 { native_fresh(native_get(p), native_get(p + 16)) }
+        let to = native_get(p) + if i == 0 { by } else { 0 }
+        copy(to, busy + native_get(p + 8), native_get(p + 16))
+        if i == 0 and native_get(p + 16) > 0 { native_fresh(to, native_get(p + 16)) }
         p += 24
     }
     let words = native_get(p)
@@ -3642,13 +3669,20 @@ pub fn apply_change(stack: int, code: int) {
         native_set(native_get(p), native_get(p + 8))
         p += 16
     }
+    let slides = native_get(p)
+    p += 8
+    for i in 0..slides {
+        let at = native_get(p + i * 8)
+        native_set(at, native_get(at) + by)
+    }
+    p += slides * 8
     let jumps = native_get(p)
     p += 8
     for i in 0..jumps {
         // Un salto: de una sola vez, por si otro hilo está entrando.
-        let from = native_get(p)
+        let from = native_get(p) + by
         if native_arm() {
-            native_set(from, 0x14000000 | (native_get(p + 8) - from >> 2 & 0x3FFFFFF) | native_get(from) & -4294967296)
+            native_set(from, 0x14000000 | (native_get(p + 8) + by - from >> 2 & 0x3FFFFFF) | native_get(from) & -4294967296)
             native_fresh(from, 4)
             p += 16
             continue
@@ -3657,6 +3691,7 @@ pub fn apply_change(stack: int, code: int) {
         native_set(from, 0xE9 | (gap & 0xFFFFFFFF) << 8 | native_get(from) & -1099511627776)
         p += 16
     }
+    open_code(false)
     let resets = native_get(p)
     p += 8
     for i in 0..resets {

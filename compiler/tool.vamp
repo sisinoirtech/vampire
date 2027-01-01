@@ -49,6 +49,7 @@ pub let HOST = host()
 
 fn host() -> text {
     when windows { return "windows" }
+    when macos { return "macos" }
     return "linux"
 }
 
@@ -165,7 +166,7 @@ pub fn output(program: text, arguments: list[text]) -> text or Error {
 pub fn cores() -> int { return max(parallel_cores(), 1) }
 
 fn parallel_cores() -> int {
-    let (code, told) = if HOST == "windows" { (0, variable("NUMBER_OF_PROCESSORS")) } else { open("nproc", []) }
+    let (code, told) = if HOST == "windows" { (0, variable("NUMBER_OF_PROCESSORS")) } elif HOST == "macos" { open("sysctl", ["-n", "hw.ncpu"]) } else { open("nproc", []) }
     return int(told.trim()) ?? 2
 }
 

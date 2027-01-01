@@ -1,5 +1,4 @@
 ---
-import elf
 ---
 
 // Une al programa las partes en C que usa, ya compiladas: los archivos `.o`. Lleva
@@ -32,9 +31,25 @@ struct Object {
     data: list[int]
     // Es de Windows, que guarda las cosas de otra forma.
     windows: bool = false
-    arm: bool = false
+    // De Mac. Ahí cada sección se parte por sus símbolos, para llevar solo lo que hace
+    // falta, y los arreglos de cada trozo ya están leídos.
+    mac: bool = false
     sections: list[Section] = []
     symbols: list[Symbol] = []
+    fixes: list[list[Spot]] = []
+}
+
+// En qué trozo de una sección está una dirección, y en qué parte de él.
+fn piece(firsts: list[int], cuts: list[list[int]], section: int, at: int) -> (int, int) {
+    let all = cuts[section]
+    var a = 0
+    var b = len(all)
+    while a < b {
+        let m = (a + b) / 2
+        if all[m] <= at { a = m + 1 } else { b = m }
+    }
+    let k = max(a - 1, 0)
+    return (firsts[section] + k, at - all[k])
 }
 
 // Lo que hay que escribir cuando ya se sabe dónde queda todo.
@@ -46,13 +61,25 @@ struct Spot {
     add: int
     object: int
     symbol: int
+    // En Mac: el que se resta, si hay, y cuántos bytes se escriben.
+    minus: int = -1
+    size: int = 8
 }
 
 pub struct Linker {
     code: list[byte]
     data: list[byte]
+    // Dónde quedan en la memoria.
+    code_at: int
+    data_at: int
     // El programa es para un procesador ARM.
     arm: bool = false
+    // Es para Mac: el código y los datos pueden quedar en cualquier lado, así que se
+    // anota dónde hay una dirección, para corregirla al empezar.
+    mac: bool = false
+    slides: list[int] = []
+    // Lo que se le pide al sistema, y puede no estar.
+    weak: dict[text, bool] = []
     // Lo que empieza en cero, después de los datos.
     empty: int = 0
     // Lo propio de cada hilo: el comienzo ya escrito, y cuánto ocupa todo.
@@ -79,6 +106,10 @@ pub struct Linker {
     fn add(var self, path: text, data: list[int]) {
         if len(data) > 20 and data[0] == 0x64 and data[1] == 0x86 {
             self.add_windows(path, data)
+            return
+        }
+        if self.mac {
+            self.add_mac(path, data)
             return
         }
         var o = Object(path: path, data: data)
@@ -166,6 +197,128 @@ pub struct Linker {
         self.objects.push(o)
     }
 
+    private fn add_mac(var self, path: text, data: list[int]) {
+        if len(data) < 32 or word(data, 0, 4) != 0xFEEDFACF or word(data, 4, 4) != 0x0100000C or word(data, 12, 4) != 1 {
+            self.problems.push("`{path}` no es código compilado para este sistema")
+            return
+        }
+        var o = Object(path: path, data: data, mac: true, sections: [Section(kind: 0, flags: 0, at: 0, size: 0, align: 1)], fixes: [[]])
+        // Las secciones como vienen, contadas desde uno.
+        var whole: list[(int, int, int, int, int, int, int)] = [(0, 0, 0, 0, 0, 0, 0)]
+        var symbols = 0
+        var many = 0
+        var strings = 0
+        var p = 32
+        for i in 0..word(data, 16, 4) {
+            match word(data, p, 4) {
+                0x19: for k in 0..word(data, p + 64, 4) {
+                    let s = p + 72 + k * 80
+                    let segment = short_name(data, s + 16, 16)
+                    let flags = word(data, s + 64, 4)
+                    let gone = flags & 0x02000000 != 0 or segment == "__LD" or short_name(data, s, 16) == "__eh_frame"
+                    if flags & 255 == 9 { self.problems.push("`{path}` tiene código que se ejecuta antes de empezar, y eso no se puede usar") }
+                    let empty = flags & 255 == 1 or flags & 255 == 12
+                    whole.push((word(data, s + 32, 8), word(data, s + 40, 8), word(data, s + 48, 4), 1 << word(data, s + 52, 4), word(data, s + 56, 4), word(data, s + 60, 4), (if gone { 0 } else { 2 }) | (if flags & 0x80000400 != 0 { 4 } else { 0 }) | if empty { 8 } else { 0 }))
+                }
+                2: {
+                    symbols = word(data, p + 8, 4)
+                    many = word(data, p + 12, 4)
+                    strings = word(data, p + 16, 4)
+                }
+                else: {}
+            }
+            p += word(data, p + 4, 4)
+        }
+        // Dónde se parte cada una.
+        let splits = word(data, 24, 4) & 0x2000 != 0
+        var cuts: list[list[int]] = whole.map((s) => [s.0])
+        for i in 0..many {
+            let s = symbols + i * 16
+            let kind = data[s + 4]
+            if splits and kind & 0xE0 == 0 and kind & 14 == 14 and word(data, s + 6, 2) & 0x200 == 0 { cuts[data[s + 5]].push(word(data, s + 8, 8)) }
+        }
+        // De cada sección, el primer trozo y dónde empieza cada uno.
+        var firsts = [0]
+        for i in 1..len(whole) {
+            let (at, size, from, align, _, _, flags) = whole[i]
+            var clean: list[int] = []
+            for c in cuts[i].sorted() { if len(clean) == 0 or c > clean[len(clean) - 1] { clean.push(c) } }
+            cuts[i] = clean
+            firsts.push(len(o.sections))
+            for k, c in clean {
+                let end = if k + 1 < len(clean) { clean[k + 1] } else { at + size }
+                var near = align
+                while (c - at) % near != 0 { near /= 2 }
+                o.sections.push(Section(kind: if flags & 8 != 0 { 8 } else { 1 }, flags: flags & 6, at: from + c - at, size: end - c, align: near))
+                o.fixes.push([])
+            }
+        }
+        let n = len(self.objects)
+        for i in 0..many {
+            let s = symbols + i * 16
+            let name = string(data, strings + word(data, s, 4))
+            let kind = data[s + 4]
+            let about = word(data, s + 6, 2)
+            let value = word(data, s + 8, 8)
+            var made = Symbol(name: name, kind: 0, bind: if kind & 1 == 0 { 0 } elif about & 0xC0 != 0 { 2 } else { 1 }, section: 0, value: value, size: 0)
+            if kind & 0xE0 != 0 { made.name = "" } elif kind & 14 == 14 {
+                let (k, off) = piece(firsts, cuts, data[s + 5], value)
+                made.section = k
+                made.value = off
+            } elif kind & 14 == 2 { made.section = 0xFFF1 } elif value > 0 {
+                made.section = COMMON
+                made.size = value
+                made.value = 1 << (about >> 8 & 15)
+            }
+            o.symbols.push(made)
+            if made.bind == 0 or made.section == 0 or made.name == "" { continue }
+            if let old = self.known[name] {
+                let (a, b) = old
+                let weak = self.objects[a].symbols[b].bind == 2 or self.objects[a].symbols[b].section == COMMON
+                if weak { self.known[name] = (n, i) } elif made.bind != 2 and made.section != COMMON { self.problems.push("`{name}` está en `{self.objects[a].path}` y en `{path}`") }
+            } else { self.known[name] = (n, i) }
+        }
+        for i in 1..len(whole) {
+            let (at, size, from, _, fixes, count, flags) = whole[i]
+            if flags & 2 == 0 { continue }
+            var add = 0
+            var minus = -1
+            for k in 0..count {
+                let f = fixes + k * 8
+                let where_ = word(data, f, 4)
+                let info = word(data, f + 4, 4)
+                let kind = info >> 28
+                var symbol = info & 0xFFFFFF
+                if kind == 10 {
+                    add = if symbol >= 0x800000 { symbol - 0x1000000 } else { symbol }
+                    continue
+                }
+                if kind == 1 {
+                    minus = symbol
+                    continue
+                }
+                let size = 1 << (info >> 25 & 3)
+                if kind == 0 {
+                    // Lo que se suma está en el mismo lugar que hay que escribir.
+                    add = word(data, from + where_, size)
+                    if size == 4 and add >= 0x80000000 { add -= 0x100000000 }
+                }
+                if info >> 27 & 1 == 0 {
+                    // Solo dice la sección: la dirección es la que tenía en el archivo.
+                    let (to, off) = piece(firsts, cuts, symbol, add)
+                    symbol = len(o.symbols)
+                    o.symbols.push(Symbol(name: "", kind: 0, bind: 0, section: to, value: off, size: 0))
+                    add = 0
+                }
+                let (to, off) = piece(firsts, cuts, i, at + where_)
+                o.fixes[to].push(Spot(in_code: flags & 4 != 0, at: off, kind: kind, add: add, object: n, symbol: symbol, minus: minus, size: size))
+                add = 0
+                minus = -1
+            }
+        }
+        self.objects.push(o)
+    }
+
     // Dónde quedó cada función de C, en orden.
     fn functions(self) -> list[(text, int)] {
         var out: list[(text, int)] = []
@@ -173,7 +326,7 @@ pub struct Linker {
             for s in o.symbols {
                 if s.name == "" or s.section <= 0 or s.section >= len(o.sections) { continue }
                 let part = o.sections[s.section]
-                if part.place >= 0 and part.flags & 4 != 0 and not s.name.starts_with(".") { out.push((s.name, elf.CODE + part.place + s.value)) }
+                if part.place >= 0 and part.flags & 4 != 0 and not s.name.starts_with(".") { out.push((s.name, part.place + s.value)) }
             }
         }
         return out.sorted_by((f) => f.1)
@@ -182,9 +335,9 @@ pub struct Linker {
     // Pide una función de C. Entrega su dirección, o -1 si es del sistema: entonces
     // estará en el lugar que da `slot`.
     fn want(var self, name: text) -> int {
-        if let at = self.known[name] {
+        if let at = self.known[if self.mac { "_" + name } else { name }] {
             let (o, s) = at
-            return self.reach(o, s)
+            return self.settle(self.reach(o, s))
         }
         return -1
     }
@@ -199,7 +352,7 @@ pub struct Linker {
 
     private fn slot_only(var self, name: text) -> int {
         while len(self.data) % 8 != 0 { self.data.push(0) }
-        let at = elf.DATA + len(self.data)
+        let at = self.data_at + len(self.data)
         for i in 0..8 { self.data.push(0) }
         self.asked[name] = at
         return at
@@ -244,15 +397,15 @@ pub struct Linker {
             self.thread_size += s.size
         } elif s.kind == 8 { at = self.zero(s.size, s.align) } elif s.flags & 4 != 0 {
             while len(self.code) % s.align != 0 { self.code.push(204) }
-            at = elf.CODE + len(self.code)
+            at = self.code_at + len(self.code)
             for i in s.at..s.at + s.size { self.code.push(byte(self.objects[object].data[i])) }
         } else {
             while len(self.data) % s.align != 0 { self.data.push(0) }
-            at = elf.DATA + len(self.data)
+            at = self.data_at + len(self.data)
             for i in s.at..s.at + s.size { self.data.push(byte(self.objects[object].data[i])) }
         }
         self.objects[object].sections[section].place = at
-        if s.count > 0 { self.queue.push((object, section)) }
+        if s.count > 0 or self.objects[object].mac and len(self.objects[object].fixes[section]) > 0 { self.queue.push((object, section)) }
         return at
     }
 
@@ -261,6 +414,16 @@ pub struct Linker {
         while let (o, n) = self.queue.pop() {
             let s = self.objects[o].sections[n]
             let in_code = s.flags & 4 != 0
+            if self.objects[o].mac {
+                for f in self.objects[o].fixes[n] {
+                    var spot = f
+                    spot.at += s.place
+                    self.visit(spot)
+                    if f.minus >= 0 { let other = self.reach(o, f.minus) }
+                    self.spots.push(spot)
+                }
+                continue
+            }
             if self.objects[o].windows {
                 self.fixes_windows(o, s)
                 continue
@@ -312,20 +475,24 @@ pub struct Linker {
         let (o, n) = self.find(spot.object, spot.symbol)
         let s = self.objects[spot.object].symbols[spot.symbol]
         if o < 0 { if let at = self.given[s.name] { if not self.asked.contains(s.name) { self.set(false, self.slot_only(s.name), 8, at) } } }
-        let got = match spot.kind {
+        let got = if self.mac { spot.kind >= 5 } else { match spot.kind {
             9, 41, 42, 311, 312: true
             else: false
-        }
+        } }
         if o >= 0 {
             self.reach(o, n)
             if got and not self.slots.contains((o, n)) {
                 while len(self.data) % 8 != 0 { self.data.push(0) }
-                self.slots[(o, n)] = elf.DATA + len(self.data)
+                self.slots[(o, n)] = self.data_at + len(self.data)
                 for i in 0..8 { self.data.push(0) }
             }
             return
         }
-        if s.bind == 2 or self.given.contains(s.name) { return }
+        if self.given.contains(s.name) { return }
+        if s.bind == 2 {
+            if not self.mac { return }
+            self.weak[s.name] = true
+        }
         if s.name.starts_with("__imp_") {
             // En Windows, el lugar donde está la dirección de una función.
             let name = s.name.byte_slice(6, s.name.byte_count())
@@ -334,17 +501,17 @@ pub struct Linker {
                 self.reach(a, b)
                 if not self.slots.contains(own) {
                     while len(self.data) % 8 != 0 { self.data.push(0) }
-                    self.slots[own] = elf.DATA + len(self.data)
+                    self.slots[own] = self.data_at + len(self.data)
                     for i in 0..8 { self.data.push(0) }
                 }
             } else { let at = self.slot(name) }
             return
         }
         let at = self.slot(s.name)
-        if got or self.stubs.contains(s.name) { return }
+        if got or self.stubs.contains(s.name) or self.mac and spot.kind == 0 { return }
         // Un salto a la dirección que se busque al empezar: jmp [rip + lugar].
         while len(self.code) % 8 != 0 { self.code.push(204) }
-        let here = elf.CODE + len(self.code)
+        let here = self.code_at + len(self.code)
         self.stubs[s.name] = here
         if self.arm {
             // adrp x16; ldr x17, [x16, lugar]; br x17
@@ -359,7 +526,7 @@ pub struct Linker {
     }
 
     // Lo que empieza en cero va después de los datos.
-    fn settle(self, at: int) -> int { return if at >= ZERO { at - ZERO + elf.DATA + (len(self.data) + 63) / 64 * 64 } else { at } }
+    fn settle(self, at: int) -> int { return if at >= ZERO { at - ZERO + self.data_at + (len(self.data) + 63) / 64 * 64 } else { at } }
 
     // Escribe las direcciones, cuando ya no se agrega nada.
     fn finish(var self) {
@@ -367,6 +534,7 @@ pub struct Linker {
         for key, at in self.slots {
             let (o, n) = key
             self.set(false, at, 8, self.settle(self.reach(o, n)))
+            if self.mac { self.slides.push(at) }
         }
         for spot in self.spots {
             let (o, n) = self.find(spot.object, spot.symbol)
@@ -377,6 +545,11 @@ pub struct Linker {
                 to = self.asked[name] ?? 0
                 if let own = self.known[name] { to = self.slots[own] ?? to }
             } elif s.bind != 2 { to = self.given[s.name] ?? self.stubs[s.name] ?? 0 }
+            if self.mac {
+                let slot = if o >= 0 { self.slots[(o, n)] ?? 0 } else { self.asked[s.name] ?? 0 }
+                if not self.fix_mac(spot, if spot.kind >= 5 { slot } else { to }, o < 0 and spot.kind == 0) { self.problems.push("`{self.objects[spot.object].path}` usa un enlace que no se conoce: {spot.kind}") }
+                continue
+            }
             if self.arm {
                 let slot = if o >= 0 { self.slots[(o, n)] ?? 0 } else { self.asked[s.name] ?? 0 }
                 // Lo propio de un hilo empieza 64 bytes después de donde apunta su registro.
@@ -402,6 +575,41 @@ pub struct Linker {
         }
         // Así todo ocupa lo mismo que se prometió.
         while len(self.data) % 64 != 0 { self.data.push(0) }
+    }
+
+    private fn fix_mac(var self, spot: Spot, given: int, asked: bool) -> bool {
+        let to = given + spot.add
+        match spot.kind {
+            0: {
+                if spot.minus >= 0 {
+                    self.set(spot.in_code, spot.at, spot.size, to - self.settle(self.reach(spot.object, spot.minus)))
+                    return true
+                }
+                // La dirección de algo del sistema escrita en los datos.
+                if asked or spot.size != 8 or spot.in_code { return false }
+                self.set(false, spot.at, 8, to)
+                self.slides.push(spot.at)
+            }
+            2: self.mix(spot, 0, to - spot.at >> 2 & 0x3FFFFFF)
+            3, 5: {
+                let pages = (to >> 12) - (spot.at >> 12)
+                self.mix(spot, 29, pages & 3)
+                self.mix(spot, 5, pages >> 2 & 0x7FFFF)
+            }
+            4, 6: {
+                // Depende de la instrucción: las que leen cuentan de a lo que leen.
+                let at = spot.at - self.code_at
+                let high = int(self.code[at + 3])
+                var shift = 0
+                if high & 0x3B == 0x39 {
+                    shift = high >> 6
+                    if shift == 0 and high & 4 != 0 and int(self.code[at + 2]) & 0x80 != 0 { shift = 4 }
+                }
+                self.mix(spot, 10, (to & 4095) >> shift)
+            }
+            else: return false
+        }
+        return true
     }
 
     // En ARM, la dirección va repartida dentro de las instrucciones.
@@ -434,7 +642,7 @@ pub struct Linker {
     // Pone `n` en un lugar de una instrucción, que está en cero.
     private fn mix(var self, spot: Spot, shift: int, n: int) {
         for i in 0..4 {
-            let at = if spot.in_code { spot.at - elf.CODE + i } else { spot.at - elf.DATA + i }
+            let at = if spot.in_code { spot.at - self.code_at + i } else { spot.at - self.data_at + i }
             let b = n << shift >> i * 8 & 255
             if spot.in_code { self.code[at] = byte(int(self.code[at]) | b) } else { self.data[at] = byte(int(self.data[at]) | b) }
         }
@@ -443,7 +651,7 @@ pub struct Linker {
     private fn set(var self, in_code: bool, at: int, size: int, n: int) {
         for i in 0..size {
             let b = byte(n >> i * 8 & 255)
-            if in_code { self.code[at - elf.CODE + i] = b } else { self.data[at - elf.DATA + i] = b }
+            if in_code { self.code[at - self.code_at + i] = b } else { self.data[at - self.data_at + i] = b }
         }
     }
 }
@@ -460,10 +668,10 @@ pub fn word(data: list[int], at: int, size: int) -> int {
     return n
 }
 
-// Un nombre de hasta ocho letras, en su lugar.
-fn short_name(data: list[int], at: int) -> text {
+// Un nombre corto, en su lugar.
+fn short_name(data: list[int], at: int, most: int = 8) -> text {
     var n = 0
-    while n < 8 and data[at + n] != 0 { n += 1 }
+    while n < most and data[at + n] != 0 { n += 1 }
     return data.slice(at, at + n).to_text()
 }
 

@@ -1,0 +1,322 @@
+---
+use c
+import arm64, machine
+---
+
+// Arma un programa para Mac: un archivo Mach-O, firmado como lo pide el sistema.
+//
+// Una Mac pone el programa en cualquier lugar de la memoria. El código en C y sus datos
+// van con él, pero lo de Vampire espera sus datos siempre en el mismo lugar: al empezar
+// se copian ahí, y se corrige cada dirección que dependa de dónde quedó el programa.
+
+extern "hash.c" {
+    fn hash_pages(data: list[byte], step: int) -> text
+}
+
+let PAGE = 0x4000
+let START = 0x100000000
+// Dónde van los datos de Vampire antes de copiarlos, y los de C.
+let FIXED = 0x104000000
+pub let DATA = 0x108000000
+
+pub struct Parts {
+    target: machine.Target
+    code: list[byte]
+    // Cuánto de ese código es de Vampire.
+    own: int
+    // Dónde empieza, contado desde el comienzo del código.
+    entry: int
+    // Los datos de Vampire, y cuánto lugar ocupan con lo que empieza en cero.
+    given: list[byte]
+    // Los de C, y cuántos ceros siguen.
+    data: list[byte]
+    empty: int
+    // Lo que se le pide al sistema, dónde va su dirección, y si puede no estar.
+    imports: list[(text, int, bool)]
+    // De lo anterior, qué lugares hay que copiar a los datos de Vampire.
+    copies: list[(int, int)]
+    // Dónde hay una dirección del código de Vampire; de lo de C, en los datos de
+    // Vampire; y de lo de C, en los de C.
+    own_slides: list[int]
+    c_slides: list[int]
+    slides: list[int]
+    libraries: list[text]
+    // Para `vampire live`: el código tiene que poder cambiar.
+    live: bool
+    // Dónde se anota cuánto se corrió cada código.
+    notes: int
+}
+
+// Los que usa el comienzo mismo.
+pub let NEEDS = ["_mmap", "_memcpy", "_abort", "_dlsym", "_dlopen", "_pthread_jit_write_protect_np", "_sys_icache_invalidate"]
+
+let SP = 31
+let SLIDE = 21
+let OWN = 22
+
+// Lo primero que se ejecuta.
+struct Start {
+    a: arm64.Assembler
+    slots: dict[text, int]
+
+    fn call(var self, name: text) {
+        self.a.number(16, self.slots[name] ?? 0)
+        self.a.three(0x8B000000, 16, 16, SLIDE)
+        self.a.memory(true, 8, 16, 16, -1, 0)
+        self.a.two(0xD63F0000, 0, 16)
+    }
+
+    // Suma lo que se corrió a cada dirección de una lista: `where_` corrige dónde está, y
+    // `by` lo que dice.
+    fn slide(var self, table: int, count: int, where_: int, by: int) {
+        if count == 0 { return }
+        self.a.number(9, table)
+        self.a.three(0x8B000000, 9, 9, SLIDE)
+        self.a.number(10, count)
+        let again = len(self.a.code)
+        // ldr x11, [x9], 8
+        self.a.put(0xF8408400 | 9 << 5 | 11)
+        if where_ >= 0 { self.a.three(0x8B000000, 11, 11, where_) }
+        self.a.memory(true, 8, 12, 11, -1, 0)
+        self.a.three(0x8B000000, 12, 12, by)
+        self.a.memory(false, 8, 12, 11, -1, 0)
+        self.a.put(0xF1000400 | 10 << 5 | 10)
+        self.a.put(0x54000001)
+        self.a.patch(len(self.a.code) - 4, again)
+    }
+
+    fn slide_copies(var self, table: int, count: int) {
+        if count == 0 { return }
+        self.a.number(9, table)
+        self.a.three(0x8B000000, 9, 9, SLIDE)
+        self.a.number(10, count)
+        let again = len(self.a.code)
+        // ldp x11, x12, [x9], 16
+        self.a.put(0xA8C00000 | 2 << 15 | 12 << 10 | 9 << 5 | 11)
+        self.a.three(0x8B000000, 12, 12, SLIDE)
+        self.a.memory(true, 8, 12, 12, -1, 0)
+        self.a.memory(false, 8, 12, 11, -1, 0)
+        self.a.put(0xF1000400 | 10 << 5 | 10)
+        self.a.put(0x54000001)
+        self.a.patch(len(self.a.code) - 4, again)
+    }
+}
+
+fn start(p: Parts, tables: list[int], at: int) -> list[byte] {
+    var s = Start(a: arm64.Assembler(data_at: p.target.data()), slots: [])
+    for (name, slot, weak) in p.imports { s.slots[name] = slot }
+    s.a.data_base()
+    s.a.move(19, 0)
+    s.a.move(20, 1)
+    // adr x21, aquí
+    let here = at + len(s.a.code)
+    s.a.put(0x10000000 | SLIDE)
+    s.a.number(9, here)
+    s.a.three(0xCB000000, SLIDE, SLIDE, 9)
+    for r, n in [p.target.data(), up(len(p.given) + 65536), 3, 0x1012, -1, 0] { s.a.number(r, n) }
+    s.call("_mmap")
+    s.a.three(0xEB000000, 31, 0, arm64.DATA)
+    let fine = s.a.skip(0)
+    s.call("_abort")
+    s.a.land(fine)
+    s.a.move(0, arm64.DATA)
+    s.a.number(1, FIXED)
+    s.a.three(0x8B000000, 1, 1, SLIDE)
+    s.a.number(2, len(p.given))
+    s.call("_memcpy")
+    if p.live {
+        for r, n in [START + 0x40000000, p.target.more_code() + p.target.more_room() - p.target.code(), 7, 0x1802, -1, 0] { s.a.number(r, n) }
+        s.call("_mmap")
+        s.a.move(23, 0)
+        s.a.number(0, 0)
+        s.call("_pthread_jit_write_protect_np")
+        s.a.move(0, 23)
+        s.a.number(1, p.target.code())
+        s.a.three(0x8B000000, 1, 1, SLIDE)
+        s.a.number(2, p.own)
+        s.call("_memcpy")
+        s.a.number(0, 1)
+        s.call("_pthread_jit_write_protect_np")
+        s.a.move(0, 23)
+        s.a.number(1, p.own)
+        s.call("_sys_icache_invalidate")
+        s.a.number(9, p.target.code())
+        s.a.three(0xCB000000, OWN, 23, 9)
+    } else { s.a.move(OWN, SLIDE) }
+    s.slide(tables[0], len(p.own_slides), -1, OWN)
+    s.slide(tables[1], len(p.c_slides), -1, SLIDE)
+    s.slide(tables[2], len(p.slides), SLIDE, SLIDE)
+    s.slide_copies(tables[3], len(p.copies))
+    s.a.memory(false, 8, SLIDE, arm64.DATA, -1, p.notes - p.target.data())
+    s.a.memory(false, 8, OWN, arm64.DATA, -1, p.notes + 8 - p.target.data())
+    // Como en Linux: cuántos argumentos son, y después dónde está cada uno.
+    s.a.memory(false, 8, 19, 20, -1, -8)
+    s.a.add(0, 20, -8)
+    s.a.data_base()
+    s.a.number(16, p.target.code() + p.entry)
+    s.a.three(0x8B000000, 16, 16, OWN)
+    s.a.two(0xD63F0000, 0, 16)
+    return s.a.code
+}
+
+pub fn build(p: Parts) -> list[byte] {
+    var fixed = Blob(out: p.given)
+    fixed.align(16)
+    var tables: list[int] = []
+    for t in [p.own_slides, p.c_slides, p.slides] {
+        tables.push(FIXED + len(fixed.out))
+        for n in t { fixed.number(n, 8) }
+    }
+    tables.push(FIXED + len(fixed.out))
+    for (to, from) in p.copies {
+        fixed.number(to, 8)
+        fixed.number(from, 8)
+    }
+    var code = p.code
+    while len(code) % 16 != 0 { code.push(0) }
+    let entry = PAGE + len(code)
+    code += start(p, tables, START + entry)
+
+    let fixed_at = PAGE + up(len(code))
+    let data_at = fixed_at + up(len(fixed.out))
+    let last_at = data_at + up(len(p.data))
+    let last = DATA + up(len(p.data) + p.empty)
+
+    var bind = Blob()
+    // Se busca en todas las bibliotecas abiertas. Cada uno es una dirección.
+    bind.number(0x3E, 1)
+    bind.number(0x51, 1)
+    for (name, at, weak) in p.imports {
+        bind.number(0x73, 1)
+        bind.small_steps(at - DATA)
+        bind.number(0x40 | if weak { 1 } else { 0 }, 1)
+        bind.words(name)
+        bind.number(0x90, 1)
+    }
+    bind.number(0, 1)
+    bind.align(8)
+    // Ni nombres ni nada más: solo un texto vacío.
+    let names_at = last_at + len(bind.out)
+    bind.number(0, 8)
+    bind.align(16)
+    let sign_at = last_at + len(bind.out)
+    let pages = (sign_at + 4095) / 4096
+    let sign_size = 20 + 88 + 8 + pages * 32
+
+    var c = Blob()
+    c.segment("__PAGEZERO", 0, START, 0, 0, 0, [])
+    c.segment("__TEXT", START, fixed_at, 0, fixed_at, 5, [("__text", START + PAGE, len(code), PAGE, 0x80000400)])
+    c.segment("__VAMPIRE", FIXED, up(len(fixed.out)), fixed_at, up(len(fixed.out)), 1, [])
+    c.segment("__DATA", DATA, up(len(p.data) + p.empty), data_at, up(len(p.data)), 3, [("__data", DATA, len(p.data), data_at, 0)])
+    c.segment("__LINKEDIT", last, up(sign_at + sign_size - last_at), last_at, sign_at + sign_size - last_at, 1, [])
+    c.numbers([0x80000022, 48, 0, 0, last_at, names_at - last_at, 0, 0, 0, 0, 0, 0])
+    c.numbers([2, 24, names_at, 0, names_at, 8])
+    c.numbers([11, 80])
+    for i in 0..18 { c.number(0, 4) }
+    c.named(14, [12], "/usr/lib/dyld")
+    // Un número que distingue un programa de otro.
+    c.numbers([0x1B, 24, len(code) * 1000003 & 0xFFFFFFFF, entry, len(p.given), sign_at])
+    c.numbers([0x32, 24, 1, 0x000B0000, 0x000E0000, 0])
+    c.numbers([0x80000028, 24, entry, 0, 0, 0])
+    for l in p.libraries { c.named(12, [24, 2, 0x10000, 0x10000], l) }
+    c.numbers([0x1D, 16, sign_at, sign_size])
+
+    var f = Blob()
+    f.numbers([0xFEEDFACF, 0x0100000C, 0, 2, 13 + len(p.libraries), len(c.out), 0x200085, 0])
+    f.out += c.out
+    f.reach(PAGE)
+    f.out += code
+    f.reach(fixed_at)
+    f.out += fixed.out
+    f.reach(data_at)
+    f.out += p.data
+    f.reach(last_at)
+    f.out += bind.out
+    f.sign(sign_at, pages, sign_size, fixed_at)
+    return f.out
+}
+
+fn up(n: int) -> int { return (n + PAGE - 1) / PAGE * PAGE }
+
+struct Blob {
+    out: list[byte] = []
+
+    fn number(var self, n: int, size: int) { for i in 0..size { self.out.push(byte(n >> i * 8 & 255)) } }
+
+    fn numbers(var self, all: list[int]) { for n in all { self.number(n, 4) } }
+
+    // Al revés: primero lo más grande. Así va la firma.
+    fn big(var self, n: int, size: int) { for i in size - 1..=0 step -1 { self.out.push(byte(n >> i * 8 & 255)) } }
+
+    fn words(var self, t: text) {
+        for b in t.bytes() { self.out.push(byte(b)) }
+        self.out.push(0)
+    }
+
+    // Un nombre de dieciséis letras.
+    fn short(var self, t: text) {
+        let size = len(self.out) + 16
+        self.words(t)
+        while len(self.out) < size { self.out.push(0) }
+    }
+
+    fn align(var self, n: int) { while len(self.out) % n != 0 { self.out.push(0) } }
+
+    fn reach(var self, n: int) { while len(self.out) < n { self.out.push(0) } }
+
+    // De a siete bits.
+    fn small_steps(var self, n: int) {
+        var left = n
+        while left > 127 {
+            self.number(left & 127 | 128, 1)
+            left >>= 7
+        }
+        self.number(left, 1)
+    }
+
+    fn segment(var self, name: text, at: int, room: int, from: int, size: int, flags: int, sections: list[(text, int, int, int, int)]) {
+        self.numbers([0x19, 72 + len(sections) * 80])
+        self.short(name)
+        for n in [at, room, from, size] { self.number(n, 8) }
+        self.numbers([flags, flags, len(sections), 0])
+        for (own, where_, much, place, kind) in sections {
+            self.short(own)
+            self.short(name)
+            self.number(where_, 8)
+            self.number(much, 8)
+            self.numbers([place, 4, 0, 0, kind, 0, 0, 0])
+        }
+    }
+
+    // Una orden con un nombre al final.
+    fn named(var self, kind: int, all: list[int], name: text) {
+        let size = (8 + len(all) * 4 + name.byte_count() + 8) & -8
+        let end = len(self.out) + size
+        self.numbers([kind, size])
+        self.numbers(all)
+        self.words(name)
+        self.reach(end)
+    }
+
+    // La firma: un resumen de cada 4096 bytes de todo lo anterior.
+    fn sign(var self, size: int, pages: int, whole: int, text_size: int) {
+        var hashes: list[byte] = []
+        var all = ""
+        unsafe { all = hash_pages(self.out, 4096) }
+        for k in 0..pages * 32 { hashes.push(byte(digit(all.byte_at(k * 2)) * 16 + digit(all.byte_at(k * 2 + 1)))) }
+        for n in [0xFADE0CC0, whole, 1, 0, 20, 0xFADE0C02, whole - 20, 0x20400, 0x20002, 96, 88, 0, pages, size] { self.big(n, 4) }
+        self.big(32, 1)
+        self.big(2, 1)
+        self.big(0, 1)
+        self.big(12, 1)
+        for i in 0..4 { self.big(0, 4) }
+        self.big(0, 8)
+        self.big(0, 8)
+        self.big(text_size, 8)
+        self.big(1, 8)
+        self.words("vampire")
+        self.out += hashes
+    }
+}
+
+fn digit(b: int) -> int { return if b >= 97 { b - 87 } else { b - 48 } }

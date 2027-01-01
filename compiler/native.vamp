@@ -1,5 +1,6 @@
 ---
-import ast, arm64, body, decls, diag, elf, link, live, machine, pe, promote, registers, typed, uses, x64
+use c
+import arm64, ast, body, decls, diag, elf, link, live, machine, macho, pe, promote, registers, typed, uses, x64
 ---
 
 // Traduce el programa revisado a código del procesador, sin pasar por otro
@@ -21,6 +22,8 @@ pub struct Output {
     wants: list[(text, int, text)]
     links: list[(text, int)]
     target: machine.Target = machine.Target()
+    // Dónde hay una dirección del código.
+    slides: list[int] = []
     // En Windows: si no abre una consola, y su ícono en varios tamaños.
     windowed: bool = false
     icons: list[(int, list[byte])] = []
@@ -155,9 +158,11 @@ pub fn join(o: Output, objects: list[(text, list[int])], libraries: list[text]) 
 // También entrega dónde quedó cada función de C.
 pub fn joined(o: Output, objects: list[(text, list[int])], libraries: list[text]) -> (list[byte], list[(text, int)]) or Error {
     if len(o.wants) == 0 and o.target.os == "linux" { return (elf.build(o.code, o.data, 0, o.entry, none, o.target.arm), []) }
+    if o.target.os == "macos" { return join_mac(o, objects, libraries) }
     let windows = o.target.os == "windows"
-    var l = link.Linker(arm: o.target.arm, code: o.code, data: o.data)
-    l.given["vp_crash"] = elf.DATA + SHARED + 12 * 8
+    let base = o.target.data()
+    var l = link.Linker(code_at: o.target.code(), data_at: base, arm: o.target.arm, code: o.code, data: o.data)
+    l.given["vp_crash"] = base + SHARED + 12 * 8
     for (path, data) in objects { l.add(path, data) }
     var found: list[(int, int)] = []
     var brought: list[pe.Import] = []
@@ -172,7 +177,7 @@ pub fn joined(o: Output, objects: list[(text, list[int])], libraries: list[text]
     let size = 8 + len(l.imports) * 16
     var table = [len(l.imports)]
     for (name, at) in l.imports {
-        table += [elf.DATA + list + size + names.byte_count(), at]
+        table += [base + list + size + names.byte_count(), at]
         names += name + "\n"
     }
     while len(l.data) < list { l.data.push(0) }
@@ -180,7 +185,7 @@ pub fn joined(o: Output, objects: list[(text, list[int])], libraries: list[text]
     for b in names.bytes() { l.data.push(if b == 10 { 0 } else { byte(b) }) }
     // Sin C, en Windows no hay nada que buscar.
     let uses_c = len(objects) > 0 or len(l.imports) > 0
-    for (at, n) in [(SHARED + 11 * 8, if uses_c { elf.DATA + list } else { 0 })] + found.map((x) => (x.0 - elf.DATA, x.1)) { for i in 0..8 { l.data[at + i] = byte(n >> i * 8 & 255) } }
+    for (at, n) in [(SHARED + 11 * 8, if uses_c { base + list } else { 0 })] + found.map((x) => (x.0 - base, x.1)) { for i in 0..8 { l.data[at + i] = byte(n >> i * 8 & 255) } }
     var first = 0
     var size_of = 0
     if windows { (l.data, first, size_of) = pe.imports(l.data, brought) }
@@ -188,20 +193,68 @@ pub fn joined(o: Output, objects: list[(text, list[int])], libraries: list[text]
     if len(l.problems) > 0 { return Error("no se pudo unir el código en C: {l.problems.join("; ")}") }
     let inside = l.functions()
     if windows { return (pe.build(l.code, l.data, l.empty, o.entry, first, size_of, o.windowed, o.icons), inside) }
-    return (elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(arm: o.target.arm, libraries: libraries, finders: [("dlsym", elf.DATA + SHARED + 13 * 8), ("dlopen", elf.DATA + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size), o.target.arm), inside)
+    return (elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(arm: o.target.arm, libraries: libraries, finders: [("dlsym", base + SHARED + 13 * 8), ("dlopen", base + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size), o.target.arm), inside)
 }
 
 // Con `memory`, el programa se podrá cambiar mientras está abierto. Si ya lo está,
 // entrega el cambio que hay que hacerle.
+fn join_mac(o: Output, objects: list[(text, list[int])], libraries: list[text]) -> (list[byte], list[(text, int)]) or Error {
+    let base = o.target.data()
+    var l = link.Linker(code: o.code, data: [], code_at: o.target.code(), data_at: macho.DATA, arm: true, mac: true)
+    l.given["_vp_crash"] = base + SHARED + 12 * 8
+    for (path, data) in objects { l.add(path, data) }
+    for name in macho.NEEDS { let at = l.slot(name) }
+    var found: list[(int, int)] = []
+    var copies = [(base + SHARED + 13 * 8, l.slot("_dlsym")), (base + SHARED + 14 * 8, l.slot("_dlopen"))]
+    for (name, at, library) in o.wants {
+        let to = l.want(name)
+        if to >= 0 { found.push((at, to)) } else { copies.push((at, l.slot("_" + name))) }
+    }
+    l.run()
+    l.finish()
+    if len(l.problems) > 0 { return Error("no se pudo unir el código en C: {l.problems.join("; ")}") }
+    var given = o.data
+    while len(given) % 8 != 0 { given.push(0) }
+    // Aquí siempre hay con qué buscar funciones del sistema; la lista va vacía, porque las
+    // pone el sistema mismo.
+    let table = len(given)
+    for i in 0..8 { given.push(0) }
+    for (at, n) in found + [(base + SHARED + 11 * 8, base + table)] { for i in 0..8 { given[at - base + i] = byte(n >> i * 8 & 255) } }
+    let made = macho.build(macho.Parts(
+        target: o.target,
+        code: l.code,
+        own: len(o.code),
+        entry: o.entry,
+        given: given,
+        data: l.data,
+        empty: l.empty,
+        imports: l.imports.map((i) => (i.0, i.1, l.weak.contains(i.0))),
+        copies: copies,
+        own_slides: o.slides,
+        c_slides: found.map((f) => f.0),
+        slides: l.slides,
+        libraries: libraries,
+        live: o.memory.open,
+        notes: base + SHARED + 27 * 8,
+    ))
+    return (made, l.functions())
+}
+
 pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool, memory: live.Memory? = none, target: machine.Target = machine.Target(), watch: Watch = Watch.Nothing) -> Output {
     let windows = target.os == "windows"
     var g = Gen(b: b, p: p, sources: sources, target: target, windows: windows, layered: target.layer() != "", watch: watch)
     g.a.windows = windows
+    g.code_at = target.code()
+    g.base = target.data()
+    g.data_at = g.base
+    g.arm.data_at = g.base
     if let m = memory {
         g.live = true
         g.mem = m
-        g.code_at = m.code
-        g.data_at = m.data
+        if m.open {
+            g.code_at = m.code
+            g.data_at = m.data
+        }
     }
     return g.program(tests)
 }
@@ -276,8 +329,10 @@ struct Gen {
     mem: live.Memory = live.Memory()
     change: live.Change = live.Change()
     // Dónde van el código y los datos.
-    code_at: int = elf.CODE
-    data_at: int = elf.DATA
+    code_at: int = 0
+    data_at: int = 0
+    // Donde empiezan los datos.
+    base: int = 0
     // De cada función: un nombre que no cambia, y el que se muestra.
     keys: list[text] = []
     who: list[text] = []
@@ -314,8 +369,10 @@ struct Gen {
         // Lo primero que se ejecuta: dónde están los argumentos, y a empezar.
         var entry = len(self.a.code)
         if self.target.arm {
-            entry = len(self.arm.code)
-            self.arm.start(start, self.target.os == "macos")
+            if self.target.os == "macos" { entry = self.arm.starts[start] } else {
+                entry = len(self.arm.code)
+                self.arm.start(start)
+            }
             self.arm.finish()
             self.a.code = self.arm.code
             self.a.starts = self.arm.starts
@@ -327,12 +384,12 @@ struct Gen {
         }
         for (at, id) in self.fixes { self.set_word(at, self.code_at + self.a.starts[id]) }
         if not self.mem.open {
-            self.set_word(elf.DATA + SHARED + 7 * 8, self.own_size + if self.live { MORE_OWN } else { 0 })
-            self.set_word(elf.DATA + SHARED + 18 * 8, len(self.a.code))
+            self.set_word(self.base + SHARED + 7 * 8, self.own_size + if self.live { MORE_OWN } else { 0 })
+            self.set_word(self.base + SHARED + 18 * 8, len(self.a.code))
         }
         if self.live { self.remember() }
         let names = self.names.map((n) => (n.0, self.a.starts[n.1]))
-        return Output(code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, target: self.target, missing: self.missing, diags: self.diags, funcs: names, frames: self.a.frames, memory: self.mem, change: self.change)
+        return Output(slides: self.fixes.map((f) => f.0), code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, target: self.target, missing: self.missing, diags: self.diags, funcs: names, frames: self.a.frames, memory: self.mem, change: self.change)
     }
 
     fn start(var self, tests: bool) -> int {
@@ -398,7 +455,7 @@ struct Gen {
     // En ARM, lo que C llama para llegar a la función `to`, o a la que traiga.
     fn receive(var self, name: text, to: int) -> int {
         let (id, missing) = self.piece(name)
-        if missing { self.arm.from_c(id, to, if self.tasks { elf.DATA + SHARED + 24 * 8 } else { 0 }) }
+        if missing { self.arm.from_c(id, to, if self.tasks { self.base + SHARED + 24 * 8 } else { 0 }) }
         self.piece_done(id, missing)
         return id
     }
@@ -564,6 +621,7 @@ struct Gen {
         if let k = self.mem.funcs["main"] { first = k.at }
         for f in self.a.frames { self.mem.frames.push(registers.Frame(at: f.at + self.code_at, end: f.end + self.code_at, size: f.size, saved: if f.at + self.code_at == first { -2 } else { f.saved })) }
         self.change.code = self.a.code
+        if self.target.os == "macos" and len(self.fixes) > 0 { self.change.slides = self.fixes.map((f) => f.0) }
         self.change.data = self.data
         self.change.code_at = self.code_at
         self.change.data_at = self.data_at
@@ -573,11 +631,11 @@ struct Gen {
         if self.mem.open {
             self.mem.code += len(self.a.code) + 15 & -16
             self.mem.data += len(self.data) + 15 & -16
-            if self.mem.code > live.code_at(self.target.arm) + live.code_room(self.target.arm) or self.mem.data > live.DATA + live.ROOM { self.must_reopen("ya hubo muchos cambios") }
+            if self.mem.code > self.target.more_code() + self.target.more_room() or self.mem.data > self.target.more_data() + live.ROOM { self.must_reopen("ya hubo muchos cambios") }
         } else {
             self.mem.own = self.own_size
-            self.mem.code = live.code_at(self.target.arm)
-            self.mem.data = live.DATA
+            self.mem.code = self.target.more_code()
+            self.mem.data = self.target.more_data()
             self.mem.open = true
         }
     }
@@ -593,7 +651,8 @@ struct Gen {
     fn func_id(var self, given: int, types: list[typed.Ty]) -> int {
         let i = self.instead[given] ?? given
         if let id = self.copies[(i, types)] { return id }
-        if self.p.funcs[i].external != none { if let to = self.ported[self.p.funcs[i].name] { return self.func_id(to, types) } }
+        // Lo que pide la capa del sistema es del sistema, aunque otra se llame igual.
+        if self.p.funcs[i].external != none and self.system[self.p.funcs[i].name] != i { if let to = self.ported[self.p.funcs[i].name] { return self.func_id(to, types) } }
         var key = ""
         if self.live {
             let f = self.p.funcs[i]
@@ -1988,7 +2047,7 @@ struct Gen {
     // En cada vuelta de un `while` se mira si hay un cambio para aplicar.
     fn take_change(var self) {
         let skip = self.label()
-        let m = self.get(self.number(elf.DATA + SHARED + 17 * 8), 0)
+        let m = self.get(self.number(self.base + SHARED + 17 * 8), 0)
         self.go_if(self.get(m, 0), machine.NE, self.number(1), skip)
         let stack = self.fresh(false)
         self.put(machine.Ins(op: machine.Op.Stack, d: stack))
@@ -2481,7 +2540,7 @@ struct Gen {
         self.put(machine.Ins(op: machine.Op.Move, d: d, a: self.plus(p, 8)))
         self.go_if(p, machine.NE, self.number(0), skip)
         // Estos lugares del comienzo de los datos nunca se usan.
-        self.put(machine.Ins(op: machine.Op.Move, d: d, a: self.number(elf.DATA + 8192)))
+        self.put(machine.Ins(op: machine.Op.Move, d: d, a: self.number(self.base + 8192)))
         self.here(skip)
         return At(base: d)
     }
@@ -3626,8 +3685,8 @@ struct Gen {
             "get_single": return self.unary(machine.Op.Double, self.load(typed.Ty.Float32, At(base: v[0])), true)
             "set": self.set(v[0], 0, v[1])
             "set_byte": self.put(machine.Ins(op: machine.Op.Store, a: v[0], b: v[1], w: 1))
-            "cell": return self.math(machine.Op.Add, if self.tasks { self.here_at(0) } else { self.number(elf.DATA) }, self.math(machine.Op.Shl, v[0], self.number(3)))
-            "shared": return self.math(machine.Op.Add, self.number(elf.DATA + SHARED), self.math(machine.Op.Shl, v[0], self.number(3)))
+            "cell": return self.math(machine.Op.Add, if self.tasks { self.here_at(0) } else { self.number(self.base) }, self.math(machine.Op.Shl, v[0], self.number(3)))
+            "shared": return self.math(machine.Op.Add, self.number(self.base + SHARED), self.math(machine.Op.Shl, v[0], self.number(3)))
             "live": return self.number(if self.live { 1 } else { 0 })
             "debug": return self.number(if self.watch == Watch.Steps { 1 } else { 0 })
             "measuring": return self.number(if self.watch == Watch.Memory { 1 } else { 0 })

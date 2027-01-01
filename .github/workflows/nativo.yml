@@ -1,7 +1,7 @@
 name: Nativo
 
 # El compilador que no pasa por C. Se construye desde cero, se construye a sí mismo, y
-# se prueba en Linux, con los dos procesadores, y en Windows.
+# se prueba en Linux, con los dos procesadores, en Windows y en Mac.
 on:
   push:
     branches: [main]
@@ -58,6 +58,40 @@ jobs:
         with:
           name: arm
           path: arm
+      - name: La herramienta para Mac
+        run: |
+          mkdir mac
+          ./vampire build compiler/main.vamp --target macos-arm64 -o mac/vampire
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: mac
+
+  mac:
+    needs: linux
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac
+          path: mac
+      - name: Se abre
+        run: |
+          echo "VAMPIRE_LIB=$PWD/lib" >> "$GITHUB_ENV"
+          chmod +x mac/vampire && codesign -v mac/vampire
+          mac/vampire version
+          VAMPIRE_LIB=$PWD/lib mac/vampire check compiler/main.vamp
+      - name: Se construye a sí misma
+        run: |
+          mac/vampire build compiler/main.vamp -o again
+          cmp mac/vampire again
+      - run: mac/vampire prepare
+      - run: mac/vampire run tests/native.vamp mac/vampire
+      - run: mac/vampire debug tests/tools/pasos.vamp < tests/tools/pasos.in | diff - tests/tools/pasos.out
+      - run: mac/vampire run tests/run/entrada.vamp < tests/run/entrada.in | diff - tests/run/entrada.out
+      - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do mac/vampire test $f | tail -1; done
 
   linux-arm:
     needs: linux

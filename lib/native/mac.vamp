@@ -1,0 +1,247 @@
+---
+import core
+---
+
+// Mac. `core` le pide las cosas al sistema con los números de Linux; aquí se hace lo
+// mismo con las funciones de macOS, y los errores vuelven con los números de Linux.
+
+extern "System" {
+    fn read(f: i32, to: int, size: int) -> int
+    fn write(f: i32, from: int, size: int) -> int
+    fn close(f: i32) -> i32
+    // Lo que no tiene un número fijo de valores va en la pila: los de relleno ocupan los
+    // registros.
+    fn open(path: int, flags: i32, a: int, b: int, c: int, d: int, e: int, g: int, mode: int) -> i32
+    fn fcntl(f: i32, what: i32, a: int, b: int, c: int, d: int, e: int, g: int, value: int) -> i32
+    fn stat(path: int, out: int) -> i32
+    fn fstat(f: i32, out: int) -> i32
+    fn poll(all: int, count: u32, ms: i32) -> i32
+    fn lseek(f: i32, by: int, from: i32) -> int
+    fn mmap(at: int, size: int, protect: i32, flags: i32, f: i32, from: int) -> int
+    fn mprotect(at: int, size: int, protect: i32) -> i32
+    fn munmap(at: int, size: int) -> i32
+    fn memcpy(to: int, from: int, size: int) -> int
+    fn sigaction(signal: i32, to: int, old: int) -> i32
+    fn sigaltstack(to: int, old: int) -> i32
+    fn isatty(f: i32) -> i32
+    fn pread(f: i32, to: int, size: int, from: int) -> int
+    fn dup2(f: i32, to: i32) -> i32
+    fn nanosleep(time: int, left: int) -> i32
+    fn getpid() -> i32
+    fn fork() -> i32
+    fn execve(path: int, words: int, given: int) -> i32
+    fn wait4(child: i32, status: int, options: i32, usage: int) -> i32
+    fn kill(child: i32, signal: i32) -> i32
+    fn ftruncate(f: i32, size: int) -> i32
+    fn getcwd(to: int, size: int) -> int
+    fn rename(from: int, to: int) -> i32
+    fn mkdir(path: int, mode: u32) -> i32
+    fn rmdir(path: int) -> i32
+    fn unlink(path: int) -> i32
+    fn chmod(path: int, mode: u32) -> i32
+    fn fchmod(f: i32, mode: u32) -> i32
+    fn getrlimit(what: i32, out: int) -> i32
+    fn sysconf(what: i32) -> int
+    fn clock_gettime(clock: u32, out: int) -> i32
+    fn pipe(out: int) -> i32
+    fn arc4random_buf(to: int, size: int)
+    fn _exit(code: i32)
+    fn __error() -> int
+    fn __getdirentries64(f: i32, to: int, size: int, place: int) -> int
+    fn __ulock_wait(what: u32, at: int, seen: int, time: u32) -> i32
+    fn __ulock_wake(what: u32, at: int, how: int) -> i32
+    fn _NSGetExecutablePath(to: int, size: int) -> i32
+}
+
+// Lo que respondió el sistema. -1 quiere decir que falló.
+fn told(n: int) -> int {
+    if n != -1 { return n }
+    let e = native_get(__error()) & 0xFFFFFFFF
+    return match e {
+        11: -35
+        35: -11
+        48: -98
+        60: -110
+        61: -111
+        62: -40
+        63: -36
+        66: -39
+        78: -38
+        else: -e
+    }
+}
+
+// Cómo abrir un archivo.
+fn how(given: int) -> int {
+    var out = given & 3
+    for (there, here) in [(0x40, 0x200), (0x80, 0x800), (0x200, 0x400), (0x400, 8), (0x800, 4), (0x10000, 0x100000), (0x80000, 0x1000000)] { if given & there != 0 { out = out | here } }
+    return out
+}
+
+// Sobre un archivo. Lo que importa va donde lo pone Linux.
+fn about(code: int, room: int, out: int) -> int {
+    if code == 0 {
+        native_set(out, native_get(room) & 0xFFFFFFFF)
+        native_set(out + 8, native_get(room + 8))
+        native_set(out + 24, native_get(room + 4) & 0xFFFF)
+        native_set(out + 48, native_get(room + 96))
+        native_set(out + 88, native_get(room + 48))
+        native_set(out + 96, native_get(room + 56))
+    }
+    let n = told(code)
+    core.give(room, 160)
+    return n
+}
+
+fn map(at: int, size: int, protect: int, given: int, f: int, from: int) -> int { return told(mmap(at, size, protect, given & 0x13 | if given & 0x20 != 0 { 0x1000 } else { 0 }, f, from)) }
+
+// Un trozo más grande, con lo mismo adentro.
+fn grow(p: int, old: int, size: int) -> int {
+    let q = map(0, size, 3, 0x22, -1, 0)
+    if q < 0 and q > -4096 { return q }
+    memcpy(q, p, min(old, size))
+    munmap(p, old)
+    return q
+}
+
+// Lo que hay en una carpeta. Aquí el nombre empieza dos bytes más adelante.
+fn entries(f: int, to: int, size: int) -> int {
+    let place = core.take(16)
+    let n = told(__getdirentries64(f, to, size, place))
+    core.give(place, 16)
+    var at = 0
+    while at < n {
+        let p = to + at
+        let all = native_get_byte(p + 16) + native_get_byte(p + 17) * 256
+        native_set_byte(p + 18, native_get_byte(p + 20))
+        for i in 19..all - 2 { native_set_byte(p + i, native_get_byte(p + i + 2)) }
+        if all == 0 { break }
+        at += all
+    }
+    return n
+}
+
+// Una señal: los números y el orden cambian.
+fn on(signal: int, given: int) -> int {
+    let room = core.take(16)
+    native_set(room, native_get(given))
+    // En la pila aparte, y con lo que pasó.
+    native_set(room + 8, 0x41 << 32)
+    let n = told(sigaction(if signal == 7 { 10 } else { signal }, room, 0))
+    core.give(room, 16)
+    return n
+}
+
+fn other_stack(given: int) -> int {
+    let room = core.take(32)
+    native_set(room, native_get(given))
+    native_set(room + 8, native_get(given + 16))
+    native_set(room + 16, 0)
+    let n = told(sigaltstack(room, 0))
+    core.give(room, 32)
+    return n
+}
+
+// Un bit por cada procesador.
+fn processors(size: int, out: int) -> int {
+    let n = min(max(sysconf(58), 1), size * 8)
+    for i in 0..size { native_set_byte(out + i, 0) }
+    for i in 0..n { native_set_byte(out + i / 8, native_get_byte(out + i / 8) | 1 << i % 8) }
+    return size
+}
+
+// Dos puntas de un conducto, que se cierran solas en el programa que se abra.
+fn both(out: int, flags: int) -> int {
+    let n = told(pipe(out))
+    if n == 0 and flags & 0x80000 != 0 { for i in 0..2 { fcntl(native_get(out) >> i * 32 & 0xFFFFFFFF, 2, 0, 0, 0, 0, 0, 0, 1) } }
+    return n
+}
+
+// A dónde apunta un enlace. Solo se pregunta por el programa mismo.
+fn itself(out: int, size: int) -> int {
+    let room = core.take(16)
+    native_set(room, size)
+    let bad = _NSGetExecutablePath(out, room) != 0
+    core.give(room, 16)
+    if bad { return -36 }
+    var n = 0
+    while n < size and native_get_byte(out + n) != 0 { n += 1 }
+    return n
+}
+
+fn door(at: int, what: int, n: int) -> int {
+    if what & 127 == 0 { return told(__ulock_wait(1, at, n, 0)) }
+    return told(__ulock_wake(if n > 1 { 0x101 } else { 1 }, at, 0))
+}
+
+fn folder_now(out: int, size: int) -> int {
+    if getcwd(out, size) == 0 { return told(-1) }
+    var n = 0
+    while native_get_byte(out + n) != 0 { n += 1 }
+    return n + 1
+}
+
+pub fn system_call(what: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return match what {
+        0: told(read(a, b, c))
+        1: told(write(a, b, c))
+        2: told(open(a, how(b), 0, 0, 0, 0, 0, 0, c))
+        3: told(close(a))
+        4: {
+            let room = core.take(160)
+            about(stat(a, room), room, b)
+        }
+        5: {
+            let room = core.take(160)
+            about(fstat(a, room), room, b)
+        }
+        7: told(poll(a, b, c))
+        8: told(lseek(a, b, c))
+        9: map(a, b, c, d, e, f)
+        10: told(mprotect(a, b, c))
+        11: told(munmap(a, b))
+        13: on(a, b)
+        // Solo se pregunta si es una consola.
+        16: if isatty(a) == 1 { 0 } else { -25 }
+        17: told(pread(a, b, c, d))
+        25: grow(a, b, c)
+        33: told(dup2(a, b))
+        35: told(nanosleep(a, b))
+        39: getpid()
+        57: told(fork())
+        59: told(execve(a, b, c))
+        61: told(wait4(a, b, c & 3, d))
+        62: told(kill(a, b))
+        72: told(fcntl(a, b, 0, 0, 0, 0, 0, 0, if b == 4 { how(c) } else { c }))
+        77: told(ftruncate(a, b))
+        79: folder_now(a, b)
+        82: told(rename(a, b))
+        83: told(mkdir(a, b))
+        84: told(rmdir(a))
+        87: told(unlink(a))
+        89: itself(b, c)
+        90: told(chmod(a, b))
+        91: told(fchmod(a, b))
+        97: told(getrlimit(a, b))
+        131: other_stack(a)
+        157: 0
+        158: {
+            native_set_here(b)
+            0
+        }
+        202: door(a, b, c)
+        204: processors(b, c)
+        217: entries(a, b, c)
+        228: told(clock_gettime(if a == 1 { 8 } else { a }, b))
+        231: {
+            _exit(a)
+            0
+        }
+        293: both(a, b)
+        318: {
+            arc4random_buf(a, b)
+            b
+        }
+        else: -38
+    }
+}

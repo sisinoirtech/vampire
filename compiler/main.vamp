@@ -138,6 +138,7 @@ fn objects(o: native.Output, sources: list[diag.Source]) -> list[(text, list[int
         seen.push(path)
         out.push((name, try files.read_bytes(try compiled(path, bundled, o.target))))
     }
+    if o.target.os == "macos" and len(out) > 0 { out.push(("mac_extra.c", try files.read_bytes(try compiled("{tool.library()}/mac_extra.c", true, o.target)))) }
     return out
 }
 
@@ -158,15 +159,18 @@ fn compiled(path: text, bundled: bool, to: machine.Target) -> text or Error {
     var fresh = ""
     unsafe { fresh = "{out}-{proc_number()}" }
     var flags = ["-std=gnu11", "-w", "-O2", "-fno-strict-aliasing", "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-U_FORTIFY_SOURCE"]
-    flags.push(if to.arm { "-mno-outline-atomics" } else { "-mpopcnt" })
+    let mac = to.os == "macos"
+    if mac { flags += ["-femulated-tls", "-c", path, "-o", fresh] }
+    flags.push(if mac { "-Wno-unused-command-line-argument" } elif to.arm { "-mno-outline-atomics" } else { "-mpopcnt" })
     // Los de Windows llevan también las piezas de apoyo de su compilador.
-    if windows { flags += ["-U_UCRT", "-D__MSVCRT_VERSION__=0x600", "-r", "-nostdlib", path, "{tool.library()}/windows_extra.c", "-o", fresh, "-lmingwex", "-lgcc", "-lgcc_eh"] } else { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", fresh] }
+    if windows { flags += ["-U_UCRT", "-D__MSVCRT_VERSION__=0x600", "-r", "-nostdlib", path, "{tool.library()}/windows_extra.c", "-o", fresh, "-lmingwex", "-lgcc", "-lgcc_eh"] } elif not mac { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", fresh] }
     var program = compiler_for(to)
     // Sin un compilador en el equipo, sirve el que trajo `vampire setup`.
     if program == "" or program == "cc" and tool.in_path("cc") == none { if let z = others.zig() {
         program = z
         flags = ["cc", "-fno-sanitize=undefined", "--target={if to.arm { "aarch64" } else { "x86_64" }}-{if to.os == "macos" { "macos.11.0" } else { "linux-gnu" }}"] + flags
     } }
+    if mac and program == "cc" { flags = ["-target", "arm64-apple-macos11.0"] + flags }
     let (code, why) = tool.open(program, flags)
     if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C: {if windows { "instala `gcc`, por ejemplo con MSYS2" } else { "instala `gcc`, o usa `vampire setup`" }}") }
     if code > 0 { return Error("{why}\n`{path}` no compila") }
@@ -186,7 +190,7 @@ fn prepare(target: machine.Target) -> none or Error {
     let lib = tool.library()
     let to = "{lib}/objects/{target.name()}"
     try files.make_folder(to)
-    for f in (try files.list(lib)).filter((f) => f.ends_with(".c") and f != "windows_extra.c").sorted() {
+    for f in (try files.list(lib)).filter((f) => f.ends_with(".c") and f != "windows_extra.c" and (f != "mac_extra.c" or target.os == "macos")).sorted() {
         let made = try compiled("{lib}/{f}", false, target)
         try files.copy(made, "{to}/{f.byte_slice(0, f.byte_count() - 2)}.o")
     }
@@ -207,6 +211,7 @@ fn newest(where: text) -> float or Error {
 // Las bibliotecas del sistema que usa un programa, con el nombre con que se buscan.
 fn libraries(o: native.Output) -> list[text] or Error {
     if o.target.os == "windows" { return [] }
+    if o.target.os == "macos" { return mac_libraries(o) }
     let family = if o.target.arm { "aarch64-linux-gnu" } else { "x86_64-linux-gnu" }
     var out = ["libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0"]
     for (name, file) in o.links {
@@ -217,6 +222,18 @@ fn libraries(o: native.Output) -> list[text] or Error {
             if found == "" and files.exists(path) { found = link.soname(try files.read_bytes(path)) }
         }
         if found == "" { return Error("no se encontró la biblioteca `{name}`; instala su paquete de desarrollo") }
+        if not out.contains(found) { out.push(found) }
+    }
+    return out
+}
+
+fn mac_libraries(o: native.Output) -> list[text] or Error {
+    var out = ["/usr/lib/libSystem.B.dylib"]
+    for (name, file) in o.links {
+        if name.ends_with(".c") or ["c", "m", "dl", "pthread", "System"].contains(name) { continue }
+        var found = ""
+        for where in ["/opt/homebrew/lib", "/usr/local/lib"] { if found == "" and files.exists("{where}/lib{name}.dylib") { found = "{where}/lib{name}.dylib" } }
+        if found == "" { return Error("no se encontró la biblioteca `{name}`; instálala, por ejemplo con Homebrew") }
         if not out.contains(found) { out.push(found) }
     }
     return out
@@ -594,7 +611,7 @@ fn watched(file: text, watch: native.Watch) -> measure.Program or Error {
         if len(o.diags) == 0 {
             if len(o.missing) > 0 { return Error("esto todavía no funciona aquí: {o.missing.sorted().join(", ")}") }
             let (made, outside) = try native.joined(o, try objects(o, p.sources), try libraries(o))
-            return measure.Program(code: o.code, made: made, funcs: o.funcs, frames: o.frames, outside: outside)
+            return measure.Program(target: o.target, code: o.code, made: made, funcs: o.funcs, frames: o.frames, outside: outside)
         }
     }
     tool.leave(1)

@@ -1,6 +1,7 @@
 /* Huellas de datos: SHA-256, SHA-1, MD5 y CRC-32. */
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -172,4 +173,21 @@ const char *hash_slow(const int64_t *key, int64_t key_len, const int64_t *salt, 
     }
     free(k), free(s), free(first);
     return hex(out, 32);
+}
+
+/* El SHA-256 de cada tramo de `step` bytes, uno detrás de otro. */
+const char *hash_pages(const uint8_t *data, int64_t len, int64_t step) {
+    static char *text;
+    free(text);
+    text = malloc((size_t)(len / step * 64 + 65));
+    char *to = text;
+    for (int64_t at = 0; at < len; at += step) {
+        uint8_t out[32];
+        State s = start(0);
+        feed(&s, data + at, (size_t)(len - at < step ? len - at : step));
+        finish(&s, out, 32);
+        for (int i = 0; i < 32; i++) to += sprintf(to, "%02x", out[i]);
+    }
+    *to = 0;
+    return text;
 }

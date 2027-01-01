@@ -210,3 +210,87 @@ pub fn hash_slow(key: list[int], salt: list[int], rounds: int) -> text {
     }
     return hex(out)
 }
+
+// El SHA-256 de cada tramo de `step` bytes, uno detrás de otro. Así se firma un programa
+// para Mac, que es mucho para hacerlo de a un byte.
+pub fn hash_pages(data: list[byte], step: int) -> text {
+    let from = native_hold(data) + 24
+    let w = core.take(1536)
+    let k = w + 512
+    let h = w + 1024
+    let last = w + 1152
+    for i, n in K256 { native_set(k + i * 8, n) }
+    let out = core.text_room(len(data) / step * 64 + 64)
+    var size = 0
+    var at = 0
+    while at < len(data) {
+        let many = min(step, len(data) - at)
+        for i, n in [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19] { native_set(h + i * 8, n) }
+        var i = 0
+        while i + 64 <= many {
+            block_256(from + at + i, w, k, h)
+            i += 64
+        }
+        // Lo que queda, un bit, ceros y el largo.
+        for b in 0..16 { native_set(last + b * 8, 0) }
+        core.copy(last, from + at + i, many - i)
+        native_set_byte(last + many - i, 0x80)
+        let end = if many - i < 56 { 64 } else { 128 }
+        for b in 0..8 { native_set_byte(last + end - 1 - b, many * 8 >> b * 8 & 255) }
+        block_256(last, w, k, h)
+        if end == 128 { block_256(last + 64, w, k, h) }
+        for b in 0..64 {
+            let n = native_get(h + b / 8 * 8) >> 28 - b % 8 * 4 & 15
+            native_set_byte(out + 24 + size, if n < 10 { 48 + n } else { 87 + n })
+            size += 1
+        }
+        at += many
+    }
+    native_set(out + 8, size)
+    core.give(w, 1536)
+    return native_own(out)
+}
+
+fn block_256(from: int, w: int, k: int, h: int) {
+    for i in 0..8 {
+        let n = native_get(from + i * 8)
+        native_set(w + i * 16, (n & 255) << 24 | (n >> 8 & 255) << 16 | (n >> 16 & 255) << 8 | n >> 24 & 255)
+        native_set(w + i * 16 + 8, (n >> 32 & 255) << 24 | (n >> 40 & 255) << 16 | (n >> 48 & 255) << 8 | n >> 56 & 255)
+    }
+    for i in 16..64 {
+        // Con el número repetido arriba, girarlo es solo correrlo.
+        let a = native_get(w + i * 8 - 120) | native_get(w + i * 8 - 120) << 32
+        let b = native_get(w + i * 8 - 16) | native_get(w + i * 8 - 16) << 32
+        native_set(w + i * 8, native_get(w + i * 8 - 128) + native_get(w + i * 8 - 56) + ((a >> 7 ^ a >> 18 ^ a >> 3 & 0x1FFFFFFF) & M) + ((b >> 17 ^ b >> 19 ^ b >> 10 & 0x3FFFFF) & M) & M)
+    }
+    var a = native_get(h)
+    var b = native_get(h + 8)
+    var c = native_get(h + 16)
+    var d = native_get(h + 24)
+    var e = native_get(h + 32)
+    var f = native_get(h + 40)
+    var g = native_get(h + 48)
+    var z = native_get(h + 56)
+    for i in 0..64 {
+        let x = e | e << 32
+        let y = a | a << 32
+        let t = z + ((x >> 6 ^ x >> 11 ^ x >> 25) & M) + (g ^ e & (f ^ g)) + native_get(k + i * 8) + native_get(w + i * 8)
+        let u = ((y >> 2 ^ y >> 13 ^ y >> 22) & M) + (a & b | c & (a | b))
+        z = g
+        g = f
+        f = e
+        e = d + t & M
+        d = c
+        c = b
+        b = a
+        a = t + u & M
+    }
+    native_set(h, native_get(h) + a & M)
+    native_set(h + 8, native_get(h + 8) + b & M)
+    native_set(h + 16, native_get(h + 16) + c & M)
+    native_set(h + 24, native_get(h + 24) + d & M)
+    native_set(h + 32, native_get(h + 32) + e & M)
+    native_set(h + 40, native_get(h + 40) + f & M)
+    native_set(h + 48, native_get(h + 48) + g & M)
+    native_set(h + 56, native_get(h + 56) + z & M)
+}

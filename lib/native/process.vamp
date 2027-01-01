@@ -22,6 +22,15 @@ let MEMORY = 208
 let SHARED = 209
 let SHARED_AT = 210
 
+// En Mac, el archivo donde quedó.
+let HELD = 4
+
+// Un archivo que no usa nadie más.
+fn spare_path() -> text {
+    let folder = core.env("TMPDIR")
+    return "{if folder == "" { "/tmp" } else { folder }}/vampire-{proc_number()}-{int(core.time_now() * 1e6) ?? 0}"
+}
+
 pub fn proc_start() { core.set_note(WORDS, "") }
 
 pub fn proc_word(word: text) { core.set_note(WORDS, core.note(WORDS) + word + zero()) }
@@ -67,8 +76,9 @@ fn become(where: list[int], words: list[int], end: int) {
     var given = core.env_list()
     let home = core.note(HOME)
     let more = core.note(VARIABLES).split(zero()).filter((v) => v != "")
-    if home != "" or len(more) > 0 {
+    if home != "" or len(more) > 0 or native_mac() and core.note(HELD) != "" {
         var all = more.map((v) => core.path_of(v) + 24)
+        if native_mac() and core.note(HELD) != "" { all.push(core.path_of("VAMPIRE_ONCE=" + core.note(HELD)) + 24) }
         if home != "" { all.push(core.path_of("VAMPIRE_DIR=" + home) + 24) }
         if core.state(SHARED) > 0 { all.push(core.path_of("VAMPIRE_LIVE={core.state(SHARED)}") + 24) }
         while native_get(given) != 0 {
@@ -76,6 +86,10 @@ fn become(where: list[int], words: list[int], end: int) {
             given += 8
         }
         given = native_hold(all + [0]) + 24
+    }
+    if native_mac() and core.note(HELD) != "" {
+        let p = core.path_of(core.note(HELD)) + 24
+        native_system(59, p, native_hold(words) + 24, given, 0, 0, 0)
     }
     let file = core.state(MEMORY)
     if file > 0 {
@@ -220,6 +234,13 @@ pub fn proc_save(path: text, data: list[byte]) -> text {
 
 // Deja un programa en la memoria, sin guardarlo: lo próximo que se abra es ese.
 pub fn proc_hold(data: list[byte]) -> bool {
+    if native_mac() {
+        // Una Mac solo abre programas que están en un archivo. Se borra al empezar.
+        let path = spare_path()
+        if proc_save(path, data) != "" { return false }
+        core.set_note(HELD, path)
+        return true
+    }
     let name = core.path_of("vampire")
     let f = native_system(319, name + 24, 1, 0, 0, 0, 0)
     core.release_text(name)
@@ -371,9 +392,19 @@ pub fn proc_look(child: int) -> int {
         signal = status >> 8 & 255
         native_system(101, 7, child, 0, if status >> 16 == 0 { signal } else { 0 }, 0, 0)
     }
-    native_system(101, 12, child, 0, room, 0, 0)
-    let at = native_get(room + 128)
-    let top = native_get(room + 152)
+    var at = 0
+    var top = 0
+    if native_arm() {
+        native_set(room, room + 16)
+        native_set(room + 8, 272)
+        native_system(101, 0x4204, child, 1, room, 0, 0)
+        at = native_get(room + 272)
+        top = native_get(room + 264)
+    } else {
+        native_system(101, 12, child, 0, room, 0, 0)
+        at = native_get(room + 128)
+        top = native_get(room + 152)
+    }
     let words = seen_room()
     native_set(room, words + 16)
     native_set(room + 8, 16384)
@@ -495,8 +526,12 @@ pub fn proc_kill(child: int) {
 
 // Un trozo de memoria que también verá el programa que se abra.
 pub fn proc_share(size: int) -> bool {
-    let name = core.path_of("cambios")
-    let f = native_system(319, name + 24, 0, 0, 0, 0, 0)
+    let name = core.path_of(if native_mac() { spare_path() } else { "cambios" })
+    var f = -1
+    if native_mac() {
+        f = native_system(2, name + 24, 0xC2, 384, 0, 0, 0)
+        native_system(87, name + 24, 0, 0, 0, 0, 0)
+    } else { f = native_system(319, name + 24, 0, 0, 0, 0, 0) }
     core.release_text(name)
     if f < 0 or native_system(77, f, size, 0, 0, 0, 0) < 0 { return false }
     let p = native_system(9, 0, size, 3, 1, f, 0)

@@ -12,14 +12,30 @@ pub struct Target {
     // escrito para Linux con x86-64, que no necesita ninguno.
     fn layer(self) -> text { return if self.os == "windows" { "windows" } elif self.os == "macos" { "mac" } elif self.arm { "linux_arm" } else { "" } }
 
+    // Dónde quedan el código y los datos en la memoria. Una Mac pone el código donde
+    // quiere, así que ahí es solo desde dónde se cuenta. Sus datos sí van siempre en el
+    // mismo lugar, que está lejos de todo lo demás.
+    fn code(self) -> int { return if self.os == "macos" { 0x100004000 } else { 0x400000 } }
+
+    fn data(self) -> int { return if self.os == "macos" { 0x24D61000000 } else { 0x4000000 } }
+
+    // Dónde van los cambios de `vampire live`. En ARM, una llamada llega a 128 MB: el
+    // código nuevo va cerca del otro.
+    fn more_code(self) -> int { return if self.arm { self.code() + 0x1E00000 } else { 0x30000000 } }
+
+    fn more_data(self) -> int { return self.data() + 0x3C000000 }
+
+    fn more_room(self) -> int { return if self.arm { 0x1C00000 } else { 0x4000000 } }
+
     // Como se nombran sus carpetas.
     fn name(self) -> text { return "{self.os}-{if self.arm { "arm64" } else { "x64" }}" }
 }
 
-// El que corresponde a un nombre: `windows`, o `linux-arm64`.
+// El que corresponde a un nombre: `windows`, o `linux-arm64`. De Mac, solo las que tienen
+// chip de Apple.
 pub fn target(name: text) -> Target? {
     for os in ["linux", "windows", "macos"] {
-        for cpu in ["", "-x64", "-arm64"] { if name == os + cpu { return Target(os: os, arm: cpu == "-arm64" or cpu == "" and os == "macos") } }
+        for cpu in ["", "-x64", "-arm64"] { if name == os + cpu and name != "macos-x64" and name != "windows-arm64" { return Target(os: os, arm: cpu == "-arm64" or cpu == "" and os == "macos") } }
     }
     return none
 }
