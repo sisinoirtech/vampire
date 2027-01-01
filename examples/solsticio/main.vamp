@@ -1,0 +1,202 @@
+---
+use files, args
+import foliage, geometry, image, math, mesh, mesh_tools, model3d, noise, post, random, recorder, render3d, window
+---
+
+// Solsticio
+//
+// Un juego de estrategia: una tribu levanta un círculo de piedras gigantes antes del
+// solsticio. En desarrollo: por ahora se ve el lugar, con todos trabajando.
+//
+//   vampire run
+
+let V = (x: float, y: float, z: float) => geometry.vec3(x, y, z)
+
+fn palo(a: geometry.Vec3, b: geometry.Vec3, r: float, c: window.Color, lados: int = 7) -> mesh.Mesh { return mesh.tube([a, b], r, lados).painted(c) }
+
+fn piedra(t: geometry.Vec3, semilla: int) -> mesh.Mesh {
+    let n = noise.from_seed(semilla)
+    let m = mesh_tools.subdivide(mesh_tools.bevel(mesh.box(t), 0.16), 2)
+    return m.deformed((p) => {
+        let k = n.layers3(p.x * 0.9, p.y * 0.9, p.z * 0.9, 3) - 0.5
+        let fino = 1.0 - 0.14 * (p.y / t.y + 0.5)
+        return V(p.x * fino, p.y, p.z * fino) + p.normalized() * k * 0.34
+    }).smooth()
+}
+
+struct Tropa {
+    modelo: model3d.Model
+    relieve: window.Image
+}
+struct Alguien {
+    tropa: int
+    lugar: geometry.Transform3D
+    clip: text
+    desde: float
+}
+fn gente(f: render3d.Frame, t: Tropa, en: geometry.Transform3D, clip: text, hora: float) -> render3d.Frame {
+    var q = f
+    let largo = (t.modelo.clips[clip] ?? model3d.Clip(name: "", length: 1, channels: [], bends: [])).length
+    for d in t.modelo.drawings(en, t.modelo.pose_at(clip, math.wrap(hora, 0, largo))) {
+        var m = d.material
+        m.normal_map = t.relieve
+        m.bump = 0.5
+        q.draw_posed(d.model, d.at, m, d.pose)
+    }
+    return q
+}
+
+molly {
+    var w = try render3d.open("vista", 1920, 1080)
+    var d = random.from_seed(11)
+    let n = noise.from_seed(4)
+    let centro = geometry.vec2(12.5, -4)
+    let pisado = (x: float, z: float) => {
+        let a = math.smoothstep(14, 7, geometry.vec2(x - centro.x, z - centro.y).length()) * 0.72
+        let b = math.smoothstep(13, 5, geometry.vec2((x + 14) * 0.8, z + 1).length()) * 0.95
+        let linea = abs(z - (9.6 - x * 0.12 + math.sin(x * 0.18) * 1.2))
+        let c = math.smoothstep(3.6, 1.0, linea) * math.smoothstep(-20, -13, x) * math.smoothstep(19, 12, x)
+        let e = math.smoothstep(2.6, 0.8, abs(x + 7.0 - math.sin(z * 0.3) * 1.2)) * math.smoothstep(12, 9, abs(z - 2)) * 0.9
+        return math.clamp(max(max(a, b), max(c, e)), 0, 1)
+    }
+    let bosque = (x: float, z: float) => math.smoothstep(0.46, 0.6, n.layers(x * 0.05 + 3, z * 0.05 + 9, 2) + math.smoothstep(-13, -24, z) * 0.35 + math.smoothstep(22, 32, abs(x)) * 0.3)
+    let alto = (x: float, z: float) => (n.layers(x * 0.035 + 7, z * 0.035, 3) - 0.5) * 3.4 * math.smoothstep(12, 34, geometry.vec2(x, z).length()) + (n.layers(x * 0.5, z * 0.5, 2) - 0.5) * 0.1
+    let suelo = try render3d.upload(mesh.terrain(140, 120, 280, alto).colored((p) => window.rgb(math.round(pisado(p.x, p.z) * 255), math.round(bosque(p.x, p.z) * 255), 128)))
+    let suave = (r: text) => image.load(r)
+    let tierra = render3d.Material(look: try render3d.look(try files.read("suelo.glsl")), textures: [try suave("arte/pasto_t.jpg"), try suave("arte/tierra.jpg")], roughness: 1)
+    let roca = render3d.Material(image: try suave("arte/roca.jpg"), normal_map: try suave("arte/roca_relieve.jpg"), world_tile: 0.24, roughness: 0.95, bump: 1.5)
+    let madera = render3d.Material(image: try suave("arte/tierra.jpg"), color: window.rgb(255, 240, 220), world_tile: 0.9, roughness: 0.9)
+    let liso = render3d.Material(roughness: 0.95)
+
+    var f = render3d.Frame(camera: render3d.Camera(target: V(0, 0, 0.5), angle: 0.36, far: 260).orbit(0, 0.76, 80), world: render3d.World(sun: V(0.62, -0.66, -0.34), sun_color: window.rgb(255, 226, 188), sun_power: 1.5, ambient: window.rgb(128, 140, 164), ground: window.rgb(96, 88, 70), sky: false))
+    f.world.shadow_distance = 130
+    f.draw(suelo, geometry.Transform3D(), tierra)
+    let en = (x: float, z: float) => V(x, alto(x, z), z)
+    let pone = (x: float, z: float, giro: float, k: float) => geometry.Transform3D(position: en(x, z), rotation: geometry.from_axis(V(0, 1, 0), giro), scale: V(k, k, k))
+
+    // ---- La aldea ----
+    let casa = try model3d.load("modelos/casa.glb")
+    let entero = render3d.Material(image: try suave("modelos/casa.jpg"), two_sided: true, roughness: 0.95)
+    let recorte = render3d.Material(image: try suave("modelos/casa.png"), cutout: 0.5, two_sided: true, roughness: 0.95)
+    for (x, z, k) in [(-14.5, -3.5, 1.0), (-25.0, 3.5, 0.5), (-22.5, -12.0, 0.56), (-4.2, -12.5, 0.5)] {
+        for q in casa.drawings(pone(x, z, 0, k), casa.rest()) {
+            // El cuerpo es la pieza grande; lo demás son las cosas de alrededor.
+            let cuerpo = q.model.id == casa.pieces[0].model.id and len(casa.pieces[0].mesh.points) > 1000 or q.model.id == casa.pieces[1].model.id and len(casa.pieces[1].mesh.points) > 1000
+            if cuerpo { f.draw_posed(q.model, q.at, entero, q.pose) } elif k > 0.9 { f.draw_posed(q.model, q.at, recorte, q.pose) }
+        }
+    }
+
+    // ---- Stonehenge ----
+    var pie: list[render3d.Model] = []
+    for i in 0..5 { pie.push(try render3d.upload(piedra(V(1.9, 4.3, 1.05), i + 3).moved(V(0, 2.0, 0)))) }
+    var dintel: list[render3d.Model] = []
+    for i in 0..3 { dintel.push(try render3d.upload(piedra(V(3.5, 0.8, 1.1), i + 20))) }
+    for i in 0..18 {
+        let a = float(i) / 18 * math.TAU
+        if i > 3 and i < 9 { continue }
+        let (x, z) = (centro.x + math.cos(a) * 8.6, centro.y + math.sin(a) * 8.6)
+        f.draw(pie[i % 5], pone(x, z, -a + math.PI / 2 + (d.float() - 0.5) * 0.1, 0.9 + d.float() * 0.08), roca)
+        if i != 3 and i != 17 and i != 12 {
+            let b = (float(i) + 0.5) / 18 * math.TAU
+            let (u, v) = (centro.x + math.cos(b) * 8.6, centro.y + math.sin(b) * 8.6)
+            f.draw(dintel[i % 3], geometry.Transform3D(position: en(u, v) + V(0, 4.15, 0), rotation: geometry.from_axis(V(0, 1, 0), -b + math.PI / 2), scale: V(0.92, 0.9, 1)), roca)
+        }
+    }
+    for i in 0..3 {
+        let a = -2.5 + float(i) * 0.95
+        let (x, z) = (centro.x + math.cos(a) * 4, centro.y + math.sin(a) * 4)
+        for s in [-1.0, 1.0] { f.draw(pie[(i * 2 + 1) % 5], pone(x - math.sin(a) * s * 1.35, z + math.cos(a) * s * 1.35, -a + math.PI / 2, 1.18), roca) }
+        f.draw(dintel[i], geometry.Transform3D(position: en(x, z) + V(0, 5.4, 0), rotation: geometry.from_axis(V(0, 1, 0), -a + math.PI / 2), scale: V(1.25, 1.1, 1.15)), roca)
+    }
+    for (x, z, a) in [(21.5, 7.5, 0.5), (18.2, 10.6, 1.4)] { f.draw(pie[3], geometry.Transform3D(position: en(x, z) + V(0, 0.45, 0), rotation: geometry.from_axis(V(0, 1, 0), a) * geometry.from_axis(V(1, 0, 0), math.PI / 2)), roca) }
+
+    // ---- La piedra que arrastran ----
+    let va = geometry.vec2(1, -0.1).normalized()
+    let px = -4.5
+    let pz = 10.2
+    let giro = math.atan2(-va.x, -va.y)
+    f.draw(pie[0], geometry.Transform3D(position: en(px, pz) + V(0, 0.82, 0), rotation: geometry.from_axis(V(0, 1, 0), giro) * geometry.from_axis(V(1, 0, 0), math.PI / 2), scale: V(1, 1, 0.95)) * geometry.Transform3D(position: V(0, -2, 0)), roca)
+    var troncos: list[mesh.Mesh] = []
+    for i in 0..9 { troncos.push(mesh.tube([V(-1.5, 0.17, -3.6 + float(i) * 0.85), V(1.5, 0.17, -3.6 + float(i) * 0.85 + d.float() * 0.15)], 0.16, 9).painted(window.rgb(172, 138, 100).shade(0.8 + d.float() * 0.4))) }
+    for s in [-0.55, 0.55] { troncos.push(mesh.tube([V(s * 0.9, 0.9, -2.0), V(s * 1.5, 1.15, -5), V(s * 1.7, 1.2, -11.6)], 0.035, 5).painted(window.rgb(214, 184, 132))) }
+    for k in [-1.3, 0.2, 1.4] { troncos.push(mesh.torus(0.99, 0.045, 18).turned(V(1, 0, 0), math.PI / 2).scaled(V(1.02, 0.66, 1)).moved(V(0, 0.82, k)).painted(window.rgb(214, 184, 132))) }
+    f.draw(try render3d.upload(mesh.join(troncos)), pone(px, pz, giro, 1), madera)
+
+    // ---- Gente ----
+    var tropas: list[Tropa] = []
+    var todos: list[Alguien] = []
+    for q in ["obrero", "guerrera", "rival"] { tropas.push(Tropa(modelo: try model3d.load("modelos/{q}.glb"), relieve: try image.load("modelos/{q}_relieve.jpg"))) }
+    let T = 1.34
+    // Los modelos miran hacia +z.
+    let frente = math.atan2(va.x, va.y)
+    for i in 0..14 {
+        let s = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let p = V(px, 0, pz) + V(va.x, 0, va.y) * (5.2 + float(i / 2) * 1.12) + V(-va.y, 0, va.x) * (s * 1.06 + (d.float() - 0.5) * 0.16)
+        todos.push(Alguien(tropa: 0, lugar: pone(p.x, p.z, frente + (d.float() - 0.5) * 0.14, T), clip: "tira", desde: d.float() * 2))
+    }
+    for i in 0..3 {
+        let p = V(px, 0, pz) - V(va.x, 0, va.y) * 3.3 + V(-va.y, 0, va.x) * (float(i) - 1)
+        todos.push(Alguien(tropa: 0, lugar: pone(p.x, p.z, frente, T), clip: "tira", desde: d.float() * 2))
+    }
+    for (x, z, a, c) in [(-9.0, 4.4, 1.0, "carga"), (-10.6, 5.6, 1.0, "carga"), (-18.5, 6.8, 0.4, "camina"), (-7.0, -5.4, 3.0, "camina"), (20.0, 6.2, 0.8, "golpea"), (22.6, 9.2, -2.2, "golpea"), (17.0, 9.0, 1.0, "golpea"), (19.6, 11.8, 2.6, "golpea"), (12.0, 4.0, 2.8, "vitorea"), (9.4, 3.6, 0.4, "quieto"), (-20.4, 9.6, 2.3, "golpea"), (-5.6, 2.0, 0.2, "camina")] { todos.push(Alguien(tropa: 0, lugar: pone(x, z, a, T), clip: c, desde: d.float() * 2)) }
+    for i in 0..6 { todos.push(Alguien(tropa: 1, lugar: pone(-15.5 + float(i % 3) * 1.5, 13.4 + float(i / 3) * 1.5, 1.2, T), clip: if i == 5 { "lanza" } else { "quieto" }, desde: d.float() * 2)) }
+    for (x, z, a) in [(4.4, 1.2, 1.4), (24.6, 0.6, 1.4), (1.6, 6.0, 0.2)] { todos.push(Alguien(tropa: 1, lugar: pone(x, z, a, T), clip: "quieto", desde: d.float() * 2)) }
+
+    // ---- Bosque ----
+    let verde = foliage.leaf_material(try image.load("arte/hojas.png"))
+    var copas: list[(render3d.Model, render3d.Model)] = []
+    for i in 0..5 {
+        let c = [window.rgb(104, 124, 62), window.rgb(122, 130, 66), window.rgb(92, 114, 60), window.rgb(140, 136, 70), window.rgb(100, 118, 64)][i]
+        let t = foliage.tree(foliage.Kind(height: 6.0, bare: 0.25, leaves: 7, leaf_size: 1.55, leaf: c, spread: 0.74, variety: 0.35, bark: window.rgb(150, 128, 104)), i + 2)
+        copas.push((try render3d.upload(t.wood), try render3d.upload(t.leaves)))
+    }
+    for i in 0..1500 {
+        let x = d.float() * 120 - 60
+        let z = d.float() * 90 - 55
+        let libre = geometry.vec2(x - centro.x, z - centro.y).length() > 13 and geometry.vec2(x + 14, z + 3).length() > 12.5 and not (z > -9 and z < 17 and abs(x) < 24) and geometry.vec2(x + 4, z + 12).length() > 6 and z < 16
+        if not libre or bosque(x, z) < 0.5 or d.float() > 0.55 { continue }
+        let (tronco, copa) = copas[i % 5]
+        let t = pone(x, z, d.float() * 6, 0.75 + d.float() * 0.45)
+        f.draw(tronco, t, madera)
+        f.draw(copa, t, verde)
+    }
+    var matas: list[geometry.Transform3D] = []
+    for i in 0..30000 {
+        let x = d.float() * 84 - 42
+        let z = d.float() * 70 - 42
+        if pisado(x, z) < 0.25 and n.layers(x * 0.22, z * 0.22 + 5, 2) > 0.5 { matas.push(pone(x, z, d.float() * 6, 0.6 + d.float() * 0.8)) }
+    }
+    var pasto = try foliage.grass(matas, 0.36)
+    pasto.reach = 200
+    pasto.color = window.rgb(122, 134, 70)
+    f = pasto.draw(f)
+    let canto = try render3d.upload(piedra(V(1, 0.8, 0.9), 40))
+    for i in 0..120 {
+        let x = d.float() * 80 - 40
+        let z = d.float() * 60 - 36
+        f.draw(canto, pone(x, z, d.float() * 6, 0.12 + d.float() * d.float() * 0.9), roca)
+    }
+
+    var cine = try post.chain(1920, 1080)
+    cine.steps = [post.Step.Occlusion(0.8, 1.2), post.Step.Bloom(0.25, 1.2, 40), post.Step.Tonemap(post.Curve.Film, 1.0), post.Step.Grade(0.01, 1.05, 0.98, window.rgb(255, 251, 243)), post.Step.Smooth, post.Step.Sharpen(0.35), post.Step.Vignette(0.3)]
+    // `--grabar archivo.mp4 segundos` deja un video.
+    let pedido = args.list()
+    var cintas: list[recorder.Film] = []
+    var hasta = 1.0e9
+    if len(pedido) >= 3 and pedido[0] == "--grabar" {
+        cintas.push(try recorder.start(pedido[1], 30))
+        hasta = float(pedido[2]) ?? 5
+    }
+    var hora = 0.0
+    while w.next_frame() {
+        if w.was_pressed("escape") or hora > hasta { break }
+        let dt = if len(cintas) > 0 { 1.0 / 30 } else { w.dt }
+        hora += dt
+        var ahora = f
+        ahora.time = hora
+        for q in todos { ahora = gente(ahora, tropas[q.tropa], q.lugar, q.clip, hora + q.desde) }
+        try cine.show(w, ahora)
+        if len(cintas) > 0 { cintas[0].add(dt) }
+    }
+    if len(cintas) > 0 { try cintas[0].finish() }
+}

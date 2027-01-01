@@ -1,0 +1,5 @@
+name = "Solsticio"
+version = "0.1"
+id = "com.vampire.solsticio"
+files = ["modelos", "arte", "suelo.glsl"]
+orientation = "landscape"
