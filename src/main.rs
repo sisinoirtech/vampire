@@ -889,9 +889,12 @@ impl Build {
                 objects.push(self.object(&code, None));
             } else {
                 let path = Path::new(from).parent().unwrap_or(Path::new("")).join(name);
-                let code = std::fs::read(&path)
-                    .unwrap_or_else(|e| self.fail(format!("no se pudo leer `{}`: {e}", path.display())));
-                objects.push(self.object(&code, Some(&path)));
+                // Si no hay uno propio, puede ser de los que vienen con Vampire.
+                match (std::fs::read(&path), LIBRARY_C.iter().find(|l| l.0 == name)) {
+                    (Ok(code), _) => objects.push(self.object(&code, Some(&path))),
+                    (Err(_), Some(own)) => objects.push(self.object(own.1.as_bytes(), None)),
+                    (Err(e), None) => self.fail(format!("no se pudo leer `{}`: {e}", path.display())),
+                }
             }
         }
         // Varios archivos pueden usar el mismo `.c`.
