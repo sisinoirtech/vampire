@@ -270,6 +270,7 @@ pub fn begin(stack: int) {
     set_state(ARGS, stack)
     set_shared(ARGS_TOO, stack)
     if shared(C_TABLE) != 0 { find_c() }
+    if native_live() { connect() }
     set_state(OUT, pages(OUT_ROOM))
     let room = take(64)
     if native_system(16, 1, 0x5401, room, 0, 0, 0) == 0 { set_state(OUT_LINES, 1) }
@@ -1074,6 +1075,10 @@ let FN = 18
 // Anota otro uso de un valor.
 pub fn keep(p: int, d: int) {
     if native_get(d + 16) != 0 { return }
+    if native_get(d - 8) != 0 {
+        native_call(native_get(d - 8), p, 0)
+        return
+    }
     let kind = native_get(d)
     if kind < OPT and kind != ARRAY or kind == FN {
         let o = native_get(p)
@@ -1098,6 +1103,10 @@ fn keep_fields(p: int, fields: int, n: int) { for i in 0..n { keep(p + native_ge
 // Suelta un valor.
 pub fn drop(p: int, d: int) {
     if native_get(d + 16) != 0 { return }
+    if native_get(d - 16) != 0 {
+        native_call(native_get(d - 16), p, 0)
+        return
+    }
     let kind = native_get(d)
     if kind < OPT and kind != ARRAY or kind == FN {
         let o = native_get(p)
@@ -2993,6 +3002,9 @@ let THREADS = 6
 let PLACE_SIZE = 7
 let ARGS_TOO = 10
 let SEED_TOO = 16
+// Por dónde llegan los cambios, y cuánto ocupa el código.
+let CHANGES = 17
+let CODE_SIZE = 18
 // Lo que se usa de C: la lista de lo que hay que buscar, a quién avisar antes de
 // cerrar, con qué se busca, y cómo se cierra.
 let C_TABLE = 11
@@ -3464,3 +3476,102 @@ pub fn fail_fit(at: text, n: int, kind: text) { fail(at, "{n} no cabe en `{kind}
 
 // `n` no tiene signo: se escribe en dos partes.
 pub fn fail_whole(at: text, n: int) { fail(at, "{native_ushr(n, 1) / 5}{n - native_ushr(n, 1) / 5 * 10} no cabe en un `int`") }
+
+// ---- Cambiar el programa mientras está abierto ----
+//
+// `vampire live` comparte un trozo de memoria con el programa. Lo primero es en qué
+// está el pedido: 1 si hay uno, 2 si ya se aplicó; lo segundo, hasta dónde llegaba
+// la pila de la última función que no dejó aplicarlo. Lo que sigue lo escribe `compiler/live.vamp`.
+
+let CODE_AT = 0x400000
+let CHANGES_CODE = 0x30000000
+let CHANGES_DATA = 0x40000000
+let CHANGES_ROOM = 0x4000000
+
+fn connect() {
+    let f = to_int(env("VAMPIRE_LIVE")) ?? -1
+    var m = -1
+    if f >= 0 { m = native_system(9, 0, CHANGES_ROOM, 3, 1, f, 0) }
+    set_shared(CHANGES, if m < 0 and m > -4096 { pages(4096) } else { m })
+    native_system(9, CHANGES_CODE, CHANGES_ROOM, 7, 0x4032, -1, 0)
+    native_system(9, CHANGES_DATA, CHANGES_ROOM, 3, 0x4032, -1, 0)
+    native_system(10, CODE_AT, (shared(CODE_SIZE) + 4095) & -4096, 7, 0, 0, 0)
+}
+
+// Dónde está en la pila la primera de las funciones que cambian, si alguna está a
+// medio ejecutar, o 0. Se siguen las
+// llamadas desde la última: cada función dice cuánto ocupa en la pila.
+fn is_running(stack: int, code: int, busy: int, many: int, frames: int, count: int) -> int {
+    var found = 0
+    var sp = stack
+    var at = code
+    while true {
+        for i in 0..many { if at >= native_get(busy + i * 16) and at < native_get(busy + i * 16 + 8) { found = sp } }
+        var f = 0
+        for i in 0..count {
+            let p = frames + i * 32
+            if at >= native_get(p) and at < native_get(p + 8) { f = p }
+        }
+        if f == 0 { break }
+        let saved = native_get(f + 24)
+        if saved == -2 { return found }
+        if saved >= 0 { sp = native_get(sp + saved) }
+        sp += native_get(f + 16)
+        at = native_get(sp)
+        sp += 8
+    }
+    // En el medio hay código en C, que no dice cuánto ocupa: se mira todo lo que
+    // queda.
+    while sp < state(ARGS) {
+        let v = native_get(sp)
+        for i in 0..many { if v > native_get(busy + i * 16) and v < native_get(busy + i * 16 + 8) { found = sp } }
+        sp += 8
+    }
+    return found
+}
+
+pub fn apply_change(stack: int, code: int) {
+    // Los cambios los recibe el programa principal.
+    if state(IN_TASK) != 0 { return }
+    let m = shared(CHANGES)
+    // Si lo que no dejaba sigue a medias, no hace falta mirar de nuevo.
+    if stack <= native_get(m + 8) { return }
+    let busy = m + 16
+    let many = native_get(busy)
+    let frames = busy + 8 + many * 16
+    let count = native_get(frames)
+    let found = is_running(stack, code, busy + 8, many, frames + 8, count)
+    if found != 0 {
+        native_set(m + 8, found)
+        return
+    }
+    var p = frames + 8 + count * 32
+    let copies = native_get(p)
+    p += 8
+    for i in 0..copies {
+        copy(native_get(p), busy + native_get(p + 8), native_get(p + 16))
+        p += 24
+    }
+    let words = native_get(p)
+    p += 8
+    for i in 0..words {
+        native_set(native_get(p), native_get(p + 8))
+        p += 16
+    }
+    let jumps = native_get(p)
+    p += 8
+    for i in 0..jumps {
+        // jmp: de una sola vez, por si otro hilo está entrando.
+        let from = native_get(p)
+        let gap = native_get(p + 8) - from - 5
+        native_set(from, 0xE9 | (gap & 0xFFFFFFFF) << 8 | native_get(from) & -1099511627776)
+        p += 16
+    }
+    let resets = native_get(p)
+    p += 8
+    for i in 0..resets {
+        let at = native_get(p + i * 8)
+        native_set(if at < CODE_AT { state(HERE) + at } else { at }, 0)
+    }
+    native_set(m, 2)
+}

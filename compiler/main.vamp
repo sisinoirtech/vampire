@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import check, diag, link, load, native, parser
+import check, diag, link, live, load, native, parser
 ---
 
 // La herramienta `vampire`.
@@ -18,6 +18,13 @@ extern "process.c" {
     fn proc_leave(code: int)
     fn proc_where() -> text
     fn proc_env(name: text) -> text
+    fn proc_launch() -> int
+    fn proc_ended(child: int) -> int
+    fn proc_kill(child: int)
+    fn proc_share(size: int) -> bool
+    fn proc_read(at: int) -> int
+    fn proc_write(at: int, n: int)
+    fn proc_send(at: int, data: list[byte])
 }
 
 let VERSION = "0.12.0"
@@ -27,6 +34,7 @@ let HELP = """
 
     Uso:
       vampire run [archivo] [...]     ejecuta un programa; el resto son sus argumentos
+      vampire live [archivo] [...]    lo ejecuta y aplica tus cambios sin cerrarlo
       vampire build [archivo] [-o x]  crea un ejecutable
       vampire check [archivo]         revisa el código sin ejecutarlo
       vampire check --json [archivo]  lo mismo, con un mensaje JSON por línea
@@ -104,6 +112,10 @@ fn make(file: text, tests: bool, release: bool) -> Made or Error {
         if len(o.diags) > 0 { leave(1) }
         if len(o.missing) > 0 { fail("esto todavía no funciona aquí: {o.missing.sorted().join(", ")}") }
         let made = try native.join(o, try objects(o, p.sources), try libraries(o))
+        var map = ""
+        unsafe { map = proc_env("VAMPIRE_MAP") }
+        // Dónde quedó cada función, para medir cuál tarda más.
+        if map != "" { try files.write(map, o.funcs.map((f) => "{f.1} {f.0}\n").join("")) }
         return Made(program: made, tests: program.tests.map((t) => t.0), permissions: program.has_permissions)
     }
     leave(1)
@@ -247,6 +259,187 @@ fn run(all: list[text]) -> none or Error {
     }
 }
 
+// ---- Cambios en vivo ----
+
+// Un archivo que se mira, y cómo estaba.
+struct Watched {
+    path: text
+    modified: float
+    size: int
+}
+
+fn look_at(path: text) -> Watched { return Watched(path: path, modified: files.modified(path) ?? 0, size: files.size(path) ?? 0) }
+
+struct Session {
+    file: text
+    arguments: list[text]
+    watched: list[Watched] = []
+    // El programa abierto, o 0, y lo que se sabe de él.
+    child: int = 0
+    memory: live.Memory = live.Memory()
+    // Los que están en C: si cambian hay que abrirlo de nuevo.
+    c_files: list[Watched] = []
+
+    // Si cambió algún archivo. Espera a que terminen de escribirlo.
+    fn changed(var self) -> bool {
+        var any = false
+        while true {
+            var now = false
+            for i, w in self.watched {
+                let new = look_at(w.path)
+                if new != w {
+                    self.watched[i] = new
+                    now = true
+                }
+            }
+            if not now { return any }
+            any = true
+            time.wait(0.002)
+        }
+        return any
+    }
+
+    // Lo que hay que mirar: los archivos del programa, y los suyos en C.
+    fn watch(var self, sources: list[diag.Source], links: list[(text, int)]) {
+        var paths: list[text] = []
+        for s in sources { if not s.name.starts_with(load.LIBRARY) { paths.push(s.name) } }
+        self.c_files = []
+        for (name, from) in links {
+            if name.ends_with(".c") and not sources[from].name.starts_with(load.LIBRARY) {
+                let path = folder(sources[from].name) + name
+                if not paths.contains(path) {
+                    paths.push(path)
+                    self.c_files.push(look_at(path))
+                }
+            }
+        }
+        let old = self.watched
+        // Si cambió mientras se revisaba, hay que revisarlo otra vez.
+        self.watched = paths.map((p) => old.find((w) => w.path == p) ?? look_at(p))
+    }
+
+    // Traduce el programa. Si tiene errores los muestra, y sigue abierta la versión
+    // de antes.
+    fn translate(self, memory: live.Memory) -> (native.Output, list[diag.Source])? {
+        let read = read(self.file, true, false, false)
+        if let e = read.error() {
+            complain("error: {e.message}\n")
+            return none
+        }
+        if let p = read {
+            report(p, false)
+            if let program = p.checked.program {
+                if program.molly_func == none {
+                    complain("Falta `molly \{ \}`: es donde empieza el programa.\n")
+                    return none
+                }
+                let o = native.generate(p.checked.body, program, p.sources, false, memory)
+                for d in o.diags { complain(p.sources[d.span.file()].render(d) + "\n") }
+                if len(o.missing) > 0 { complain("error: esto todavía no funciona aquí: {o.missing.join(", ")}\n") }
+                if len(o.diags) + len(o.missing) > 0 { return none }
+                return (o, p.sources)
+            }
+        }
+        return none
+    }
+
+    fn open(var self) -> bool {
+        if let made = self.translate(live.Memory()) {
+            let (o, sources) = made
+            self.watch(sources, o.links)
+            let program = join_all(o, sources)
+            if let e = program.error() {
+                complain("error: {e.message}\n")
+                return false
+            }
+            unsafe {
+                if not proc_hold(program ?? []) { fail("el sistema no dejó abrir el programa") }
+                proc_write(0, 0)
+                proc_home(home(self.file))
+                proc_start()
+                proc_word(self.file)
+                for a in self.arguments { proc_word(a) }
+                self.child = proc_launch()
+            }
+            self.memory = o.memory
+            return true
+        }
+        return false
+    }
+
+    // Aplica lo que cambió. Entrega por qué no se pudo, o "" si salió bien.
+    fn change(var self, start: float) -> text? {
+        for w in self.c_files { if look_at(w.path) != w { return "cambió el código en C que usa" } }
+        if let made = self.translate(self.memory) {
+            let (o, sources) = made
+            let c_files = self.c_files
+            self.watch(sources, o.links)
+            self.c_files = c_files
+            let c = o.change
+            if c.reopen != "" { return c.reopen }
+            if len(c.code) + len(c.words) + len(c.resets) == 0 { return "" }
+            let message = live.message(c, o.memory.frames)
+            if len(message) > live.ROOM - 64 { return "el cambio es muy grande" }
+            unsafe {
+                proc_send(16, message)
+                proc_write(8, 0)
+                proc_write(0, 1)
+                let sent = time.now()
+                while proc_read(0) != 2 {
+                    if proc_ended(self.child) >= 0 {
+                        self.child = 0
+                        return "ya se había cerrado"
+                    }
+                    if time.now() - sent > 2 { return if proc_read(8) != 0 { "`{c.names.join("`, `")}` se está ejecutando" } else { "no estaba en un `while` donde recibir el cambio" } }
+                    time.wait(0.0005)
+                }
+                proc_write(0, 0)
+            }
+            self.memory = o.memory
+            if len(c.code) + len(c.resets) > 0 { complain("Cambio aplicado en {human(time.now() - start)}: {if len(c.names) == 0 { "funciones nuevas" } else { c.names.join(", ") }}\n") }
+            return ""
+        }
+        return none
+    }
+
+    fn close(var self) {
+        if self.child > 0 { unsafe { proc_kill(self.child) } }
+        self.child = 0
+    }
+}
+
+fn watch(all: list[text]) -> none or Error {
+    let given = len(all) > 0 and all[0].ends_with(".vamp")
+    var s = Session(file: if given { all[0] } else { "main.vamp" }, arguments: all.slice(if given { 1 } else { 0 }, len(all)))
+    unsafe { if not proc_share(live.ROOM) { fail("el sistema no dejó preparar los cambios en vivo") } }
+    if s.open() { complain("Guarda un cambio y lo verás al instante. Ctrl+C para salir.\n") } elif len(s.watched) == 0 { s.watched = [look_at(s.file)] }
+    while true {
+        if s.changed() {
+            let start = time.now()
+            var why: text? = ""
+            if s.child > 0 { why = s.change(start) } else { why = "nuevo" }
+            if let w = why {
+                if w != "" {
+                    s.close()
+                    if s.open() { complain("Programa abierto de nuevo en {human(time.now() - start)}{if w == "nuevo" { "" } else { ": {w}" }}.\n") }
+                }
+            }
+        }
+        if s.child > 0 {
+            var code = -1
+            unsafe { code = proc_ended(s.child) }
+            if code == 0 { return }
+            if code > 0 {
+                s.child = 0
+                complain("El programa se cerró por un error. Guarda un cambio para abrirlo de nuevo.\n")
+            }
+        }
+        time.wait(0.005)
+    }
+}
+
+fn join_all(o: native.Output, sources: list[diag.Source]) -> list[byte] or Error { return try native.join(o, try objects(o, sources), try libraries(o)) }
+
 fn test_all(file: text) -> none or Error {
     let made = try make(file, true, false)
     if len(made.tests) == 0 {
@@ -306,6 +499,7 @@ molly {
 fn obey(command: text, rest: list[text]) -> none or Error {
     match command {
         "run": try run(rest)
+        "live": try watch(rest)
         "build": try build(rest)
         "check": try look(rest)
         "test": try test_all(only_file(rest))

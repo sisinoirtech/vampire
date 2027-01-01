@@ -12,6 +12,9 @@ let PROBLEM = 3
 // está en la memoria.
 let HOME = 7
 let MEMORY = 208
+// Lo que se comparte con el programa abierto: cuál es, y dónde está aquí.
+let SHARED = 209
+let SHARED_AT = 210
 
 pub fn proc_start() { core.set_note(WORDS, "") }
 
@@ -59,6 +62,7 @@ fn become(where: list[int], words: list[int], end: int) {
     let home = core.note(HOME)
     if home != "" {
         var all = [core.path_of("VAMPIRE_DIR=" + home) + 24]
+        if core.state(SHARED) > 0 { all.push(core.path_of("VAMPIRE_LIVE={core.state(SHARED)}") + 24) }
         while native_get(given) != 0 {
             all.push(native_get(given))
             given += 8
@@ -243,3 +247,53 @@ pub fn proc_where() -> text {
 }
 
 pub fn proc_env(name: text) -> text { return core.env(name) }
+
+// ---- Para `vampire live` ----
+
+// Abre un programa y no lo espera. Entrega su número, o -1. Se cierra con este.
+pub fn proc_launch() -> int {
+    core.flush()
+    let all = words()
+    let where = places(core.note(WORDS).before(zero()))
+    let child = native_system(57, 0, 0, 0, 0, 0, 0)
+    if child == 0 {
+        native_system(157, 1, 9, 0, 0, 0, 0)
+        become(where, all, 2)
+    }
+    return max(child, -1)
+}
+
+// -1 si sigue abierto, o con qué número terminó.
+pub fn proc_ended(child: int) -> int {
+    let room = core.take(16)
+    native_set(room, 0)
+    let n = native_system(61, child, room, 1, 0, 0, 0)
+    let status = native_get(room) & 0xFFFF
+    core.give(room, 16)
+    if n == 0 or n == -4 { return -1 }
+    return if status & 127 == 0 { status >> 8 } else { 128 + (status & 127) }
+}
+
+pub fn proc_kill(child: int) {
+    native_system(62, child, 9, 0, 0, 0, 0)
+    wait(child)
+}
+
+// Un trozo de memoria que también verá el programa que se abra.
+pub fn proc_share(size: int) -> bool {
+    let name = core.path_of("cambios")
+    let f = native_system(319, name + 24, 0, 0, 0, 0, 0)
+    core.release_text(name)
+    if f < 0 or native_system(77, f, size, 0, 0, 0, 0) < 0 { return false }
+    let p = native_system(9, 0, size, 3, 1, f, 0)
+    if p < 0 and p > -4096 { return false }
+    core.set_state(SHARED, f)
+    core.set_state(SHARED_AT, p)
+    return true
+}
+
+pub fn proc_read(at: int) -> int { return native_get(core.state(SHARED_AT) + at) }
+
+pub fn proc_write(at: int, n: int) { native_set(core.state(SHARED_AT) + at, n) }
+
+pub fn proc_send(at: int, data: list[byte]) { core.copy(core.state(SHARED_AT) + at, native_hold(data) + 24, len(data)) }

@@ -50,7 +50,17 @@ struct Pair {
     v: int
 }
 
+// Dónde quedó una función y cómo usa la pila: cuánto ocupa, y dónde guardó la de
+// antes si la tuvo que alinear (-1 si no, -2 si es la primera de todas).
+pub struct Frame {
+    at: int
+    end: int
+    size: int
+    saved: int
+}
+
 pub struct Assembler {
+    frames: list[Frame] = []
     code: list[byte] = []
     // Dónde empieza cada función, y las llamadas por completar.
     starts: list[int] = []
@@ -266,6 +276,8 @@ pub struct Assembler {
             self.number(7, s.place)
             self.call(self.traps[s.kind])
         }
+        let kept = len(plan.kept) * 8
+        self.frames.push(Frame(at: self.starts[id], end: len(self.code), size: if f.foreign { kept } else { frame + kept }, saved: if f.foreign { frame } else { -1 }))
     }
 
     // Lleva los parámetros desde donde los dejó quien llama.
@@ -547,6 +559,11 @@ pub struct Assembler {
                 // mov r, gs:[0]; FS es de las bibliotecas del sistema.
                 for b in [0x65, 0x48 + (r >> 3) * 4, 0x8B, 4 + (r & 7) * 8, 0x25] { self.byte(b) }
                 self.word(0)
+                self.done(i.d, r)
+            }
+            Stack: {
+                let r = self.target(i.d, RAX)
+                self.move(r, RSP)
                 self.done(i.d, r)
             }
             Swap: {
@@ -839,7 +856,7 @@ struct Plan {
 // Si solo importa por su resultado.
 fn is_pure(i: machine.Ins) -> bool {
     return match i.op {
-        Int, Float, Move, And, Or, Xor, Shl, Shr, Ushr, Not, Set, FloatSet, Load, Address, Func, Here: true
+        Int, Float, Move, And, Or, Xor, Shl, Shr, Ushr, Not, Set, FloatSet, Load, Address, Func, Here, Stack: true
         FloatAdd, FloatSub, FloatMul, FloatDiv, FloatNeg, Sqrt, Floor, ToFloat, ToInt, Double, Single, Bits, FromBits: true
         Add, Sub, Mul, Neg: i.at == 0
         else: false

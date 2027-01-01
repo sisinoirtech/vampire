@@ -57,6 +57,8 @@ pub enum Op {
     Spawn
     // d = dónde está lo propio de este hilo
     Here
+    // d = hasta dónde llega la pila
+    Stack
     // d = lo que había en `a`, donde deja `b` sin que nadie se meta en el medio
     Swap
     Ret

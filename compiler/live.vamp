@@ -1,0 +1,172 @@
+---
+import elf, machine, x64
+---
+
+// Cambiar un programa mientras está abierto.
+//
+// Con cada cambio se vuelve a traducir el programa entero, que tarda muy poco, y
+// se compara cada función con la que ya está corriendo. Al programa solo se le
+// manda lo que cambió. La función vieja pasa a saltar a la nueva, y los valores
+// siguen donde estaban.
+
+// Dónde van los cambios en la memoria del programa. `core` usa los mismos lugares.
+pub let CODE = 0x30000000
+pub let DATA = 0x40000000
+pub let ROOM = 0x4000000
+
+// Una función que está en el programa abierto.
+pub struct Known {
+    at: int
+    end: int
+    hash: int
+}
+
+// Lo que se sabe del programa abierto.
+pub struct Memory {
+    open: bool = false
+    // Dónde sigue lo que se agregue.
+    code: int = elf.CODE
+    data: int = elf.DATA
+    // Cada dato fijo y cada función por su nombre, para que una versión nueva use
+    // los mismos.
+    places: dict[text, int] = []
+    shapes: dict[text, text] = []
+    // Qué dice cada lugar donde va una línea.
+    lines: dict[int, text] = []
+    funcs: dict[text, Known] = []
+    frames: list[x64.Frame] = []
+    tasks: bool = false
+    own: int = 0
+}
+
+// Lo que hay que hacerle al programa abierto.
+pub struct Change {
+    code: list[byte] = []
+    data: list[byte] = []
+    code_at: int = 0
+    data_at: int = 0
+    // Funciones que pasan a saltar a otra, constantes por calcular de nuevo y
+    // números sueltos por escribir.
+    jumps: list[(int, int)] = []
+    resets: list[int] = []
+    words: list[(int, int)] = []
+    // Las que no pueden estar a medio ejecutar.
+    busy: list[(int, int)] = []
+    names: list[text] = []
+    // Por qué hay que abrirlo de nuevo, si no alcanza con esto.
+    reopen: text = ""
+}
+
+// Un número que resume una función. `keys` son los nombres de las funciones, para
+// que no importe en qué orden se escribieron.
+pub fn hash(f: machine.Func, keys: list[text]) -> int {
+    var h = Mix()
+    for i in f.code {
+        h.add(int_of(i.op) | i.d + 1 << 7 | i.a + 1 << 27 | i.cc << 47 | i.w << 52)
+        h.add(i.b + 1 | i.c + 1 << 20 | i.at << 40 & 0x3FFFFFFFFFFFFFFF)
+        match i.op {
+            Call, Func: h.words(keys[i.n])
+            else: h.add(i.n)
+        }
+    }
+    for a in f.args {
+        h.add(len(a))
+        for v in a { h.add(v) }
+    }
+    for v in f.params { h.add(v) }
+    for b in f.floats { h.add(if b { 1 } else { 0 }) }
+    h.add(f.frame)
+    return h.a << 31 | h.b
+}
+
+struct Mix {
+    a: int = 17
+    b: int = 23
+
+    fn add(var self, n: int) {
+        self.a = (self.a * 1000003 + (n & 0x7FFFFFFF)) % 2147483647
+        self.b = (self.b * 999983 + (n >> 31 & 0x1FFFFFFFF)) % 2147483629
+    }
+
+    fn words(var self, t: text) {
+        for i in 0..t.byte_count() { self.add(t.byte_at(i)) }
+        self.add(-1)
+    }
+}
+
+fn int_of(op: machine.Op) -> int {
+    return match op {
+        Int: 0
+        Float: 1
+        Move: 2
+        Add: 3
+        Sub: 4
+        Mul: 5
+        Div: 6
+        Rem: 7
+        And: 8
+        Or: 9
+        Xor: 10
+        Shl: 11
+        Shr: 12
+        Ushr: 13
+        Urem: 14
+        Neg: 15
+        Not: 16
+        Set: 17
+        FloatSet: 18
+        Label: 19
+        Jump: 20
+        If: 21
+        FloatIf: 22
+        Load: 23
+        Store: 24
+        Address: 25
+        Copy: 26
+        Bytes: 27
+        Call: 28
+        CallAt: 29
+        CallC: 30
+        System: 31
+        Spawn: 32
+        Here: 33
+        Stack: 34
+        Swap: 35
+        Ret: 36
+        Bounds: 37
+        Func: 38
+        FloatAdd: 39
+        FloatSub: 40
+        FloatMul: 41
+        FloatDiv: 42
+        FloatNeg: 43
+        Sqrt: 44
+        Floor: 45
+        ToFloat: 46
+        ToInt: 47
+        Double: 48
+        Single: 49
+        Bits: 50
+        FromBits: 51
+    }
+}
+
+// El pedido, como lo lee el programa.
+pub fn message(c: Change, frames: list[x64.Frame]) -> list[byte] {
+    var words: list[int] = [len(c.busy)]
+    for (a, b) in c.busy { words += [a, b] }
+    words.push(len(frames))
+    for f in frames { words += [f.at, f.end, f.size, f.saved] }
+    // Los trozos por copiar van al final.
+    let size = len(words) + 7 + 1 + len(c.words) * 2 + 1 + len(c.jumps) * 2 + 1 + len(c.resets)
+    words += [2, c.code_at, size * 8, len(c.code), c.data_at, size * 8 + len(c.code), len(c.data)]
+    words.push(len(c.words))
+    for (at, n) in c.words { words += [at, n] }
+    words.push(len(c.jumps))
+    for (from, to) in c.jumps { words += [from, to] }
+    words.push(len(c.resets))
+    for at in c.resets { words.push(at) }
+    var out: list[byte] = []
+    for n in words { for i in 0..8 { out.push(byte(n >> i * 8 & 255)) } }
+    return out + c.code + c.data
+}

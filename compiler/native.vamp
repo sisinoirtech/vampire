@@ -1,5 +1,5 @@
 ---
-import ast, body, decls, diag, elf, link, machine, typed, uses, x64
+import ast, body, decls, diag, elf, link, live, machine, typed, uses, x64
 ---
 
 // Traduce el programa revisado a código del procesador, sin pasar por otro
@@ -24,6 +24,9 @@ pub struct Output {
     missing: list[text]
     diags: list[diag.Diag]
     funcs: list[(text, int)]
+    // Para cambiarlo mientras está abierto.
+    memory: live.Memory = live.Memory()
+    change: live.Change = live.Change()
 }
 
 // Dónde está un valor: en la variable `reg`, o en la memoria.
@@ -86,6 +89,14 @@ struct State {
     room: int = 0
     resumes: list[int] = []
     frees: list[Part] = []
+    // Cuál es, y cuántas cosas suyas ya tienen nombre.
+    id: int = 0
+    count: int = 0
+    nested: int = 0
+    // Las constantes que usa, por la función que las calcula.
+    refs: list[int] = []
+    // Tiene un ciclo que puede no terminar nunca.
+    loops: bool = false
 }
 
 struct Copy {
@@ -132,8 +143,16 @@ pub fn join(o: Output, objects: list[(text, list[int])], libraries: list[text]) 
     return elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(libraries: libraries, finders: [("dlsym", elf.DATA + SHARED + 13 * 8), ("dlopen", elf.DATA + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size))
 }
 
-pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool) -> Output {
+// Con `memory`, el programa se podrá cambiar mientras está abierto. Si ya lo está,
+// entrega el cambio que hay que hacerle.
+pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool, memory: live.Memory? = none) -> Output {
     var g = Gen(b: b, p: p, sources: sources)
+    if let m = memory {
+        g.live = true
+        g.mem = m
+        g.code_at = m.code
+        g.data_at = m.data
+    }
     return g.program(tests)
 }
 
@@ -141,6 +160,9 @@ let EMPTY = machine.Ins(op: machine.Op.Ret)
 
 // Lugares para el estado del programa, al comienzo de los datos.
 let CELLS = 2048
+
+// Lugar de más para constantes nuevas, en un programa que se puede cambiar.
+let MORE_OWN = 65536
 
 // Dónde empieza lo que comparten todos los hilos.
 let SHARED = 4096
@@ -184,6 +206,21 @@ struct Gen {
     funcs: int = 0
     names: list[(text, int)] = []
     s: State = State()
+    // ---- Para cambiarlo mientras está abierto ----
+    live: bool = false
+    mem: live.Memory = live.Memory()
+    change: live.Change = live.Change()
+    // Dónde van el código y los datos.
+    code_at: int = elf.CODE
+    data_at: int = elf.DATA
+    // De cada función: un nombre que no cambia, y el que se muestra.
+    keys: list[text] = []
+    who: list[text] = []
+    // Ya traducidas, por pasar a código del procesador; y las funciones que
+    // calculan las constantes que usan.
+    made: list[(int, machine.Func, list[int])] = []
+    // Cómo se nombra cada función del programa.
+    owners: list[text] = []
 
     // ---- El programa ----
 
@@ -194,27 +231,34 @@ struct Gen {
         for i, f in self.p.funcs {
             if f.file == self.core { self.named[f.name] = i } elif self.sources[self.p.files[f.file]].name.starts_with("<vampire>/native/") { self.ported[f.name] = i }
         }
-        self.data = [0; CELLS * 8]
+        if self.live { self.name_funcs() }
+        if not self.mem.open { self.data = [0; CELLS * 8] }
         self.a.traps = [self.core_id("fail_big"), self.core_id("fail_zero"), self.core_id("fail_index"), self.core_id("fail_array")]
         let start = self.start(tests)
         while let c = self.queue.pop() {
             let f = self.function(c.func)
             self.func(f.with(c.types), c.id)
         }
+        if self.live { self.settle() }
         // Lo primero que se ejecuta: dónde están los argumentos, y a empezar.
         let entry = len(self.a.code)
         for b in [0x48, 0x8B, 0xFC] { self.a.byte(b) }
         self.a.call(start)
         self.a.finish()
-        for (at, id) in self.fixes { self.set_word(at, elf.CODE + self.a.starts[id]) }
-        self.set_word(elf.DATA + SHARED + 7 * 8, self.own_size)
+        for (at, id) in self.fixes { self.set_word(at, self.code_at + self.a.starts[id]) }
+        if not self.mem.open {
+            self.set_word(elf.DATA + SHARED + 7 * 8, self.own_size + if self.live { MORE_OWN } else { 0 })
+            self.set_word(elf.DATA + SHARED + 18 * 8, len(self.a.code))
+        }
+        if self.live { self.remember() }
         let names = self.names.map((n) => (n.0, self.a.starts[n.1]))
-        return Output(code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, missing: self.missing, diags: self.diags, funcs: names)
+        return Output(code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, missing: self.missing, diags: self.diags, funcs: names, memory: self.mem, change: self.change)
     }
 
     fn start(var self, tests: bool) -> int {
-        let id = self.new_func("main")
+        let id = self.new_func("main", "main")
         self.s = State()
+        self.s.id = id
         self.s.raw = true
         let stack = self.fresh(false)
         self.s.f.params = [stack]
@@ -235,13 +279,192 @@ struct Gen {
         return id
     }
 
-    fn new_func(var self, name: text) -> int {
+    // `key` es su nombre único. Si falta, sale de la función que la usa.
+    fn new_func(var self, name: text, key: text = "", who: text = "") -> int {
+        if self.live {
+            if key != "" {
+                self.keys.push(key)
+                self.who.push(who)
+            } else {
+                self.s.count += 1
+                self.keys.push("{self.keys[self.s.id]}/{name}{self.s.count}")
+                self.who.push(self.who[self.s.id])
+            }
+        }
         self.funcs += 1
         self.names.push((name, self.funcs - 1))
         return self.funcs - 1
     }
 
-    fn write_func(var self, id: int) { self.a.function(id, self.s.f) }
+    fn write_func(var self, id: int) { if self.live { self.made.push((id, self.s.f, self.s.refs)) } else { self.a.function(id, self.s.f) } }
+
+    // ---- Cambiarlo mientras está abierto ----
+
+    // Si esa función ya está en el programa abierto y es seguro que es la misma.
+    fn is_known(var self, id: int) -> bool {
+        if not self.live or not self.mem.open { return false }
+        if let k = self.mem.funcs[self.keys[id]] {
+            while len(self.a.starts) <= id { self.a.starts.push(-1) }
+            self.a.starts[id] = k.at - self.code_at
+            return true
+        }
+        return false
+    }
+
+    // Dónde está algo fijo, por su nombre, y si hay que escribirlo ahora.
+    fn fixed(var self, key: text, size: int) -> (int, bool) {
+        if not self.live { return (self.room(size), true) }
+        if let at = self.mem.places[key] { return (at, false) }
+        let at = self.room(size)
+        self.mem.places[key] = at
+        return (at, true)
+    }
+
+    // El nombre de algo que pertenece a la función que se está escribiendo.
+    fn own_key(var self, kind: text) -> text {
+        if not self.live { return "" }
+        self.s.count += 1
+        return "{kind}{self.keys[self.s.id]}#{self.s.count}"
+    }
+
+    fn name_funcs(var self) {
+        self.owners = [""; len(self.p.funcs)]
+        for s in self.p.structs { for n, i in s.methods { self.owners[i] = s.name + "." } }
+        for e in self.p.enums { for n, i in e.methods { self.owners[i] = e.name + "." } }
+        var seen: dict[text, int] = []
+        for i in 0..len(self.p.funcs) {
+            let n = self.owners[i] + self.p.funcs[i].name
+            let whole = "{self.sources[self.p.files[self.p.funcs[i].file]].name}:{n}"
+            seen[whole] = (seen[whole] ?? 0) + 1
+            self.owners[i] = if (seen[whole] ?? 0) > 1 { "{whole}~{seen[whole] ?? 0}" } else { whole }
+        }
+    }
+
+    // El nombre de un tipo, el mismo aunque se agreguen otros.
+    fn type_key(self, t: typed.Ty) -> text {
+        return match t {
+            List(of): "L" + self.type_key(of)
+            Opt(of): "O" + self.type_key(of)
+            Result(of): "R" + self.type_key(of)
+            Boxed(of): "B" + self.type_key(of)
+            Array(of, n): "A{n}" + self.type_key(of)
+            Dict(k, v): "D{self.type_key(k)},{self.type_key(v)}"
+            Fn(ps, r): "F({self.type_keys(ps)}){self.type_key(r)}"
+            Struct(i, ts): {
+                let n = self.p.structs[i].name
+                "S{n}~{self.p.structs.take(i).count((s) => s.name == n)}[{self.type_keys(ts)}]{if self.p.structs[i].tuple { "{len(self.p.structs[i].fields)}" } else { "" }}"
+            }
+            Enum(i, ts): {
+                let n = self.p.enums[i].name
+                "E{n}~{self.p.enums.take(i).count((e) => e.name == n)}[{self.type_keys(ts)}]"
+            }
+            Interface(i): {
+                let n = self.p.interfaces[i].name
+                "I{n}~{self.p.interfaces.take(i).count((e) => e.name == n)}"
+            }
+            else: "{t}"
+        }
+    }
+
+    fn type_keys(self, ts: list[typed.Ty]) -> text { return ts.map((t) => self.type_key(t)).join(",") }
+
+    // Si un tipo que ya está en uso cambió de forma, sus valores no sirven más.
+    fn check_shape(var self, t: typed.Ty) {
+        var name = ""
+        var form = ""
+        match t {
+            Struct(i, ts): {
+                name = self.p.structs[i].name
+                for j, f in self.fields(t) { form += "{self.p.structs[i].fields[j].name}:{self.type_key(f)};" }
+            }
+            Enum(i, ts): {
+                name = self.p.enums[i].name
+                for c, types in self.cases(t) { form += "{self.p.enums[i].cases[c].name}({self.type_keys(types)});" }
+            }
+            else: return
+        }
+        let key = self.type_key(t)
+        if let old = self.mem.shapes[key] { if old != form { self.must_reopen("cambió la forma de `{name}`") } }
+        self.mem.shapes[key] = form
+    }
+
+    fn must_reopen(var self, why: text) { if self.change.reopen == "" { self.change.reopen = why } }
+
+    // Decide qué funciones son las mismas de antes, y traduce las demás.
+    fn settle(var self) {
+        var dirty = [false; self.funcs]
+        var hashes = [0; self.funcs]
+        for (id, f, refs) in self.made {
+            hashes[id] = live.hash(f, self.keys)
+            let old = self.mem.funcs[self.keys[id]]
+            if let k = old {
+                if k.hash == hashes[id] {
+                    while len(self.a.starts) <= id { self.a.starts.push(-1) }
+                    self.a.starts[id] = k.at - self.code_at
+                    continue
+                }
+                self.change.busy.push((k.at, k.end))
+                let name = self.who[id]
+                if name != "" and not self.change.names.contains(name) { self.change.names.push(name) }
+                if name == "molly" and not self.keys[id].contains("/") { self.must_reopen("cambió `molly`, que se está ejecutando") }
+            }
+            dirty[id] = true
+            while len(self.a.code) % 16 != 0 { self.a.byte(0xCC) }
+            self.a.function(id, f)
+            let at = self.code_at + self.a.starts[id]
+            // Una que entrega valores de a uno puede estar por la mitad: las que ya
+            // empezaron siguen con la versión vieja.
+            if let k = old { if not self.keys[id].contains(".paso") { self.change.jumps.push((k.at, at)) } }
+            self.mem.funcs[self.keys[id]] = live.Known(at: at, end: self.code_at + len(self.a.code), hash: hashes[id])
+        }
+        if not self.mem.open { return }
+        // Una constante ya calculada se calcula de nuevo si cambió algo de lo que usa.
+        var uses: list[list[int]] = [[]; self.funcs]
+        for (id, f, refs) in self.made {
+            uses[id] = refs
+            for i in f.code {
+                match i.op {
+                    Call, Func: uses[id].push(i.n)
+                    else: {}
+                }
+            }
+        }
+        var spread = true
+        while spread {
+            spread = false
+            for (id, f, refs) in self.made {
+                if not dirty[id] and uses[id].any((u) => dirty[u]) {
+                    dirty[id] = true
+                    spread = true
+                }
+            }
+        }
+        for i, at in self.consts { if let id = self.copies[(self.p.consts[i], [])] { if dirty[id] { self.change.resets.push(at) } } }
+    }
+
+    // Deja anotado cómo queda el programa con este cambio.
+    fn remember(var self) {
+        var first = -1
+        if let k = self.mem.funcs["main"] { first = k.at }
+        for f in self.a.frames { self.mem.frames.push(x64.Frame(at: f.at + self.code_at, end: f.end + self.code_at, size: f.size, saved: if f.at + self.code_at == first { -2 } else { f.saved })) }
+        self.change.code = self.a.code
+        self.change.data = self.data
+        self.change.code_at = self.code_at
+        self.change.data_at = self.data_at
+        if self.mem.open and self.mem.tasks != self.tasks { self.must_reopen("cambió el uso de tareas") }
+        if self.mem.open and self.own_size > self.mem.own + MORE_OWN { self.must_reopen("hay muchas constantes nuevas") }
+        self.mem.tasks = self.tasks
+        if self.mem.open {
+            self.mem.code += len(self.a.code) + 15 & -16
+            self.mem.data += len(self.data) + 15 & -16
+            if self.mem.code > live.CODE + live.ROOM or self.mem.data > live.DATA + live.ROOM { self.must_reopen("ya hubo muchos cambios") }
+        } else {
+            self.mem.own = self.own_size
+            self.mem.code = live.CODE
+            self.mem.data = live.DATA
+            self.mem.open = true
+        }
+    }
 
     fn function(var self, i: int) -> typed.Func {
         if not self.p.funcs[i].later { return self.p.funcs[i] }
@@ -254,8 +477,15 @@ struct Gen {
     fn func_id(var self, i: int, types: list[typed.Ty]) -> int {
         if let id = self.copies[(i, types)] { return id }
         if self.p.funcs[i].external != none { if let to = self.ported[self.p.funcs[i].name] { return self.func_id(to, types) } }
-        let id = self.new_func(self.p.funcs[i].name)
+        var key = ""
+        if self.live {
+            let f = self.p.funcs[i]
+            key = "{self.owners[i]}[{self.type_keys(types)}]({self.type_keys(f.locals.take(f.params).map((l) => l.ty))}){self.type_key(f.ret)}{f.changes_self}"
+        }
+        let id = self.new_func(self.p.funcs[i].name, key, if key == "" { "" } else { self.owners[i].after(":").before("~") })
         self.copies[(i, types)] = id
+        // Las bibliotecas no cambian mientras se edita un programa.
+        if self.live and self.sources[self.p.files[self.p.funcs[i].file]].name.starts_with("<vampire>") and self.is_known(id) { return id }
         self.queue.push(Copy(func: i, types: types, id: id))
         return id
     }
@@ -272,17 +502,25 @@ struct Gen {
 
     fn add_word(var self, n: int) { for i in 0..8 { self.data.push(byte(n >> i * 8 & 255)) } }
 
-    fn set_word(var self, at: int, n: int) { for i in 0..8 { self.data[at - elf.DATA + i] = byte(n >> i * 8 & 255) } }
+    fn set_word(var self, at: int, n: int) {
+        if at < self.data_at or at >= self.data_at + len(self.data) {
+            // Es del programa abierto.
+            self.change.words.push((at, n))
+            return
+        }
+        for i in 0..8 { self.data[at - self.data_at + i] = byte(n >> i * 8 & 255) } }
 
     fn room(var self, size: int) -> int {
-        let at = elf.DATA + len(self.data)
+        let at = self.data_at + len(self.data)
         for i in 0..size { self.data.push(0) }
         return at
     }
 
     fn static_text(var self, s: text) -> int {
         if let at = self.texts[s] { return at }
-        let at = elf.DATA + len(self.data)
+        if self.live { if let at = self.mem.places["T" + s] { return at } }
+        let at = self.data_at + len(self.data)
+        if self.live { self.mem.places["T" + s] = at }
         let size = s.byte_count()
         self.add_word(-1)
         self.add_word(size)
@@ -296,7 +534,23 @@ struct Gen {
     // Dónde está algo, para los mensajes del programa.
     fn place(var self, s: diag.Span) -> int {
         let f = s.file()
-        return self.static_text("{self.sources[f].name}:{line_of(self.starts[f], s.start())}")
+        let t = "{self.sources[f].name}:{line_of(self.starts[f], s.start())}"
+        if not self.live { return self.static_text(t) }
+        // La línea puede cambiar sin que cambie la función: el lugar es el mismo, y se
+        // escribe de nuevo.
+        let room = (t.byte_count() + 23) / 8 * 8
+        let (at, new) = self.fixed(self.own_key("P{room}"), 24 + room)
+        if (self.mem.lines[at] ?? "") == t { return at }
+        self.mem.lines[at] = t
+        self.set_word(at, -1)
+        self.set_word(at + 8, t.byte_count())
+        self.set_word(at + 16, t.byte_count())
+        for w in 0..(t.byte_count() + 7) / 8 {
+            var n = 0
+            for k in 0..8 { n = n | max(t.byte_at(w * 8 + k), 0) << k * 8 }
+            self.set_word(at + 24 + w * 8, n)
+        }
+        return at
     }
 
     // ---- Tipos ----
@@ -308,6 +562,7 @@ struct Gen {
             else: {}
         }
         if let s = self.shapes[t] { return s }
+        if self.live { self.check_shape(t) }
         var out = Shape(size: 8, scalar: false, plain: true)
         match t {
             Opt(of): {
@@ -400,8 +655,15 @@ struct Gen {
             Enum(i, ts): words = 5 + len(self.p.enums[i].cases)
             else: {}
         }
-        let at = self.room(words * 8)
+        // Antes de la tabla, la función que suelta un valor y la que anota otro uso.
+        let (start, new) = self.fixed(if self.live { "Y" + self.type_key(t) } else { "" }, 16 + words * 8)
+        let at = start + 16
         self.descs[t] = at
+        if not new { return at }
+        if not s.scalar and not s.plain and not is_array(t) {
+            self.fixes.push((start, self.counter(t, false)))
+            self.fixes.push((start + 8, self.counter(t, true)))
+        }
         self.set_word(at + 8, s.size)
         self.set_word(at + 16, if s.plain { 1 } else { 0 })
         var kind = 0
@@ -653,9 +915,13 @@ struct Gen {
     fn counter(var self, t: typed.Ty, more: bool) -> int {
         if let id = self.counters[(t, more)] { return id }
         let saved = self.s
-        let id = self.new_func(if more { "anotar" } else { "soltar" })
+        let id = self.new_func(if more { "anotar" } else { "soltar" }, if self.live { "U{more}{self.type_key(t)}" } else { "" })
         self.counters[(t, more)] = id
-        self.enter(typed.Func(name: "usos"))
+        if self.is_known(id) {
+            self.s = saved
+            return id
+        }
+        self.enter(typed.Func(name: "usos"), id)
         let v = self.fresh(false)
         self.s.f.params = [v]
         self.count_parts(t, v, more)
@@ -760,7 +1026,8 @@ struct Gen {
 
     // La función, si es una sola cuenta corta: no conviene ir hasta ella y volver.
     fn short(var self, i: int, types: list[typed.Ty]) -> typed.Func? {
-        if self.inside_of >= 4 { return none }
+        // Lo que está en un ciclo largo no se podría cambiar mientras corre.
+        if self.inside_of >= 4 or self.s.loops { return none }
         if let known = self.small[(i, types)] { return known.first() }
         var out: list[typed.Func] = []
         if self.p.funcs[i].external == none and self.p.files[self.p.funcs[i].file] != self.core and not self.p.funcs[i].changes_self {
@@ -799,8 +1066,10 @@ struct Gen {
 
     // ---- Funciones ----
 
-    fn enter(var self, f: typed.Func) {
+    fn enter(var self, f: typed.Func, id: int) {
         self.s = State()
+        self.s.id = id
+        self.s.loops = self.live and has_while(f.body)
         self.s.func = f
         let from = self.p.files[f.file]
         self.s.raw = from == self.core or self.sources[from].name.starts_with("<vampire>/native/")
@@ -820,7 +1089,7 @@ struct Gen {
     }
 
     fn func(var self, f: typed.Func, id: int) {
-        self.enter(f)
+        self.enter(f, id)
         if let e = f.external {
             self.outside(f, e, id)
             return
@@ -885,7 +1154,7 @@ struct Gen {
                 Func: {
                     if self.from_c < 0 {
                         // C deja los valores en otros registros: se acomodan y se salta al código.
-                        self.from_c = self.new_func("desde_c")
+                        self.from_c = self.new_func("desde_c", "desde_c")
                         self.a.raw(self.from_c, [0x4D, 0x89, 0xC2, 0x4D, 0x89, 0xCB, 0x49, 0x89, 0xD0, 0x49, 0x89, 0xC9, 0xFF, 0x67, 8])
                     }
                     args += [self.code_of(self.from_c), v]
@@ -912,8 +1181,11 @@ struct Gen {
         }
         // Lo que C escriba en la consola va después de lo que ya escribió Vampire.
         self.core_call("before_c", [])
-        let slot = self.room(8)
-        self.wants.push((f.name, slot))
+        let (slot, new) = self.fixed("W" + f.name, 8)
+        if new {
+            self.wants.push((f.name, slot))
+            if self.mem.open { self.must_reopen("usa algo más que está en C") }
+        }
         let code = self.get(self.number(slot), 0)
         var gives = false
         var float = false
@@ -974,6 +1246,7 @@ struct Gen {
     // dejar el valor, suelta lo que tenía.
     fn stepped(var self, f: typed.Func, id: int) {
         let run = self.new_func("{f.name}.paso")
+        self.s.id = run
         self.s.out = self.fresh(false)
         self.s.env = self.fresh(false)
         self.s.f.params = [self.s.out, self.s.env]
@@ -1015,11 +1288,11 @@ struct Gen {
         let places = self.s.vars
         let size = self.s.room
         // La que se llama primero.
-        self.enter(f)
+        self.enter(f, id)
         self.params(f)
         let env = self.ask("take", [self.number(size)])
-        let info = self.room(48)
-        self.set_word(info + 8, size)
+        let (info, new) = self.fixed("{self.own_key("G")}{size}", 48)
+        if new { self.set_word(info + 8, size) }
         self.set(env, 0, self.number(1))
         let code = self.fresh(false)
         self.put(machine.Ins(op: machine.Op.Func, d: code, n: run))
@@ -1053,11 +1326,18 @@ struct Gen {
         self.s.f.code = code
     }
 
+    // Lo que copia es parte de su nombre: una versión que copia otra cosa es otra
+    // función.
+    fn closure_key(var self, f: typed.Func) -> text {
+        self.s.nested += 1
+        return "{self.keys[self.s.id]}/fn{self.s.nested}<{self.type_keys(f.captures.map((c) => f.locals[c.1].ty))}>({self.type_keys(f.locals.take(f.params).map((l) => l.ty))}){self.type_key(f.ret)}"
+    }
+
     // Una función escrita como valor, con una copia de lo que usa de afuera.
     fn closure(var self, f: typed.Func) -> int {
+        let id = self.new_func(f.name, if self.live { self.closure_key(f) } else { "" }, if self.live { self.who[self.s.id] } else { "" })
         let saved = self.s
-        let id = self.new_func(f.name)
-        self.enter(f)
+        self.enter(f, id)
         if not self.scalar(f.ret) {
             self.s.out = self.fresh(false)
             self.s.f.params.push(self.s.out)
@@ -1078,10 +1358,12 @@ struct Gen {
         self.write_func(id)
         self.s = saved
         if len(types) == 0 { return self.number(self.static_func(id)) }
-        let info = self.room(48 + len(types) * 24)
-        self.set_word(info + 8, off)
-        self.set_word(info + 40, len(types))
-        self.describe(info + 48, types, types.map((t) => ""), 32, "")
+        let (info, new) = self.fixed(if self.live { "N" + self.type_keys(types) } else { "" }, 48 + len(types) * 24)
+        if new {
+            self.set_word(info + 8, off)
+            self.set_word(info + 40, len(types))
+            self.describe(info + 48, types, types.map((t) => ""), 32, "")
+        }
         let p = self.ask("take", [self.number(off)])
         self.set(p, 0, self.number(1))
         let code = self.fresh(false)
@@ -1102,7 +1384,8 @@ struct Gen {
 
     // Un valor que apunta a la función `id` y no guarda nada.
     fn static_func(var self, id: int) -> int {
-        let at = self.room(32)
+        let (at, new) = self.fixed(if self.live { "V" + self.keys[id] } else { "" }, 32)
+        if not new { return at }
         self.set_word(at, -1)
         self.fixes.push((at + 8, id))
         return at
@@ -1114,8 +1397,8 @@ struct Gen {
         let to = self.func_id(i, types)
         if let at = self.wraps[to] { return self.number(at) }
         let saved = self.s
-        let id = self.new_func("{self.p.funcs[i].name}.valor")
-        self.enter(typed.Func(name: self.p.funcs[i].name))
+        let id = self.new_func("{self.p.funcs[i].name}.valor", if self.live { "H" + self.keys[to] } else { "" })
+        self.enter(typed.Func(name: self.p.funcs[i].name), id)
         match ty {
             Fn(ps, r): {
                 var args: list[int] = []
@@ -1152,7 +1435,14 @@ struct Gen {
         var at = 0
         if let known = self.consts[i] { at = known } else {
             at = self.own_size
-            if self.tasks { self.own_size += 8 + self.shape(t).size } else { at = self.room(8 + self.shape(t).size) }
+            let size = 8 + self.shape(t).size
+            if not self.tasks { at = self.fixed(if self.live { "K{self.owners[func]}{self.type_key(t)}" } else { "" }, size).0 } elif self.live {
+                let key = "K{self.owners[func]}{self.type_key(t)}"
+                if let old = self.mem.places[key] { at = old } else {
+                    self.mem.places[key] = at
+                    self.own_size += size
+                }
+            } else { self.own_size += size }
             self.consts[i] = at
         }
         // Con tareas, cada hilo tiene las suyas.
@@ -1167,7 +1457,9 @@ struct Gen {
         self.here(first)
         self.set(base, 0, self.number(1))
         let to = At(base: base, off: 8)
-        let v = self.call(self.func_id(func, []), -1, [], t, to)
+        let made = self.func_id(func, [])
+        self.s.refs.push(made)
+        let v = self.call(made, -1, [], t, to)
         if self.scalar(t) { self.store(t, to, v) }
         self.set(base, 0, self.number(2))
         self.here(ready)
@@ -1188,7 +1480,8 @@ struct Gen {
             Float(x): return e.kind
             Bool(b): return e.kind
             Text(s): return e.kind
-            Const(i): return self.fold(returned(self.function(self.p.consts[i])), depth + 1)
+            // Si se puede cambiar, no se escribe directo: así no cambian las que la usan.
+            Const(i): if not self.live { return self.fold(returned(self.function(self.p.consts[i])), depth + 1) }
             Neg(v): if let k = self.fold(v, depth + 1) {
                 match k {
                     Int(n): if n != SMALLEST { return typed.Kind.Int(-n) }
@@ -1351,6 +1644,7 @@ struct Gen {
                 let again = self.label()
                 let out = self.label()
                 self.here(again)
+                if self.live and not self.s.raw { self.take_change() }
                 self.cond(c, body, again, out, again)
                 self.here(out)
             }
@@ -1368,6 +1662,17 @@ struct Gen {
                 self.release(e.ty, v)
             }
         }
+    }
+
+    // En cada vuelta de un `while` se mira si hay un cambio para aplicar.
+    fn take_change(var self) {
+        let skip = self.label()
+        let m = self.get(self.number(elf.DATA + SHARED + 17 * 8), 0)
+        self.go_if(self.get(m, 0), machine.NE, self.number(1), skip)
+        let stack = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Stack, d: stack))
+        self.core_call("apply_change", [stack, self.code_of(self.s.id)])
+        self.here(skip)
     }
 
     fn assign(var self, place: typed.Place, op: ast.BinOp?, value: typed.Expr, span: diag.Span) {
@@ -2170,7 +2475,7 @@ struct Gen {
             }
             Case(c, data): return self.number(c)
             Builtin(name, args): return self.builtin(name, args, e)
-            Change(name, place, args): return self.change(name, place, args, e)
+            Change(name, place, args): return self.alter(name, place, args, e)
             Field(r, i): return self.read_kept(e)
             Index(r, i): return self.read_kept(e)
             Neg(v): {
@@ -2259,21 +2564,24 @@ struct Gen {
         let stride = self.stride(of)
         // Una lista de valores fijos ya viene hecha; se copia si alguien la cambia.
         if len(items) == 0 or self.scalar(of) and items.all((i) => is_fixed(i)) {
-            let at = self.room(24 + (len(items) * stride + 7) / 8 * 8)
-            self.set_word(at, -1)
-            self.set_word(at + 8, len(items))
-            self.set_word(at + 16, len(items))
-            for i, e in items {
-                let n = match e.kind {
+            var all: list[int] = []
+            for e in items {
+                all.push(match e.kind {
                     Int(n): n
                     Float(x): if stride == 4 { single_bits(x) } else { float_bits(x) }
                     Bool(b): if b { 1 } else { 0 }
                     Text(s): self.static_text(s)
                     Case(c, data): c
                     else: 0
-                }
-                for k in 0..stride { self.data[at - elf.DATA + 24 + i * stride + k] = byte(n >> k * 8 & 255) }
+                })
             }
+            let size = 24 + (len(items) * stride + 7) / 8 * 8
+            let (at, new) = self.fixed(if self.live { "X{stride}:{all.map((n) => "{n}").join(",")}" } else { "" }, size)
+            if not new { return self.number(at) }
+            self.set_word(at, -1)
+            self.set_word(at + 8, len(items))
+            self.set_word(at + 16, len(items))
+            for i, n in all { for k in 0..stride { self.data[at - self.data_at + 24 + i * stride + k] = byte(n >> k * 8 & 255) } }
             return self.number(at)
         }
         let l = self.ask("new_list", [self.number(len(items)), self.number(stride)])
@@ -2351,7 +2659,7 @@ struct Gen {
     }
 
     // Lo que puede cambiar una lista o un diccionario.
-    fn change(var self, name: text, place: typed.Place, args: list[typed.Expr], e: typed.Expr) -> int {
+    fn alter(var self, name: text, place: typed.Place, args: list[typed.Expr], e: typed.Expr) -> int {
         let steps = self.indices(place)
         let v = self.operands(args)
         let at = self.path(place, place.steps, steps)
@@ -2588,9 +2896,11 @@ struct Gen {
     fn table(var self, t: typed.Ty, i: int) -> int {
         if let at = self.tables[(i, t)] { return at }
         let methods = if i >= 0 { self.p.interfaces[i].methods } else { [] }
-        let at = self.room(8 + len(methods) * 8)
+        // Si la `interface` cambia, las tablas de antes quedan para los valores de antes.
+        let form = if self.live { methods.map((m) => "{m.name}({self.type_keys(m.params.map((p) => p.1))}){self.type_key(m.ret)}").join(";") } else { "" }
+        let (at, new) = self.fixed(if self.live { "J{self.type_key(t)}|{form}" } else { "" }, 8 + len(methods) * 8)
         self.tables[(i, t)] = at
-        self.set_word(at, self.desc(t))
+        if new { self.set_word(at, self.desc(t)) }
         for n, m in methods {
             let func = match t {
                 Struct(k, ts): self.p.structs[k].methods[m.name] ?? 0
@@ -2599,7 +2909,7 @@ struct Gen {
             }
             var id = self.func_id(func, t.args())
             if self.scalar(t) and not self.p.funcs[func].changes_self { id = self.direct(id, t, m) }
-            self.fixes.push((at + 8 + n * 8, id))
+            if new { self.fixes.push((at + 8 + n * 8, id)) }
         }
         return at
     }
@@ -2608,8 +2918,8 @@ struct Gen {
     // dirección: esta lo lee y llama a la otra.
     fn direct(var self, to: int, t: typed.Ty, m: typed.Method) -> int {
         let saved = self.s
-        let id = self.new_func("{m.name}.directo")
-        self.enter(typed.Func(name: m.name))
+        let id = self.new_func("{m.name}.directo", if self.live { "M" + self.keys[to] } else { "" })
+        self.enter(typed.Func(name: m.name), id)
         var args: list[int] = []
         if not self.scalar(m.ret) {
             let out = self.fresh(false)
@@ -2867,9 +3177,9 @@ struct Gen {
             Fn(ps, r): r
             else: f.ty
         }
-        let saved = self.s
         let id = self.new_func("tarea")
-        self.enter(typed.Func(name: "tarea"))
+        let saved = self.s
+        self.enter(typed.Func(name: "tarea"), id)
         let out = self.fresh(false)
         let work = self.fresh(false)
         self.s.f.params = [out, work]
@@ -2904,7 +3214,12 @@ struct Gen {
                 let types = self.fields(t)
                 let def = self.p.structs[i]
                 if not def.tuple {
-                    let info = self.room(max(len(types), 1) * 16)
+                    let initial = def.fields.map((f) => f.default != none)
+                    let (info, new) = self.fixed(if self.live { "Q{self.type_key(t)}{initial}" } else { "" }, max(len(types), 1) * 16)
+                    if not new {
+                        for f in types { self.savable(f) }
+                        return
+                    }
                     self.set_word(self.desc(t) + 32, info)
                     for j, f in def.fields {
                         self.set_word(info + j * 16, self.static_text(f.name))
@@ -2920,8 +3235,8 @@ struct Gen {
     // Una función que deja en su parámetro el valor inicial de un campo.
     fn initial(var self, func: int, args: list[typed.Ty], t: typed.Ty) -> int {
         let saved = self.s
-        let id = self.new_func("inicial")
-        self.enter(typed.Func(name: "inicial"))
+        let id = self.new_func("inicial", if self.live { "Z{self.owners[func]}[{self.type_keys(args)}]{is_boxed(t)}" } else { "" })
+        self.enter(typed.Func(name: "inicial"), id)
         let out = self.fresh(false)
         let unused = self.fresh(false)
         self.s.f.params = [out, unused]
@@ -2947,6 +3262,7 @@ struct Gen {
             "set_byte": self.put(machine.Ins(op: machine.Op.Store, a: v[0], b: v[1], w: 1))
             "cell": return self.math(machine.Op.Add, if self.tasks { self.here_at(0) } else { self.number(elf.DATA) }, self.math(machine.Op.Shl, v[0], self.number(3)))
             "shared": return self.math(machine.Op.Add, self.number(elf.DATA + SHARED), self.math(machine.Op.Shl, v[0], self.number(3)))
+            "live": return self.number(if self.live { 1 } else { 0 })
             "tasks": return self.number(if self.tasks { 1 } else { 0 })
             "swap": {
                 let d = self.fresh(false)
@@ -3110,10 +3426,31 @@ fn weigh_all(es: list[typed.Expr]) -> int {
     return n
 }
 
+// Si tiene un `while`, en cualquier parte.
+fn has_while(b: list[typed.Stmt]) -> bool {
+    return b.any((s) => match s {
+        While(c, b): true
+        If(c, a, b): has_while(a) or has_while(b)
+        Range(r): has_while(r.body)
+        Each(i, id, e, b): has_while(b)
+        Pairs(k, v, e, b): has_while(b)
+        Block(b): has_while(b)
+        Match(e, arms, other): arms.any((a) => has_while(a.body)) or has_while(other)
+        else: false
+    })
+}
+
 // Un tipo que seguro no guarda nada.
 fn is_simple(t: typed.Ty) -> bool {
     return match t {
         Int, Float, Float32, Byte, Bool, Pointer, Unit: true
+        else: false
+    }
+}
+
+fn is_array(t: typed.Ty) -> bool {
+    return match t {
+        Array(of, n): true
         else: false
     }
 }

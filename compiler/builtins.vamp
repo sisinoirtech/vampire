@@ -104,7 +104,7 @@ pub fn native(name: text) -> Signature? {
         "native_address": gives(id, [typed.Ty.Text], typed.Ty.Int)
         "native_own": gives(id, [typed.Ty.Int], typed.Ty.Text)
         "native_handler", "native_task", "native_channel_use", "native_worker": gives(id, [], typed.Ty.Int)
-        "native_tasks": gives(id, [], typed.Ty.Bool)
+        "native_tasks", "native_live": gives(id, [], typed.Ty.Bool)
         "native_shared": gives(id, [typed.Ty.Int], typed.Ty.Int)
         "native_swap", "native_spawn": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
         "native_set_single": gives(id, [typed.Ty.Int, typed.Ty.Float], typed.Ty.Unit)

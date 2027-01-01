@@ -15,7 +15,8 @@ Hace lo mismo que `src`, con las mismas partes:
 | `x64.vamp` | Reparte los registros y escribe el código del procesador |
 | `link.vamp` | Une al programa las partes en C que usa, ya compiladas |
 | `elf.vamp` | Arma el programa para Linux |
-| `main.vamp` | La herramienta: `run`, `build`, `check` y `test` |
+| `live.vamp` | Compara dos versiones de un programa y arma el cambio para el que está abierto |
+| `main.vamp` | La herramienta: `run`, `live`, `build`, `check` y `test` |
 | `diag.vamp` | Los mensajes de error |
 
 Se compila a sí mismo, y el resultado es idéntico. Hay dos formas de generar un programa: la nativa, que hoy funciona en Linux, y la que pasa por C, que se usa en los demás sistemas. Lo que un programa nativo usa mientras corre (memoria, textos, listas, archivos, hilos) está en `lib/native/core.vamp`.
