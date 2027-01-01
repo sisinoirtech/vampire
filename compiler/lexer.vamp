@@ -1,0 +1,708 @@
+---
+import diag, letters
+---
+
+// Convierte el texto del programa en piezas.
+
+pub enum Sym {
+    // Un nombre.
+    Ident
+    Int
+    Float
+    Str
+    // `---`, el borde de la cabecera.
+    Fence
+    Newline
+    Eof
+    // Signos
+    Open
+    Close
+    OpenList
+    CloseList
+    OpenBlock
+    CloseBlock
+    Comma
+    Colon
+    Dot
+    Question
+    Assign
+    Less
+    More
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    Amp
+    Bar
+    Caret
+    Tilde
+    Semicolon
+    Arrow
+    Equal
+    FatArrow
+    NotEqual
+    LessEqual
+    MoreEqual
+    AddTo
+    SubTo
+    MulTo
+    DivTo
+    RemTo
+    AndTo
+    OrTo
+    XorTo
+    Shl
+    Shr
+    Default
+    Maybe
+    Range
+    RangeTo
+    DefaultTo
+    ShlTo
+    ShrTo
+    // Palabras clave
+    Molly
+    Let
+    Var
+    Fn
+    Return
+    True
+    False
+    None
+    Import
+    Pub
+    Use
+    Test
+    Assert
+    If
+    Elif
+    Else
+    Match
+    For
+    In
+    While
+    Break
+    Continue
+    Struct
+    Enum
+    Self
+    And
+    Or
+    Not
+    Try
+    Extern
+    Unsafe
+    Interface
+    Defer
+    Yield
+    Module
+    Sisi
+    Noir
+    Rex
+    Vampire
+
+    // Cómo se escribe un signo o una palabra clave.
+    fn word(self) -> text {
+        return match self {
+            Open: "("
+            Close: ")"
+            OpenList: "["
+            CloseList: "]"
+            OpenBlock: "\{"
+            CloseBlock: "\}"
+            Comma: ","
+            Colon: ":"
+            Dot: "."
+            Question: "?"
+            Assign: "="
+            Less: "<"
+            More: ">"
+            Plus: "+"
+            Minus: "-"
+            Star: "*"
+            Slash: "/"
+            Percent: "%"
+            Amp: "&"
+            Bar: "|"
+            Caret: "^"
+            Tilde: "~"
+            Semicolon: ";"
+            Arrow: "->"
+            Equal: "=="
+            FatArrow: "=>"
+            NotEqual: "!="
+            LessEqual: "<="
+            MoreEqual: ">="
+            AddTo: "+="
+            SubTo: "-="
+            MulTo: "*="
+            DivTo: "/="
+            RemTo: "%="
+            AndTo: "&="
+            OrTo: "|="
+            XorTo: "^="
+            Shl: "<<"
+            Shr: ">>"
+            Default: "??"
+            Maybe: "?."
+            Range: ".."
+            RangeTo: "..="
+            DefaultTo: "??="
+            ShlTo: "<<="
+            ShrTo: ">>="
+            Molly: "molly"
+            Let: "let"
+            Var: "var"
+            Fn: "fn"
+            Return: "return"
+            True: "true"
+            False: "false"
+            None: "none"
+            Import: "import"
+            Pub: "pub"
+            Use: "use"
+            Test: "test"
+            Assert: "assert"
+            If: "if"
+            Elif: "elif"
+            Else: "else"
+            Match: "match"
+            For: "for"
+            In: "in"
+            While: "while"
+            Break: "break"
+            Continue: "continue"
+            Struct: "struct"
+            Enum: "enum"
+            Self: "self"
+            And: "and"
+            Or: "or"
+            Not: "not"
+            Try: "try"
+            Extern: "extern"
+            Unsafe: "unsafe"
+            Interface: "interface"
+            Defer: "defer"
+            Yield: "yield"
+            Module: "module"
+            Sisi: "sisi"
+            Noir: "noir"
+            Rex: "rex"
+            Vampire: "vampire"
+            else: ""
+        }
+    }
+
+    // Palabras que nadie puede usar como nombre y que aún no tienen función.
+    fn is_reserved(self) -> bool { return self == Sym.Sisi or self == Sym.Noir or self == Sym.Rex or self == Sym.Vampire }
+
+    fn is_word(self) -> bool {
+        let c = self.word().byte_at(0)
+        return c >= 97 and c <= 122
+    }
+}
+
+pub struct Token {
+    sym: Sym
+    span: diag.Span
+    // El nombre.
+    word: text = ""
+    // Un entero, o la posición de un `Float` o un `Str` en `Tokens`. Un entero que
+    // no cabe llega negativo: el menor `int` si es 2^63, y -1 si es más.
+    n: int = 0
+}
+
+pub struct Tokens {
+    list: list[Token] = []
+    floats: list[float] = []
+    texts: list[list[Part]] = []
+}
+
+// Un tramo de un texto: letras, o el código que va entre `{` y `}`, terminado en `Eof`.
+pub enum Part {
+    Lit(s: text)
+    Code(tokens: Tokens)
+}
+
+let MAX_NESTING = 32
+let SMALLEST = -9223372036854775808
+
+// Qué es una palabra. Para cambiar las del lenguaje, cámbialas aquí y en `Sym`.
+fn keyword(word: text) -> Sym {
+    return match word.byte_at(0) {
+        97: if word == "assert" { Sym.Assert } elif word == "and" { Sym.And } else { Sym.Ident }
+        98: if word == "break" { Sym.Break } else { Sym.Ident }
+        99: if word == "continue" { Sym.Continue } else { Sym.Ident }
+        100: if word == "defer" { Sym.Defer } else { Sym.Ident }
+        101: if word == "elif" { Sym.Elif } elif word == "else" { Sym.Else } elif word == "enum" { Sym.Enum } elif word == "extern" { Sym.Extern } else { Sym.Ident }
+        102: if word == "fn" { Sym.Fn } elif word == "false" { Sym.False } elif word == "for" { Sym.For } else { Sym.Ident }
+        105: if word == "import" { Sym.Import } elif word == "if" { Sym.If } elif word == "in" { Sym.In } elif word == "interface" { Sym.Interface } else { Sym.Ident }
+        108: if word == "let" { Sym.Let } else { Sym.Ident }
+        109: if word == "molly" { Sym.Molly } elif word == "match" { Sym.Match } elif word == "module" { Sym.Module } else { Sym.Ident }
+        110: if word == "none" { Sym.None } elif word == "not" { Sym.Not } elif word == "noir" { Sym.Noir } else { Sym.Ident }
+        111: if word == "or" { Sym.Or } else { Sym.Ident }
+        112: if word == "pub" { Sym.Pub } else { Sym.Ident }
+        114: if word == "return" { Sym.Return } elif word == "rex" { Sym.Rex } else { Sym.Ident }
+        115: if word == "struct" { Sym.Struct } elif word == "self" { Sym.Self } elif word == "sisi" { Sym.Sisi } else { Sym.Ident }
+        116: if word == "true" { Sym.True } elif word == "test" { Sym.Test } elif word == "try" { Sym.Try } else { Sym.Ident }
+        117: if word == "use" { Sym.Use } elif word == "unsafe" { Sym.Unsafe } else { Sym.Ident }
+        118: if word == "var" { Sym.Var } elif word == "vampire" { Sym.Vampire } else { Sym.Ident }
+        119: if word == "while" { Sym.While } else { Sym.Ident }
+        121: if word == "yield" { Sym.Yield } else { Sym.Ident }
+        else: Sym.Ident
+    }
+}
+
+// El signo que empieza con estas letras, o `Eof` si no es ninguno.
+fn mark(a: int, b: int, c: int) -> Sym {
+    // 61 es `=`.
+    let same = b == 61
+    return match a {
+        33: if same { Sym.NotEqual } else { Sym.Eof }
+        37: if same { Sym.RemTo } else { Sym.Percent }
+        38: if same { Sym.AndTo } else { Sym.Amp }
+        40: Sym.Open
+        41: Sym.Close
+        42: if same { Sym.MulTo } else { Sym.Star }
+        43: if same { Sym.AddTo } else { Sym.Plus }
+        44: Sym.Comma
+        45: if b == 62 { Sym.Arrow } elif same { Sym.SubTo } else { Sym.Minus }
+        46: if b != 46 { Sym.Dot } elif c == 61 { Sym.RangeTo } else { Sym.Range }
+        47: if same { Sym.DivTo } else { Sym.Slash }
+        58: Sym.Colon
+        59: Sym.Semicolon
+        60: if b == 60 { if c == 61 { Sym.ShlTo } else { Sym.Shl } } elif same { Sym.LessEqual } else { Sym.Less }
+        61: if same { Sym.Equal } elif b == 62 { Sym.FatArrow } else { Sym.Assign }
+        62: if b == 62 { if c == 61 { Sym.ShrTo } else { Sym.Shr } } elif same { Sym.MoreEqual } else { Sym.More }
+        63: if b == 63 { if c == 61 { Sym.DefaultTo } else { Sym.Default } } elif b == 46 { Sym.Maybe } else { Sym.Question }
+        91: Sym.OpenList
+        93: Sym.CloseList
+        94: if same { Sym.XorTo } else { Sym.Caret }
+        123: Sym.OpenBlock
+        124: if same { Sym.OrTo } else { Sym.Bar }
+        125: Sym.CloseBlock
+        126: Sym.Tilde
+        else: Sym.Eof
+    }
+}
+
+fn mark_size(s: Sym) -> int {
+    return match s {
+        Arrow, Equal, FatArrow, NotEqual, LessEqual, MoreEqual, AddTo, SubTo, MulTo, DivTo, RemTo, AndTo, OrTo, XorTo, Shl, Shr, Default, Maybe, Range: 2
+        RangeTo, DefaultTo, ShlTo, ShrTo: 3
+        else: 1
+    }
+}
+
+pub fn lex(code: text, file: int) -> Tokens or Error {
+    var l = Lexer(code: code, file: file)
+    // La marca que algunos editores ponen al comienzo.
+    if code.byte_at(0) == 239 and code.byte_at(1) == 187 and code.byte_at(2) == 191 { l.pos = 3 }
+    try l.all()
+    return Tokens(list: l.out, floats: l.floats, texts: l.texts)
+}
+
+fn is_digit(c: int) -> bool { return c >= 48 and c <= 57 }
+
+struct Lexer {
+    code: text
+    file: int
+    pos: int = 0
+    // Lo anterior fue un punto: `par.0.1` no lleva el número `0.1`.
+    after_dot: bool = false
+    out: list[Token] = []
+    floats: list[float] = []
+    texts: list[list[Part]] = []
+
+    fn byte(self, ahead: int = 0) -> int { return self.code.byte_at(self.pos + ahead) }
+
+    // El signo que hay en `at` y cuántos bytes ocupa. Al final entrega -1.
+    fn letter(self, at: int) -> (int, int) {
+        let a = self.code.byte_at(at)
+        if a < 128 { return (a, 1) }
+        let b = self.code.byte_at(at + 1) & 63
+        if a < 224 { return ((a & 31) << 6 | b, 2) }
+        let c = self.code.byte_at(at + 2) & 63
+        if a < 240 { return ((a & 15) << 12 | b << 6 | c, 3) }
+        return ((a & 7) << 18 | b << 12 | c << 6 | self.code.byte_at(at + 3) & 63, 4)
+    }
+
+    fn rest_is(self, a: int, b: int, c: int) -> bool { return self.byte() == a and self.byte(1) == b and self.byte(2) == c }
+
+    fn skip_spaces(var self) {
+        while true {
+            let c = self.byte()
+            if c != 32 and c != 9 and c != 13 { return }
+            self.pos += 1
+        }
+    }
+
+    fn skip_line(var self) {
+        while self.byte() != 10 and self.byte() != -1 { self.pos += 1 }
+    }
+
+    // Avanza por un nombre completo.
+    fn name(var self) -> text {
+        let start = self.pos
+        var at = start
+        while true {
+            let c = self.code.byte_at(at)
+            if c < 128 {
+                // Con ese bit, una mayúscula queda como su minúscula.
+                let low = c | 32
+                if low >= 97 and low <= 122 or c == 95 or c >= 48 and c <= 57 {
+                    at += 1
+                    continue
+                }
+                break
+            }
+            let (code, size) = self.letter(at)
+            if not letters.is_name(code) { break }
+            at += size
+        }
+        self.pos = at
+        return self.code.byte_slice(start, at)
+    }
+
+    fn digits(var self) {
+        while is_digit(self.byte()) or self.byte() == 95 { self.pos += 1 }
+    }
+
+    fn span(self, start: int) -> diag.Span { return diag.span(self.file, start, self.pos) }
+
+    fn all(var self) -> none or Error {
+        // Signos abiertos: dentro de ( ) y [ ] la línea continúa.
+        var open: list[bool] = []
+        var line_start = true
+        while true {
+            self.skip_spaces()
+            let start = self.pos
+            let c = self.byte()
+            if c == 47 and self.byte(1) == 47 {
+                self.skip_line()
+                continue
+            }
+            if c == 10 {
+                self.pos += 1
+                if not line_start and not (len(open) > 0 and open[len(open) - 1]) {
+                    self.add(Sym.Newline, start)
+                    line_start = true
+                }
+                continue
+            }
+            if c == -1 {
+                if not line_start { self.add(Sym.Newline, start) }
+                self.add(Sym.Eof, start)
+                return
+            }
+            if line_start and self.is_fence() {
+                self.pos += 3
+                line_start = false
+                self.add(Sym.Fence, start)
+                continue
+            }
+            line_start = false
+            try self.token(c, 0)
+            if c == 40 or c == 91 { open.push(true) } elif c == 123 { open.push(false) } elif c == 41 or c == 93 or c == 125 { open.pop() }
+        }
+    }
+
+    fn is_fence(self) -> bool {
+        if not self.rest_is(45, 45, 45) { return false }
+        var i = 3
+        while true {
+            let c = self.byte(i)
+            if c == 10 or c == -1 { return true }
+            if c != 32 and c != 9 and c != 13 { return false }
+            i += 1
+        }
+        return false
+    }
+
+    fn add(var self, sym: Sym, start: int, n: int = 0) { self.out.push(Token(sym: sym, span: self.span(start), n: n)) }
+
+    // Lee una pieza, que empieza con el byte `first`. `nesting` es mayor que 0 dentro
+    // de `"{...}"`.
+    fn token(var self, first: int, nesting: int) -> none or Error {
+        let start = self.pos
+        var c = first
+        var size = 1
+        if c >= 128 {
+            let (code, bytes) = self.letter(start)
+            c = code
+            size = bytes
+        }
+        let after_dot = self.after_dot
+        self.after_dot = false
+        if c == 95 or letters.is_letter(c) {
+            let word = self.name()
+            let sym = keyword(word)
+            if sym == Sym.Ident { self.out.push(Token(sym: sym, word: word, span: self.span(start))) } else { self.add(sym, start) }
+            return
+        }
+        if is_digit(c) {
+            try self.number(after_dot)
+            return
+        }
+        if c == 34 {
+            self.pos += 1
+            var parts: list[Part] = []
+            if self.byte() == 34 and self.byte(1) == 34 {
+                self.pos += 2
+                parts = try self.long_string(start, nesting)
+            } else { parts = try self.string(start, nesting) }
+            self.texts.push(parts)
+            self.add(Sym.Str, start, len(self.texts) - 1)
+            return
+        }
+        let m = mark(c, self.byte(1), self.byte(2))
+        if m != Sym.Eof {
+            self.pos += mark_size(m)
+            self.after_dot = m == Sym.Dot
+            self.add(m, start)
+            return
+        }
+        self.pos += size
+        return diag.error("no se esperaba el signo `{self.code.byte_slice(start, self.pos)}`", self.span(start), match c {
+            33: "para negar una condición usa `not`"
+            39: "los textos van entre comillas dobles"
+            35: "los comentarios empiezan con `//`"
+            else: ""
+        })
+    }
+
+    fn number(var self, after_dot: bool) -> none or Error {
+        let start = self.pos
+        // `0xff` y `0b1010`
+        let b = self.byte(1)
+        let bits = if self.byte() != 48 { 0 } elif b == 120 or b == 88 { 4 } elif b == 98 or b == 66 { 1 } else { 0 }
+        if bits > 0 {
+            self.pos += 2
+            let code = self.name()
+            try self.radix(start, code, bits)
+            return
+        }
+        self.digits()
+        if after_dot {
+            let code = self.code.byte_slice(start, self.pos)
+            let n = whole(code)
+            if code.contains("_") or n == none { return diag.error("este número no es válido", self.span(start)) }
+            self.add(Sym.Int, start, n ?? 0)
+            return
+        }
+        var float_number = false
+        if self.byte() == 46 and is_digit(self.byte(1)) {
+            float_number = true
+            self.pos += 1
+            self.digits()
+        }
+        if self.byte() == 101 or self.byte() == 69 {
+            let sign = if self.byte(1) == 43 or self.byte(1) == 45 { 1 } else { 0 }
+            if is_digit(self.byte(1 + sign)) {
+                float_number = true
+                self.pos += 1 + sign
+                self.digits()
+            }
+        }
+        if self.name() != "" { return diag.error("este número no es válido", self.span(start)) }
+        let code = self.code.byte_slice(start, self.pos).replace("_", "")
+        if float_number {
+            if let x = float(code) { if x - x == 0 {
+                self.floats.push(x)
+                self.add(Sym.Float, start, len(self.floats) - 1)
+                return
+            } }
+        } elif let n = whole(code) {
+            self.add(Sym.Int, start, n)
+            return
+        }
+        return diag.error("este número es demasiado grande", self.span(start))
+    }
+
+    // Un número en base 16 o 2: cada cifra vale 4 bits o 1.
+    fn radix(var self, start: int, code: text, bits: int) -> none or Error {
+        var n = 0
+        var used = 0
+        var digits = 0
+        var ok = true
+        for c in code.bytes() {
+            if c == 95 { continue }
+            let d = if is_digit(c) { c - 48 } elif c >= 97 and c <= 102 { c - 87 } elif c >= 65 and c <= 70 { c - 55 } else { 99 }
+            if d >= 1 << bits {
+                ok = false
+                break
+            }
+            digits += 1
+            if used > 0 { used += bits } elif d > 0 { used = if d >= 8 { 4 } elif d >= 4 { 3 } elif d >= 2 { 2 } else { 1 } }
+            if used <= 63 { n = n << bits | d }
+        }
+        if not ok or digits == 0 or used > 64 {
+            return diag.error("este número no es válido", self.span(start), if bits == 4 { "después de `0x` van números y letras de la `a` a la `f`" } else { "después de `0b` van solo `0` y `1`" })
+        }
+        // Con todos sus bits, un número puede ser negativo.
+        if used == 64 { return diag.error("este número es demasiado grande", self.span(start)) }
+        self.add(Sym.Int, start, n)
+    }
+
+    fn string(var self, start: int, nesting: int) -> list[Part] or Error {
+        var parts: list[Part] = []
+        var lit = ""
+        while true {
+            // Lo común es un tramo largo sin nada especial.
+            let from = self.pos
+            var c = self.byte()
+            while c != 34 and c != 123 and c != 92 and c != 10 and c != -1 {
+                self.pos += 1
+                c = self.byte()
+            }
+            if self.pos > from { lit += self.code.byte_slice(from, self.pos) }
+            let at = self.pos
+            if c == 10 or c == -1 { return diag.error("a este texto le falta la comilla de cierre", self.span(start)) }
+            self.pos += 1
+            if c == 92 {
+                lit += try self.escape(at)
+                continue
+            }
+            if lit != "" { parts.push(Part.Lit(lit)) }
+            lit = ""
+            if c == 34 { return parts }
+            parts.push(Part.Code(try self.interpolation(at, nesting + 1)))
+        }
+        return parts
+    }
+
+    // Saltea hasta `margin` espacios.
+    fn skip_margin(var self, margin: int) {
+        let from = self.pos
+        while self.pos - from < margin and (self.byte() == 32 or self.byte() == 9) { self.pos += 1 }
+    }
+
+    // Un texto de varias líneas entre `"""`. Las líneas pierden el margen que
+    // tenga la última, la de las comillas de cierre.
+    fn long_string(var self, start: int, nesting: int) -> list[Part] or Error {
+        let missing = "a este texto le faltan las comillas `\"\"\"` de cierre"
+        var end = self.pos
+        while not (self.code.byte_at(end) == 34 and self.code.byte_at(end + 1) == 34 and self.code.byte_at(end + 2) == 34) {
+            if self.code.byte_at(end) == -1 { return diag.error(missing, self.span(start)) }
+            end += 1
+        }
+        var margin = 0
+        var i = end - 1
+        while i >= self.pos and (self.code.byte_at(i) == 32 or self.code.byte_at(i) == 9) {
+            margin += 1
+            i -= 1
+        }
+        if i < self.pos or self.code.byte_at(i) != 10 { margin = 0 }
+        i = self.pos
+        while self.code.byte_at(i) == 32 or self.code.byte_at(i) == 9 or self.code.byte_at(i) == 13 { i += 1 }
+        if self.code.byte_at(i) == 10 {
+            self.pos = i + 1
+            self.skip_margin(margin)
+        }
+        var parts: list[Part] = []
+        var lit = ""
+        while true {
+            let at = self.pos
+            let c = self.byte()
+            if c == -1 { return diag.error(missing, self.span(start)) }
+            if self.rest_is(34, 34, 34) {
+                self.pos += 3
+                if lit != "" { parts.push(Part.Lit(lit)) }
+                return parts
+            }
+            self.pos += 1
+            if c == 13 and self.byte() == 10 { continue }
+            if c == 10 {
+                self.skip_margin(margin)
+                // La línea de las comillas de cierre no cuenta.
+                if self.pos != end { lit += "\n" }
+            } elif c == 123 {
+                if lit != "" { parts.push(Part.Lit(lit)) }
+                lit = ""
+                parts.push(Part.Code(try self.interpolation(at, nesting + 1)))
+            } elif c == 92 { lit += try self.escape(at) } else {
+                var next = self.byte()
+                while next != 34 and next != 123 and next != 92 and next != 10 and next != 13 and next != -1 {
+                    self.pos += 1
+                    next = self.byte()
+                }
+                lit += self.code.byte_slice(at, self.pos)
+            }
+        }
+        return parts
+    }
+
+    fn interpolation(var self, at: int, nesting: int) -> Tokens or Error {
+        if nesting > MAX_NESTING { return diag.error("hay demasiados textos dentro de otros", self.span(at)) }
+        // Lo de adentro va en sus propias listas.
+        let out = self.out
+        self.out = []
+        let floats = self.floats
+        let texts = self.texts
+        self.floats = []
+        self.texts = []
+        // Las llaves que se abren adentro, como en `{if a { 1 } else { 2 }}`.
+        var open = 0
+        while true {
+            while self.byte() == 32 { self.pos += 1 }
+            let c = self.byte()
+            if c == -1 or c == 10 or c == 47 and self.byte(1) == 47 { return diag.error("falta cerrar esta llave con `\}`", self.span(at)) }
+            if c == 125 and len(self.out) == 0 {
+                self.pos += 1
+                return diag.error("no hay nada entre `\{` y `\}`", self.span(at), "para escribir una llave usa `\\\{`")
+            }
+            if c == 125 and open == 0 {
+                self.add(Sym.Eof, self.pos)
+                self.pos += 1
+                let inside = Tokens(list: self.out, floats: self.floats, texts: self.texts)
+                self.out = out
+                self.floats = floats
+                self.texts = texts
+                return inside
+            }
+            if c == 123 { open += 1 } elif c == 125 { open -= 1 }
+            try self.token(c, nesting)
+        }
+        return Tokens()
+    }
+
+    // Lo que significa una combinación con `\`, que empieza en `at`.
+    fn escape(var self, at: int) -> text or Error {
+        let (c, size) = self.letter(self.pos)
+        if c != 10 and c != -1 { self.pos += size }
+        if c == 110 { return "\n" }
+        if c == 116 { return "\t" }
+        if c == 114 { return "\r" }
+        if c == 34 or c == 92 or c == 123 or c == 125 { return self.code.byte_slice(self.pos - 1, self.pos) }
+        if c == 117 and self.byte() == 123 {
+            self.pos += 1
+            var n = 0
+            var digits = 0
+            while true {
+                let h = self.byte()
+                let d = if is_digit(h) { h - 48 } elif h >= 97 and h <= 102 { h - 87 } elif h >= 65 and h <= 70 { h - 55 } else { -1 }
+                if d < 0 { break }
+                digits += 1
+                n = min(n * 16 + d, 1 << 32)
+                self.pos += 1
+            }
+            let closed = self.byte() == 125
+            if closed { self.pos += 1 }
+            if not closed or digits == 0 or n > 0x10FFFF or n >= 0xD800 and n < 0xE000 { return diag.error("este código de carácter no es válido", self.span(at)) }
+            return [n].to_text()
+        }
+        return diag.error("esta combinación con `\\` no existe", self.span(at), "las válidas son \\n \\t \\r \\\" \\\\ \\\{ \\\} y \\u\{1F987\}")
+    }
+}
+
+// Un entero escrito con cifras. Si pasa de lo que cabe en un `int`, ver `Token`;
+// `none` si pasa de 2^64.
+fn whole(code: text) -> int? {
+    if let n = int(code) { return n }
+    var digits = code
+    while digits.starts_with("0") { digits = digits.byte_slice(1, digits.byte_count()) }
+    let size = digits.byte_count()
+    if size > 20 or size == 20 and digits > "18446744073709551615" { return none }
+    return if digits == "9223372036854775808" { SMALLEST } else { -1 }
+}

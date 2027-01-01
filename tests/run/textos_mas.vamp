@@ -4,6 +4,7 @@ molly {
     print("{t.slice(0, 5)}|{t.slice(19, 20)}|{t.slice(3, 3)}|{t.slice(0, len(t)) == t}")
     print("{t.index_of("y")} {t.index_of("🦇")} {t.index_of("z")} {t.index_of("")}")
     print("{"añ🦇".codes()} {"añ".bytes()} {[241, 129415, 97].to_text()} {t.codes().to_text() == t}")
+    print("{t.byte_count()} {t.byte_at(0)} {"abc".byte_at(2)} {"abc".byte_at(3)} {"abc".byte_at(-1)} {t.byte_slice(0, 2)}|{t.byte_slice(2, 7)}|")
     print("{"ab".repeat(3)}|{"x".repeat(0)}|{"x".repeat(-1)}|{"7".pad_left(3, "0")}|{"ñ".pad_right(4, ".")}|{"largo".pad_left(2, " ")}")
     print("a\r\nb\n\nc\n".lines())
     print("{"".lines()} {"sola".lines()}")

@@ -74,6 +74,9 @@ struct Gen<'a> {
     /// La función que se está escribiendo usa `yield`: sus variables viven en
     /// `g`, para que sigan ahí la próxima vez que se la llame.
     steps: Option<Steps>,
+    /// Variables que la instrucción actual usa por última vez, y el bloque que
+    /// las liberaría: su valor se entrega en vez de anotar otro uso.
+    last: HashMap<usize, usize>,
 }
 
 /// Una función que entrega sus valores de a uno. Cada `yield` es un estado, y
@@ -95,6 +98,8 @@ struct Block {
     pending: usize,
     /// Cuántas variables estaban a la vista.
     seen: usize,
+    /// Es un caso de un `switch` de C: ahí `break` no sale del ciclo.
+    switch: bool,
 }
 
 /// Lo que se hace al salir de un bloque, de lo último a lo primero.
@@ -190,6 +195,7 @@ pub fn generate(p: &Program, sources: &[Source], tests: bool, parts: bool) -> Re
         pending: vec![],
         jumps: BTreeSet::new(),
         steps: None,
+        last: HashMap::default(),
     };
     let text_list = Ty::List(Box::new(Ty::Text));
     g.need(&text_list);
@@ -1110,13 +1116,59 @@ return &r->base;
         format!("fn{n}_{}", c_name(name))
     }
 
+    /// Si recibe la dirección de su `self` en vez de una copia, porque es grande.
+    /// Mientras se ejecuta nadie más lo puede cambiar.
+    fn by_address(&self, f: &Func) -> bool {
+        let mut left = 4;
+        f.params > 0
+            && f.locals[0].0 == "self"
+            && !f.changes_self
+            && f.yields.is_none()
+            && !self.fits(&f.locals[0].1, &mut left)
+    }
+
+    /// Si un valor ocupa hasta `left` palabras; le resta las que usa.
+    fn fits(&self, t: &Ty, left: &mut usize) -> bool {
+        let parts = match t {
+            Ty::Struct(..) | Ty::Enum(..) => self.parts(t),
+            Ty::Opt(t) | Ty::Result(t) | Ty::Array(t, _) => vec![Ty::Int, (**t).clone()],
+            _ if *left == 0 => return false,
+            _ => {
+                *left -= 1;
+                return true;
+            }
+        };
+        parts.iter().all(|t| self.fits(t, left))
+    }
+
+    /// Cómo se pasa `v`, el `self` de la función `i`. `e` es la expresión de la que salió.
+    fn pass_self(&mut self, i: usize, types: &[Ty], v: String, e: Option<&Expr>) -> String {
+        let f = self.p.funcs[i].clone();
+        if f.params == 0 || f.locals[0].0 != "self" || f.changes_self {
+            return v;
+        }
+        // Solo importan sus variables, no su contenido.
+        let locals = f.locals.iter().map(|l| (l.0, l.1.with(types))).collect();
+        if !self.by_address(&Func { params: f.params, locals, yields: f.yields.clone(), ..Func::default() }) {
+            return v;
+        }
+        let named = v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        match e {
+            Some(e) if !named && !is_place(e) => {
+                let t = self.temp(&e.ty, &v);
+                format!("&{t}")
+            }
+            _ => format!("&{v}"),
+        }
+    }
+
     /// Cómo se escribe una variable en C.
     fn local(&self, id: usize) -> String {
         let f = &self.cur;
         let name = format!("v{id}_{}", c_name(f.locals[id].0));
         if self.steps.is_some() {
             format!("g->{name}")
-        } else if id == 0 && f.changes_self {
+        } else if id == 0 && (f.changes_self || self.by_address(f)) {
             format!("(*{name})")
         } else {
             name
@@ -1180,7 +1232,7 @@ return &r->base;
     fn params(&self, f: &Func) -> Vec<String> {
         let mut params = vec![];
         for (id, (name, t)) in f.locals[..f.params].iter().enumerate() {
-            let by_ref = if id == 0 && f.changes_self { "*" } else { "" };
+            let by_ref = if id == 0 && (f.changes_self || self.by_address(f)) { "*" } else { "" };
             params.push(format!("{} {by_ref}v{id}_{}", c_type(t), c_name(name)));
         }
         params
@@ -1215,7 +1267,7 @@ return &r->base;
         f.locals.iter().map(|l| &l.1).chain([&f.ret]).for_each(|t| self.need(t));
         let make = std::mem::take(&mut self.out);
         self.steps = Some(Steps::default());
-        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0, seen: 0 }];
+        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0, seen: 0, switch: false }];
         let mut sets = String::new();
         for (id, (name, t)) in f.locals[..f.params].iter().enumerate() {
             let name = format!("v{id}_{}", c_name(name));
@@ -1264,7 +1316,7 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
         for (_, t) in &f.locals {
             self.need(t);
         }
-        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0, seen: 0 }];
+        self.scopes = vec![Block { owned: vec![], loop_id: None, pending: 0, seen: 0, switch: false }];
         self.out += before;
         self.seen.clear();
         if self.debug_here() {
@@ -1621,7 +1673,16 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
 
     fn block(&mut self, b: &[Stmt], loop_id: Option<usize>) {
         self.open(loop_id);
-        for s in b {
+        let outside = std::mem::take(&mut self.last);
+        let uses = if self.debug || self.steps.is_some() { vec![] } else { last_uses(b) };
+        for (i, s) in b.iter().enumerate() {
+            self.last.clear();
+            let here = self.scopes.len() - 1;
+            for id in uses.get(i).into_iter().flatten() {
+                if self.owner_of(*id, here..here + 1).is_some() {
+                    self.last.insert(*id, here);
+                }
+            }
             if self.debug {
                 self.ask_debugger(s);
             }
@@ -1632,7 +1693,31 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
                 self.seen.truncate(before);
             }
         }
+        self.last = outside;
         self.close();
+    }
+
+    /// Cuál de esos bloques libera una variable.
+    fn owner_of(&self, id: usize, blocks: std::ops::Range<usize>) -> Option<usize> {
+        let name = self.local(id);
+        let frees = |c: &Cleanup| matches!(c, Cleanup::Drop(n, _) if *n == name);
+        blocks.into_iter().find(|i| self.scopes[*i].owned.iter().any(frees))
+    }
+
+    /// Al salir de la función, lo que entrega `e` se puede sacar de sus variables.
+    fn giving(&mut self, e: &Expr) {
+        self.last.clear();
+        let waits = |b: &Block| b.owned.iter().any(|c| matches!(c, Cleanup::Defer(_)));
+        if self.debug || self.steps.is_some() || self.scopes.iter().any(waits) {
+            return;
+        }
+        let mut uses = HashMap::default();
+        count_uses(e, false, &mut uses);
+        for (id, n) in uses {
+            if let (1, Some(block)) = (n, self.owner_of(id, 0..self.scopes.len())) {
+                self.last.insert(id, block);
+            }
+        }
     }
 
     /// Solo se para en el código de quien programa, no en las bibliotecas.
@@ -1688,6 +1773,7 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
             loop_id,
             pending: self.pending.len(),
             seen: self.seen.len(),
+            switch: false,
         });
     }
 
@@ -1769,7 +1855,8 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
                 let (v, owned) = self.lend(&[value]);
                 let p = self.pointer(place, steps);
                 let name = self.func_name(*func, types);
-                let new = self.temp(&place.ty, &format!("{name}(*{p}, {})", v[0]));
+                let own = self.pass_self(*func, types, format!("(*{p})"), None);
+                let new = self.temp(&place.ty, &format!("{name}({own}, {})", v[0]));
                 self.release(vec![(format!("*{p}"), place.ty.clone())]);
                 put!(self, "*{p} = {new};");
                 self.release(owned);
@@ -1907,11 +1994,19 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
                 let ret = self.cur.ret.clone();
                 match value {
                     Some(v) => {
+                        self.giving(v);
+                        let blocks: Vec<usize> = self.last.values().copied().collect();
+                        let owned: Vec<_> = blocks.iter().map(|b| self.scopes[*b].owned.clone()).collect();
                         let v = self.expr(v);
                         // Se guarda antes de liberar las variables.
                         let v = self.temp(&ret, &v);
                         self.leave(0);
                         put!(self, "return {v};");
+                        // El código que sigue es de otro camino: ahí siguen vivas.
+                        self.last.clear();
+                        for (b, owned) in blocks.into_iter().zip(owned) {
+                            self.scopes[b].owned = owned;
+                        }
                     }
                     None => {
                         self.leave(0);
@@ -1932,7 +2027,8 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
                 let id = self.scopes[from].loop_id.unwrap();
                 self.leave(from);
                 let stops = matches!(s, Stmt::Break(_));
-                if *level == 0 {
+                let inside = stops && self.scopes[from..].iter().any(|b| b.switch);
+                if *level == 0 && !inside {
                     put!(self, "{};", if stops { "break" } else { "continue" });
                 } else {
                     let label = format!("{}{id}", if stops { "brk" } else { "cont" });
@@ -1953,11 +2049,29 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
     fn matching(&mut self, value: &Expr, arms: &[Arm], other: &[Stmt]) {
         put!(self, "{{");
         self.open(None);
-        let v = self.expr(value);
-        let v = if self.steps.is_some() { self.keep(&value.ty, &v) } else { v };
-        self.own(v.clone(), &value.ty);
         // Con condiciones, un caso que no se cumple tiene que probar los que siguen.
         let guarded = arms.iter().any(|a| a.guard.is_some());
+        let simple = !guarded && self.steps.is_none();
+        let v = if simple && !self.is_plain(&value.ty) && is_place(value) && !changes(value) {
+            // Solo se mira antes de entrar a un caso, así que no hace falta una copia.
+            self.need(&value.ty);
+            let path = self.read(value, false);
+            self.temps += 1;
+            let p = format!("p{}", self.temps);
+            put!(self, "{} *{p} = &{path};", c_type(&value.ty));
+            format!("(*{p})")
+        } else {
+            let v = self.expr(value);
+            let v = if self.steps.is_some() { self.keep(&value.ty, &v) } else { v };
+            self.own(v.clone(), &value.ty);
+            v
+        };
+        if simple && self.switches(value, arms) {
+            self.switch(&v, value, arms, other);
+            self.close();
+            put!(self, "}}");
+            return;
+        }
         let end = self.new_loop();
         for arm in arms {
             let mut tests = vec![];
@@ -1975,18 +2089,7 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
             }
             put!(self, "if ({}) {{", tests.join(" || "));
             self.open(None);
-            if let [Pattern::Case(c, locals)] = arm.patterns.as_slice() {
-                let types = self.cases(&value.ty).swap_remove(*c).1;
-                for (j, (id, stored)) in locals.iter().zip(types).enumerate() {
-                    let t = self.cur.locals[*id].1.clone();
-                    let mut part = format!("{v}.u.c{c}.m{j}");
-                    if let Ty::Boxed(_) = stored {
-                        part = format!("(*peek_{}({part}))", tag(&stored));
-                    }
-                    let part = self.retain(&t, &part);
-                    self.declare(*id, &part);
-                }
-            }
+            self.bind(&v, &value.ty, arm);
             if let Some(g) = &arm.guard {
                 let g = self.expr(g);
                 put!(self, "if ({g}) {{");
@@ -2012,6 +2115,82 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
         }
         self.close();
         put!(self, "}}");
+    }
+
+    /// Guarda en variables los datos del caso, los que se usan.
+    fn bind(&mut self, v: &str, t: &Ty, arm: &Arm) {
+        let [Pattern::Case(c, locals)] = arm.patterns.as_slice() else { return };
+        if locals.is_empty() {
+            return;
+        }
+        let mut uses = Uses::default();
+        arm.guard.iter().for_each(|g| count_uses(g, true, &mut uses));
+        arm.body.iter().for_each(|s| stmt_uses(s, true, &mut uses));
+        let types = self.cases(t).swap_remove(*c).1;
+        for (j, (id, stored)) in locals.iter().zip(types).enumerate() {
+            if !uses.contains_key(id) && !self.debug {
+                continue;
+            }
+            let t = self.cur.locals[*id].1.clone();
+            let mut part = format!("{v}.u.c{c}.m{j}");
+            if let Ty::Boxed(_) = stored {
+                part = format!("(*peek_{}({part}))", tag(&stored));
+            }
+            let part = self.retain(&t, &part);
+            self.declare(*id, &part);
+        }
+    }
+
+    /// Si un `match` se puede escribir como un `switch`, que salta directo al caso.
+    /// C no deja que dos casos incluyan el mismo número.
+    fn switches(&self, value: &Expr, arms: &[Arm]) -> bool {
+        let mut seen: Vec<(i64, i64)> = vec![];
+        for p in arms.iter().flat_map(|a| &a.patterns) {
+            seen.push(match p {
+                Pattern::Case(c, _) => (*c as i64, *c as i64),
+                Pattern::Int(n) => (*n, *n),
+                Pattern::Range(a, b) => (*a, *b),
+                Pattern::Text(_) | Pattern::Bool(_) => return false,
+            });
+        }
+        seen.sort_unstable();
+        matches!(value.ty, Ty::Enum(..) | Ty::Int)
+            && arms.len() > 1
+            && seen.windows(2).all(|w| w[0].1 < w[1].0)
+    }
+
+    fn switch(&mut self, v: &str, value: &Expr, arms: &[Arm], other: &[Stmt]) {
+        let (of, mut left) = match &value.ty {
+            Ty::Enum(i, _) => (format!("{v}.tag"), self.p.enums[*i].cases.len()),
+            _ => (v.to_string(), usize::MAX),
+        };
+        put!(self, "switch ({of}) {{");
+        for arm in arms {
+            left -= arm.patterns.len();
+            let cases = arm.patterns.iter().map(|p| match p {
+                Pattern::Case(c, _) => format!("case {c}: "),
+                Pattern::Int(n) => format!("case {}: ", int(*n)),
+                Pattern::Range(a, b) => format!("case {} ... {}: ", int(*a), int(*b)),
+                _ => unreachable!(),
+            });
+            put!(self, "{}{{", cases.collect::<String>());
+            self.open(None);
+            self.scopes.last_mut().unwrap().switch = true;
+            self.bind(v, &value.ty, arm);
+            self.block(&arm.body, None);
+            self.close();
+            put!(self, "}} break;");
+        }
+        if left == 0 {
+            put!(self, "default: __builtin_unreachable();\n}}");
+            return;
+        }
+        put!(self, "default: {{");
+        self.open(None);
+        self.scopes.last_mut().unwrap().switch = true;
+        self.block(other, None);
+        self.close();
+        put!(self, "}}\n}}");
     }
 
     /// Escribe `if (cond) { then } else { other }`.
@@ -2237,10 +2416,13 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
             Kind::Local(id) => {
                 let v = self.local(*id);
                 if self.is_plain(&e.ty) {
-                    v
-                } else {
-                    self.temp(&e.ty, &format!("retain_{}({v})", tag(&e.ty)))
+                    return v;
                 }
+                if let Some(block) = self.last.remove(id) {
+                    self.scopes[block].owned.retain(|c| !matches!(c, Cleanup::Drop(n, _) if *n == v));
+                    return v;
+                }
+                self.temp(&e.ty, &format!("retain_{}({v})", tag(&e.ty)))
             }
             Kind::List(items) if matches!(e.ty, Ty::Array(..)) => {
                 let v = self.operands(&items.iter().collect::<Vec<_>>());
@@ -2366,8 +2548,11 @@ g->state = -1;\nreturn ({item}){{ .has = false }}; }}",
             Kind::Closure(f) => self.closure(f),
             Kind::Call(i, types, args) => {
                 // Quien recibe un parámetro no lo cambia ni lo libera.
-                let (args, owned) = self.lend(&args.iter().collect::<Vec<_>>());
-                let call = format!("{}({})", self.func_name(*i, types), args.join(", "));
+                let (mut v, owned) = self.lend(&args.iter().collect::<Vec<_>>());
+                if let Some(own) = args.first() {
+                    v[0] = self.pass_self(*i, types, std::mem::take(&mut v[0]), Some(own));
+                }
+                let call = format!("{}({})", self.func_name(*i, types), v.join(", "));
                 let r = self.call(&e.ty, &call);
                 self.release(owned);
                 r
@@ -2667,7 +2852,8 @@ static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g
             let mut calls = vec![];
             for (n, m) in i.iter().flat_map(|i| self.p.interfaces[*i].methods.iter().enumerate()) {
                 let func = own[m.name];
-                let by_ref = if self.p.funcs[func].changes_self { "&" } else { "" };
+                let f = self.p.funcs[func].with(args);
+                let by_ref = if f.changes_self || self.by_address(&f) { "&" } else { "" };
                 m.params.iter().map(|p| &p.1).chain([&m.ret]).for_each(|t| self.need(t));
                 let name = self.func_name(func, args);
                 let params: String =
@@ -2717,6 +2903,17 @@ static void objshow_{g}(VpText **out, VpObj *o) {{ show_{g}(out, ((struct obj_{g
                 self.release(owned);
                 return n;
             }
+        }
+        if let "text.byte_at" | "text.byte_count" | "text.byte_slice" = name {
+            let (v, owned) = self.lend(&args.iter().collect::<Vec<_>>());
+            let value = match name {
+                "text.byte_count" => format!("{}->len", v[0]),
+                "text.byte_at" => format!("vp_byte_at({}, {})", v[0], v[1]),
+                _ => format!("vp_byte_slice({}, {}, {}, {})", v[0], v[1], v[2], self.at(e.span)),
+            };
+            let r = self.temp(&e.ty, &value);
+            self.release(owned);
+            return r;
         }
         if let ("native.write", [x]) = (name, args) {
             self.save(&x.ty, true);
@@ -2937,6 +3134,140 @@ fn is_place(e: &Expr) -> bool {
         Kind::Field(r, _) | Kind::Index(r, _) => is_place(r),
         _ => false,
     }
+}
+
+/// Cuántas veces usa `e` cada variable. Las que no se pueden entregar, porque su
+/// uso depende de una condición o es solo de una parte, cuentan por dos.
+type Uses = HashMap<usize, usize>;
+
+fn count_uses(e: &Expr, maybe: bool, out: &mut Uses) {
+    let one = |id: usize, sure: bool, out: &mut Uses| *out.entry(id).or_default() += if sure { 1 } else { 2 };
+    match &e.kind {
+        Kind::Local(id) => one(*id, !maybe, out),
+        Kind::Int(_) | Kind::Float(_) | Kind::Bool(_) | Kind::None | Kind::Text(_) => {}
+        Kind::Const(_) | Kind::Func(..) => {}
+        Kind::Field(v, _) => count_uses(v, true, out),
+        Kind::Index(a, b) => {
+            count_uses(a, true, out);
+            count_uses(b, maybe, out);
+        }
+        Kind::Binary(op, a, b) => {
+            count_uses(a, maybe, out);
+            count_uses(b, maybe || matches!(op, BinOp::And | BinOp::Or | BinOp::Default), out);
+        }
+        Kind::Interp(es) | Kind::List(es) | Kind::Case(_, es) | Kind::Builtin(_, es) => {
+            es.iter().for_each(|e| count_uses(e, maybe, out))
+        }
+        Kind::CallObject(_, es) | Kind::Call(_, _, es) => es.iter().for_each(|e| count_uses(e, maybe, out)),
+        Kind::CallValue(f, es) => {
+            count_uses(f, maybe, out);
+            es.iter().for_each(|e| count_uses(e, maybe, out));
+        }
+        Kind::CallObjectChange(_, p, es) | Kind::CallChange(_, _, p, es) | Kind::Change(_, p, es) => {
+            place_uses(p, out);
+            es.iter().for_each(|e| count_uses(e, maybe, out));
+        }
+        // El valor repetido se usa muchas veces.
+        Kind::Repeat(a, b) => {
+            count_uses(a, true, out);
+            count_uses(b, maybe, out);
+        }
+        Kind::ErrorWith(a, b) => {
+            count_uses(a, true, out);
+            count_uses(b, true, out);
+        }
+        Kind::Dict(pairs) => pairs.iter().for_each(|(k, v)| {
+            count_uses(k, maybe, out);
+            count_uses(v, maybe, out);
+        }),
+        Kind::New(fields) => fields.iter().for_each(|f| count_uses(&f.1, maybe, out)),
+        Kind::Block(b, id) => {
+            b.iter().for_each(|s| stmt_uses(s, true, out));
+            id.iter().for_each(|id| one(*id, false, out));
+        }
+        Kind::Closure(f) => f.captures.iter().for_each(|c| one(c.0, false, out)),
+        Kind::Neg(v) | Kind::Not(v) | Kind::Flip(v) | Kind::Some(v) | Kind::Ok(v) | Kind::Fail(v) => {
+            count_uses(v, maybe, out)
+        }
+        Kind::Try(v) | Kind::Object(v) | Kind::Unwrap(v) => count_uses(v, maybe, out),
+    }
+}
+
+fn place_uses(p: &Place, out: &mut Uses) {
+    *out.entry(p.local).or_default() += 2;
+    for s in &p.steps {
+        if let Step::Index(e, _) | Step::Key(e, _) = s {
+            count_uses(e, true, out);
+        }
+    }
+}
+
+fn stmt_uses(s: &Stmt, maybe: bool, out: &mut Uses) {
+    let block = |b: &[Stmt], out: &mut Uses| b.iter().for_each(|s| stmt_uses(s, true, out));
+    let cond = |c: &Cond, maybe: bool, out: &mut Uses| match c {
+        Cond::Bool(e) | Cond::Let(_, e) => count_uses(e, maybe, out),
+    };
+    match s {
+        Stmt::Let(_, e) | Stmt::Set(_, e) | Stmt::Expr(e) => count_uses(e, maybe, out),
+        Stmt::Yield(e) | Stmt::Assert(e, _) => count_uses(e, true, out),
+        Stmt::Return(e) => e.iter().for_each(|e| count_uses(e, maybe, out)),
+        Stmt::Assign { place, value, .. } | Stmt::AssignCall { place, value, .. } => {
+            place_uses(place, out);
+            count_uses(value, maybe, out);
+        }
+        Stmt::If { cond: c, then, other } => {
+            cond(c, true, out);
+            block(then, out);
+            block(other, out);
+        }
+        Stmt::While { cond: c, body } => {
+            cond(c, true, out);
+            block(body, out);
+        }
+        Stmt::Range { from, to, step, body, .. } => {
+            [from, to].into_iter().chain(step.as_deref()).for_each(|e| count_uses(e, true, out));
+            block(body, out);
+        }
+        Stmt::Each { list: e, body, .. } | Stmt::Pairs { dict: e, body, .. } => {
+            count_uses(e, true, out);
+            block(body, out);
+        }
+        Stmt::Match { value, arms, other } => {
+            count_uses(value, true, out);
+            for a in arms {
+                a.guard.iter().for_each(|e| count_uses(e, true, out));
+                block(&a.body, out);
+            }
+            block(other, out);
+        }
+        Stmt::Block(b) | Stmt::Defer(b) => block(b, out),
+        Stmt::Break(_) | Stmt::Continue(_) => {}
+    }
+}
+
+/// Las variables que cada instrucción de un bloque usa por última vez, una sola
+/// vez y siempre.
+fn last_uses(b: &[Stmt]) -> Vec<Vec<usize>> {
+    let mut later: crate::arena::HashSet<usize> = Default::default();
+    // Lo que se deja para el final se ejecuta después de todo.
+    for s in b {
+        if let Stmt::Defer(_) = s {
+            let mut uses = Uses::default();
+            stmt_uses(s, true, &mut uses);
+            later.extend(uses.into_keys());
+        }
+    }
+    let mut out = vec![vec![]; b.len()];
+    for (s, found) in b.iter().zip(&mut out).rev() {
+        let mut uses = Uses::default();
+        stmt_uses(s, false, &mut uses);
+        for (id, n) in uses {
+            if later.insert(id) && n == 1 {
+                found.push(id);
+            }
+        }
+    }
+    out
 }
 
 /// Si calcular `e` puede cambiar alguna variable de la función actual.

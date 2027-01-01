@@ -1,0 +1,83 @@
+// Mensajes de error y avisos que señalan el código fuente.
+
+// Un tramo de un archivo, en bytes. Hay uno en cada parte del programa, así que
+// va todo en un número: archivo, comienzo y largo.
+pub struct Span {
+    bits: int = 0
+
+    fn file(self) -> int { return self.bits >> 50 }
+    fn start(self) -> int { return self.bits >> 25 & 0x1FFFFFF }
+    fn end(self) -> int { return self.start() + (self.bits & 0x1FFFFFF) }
+    fn to(self, other: Span) -> Span { return span(self.file(), self.start(), max(other.end(), self.end())) }
+}
+
+pub fn span(file: int, start: int, end: int) -> Span { return Span(bits: file << 50 | start << 25 | end - start) }
+
+pub struct Diag {
+    warning: bool = false
+    msg: text
+    span: Span
+    // Vacío si no hay nada que aconsejar.
+    help: text = ""
+
+    fn message(self) -> text { return self.msg }
+}
+
+pub fn error(msg: text, span: Span, help: text = "") -> Error { return Error(Diag(msg: msg, span: span, help: help)) }
+
+pub struct Source {
+    name: text
+    code: text
+
+    // Línea y columna, contadas desde 1, y dónde empieza la línea.
+    fn position(self, offset: int) -> (int, int, int) {
+        var line = 1
+        var start = 0
+        for i in 0..offset {
+            if self.code.byte_at(i) == 10 {
+                line += 1
+                start = i + 1
+            }
+        }
+        return (line, len(self.code.byte_slice(start, offset)) + 1, start)
+    }
+
+    fn render(self, d: Diag) -> text {
+        let (line, col, start) = self.position(d.span.start())
+        var end = start
+        while end < self.code.byte_count() and self.code.byte_at(end) != 10 { end += 1 }
+        if end > start and self.code.byte_at(end - 1) == 13 { end -= 1 }
+        let shown = self.code.byte_slice(start, end)
+        let from = min(d.span.start(), end)
+        let to = max(from, min(d.span.end(), end))
+        let width = max(len(self.code.byte_slice(from, to)), 1)
+        // Se conservan los tabuladores para que la marca quede alineada.
+        let pad = self.code.byte_slice(start, from).chars().map((c) => if c == "\t" { "\t" } else { " " }).join("")
+        let gutter = " ".repeat(len("{line}"))
+        let kind = if d.warning { "aviso" } else { "error" }
+        var out = "{kind}: {d.msg}\n{gutter}--> {self.name}:{line}:{col}\n{gutter} |\n{line} | {shown}\n{gutter} | {pad}{"^".repeat(width)}\n"
+        if d.help != "" { out += "{gutter} = ayuda: {d.help}\n" }
+        return out
+    }
+
+    // El mismo mensaje como un objeto JSON, para editores y otras herramientas.
+    fn json(self, d: Diag) -> text {
+        let (line, column, a) = self.position(d.span.start())
+        let (end_line, end_column, b) = self.position(d.span.end())
+        let kind = if d.warning { "aviso" } else { "error" }
+        let help = if d.help == "" { "null" } else { quote(d.help) }
+        return "\{\"kind\":\"{kind}\",\"file\":{quote(self.name)},\"line\":{line},\"column\":{column},\"end_line\":{end_line},\"end_column\":{end_column},\"message\":{quote(d.msg)},\"help\":{help}\}"
+    }
+}
+
+pub fn quote(s: text) -> text {
+    var out = "\""
+    for c in s.chars() {
+        let n = c.byte_at(0)
+        if c == "\"" { out += "\\\"" } elif c == "\\" { out += "\\\\" } elif n < 32 { out += "\\u00{hex(n / 16)}{hex(n % 16)}" } else { out += c }
+    }
+    return out + "\""
+}
+
+// Una cifra del 0 al 15.
+pub fn hex(n: int) -> text { return "0123456789abcdef".byte_slice(n, n + 1) }

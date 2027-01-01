@@ -358,6 +358,21 @@ static VpText *vp_text_slice(VpText *t, int64_t from, int64_t to, const char *at
     return r;
 }
 
+/* Por bytes, para leer textos largos sin contar letras. No consumen. */
+static inline int64_t vp_byte_at(VpText *t, int64_t i) {
+    return (uint64_t)i < (uint64_t)t->len ? (unsigned char)t->data[i] : -1;
+}
+
+static VpText *vp_byte_slice(VpText *t, int64_t from, int64_t to, const char *at) {
+    if (from < 0 || from > to || to > t->len)
+        vp_fail(at, "no se puede tomar de %lld a %lld en un texto de %lld bytes", (long long)from, (long long)to, (long long)t->len);
+#define VP_INSIDE(i) ((i) < t->len && (t->data[i] & 0xC0) == 0x80)
+    if (VP_INSIDE(from) || VP_INSIDE(to))
+        vp_fail(at, "de %lld a %lld se corta una letra por la mitad", (long long)from, (long long)to);
+#undef VP_INSIDE
+    return vp_text_new(t->data + from, to - from);
+}
+
 /* Cuántas letras hay antes de `b`, o -1 si no está. */
 static int64_t vp_text_index_of(VpText *a, VpText *b) {
     int64_t end = vp_find(a, b, 0), n = end < 0 ? -1 : 0;
@@ -919,8 +934,13 @@ static VpText *vp_file_read(VpText *path, VpText **error) {
     while ((n = fread(b, 1, sizeof b, f)) > 0) vp_put(&t, b, (int64_t)n);
     const char *why = ferror(f) ? vp_errno() : NULL;
     fclose(f);
-    for (int64_t i = 0, k; !why && i < t->len; i += k)
+    for (int64_t i = 0, k; !why && i < t->len; i += k) {
+        /* Casi todo son letras sin tilde: se saltean de a ocho. */
+        uint64_t eight;
+        while (i + 8 <= t->len && (memcpy(&eight, t->data + i, 8), !(eight & UINT64_C(0x8080808080808080)))) i += 8;
+        if (i == t->len) break;
         if (!(k = vp_char_size(t->data, t->len, i))) why = "su contenido no es texto UTF-8";
+    }
     if (why) {
         drop_t(t);
         *error = vp_file_error(action, path, why);

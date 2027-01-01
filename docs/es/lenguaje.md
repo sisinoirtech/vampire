@@ -663,7 +663,7 @@ Se corren con `vampire test`. Si un `assert` falla, muestra los dos valores.
 | `int(x)` `float(x)` | Convierten. Desde un `text`, o de `float` a `int`, pueden entregar `none` |
 | `byte(n)` `float32(x)` | A esos tipos |
 
-**Textos:** `.contains(t)` `.starts_with(t)` `.ends_with(t)` `.trim()` `.trim_start()` `.trim_end()` `.replace(a, b)` `.split(sep)` `.chars()` `.slice(desde, hasta)` `.index_of(t)` `.upper()` `.lower()` `.repeat(n)` `.lines()` `.words()` `.before(t)` `.after(t)` `.pad_left(n, letra)` `.pad_right(n, letra)` `.capitalized()` `.without_accents()` `.codes()` `.bytes()`
+**Textos:** `.contains(t)` `.starts_with(t)` `.ends_with(t)` `.trim()` `.trim_start()` `.trim_end()` `.replace(a, b)` `.split(sep)` `.chars()` `.slice(desde, hasta)` `.index_of(t)` `.upper()` `.lower()` `.repeat(n)` `.lines()` `.words()` `.before(t)` `.after(t)` `.pad_left(n, letra)` `.pad_right(n, letra)` `.capitalized()` `.without_accents()` `.codes()` `.bytes()` `.byte_at(i)` `.byte_slice(desde, hasta)` `.byte_count()`
 
 **Listas:** `.push(x)` `.pop()` `.insert(i, x)` `.remove(i)` `.contains(x)` `.index_of(x)` `.slice(desde, hasta)` `.first()` `.last()` `.take(n)` `.skip(n)` `.sorted()` `.reversed()` `.distinct()` `.sum()` `.join(sep)` `.chunks(n)` `.windows(n)`
 

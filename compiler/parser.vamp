@@ -1,0 +1,1355 @@
+---
+import ast, diag, lexer
+---
+
+type Sym = lexer.Sym
+
+// Convierte las piezas en un programa.
+
+let MAX_DEPTH = 100
+let NOT_LEVEL = 3
+let COMPARE_LEVEL = 4
+// Más que cualquier operador: solo lo que va pegado al signo.
+let TIGHT = 255
+
+// Para qué sistema y en qué modo se compila, para los bloques `when`.
+pub struct Target {
+    os: text
+    release: bool = false
+    test_mode: bool = false
+}
+
+// Los nombres de los valores de una tupla.
+pub let TUPLE_FIELDS = ["0", "1", "2", "3", "4", "5", "6", "7"]
+
+// Funciones de listas escritas en Vampire, en `lib/lists.vamp`. Ese archivo
+// solo se carga si el programa usa alguna.
+pub fn is_list_function(name: text) -> bool {
+    return match name {
+        "all", "any", "average", "chunks", "count", "distinct", "each", "filter", "find", "first", "flat_map": true
+        "group_by", "index_of", "last", "map", "max_by", "min_by", "partition", "reduce", "reversed", "skip": true
+        "skip_while", "sorted_by", "sum", "take", "take_while", "windows", "zip_with": true
+        else: false
+    }
+}
+
+// Las de textos, en `lib/texts.vamp`.
+pub fn is_text_function(name: text) -> bool {
+    return match name {
+        "after", "before", "capitalized", "lines", "pad_left", "pad_right", "repeat", "trim_end", "trim_start": true
+        "without_accents", "words": true
+        else: false
+    }
+}
+
+pub fn parse(tokens: lexer.Tokens, target: Target) -> ast.Module or Error {
+    var p = parser(tokens, target)
+    return try p.items(false)
+}
+
+fn describe(t: lexer.Token) -> text {
+    return match t.sym {
+        Ident: "`{t.word}`"
+        Int, Float: "un número"
+        Str: "un texto"
+        Newline: "el fin de la línea"
+        Fence: "`---`"
+        Eof: "el fin del código"
+        else: "`{t.sym.word()}`"
+    }
+}
+
+// Qué tan fuerte une un operador. Cero si no es uno.
+fn level_of(s: Sym) -> int {
+    return match s {
+        Or: 1
+        And: 2
+        Equal, NotEqual, Less, LessEqual, More, MoreEqual: 4
+        Default: 5
+        Bar: 6
+        Caret: 7
+        Amp: 8
+        Shl, Shr: 9
+        Plus, Minus: 10
+        Star, Slash, Percent: 11
+        else: 0
+    }
+}
+
+fn binary_op(s: Sym) -> ast.BinOp {
+    return match s {
+        Or: ast.BinOp.Or
+        And: ast.BinOp.And
+        Equal: ast.BinOp.Eq
+        NotEqual: ast.BinOp.Ne
+        Less: ast.BinOp.Lt
+        LessEqual: ast.BinOp.Le
+        More: ast.BinOp.Gt
+        MoreEqual: ast.BinOp.Ge
+        Default: ast.BinOp.Default
+        Bar: ast.BinOp.BitOr
+        Caret: ast.BinOp.BitXor
+        Amp: ast.BinOp.BitAnd
+        Shl: ast.BinOp.Shl
+        Shr: ast.BinOp.Shr
+        Plus: ast.BinOp.Add
+        Minus: ast.BinOp.Sub
+        Star: ast.BinOp.Mul
+        Slash: ast.BinOp.Div
+        else: ast.BinOp.Rem
+    }
+}
+
+fn assign_op(s: Sym) -> ast.BinOp? {
+    return match s {
+        AddTo: ast.BinOp.Add
+        SubTo: ast.BinOp.Sub
+        MulTo: ast.BinOp.Mul
+        DivTo: ast.BinOp.Div
+        RemTo: ast.BinOp.Rem
+        AndTo: ast.BinOp.BitAnd
+        OrTo: ast.BinOp.BitOr
+        XorTo: ast.BinOp.BitXor
+        ShlTo: ast.BinOp.Shl
+        ShrTo: ast.BinOp.Shr
+        DefaultTo: ast.BinOp.Default
+        else: none
+    }
+}
+
+// Si la función que se está leyendo usa `yield`, y si ahí se puede.
+enum Yields {
+    Nowhere
+    No
+    Yes
+}
+
+fn parser(tokens: lexer.Tokens, target: Target) -> Parser { return Parser(toks: tokens.list, floats: tokens.floats, texts: tokens.texts, now: tokens.list[0].sym, target: target) }
+
+struct Parser {
+    // Qué es la pieza actual: se pregunta a cada rato.
+    now: Sym
+    pos: int = 0
+    toks: list[lexer.Token]
+    floats: list[float]
+    texts: list[list[lexer.Part]]
+    target: Target
+    depth: int = 0
+    needs_lists: bool = false
+    needs_texts: bool = false
+    tuples: bool = false
+    // Lo primero que hace el próximo bloque: separar lo que se guardó con
+    // `if let (a, b) = ...`.
+    prefix: ast.Stmt? = none
+    yields: Yields = Yields.Nowhere
+    // El archivo o bloque `module` que se está leyendo.
+    m: ast.Module = ast.Module()
+    // Las funciones y valores fijos del `struct` o `enum` que se está leyendo.
+    methods: list[ast.Func] = []
+    consts: list[ast.Const] = []
+
+    // ---- Piezas ----
+
+    fn span(self) -> diag.Span { return self.toks[self.pos].span }
+
+    fn prev_span(self) -> diag.Span { return self.toks[max(self.pos - 1, 0)].span }
+
+    // Desde `start` hasta la última pieza leída.
+    fn since(self, start: diag.Span) -> diag.Span { return start.to(self.prev_span()) }
+
+    fn next(var self) {
+        if self.pos + 1 < len(self.toks) {
+            self.pos += 1
+            self.now = self.toks[self.pos].sym
+        }
+    }
+
+    // Vuelve a una pieza anterior.
+    fn back(var self, pos: int) {
+        self.pos = pos
+        self.now = self.toks[pos].sym
+    }
+
+    fn at(self, s: Sym) -> bool { return self.now == s }
+
+    // Si la pieza que está `n` más adelante es este signo o palabra.
+    fn ahead(self, n: int, s: Sym) -> bool {
+        let i = self.pos + n
+        return i < len(self.toks) and self.toks[i].sym == s
+    }
+
+    fn eat(var self, s: Sym) -> bool {
+        if not self.at(s) { return false }
+        self.next()
+        return true
+    }
+
+    fn unexpected(self, what: text, help: text = "") -> Error { return diag.error("se esperaba {what}, pero hay {describe(self.toks[self.pos])}", self.span(), help) }
+
+    fn expect(var self, s: Sym) -> none or Error {
+        if not self.eat(s) { return self.unexpected("`{s.word()}`") }
+    }
+
+    fn skip_lines(var self) {
+        while self.eat(Sym.Newline) {}
+    }
+
+    // Una instrucción termina con la línea o con la llave que cierra su bloque.
+    fn end_of_line(var self) -> none or Error {
+        if self.eat(Sym.Newline) or self.at(Sym.CloseBlock) or self.at(Sym.Eof) { return }
+        return self.unexpected("el fin de la línea", if self.at(Sym.Semicolon) { "cada instrucción termina con el fin de la línea" } else { "" })
+    }
+
+    // Si aquí está el nombre `word`, que solo tiene un significado especial en
+    // algunos lugares.
+    fn at_word(self, word: text) -> bool { return self.at(Sym.Ident) and self.toks[self.pos].word == word }
+
+    fn eat_word(var self, word: text) -> bool {
+        if not self.at_word(word) { return false }
+        self.next()
+        return true
+    }
+
+    // Una palabra como `type` solo es especial si después viene un nombre.
+    fn before_name(self) -> bool { return self.pos + 1 < len(self.toks) and self.toks[self.pos + 1].sym == Sym.Ident }
+
+    fn name(var self, what: text) -> ast.Name or Error {
+        let span = self.span()
+        let word = self.toks[self.pos].word
+        if self.at(Sym.Ident) {
+            self.next()
+            return ast.Name(text: word, span: span)
+        }
+        if self.now.is_word() { return diag.error("`{self.now.word()}` es una palabra reservada de Vampire; no sirve como {what}", span, "elige otro nombre") }
+        return self.unexpected("un {what}")
+    }
+
+    // Entra un nivel. Quien la llama resta uno a `depth` al terminar.
+    fn deeper(var self) -> none or Error {
+        if self.depth >= MAX_DEPTH { return diag.error("aquí hay demasiado código anidado", self.span()) }
+        self.depth += 1
+    }
+
+    // Si queda algo entre las llaves de un `struct`, `enum` o `match`.
+    fn more(var self) -> bool {
+        self.skip_lines()
+        return not self.eat(Sym.CloseBlock)
+    }
+
+    fn end_of_item(var self) -> none or Error {
+        if not self.eat(Sym.Comma) { try self.end_of_line() }
+    }
+
+    // La coma entre dos cosas, o el signo que cierra.
+    fn comma(var self, close: Sym) -> none or Error {
+        if not self.eat(Sym.Comma) and not self.at(close) { return self.unexpected("`,` o `{close.word()}`") }
+    }
+
+    // ---- Declaraciones ----
+
+    // Un archivo, o con `inside` lo que va entre las llaves de `module` o `when`.
+    fn items(var self, inside: bool) -> ast.Module or Error {
+        let outside = self.m
+        self.m = ast.Module()
+        if not inside and self.eat(Sym.Fence) { try self.header() }
+        while true {
+            self.skip_lines()
+            if self.at(Sym.Eof) or inside and self.at(Sym.CloseBlock) { break }
+            try self.item()
+            try self.end_of_line()
+        }
+        for i in 0..len(self.m.structs) {
+            if let of = self.m.structs[i].columns { try self.columns(i, of) }
+        }
+        var m = self.m
+        self.m = outside
+        m.needs_lists = self.needs_lists
+        m.needs_texts = self.needs_texts
+        m.tuples = self.tuples
+        return m
+    }
+
+    fn item(var self) -> none or Error {
+        let span = self.span()
+        if self.at(Sym.Use) or self.at(Sym.Import) {
+            return self.unexpected("`molly`, `fn`, `struct`, `enum` o `test`", "`use` e `import` van en la cabecera, entre dos líneas `---` al comienzo del archivo")
+        }
+        if self.eat(Sym.Module) {
+            let name = try self.name("nombre de módulo")
+            try self.expect(Sym.OpenBlock)
+            let inner = try self.items(true)
+            try self.expect(Sym.CloseBlock)
+            if inner.molly_block != none or len(inner.tests) > 0 or len(inner.inner) > 0 {
+                return diag.error("un `module` solo lleva funciones, valores y tipos", name.span, "`molly` y las pruebas van fuera de él")
+            }
+            self.m.inner.push(ast.Inner(name: name, module_: inner))
+            return
+        }
+        if self.at_when() {
+            try self.when_items()
+            return
+        }
+        let public = self.eat(Sym.Pub)
+        if self.at(Sym.Let) {
+            self.m.consts.push(try self.constant(public))
+        } elif self.eat(Sym.Interface) {
+            self.m.interfaces.push(try self.interface_rest(public))
+        } elif self.at_word("type") and self.before_name() {
+            self.next()
+            let name = try self.name("nombre de tipo")
+            let generics = try self.generics()
+            try self.expect(Sym.Assign)
+            self.m.aliases.push(ast.Alias(public: public, name: name, generics: generics, ty: try self.ty()))
+        } elif self.at(Sym.Var) {
+            return diag.error("fuera de las funciones solo hay valores fijos", self.span(), "usa `let`, o crea la variable en `molly` y pásala a las funciones")
+        } elif self.at(Sym.Extern) {
+            if public { return diag.error("lo que está en C no puede ser `pub`", span, "escribe una función de Vampire que lo use, y haz `pub` esa función") }
+            self.next()
+            try self.external()
+        } elif self.eat(Sym.Fn) {
+            self.m.funcs.push(try self.func(public, false))
+        } elif self.eat(Sym.Struct) {
+            self.m.structs.push(try self.structure(public))
+        } elif self.eat(Sym.Enum) {
+            self.m.enums.push(try self.enumeration(public))
+        } elif public {
+            return self.unexpected("`fn`, `let`, `struct` o `enum` después de `pub`")
+        } elif self.eat(Sym.Molly) {
+            if self.at(Sym.Open) { return self.unexpected("`\{`", "`molly` no es una función: `molly \{ ... \}`") }
+            if self.m.molly_block != none { return diag.error("un archivo tiene un solo bloque `molly`", span) }
+            self.m.molly_block = ast.Func(name: ast.Name(text: "molly", span: span), body: try self.block())
+        } elif self.eat(Sym.Test) {
+            if not self.at(Sym.Str) { return self.unexpected("el nombre de la prueba entre comillas") }
+            let name = try self.fixed_text("el nombre de una prueba es un texto fijo")
+            self.m.tests.push(ast.Test(name: name, body: try self.block()))
+        } else {
+            try self.reserved()
+            return self.unexpected("`molly`, `fn`, `struct`, `enum` o `test`", "las instrucciones del programa van dentro de `molly \{ ... \}`")
+        }
+    }
+
+    // Un texto sin código adentro. Ya se sabe que aquí hay un texto.
+    fn fixed_text(var self, problem: text) -> text or Error {
+        let parts = self.texts[self.toks[self.pos].n]
+        if len(parts) == 1 {
+            if let s = lit(parts[0]) {
+                self.next()
+                return s
+            }
+        }
+        return diag.error(problem, self.span())
+    }
+
+    // Lo que va entre las dos líneas `---`: permisos y archivos importados.
+    fn header(var self) -> none or Error {
+        try self.end_of_line()
+        while not self.eat(Sym.Fence) {
+            let uses = self.at(Sym.Use)
+            if not uses and not self.at(Sym.Import) { return self.unexpected("`use`, `import` o `---`", "la cabecera solo lleva permisos y archivos importados") }
+            self.next()
+            while true {
+                if uses { self.m.uses.push(try self.name("permiso")) } else {
+                    let path = try self.name("nombre de archivo")
+                    let name = if self.eat_word("as") { try self.name("nombre") } else { path }
+                    self.m.imports.push(ast.Import(name: name, path: path))
+                }
+                if not self.eat(Sym.Comma) { break }
+            }
+            try self.end_of_line()
+        }
+        try self.end_of_line()
+    }
+
+    fn constant(var self, public: bool) -> ast.Const or Error {
+        try self.expect(Sym.Let)
+        let name = try self.name("nombre de constante")
+        let ty = try self.maybe_type()
+        try self.expect(Sym.Assign)
+        return ast.Const(public: public, name: name, ty: ty, value: try self.expr())
+    }
+
+    // `: tipo`, si está.
+    fn maybe_type(var self) -> ast.Type? or Error {
+        if not self.eat(Sym.Colon) { return none }
+        let t = try self.ty()
+        return t
+    }
+
+    // `= valor`, si está.
+    fn maybe_default(var self) -> ast.Expr? or Error {
+        if not self.eat(Sym.Assign) { return none }
+        let e = try self.expr()
+        return e
+    }
+
+    fn at_when(self) -> bool { return self.at_word("when") and (self.before_name() or self.ahead(1, Sym.Not) or self.ahead(1, Sym.Test)) }
+
+    // Si se cumple la condición de un `when`, que se sabe al compilar.
+    fn when_cond(var self) -> bool or Error {
+        var ok = false
+        while true {
+            let negate = self.eat(Sym.Not)
+            let span = self.span()
+            let word = if self.eat(Sym.Test) { "test" } else { (try self.name("sistema o modo")).text }
+            let holds = match word {
+                "debug": not self.target.release
+                "release": self.target.release
+                "test": self.target.test_mode
+                "windows", "linux", "macos", "web", "android", "ios": word == self.target.os
+                else: {
+                    return diag.error("`when` no conoce `{word}`", span, "sirven `windows`, `linux`, `macos`, `web`, `android`, `ios`, `debug`, `release`, `test`")
+                }
+            }
+            ok = ok or holds != negate
+            if not self.eat(Sym.Or) { return ok }
+        }
+        return ok
+    }
+
+    // `when windows { ... } else { ... }` fuera de las funciones.
+    fn when_items(var self) -> none or Error {
+        self.next()
+        var ok = try self.when_cond()
+        while true {
+            try self.expect(Sym.OpenBlock)
+            let part = try self.items(true)
+            try self.expect(Sym.CloseBlock)
+            if ok {
+                if part.molly_block != none {
+                    if self.m.molly_block != none { return diag.error("un archivo tiene un solo bloque `molly`", self.prev_span()) }
+                    self.m.molly_block = part.molly_block
+                }
+                self.m.consts += part.consts
+                self.m.links += part.links
+                self.m.structs += part.structs
+                self.m.enums += part.enums
+                self.m.interfaces += part.interfaces
+                self.m.aliases += part.aliases
+                self.m.inner += part.inner
+                self.m.funcs += part.funcs
+                self.m.tests += part.tests
+            }
+            let mark = self.pos
+            self.skip_lines()
+            if not self.eat(Sym.Else) {
+                self.back(mark)
+                return
+            }
+            ok = not ok
+        }
+    }
+
+    fn interface_rest(var self, public: bool) -> ast.Interface or Error {
+        let name = try self.name("nombre de `interface`")
+        var methods: list[ast.Func] = []
+        try self.expect(Sym.OpenBlock)
+        while self.more() {
+            if not self.eat(Sym.Fn) { return self.unexpected("`fn`", "una `interface` dice qué funciones debe tener un tipo") }
+            let name = try self.name("nombre de función")
+            for m in methods { if m.name.text == name.text { return diag.error("`{name.text}` ya está definido", name.span) } }
+            try self.expect(Sym.Open)
+            let this = try self.this()
+            if this == ast.SelfKind.None { return self.unexpected("`self`", "usa `self` para leer el objeto o `var self` para cambiarlo") }
+            let params = try self.params()
+            let ret = try self.ret()
+            if self.at(Sym.OpenBlock) { return self.unexpected("el fin de la línea", "su contenido lo pone cada `struct`") }
+            methods.push(ast.Func(public: public, name: name, this: this, params: params, ret: ret))
+            try self.end_of_item()
+        }
+        return ast.Interface(public: public, name: name, methods: methods)
+    }
+
+    // El `self` o `var self` con que empiezan los parámetros, y su coma.
+    fn this(var self) -> ast.SelfKind or Error {
+        var this = ast.SelfKind.None
+        if self.eat(Sym.Var) {
+            try self.expect(Sym.Self)
+            this = ast.SelfKind.Change
+        } elif self.eat(Sym.Self) { this = ast.SelfKind.Read }
+        if this != ast.SelfKind.None and not self.at(Sym.Close) { try self.expect(Sym.Comma) }
+        return this
+    }
+
+    fn func(var self, public: bool, method: bool) -> ast.Func or Error {
+        let name = try self.name("nombre de función")
+        let generics = try self.generics()
+        try self.expect(Sym.Open)
+        let start = self.span()
+        let this = try self.this()
+        if this != ast.SelfKind.None and not method { return diag.error("`self` solo existe en las funciones de un `struct`", start) }
+        let params = try self.params()
+        let ret = try self.ret()
+        let outside = self.yields
+        self.yields = Yields.No
+        let body = try self.block()
+        let yields = self.yields == Yields.Yes
+        self.yields = outside
+        return ast.Func(public: public, yields: yields, name: name, generics: generics, this: this, params: params, ret: ret, body: body)
+    }
+
+    // `extern "biblioteca", "archivo.c" { fn ... }`
+    fn external(var self) -> none or Error {
+        while true {
+            let span = self.span()
+            if not self.at(Sym.Str) { return self.unexpected("una biblioteca de C entre comillas", "por ejemplo `extern \"m\" \{ ... \}` o `extern \"mio.c\" \{ ... \}`") }
+            self.m.links.push(ast.Link(name: try self.fixed_text("aquí va un texto fijo"), span: span))
+            if not self.eat(Sym.Comma) { break }
+        }
+        try self.expect(Sym.OpenBlock)
+        while self.more() {
+            if not self.eat(Sym.Fn) { return self.unexpected("`fn`", "en `extern` solo se declaran funciones") }
+            let name = try self.name("nombre de función")
+            try self.expect(Sym.Open)
+            let params = try self.params()
+            let ret = try self.ret()
+            if ret.fails { return diag.error("una función de C no entrega un `Error`", self.prev_span()) }
+            if self.at(Sym.OpenBlock) { return self.unexpected("el fin de la línea", "su contenido está en C") }
+            self.m.funcs.push(ast.Func(external: true, name: name, params: params, ret: ret))
+            try self.end_of_item()
+        }
+    }
+
+    // Parámetros hasta el `)`.
+    fn params(var self) -> list[ast.Param] or Error {
+        var params: list[ast.Param] = []
+        while not self.eat(Sym.Close) {
+            let name = try self.name("nombre de parámetro")
+            try self.expect(Sym.Colon)
+            let ty = try self.ty()
+            params.push(ast.Param(name: name, ty: ty, default: try self.maybe_default()))
+            try self.comma(Sym.Close)
+        }
+        return params
+    }
+
+    // `[T, K: key]` después de un nombre.
+    fn generics(var self) -> list[ast.Generic] or Error {
+        var out: list[ast.Generic] = []
+        if not self.eat(Sym.OpenList) { return out }
+        while not self.eat(Sym.CloseList) {
+            let name = try self.name("nombre de tipo")
+            for g in out { if g.name.text == name.text { return diag.error("`{name.text}` está repetido", name.span) } }
+            var bound: ast.Name? = none
+            if self.eat(Sym.Colon) { bound = try self.name("condición") }
+            out.push(ast.Generic(name: name, bound: bound))
+            try self.comma(Sym.CloseList)
+        }
+        if len(out) == 0 { return diag.error("falta el nombre del tipo", self.prev_span(), "por ejemplo `[T]`") }
+        return out
+    }
+
+    fn ret(var self) -> ast.Ret or Error {
+        if not self.eat(Sym.Arrow) { return ast.Ret() }
+        let empty = self.eat(Sym.None)
+        var ty: ast.Type? = none
+        if not empty { ty = try self.ty() }
+        let fails = self.eat(Sym.Or)
+        if fails and not self.eat_word("Error") { return self.unexpected("`Error`") }
+        if empty and not fails { return diag.error("una función que no entrega nada no lleva `->`", self.prev_span()) }
+        return ast.Ret(ty: ty, fails: fails)
+    }
+
+    fn structure(var self, public: bool) -> ast.Struct or Error {
+        let name = try self.name("nombre de `struct`")
+        var s = ast.Struct(public: public, name: name, generics: try self.generics())
+        if self.eat_word("columns") {
+            s.columns = try self.name("nombre de `struct`")
+            if not self.at(Sym.OpenBlock) { return s }
+        }
+        self.methods = []
+        self.consts = []
+        try self.expect(Sym.OpenBlock)
+        while self.more() {
+            if not (try self.member(public)) {
+                let private = self.at_word("private") and self.before_name() and self.eat_word("private")
+                let name = try self.name("nombre de campo")
+                try self.expect(Sym.Colon)
+                let ty = try self.ty()
+                s.fields.push(ast.Param(name: name, ty: ty, default: try self.maybe_default(), private: private))
+            }
+            try self.end_of_item()
+        }
+        s.methods = self.methods
+        s.consts = self.consts
+        return s
+    }
+
+    // Completa `struct Balas columns Bala`: una lista por cada campo, y las
+    // funciones para usarlas como si fuera una lista de `Bala`.
+    fn columns(var self, i: int, of: ast.Name) -> none or Error {
+        let found = self.m.structs.map((s) => s.name.text).index_of(of.text) ?? -1
+        if found < 0 { return diag.error("no existe el `struct` `{of.text}` en este archivo", of.span) }
+        let from = self.m.structs[found]
+        if len(from.fields) == 0 or len(from.generics) > 0 or len(self.m.structs[i].generics) > 0 {
+            return diag.error("`columns` necesita un `struct` con campos y sin tipos por elegir", of.span)
+        }
+        let item = of.text
+        let names = from.fields.map((p) => p.name.text)
+        let each = (f: fn(text) -> text, sep: text) => names.map(f).join(sep)
+        let code = """
+            \{ fn count(self) -> int \{ return len(self.{names[0]}) \}
+            fn push(var self, item: {item}) \{
+            {each((n) => "self.{n}.push(item.{n})", "\n")}
+            \}
+            fn get(self, i: int) -> {item} \{ return {item}({each((n) => "{n}: self.{n}[i]", ", ")}) \}
+            fn set(var self, i: int, item: {item}) \{
+            {each((n) => "self.{n}[i] = item.{n}", "\n")}
+            \}
+            fn remove(var self, i: int) -> {item} \{ return {item}({each((n) => "{n}: self.{n}.remove(i)", ", ")}) \}
+            fn swap_remove(var self, i: int) \{
+            let last = self.count() - 1
+            {each((n) => "self.{n}[i] = self.{n}[last]\nself.{n}.pop()", "\n")}
+            \}
+            fn clear(var self) \{
+            {each((n) => "self.{n} = []", "\n")}
+            \} \}
+            """
+        var toks = try lexer.lex(code, of.span.file())
+        for k in 0..len(toks.list) { toks.list[k].span = of.span }
+        var p = parser(toks, self.target)
+        p.methods = self.m.structs[i].methods
+        p.consts = self.m.structs[i].consts
+        let fields = from.fields.map((p) => ast.Param(name: p.name, ty: ast.Type.List(p.ty), default: ast.Expr(kind: ast.ExprKind.List([]), span: p.name.span), private: p.private))
+        self.m.structs[i].fields = fields + self.m.structs[i].fields
+        try p.expect(Sym.OpenBlock)
+        while p.more() {
+            let more = try p.member(self.m.structs[i].public)
+            try p.end_of_item()
+        }
+        self.m.structs[i].methods = p.methods
+        self.m.structs[i].consts = p.consts
+    }
+
+    // Una función o un valor fijo dentro de un `struct` o `enum`.
+    fn member(var self, public: bool) -> bool or Error {
+        if self.at(Sym.Pub) { return diag.error("aquí no se usa `pub`: basta con ponerlo en el `struct`", self.span()) }
+        let private = self.at_word("private") and (self.ahead(1, Sym.Fn) or self.ahead(1, Sym.Let))
+        if private { self.next() }
+        if self.at(Sym.Let) {
+            self.consts.push(try self.constant(public and not private))
+            return true
+        }
+        if not self.eat(Sym.Fn) { return false }
+        var f = try self.func(public, true)
+        f.private = private
+        self.methods.push(f)
+        return true
+    }
+
+    fn enumeration(var self, public: bool) -> ast.Enum or Error {
+        let name = try self.name("nombre de `enum`")
+        let generics = try self.generics()
+        var cases: list[ast.Case] = []
+        self.methods = []
+        self.consts = []
+        try self.expect(Sym.OpenBlock)
+        while self.more() {
+            if not (try self.member(public)) {
+                let name = try self.name("nombre de caso")
+                var data: list[ast.Param] = []
+                if self.eat(Sym.Open) {
+                    while not self.eat(Sym.Close) {
+                        let name = try self.name("nombre de dato")
+                        try self.expect(Sym.Colon)
+                        data.push(ast.Param(name: name, ty: try self.ty()))
+                        try self.comma(Sym.Close)
+                    }
+                }
+                cases.push(ast.Case(name: name, data: data))
+            }
+            try self.end_of_item()
+        }
+        return ast.Enum(public: public, name: name, generics: generics, cases: cases, methods: self.methods, consts: self.consts)
+    }
+
+    // ---- Tipos ----
+
+    fn ty(var self) -> ast.Type or Error {
+        try self.deeper()
+        let t = try self.ty_inside()
+        self.depth -= 1
+        return t
+    }
+
+    // Tipos separados por comas, hasta el signo que cierra.
+    fn types(var self, close: Sym) -> list[ast.Type] or Error {
+        var out: list[ast.Type] = []
+        while not self.eat(close) {
+            out.push(try self.ty())
+            try self.comma(close)
+        }
+        return out
+    }
+
+    fn ty_inside(var self) -> ast.Type or Error {
+        if self.at(Sym.OpenList) { return self.unexpected("un tipo", "una lista de números es `list[int]`") }
+        if self.eat(Sym.Fn) {
+            try self.expect(Sym.Open)
+            let params = try self.types(Sym.Close)
+            return ast.Type.Fn(params, try self.ret())
+        }
+        if self.eat(Sym.Open) {
+            // Una tupla, o una función opcional: `(fn(int) -> int)?`.
+            let start = self.prev_span()
+            var t = try self.ty()
+            if self.at(Sym.Comma) {
+                var all = [t]
+                while self.eat(Sym.Comma) and not self.at(Sym.Close) { all.push(try self.ty()) }
+                self.tuples = true
+                t = ast.Type.Tuple(all, start.to(self.span()))
+            }
+            try self.expect(Sym.Close)
+            return if self.eat(Sym.Question) { ast.Type.Opt(t) } else { t }
+        }
+        let first = try self.name("tipo")
+        var t = ast.Type.Named(none, first, [])
+        if first.text == "list" {
+            if not self.at(Sym.OpenList) { return self.unexpected("`[`", "di qué contiene la lista, por ejemplo `list[int]`") }
+            self.next()
+            t = ast.Type.List(try self.ty())
+            try self.expect(Sym.CloseList)
+        } elif first.text == "array" and self.at(Sym.OpenList) {
+            self.next()
+            let inner = try self.ty()
+            try self.expect(Sym.Comma)
+            let size = self.toks[self.pos].n
+            if not self.at(Sym.Int) or size < 1 or size > 1 << 20 {
+                return diag.error("aquí va cuántos valores lleva, entre 1 y un millón", self.span(), "por ejemplo `array[float, 16]`")
+            }
+            self.next()
+            try self.expect(Sym.CloseList)
+            t = ast.Type.Array(inner, size)
+        } elif first.text == "dict" {
+            if not self.at(Sym.OpenList) { return self.unexpected("`[`", "di de qué son las claves y los valores, por ejemplo `dict[text, int]`") }
+            self.next()
+            let start = self.span()
+            let key = try self.ty()
+            let span = self.since(start)
+            if not self.at(Sym.Comma) { return self.unexpected("`,`", "un `dict` lleva dos tipos, el de las claves y el de los valores: `dict[text, int]`") }
+            self.next()
+            let value = try self.ty()
+            try self.expect(Sym.CloseList)
+            t = ast.Type.Dict(key, value, span)
+        } else {
+            var file: ast.Name? = none
+            var name = first
+            if self.eat(Sym.Dot) {
+                file = first
+                name = try self.name("tipo")
+            }
+            var args: list[ast.Type] = []
+            if self.eat(Sym.OpenList) { args = try self.types(Sym.CloseList) }
+            t = ast.Type.Named(file, name, args)
+        }
+        if self.eat(Sym.Question) { t = ast.Type.Opt(t) }
+        if self.at(Sym.Question) or self.at(Sym.Default) { return diag.error("un tipo lleva un solo `?`", self.span()) }
+        return t
+    }
+
+    // ---- Instrucciones ----
+
+    fn block(var self) -> list[ast.Stmt] or Error {
+        try self.deeper()
+        if self.at(Sym.Assign) { return diag.error("`=` guarda un valor; no compara", self.span(), "para comparar usa `==`") }
+        if self.at(Sym.Colon) { return self.unexpected("`\{`", "los bloques van entre llaves `\{ \}`") }
+        try self.expect(Sym.OpenBlock)
+        var out: list[ast.Stmt] = []
+        if let s = self.prefix { out.push(s) }
+        self.prefix = none
+        while self.more() {
+            if self.at(Sym.Eof) { return self.unexpected("`\}`") }
+            out.push(try self.stmt())
+            try self.end_of_line()
+        }
+        self.depth -= 1
+        return out
+    }
+
+    // Lo que hace un caso de `match`: una instrucción o un bloque.
+    fn arm_body(var self) -> list[ast.Stmt] or Error {
+        try self.expect(Sym.Colon)
+        if self.at(Sym.OpenBlock) { return try self.block() }
+        return [try self.stmt()]
+    }
+
+    fn stmt(var self) -> ast.Stmt or Error {
+        let start = self.span()
+        // Lo más común es una línea que empieza con el nombre de algo.
+        if self.at(Sym.Ident) and not self.ahead(1, Sym.Colon) and not self.at_when() {
+            let kind = try self.assignment()
+            return ast.Stmt(kind: kind, span: self.since(start))
+        }
+        try self.reserved()
+        let kind = try self.stmt_kind(start)
+        return ast.Stmt(kind: kind, span: self.since(start))
+    }
+
+    fn stmt_kind(var self, start: diag.Span) -> ast.StmtKind or Error {
+        // `afuera: for ...`
+        var label: ast.Name? = none
+        if self.at(Sym.Ident) and self.ahead(1, Sym.Colon) and (self.ahead(2, Sym.For) or self.ahead(2, Sym.While)) {
+            label = try self.name("nombre de ciclo")
+            self.next()
+        }
+        if self.eat(Sym.If) { return try self.if_rest() }
+        if self.eat(Sym.While) {
+            let cond = try self.cond()
+            return ast.StmtKind.While(cond, try self.block(), label)
+        }
+        if self.eat(Sym.For) { return try self.for_rest(label) }
+        if self.at(Sym.OpenBlock) { return ast.StmtKind.Block(try self.block()) }
+        if self.eat(Sym.Defer) {
+            if self.at(Sym.OpenBlock) { return ast.StmtKind.Defer(try self.block()) }
+            return ast.StmtKind.Defer([try self.stmt()])
+        }
+        if self.eat(Sym.Yield) {
+            if self.yields == Yields.Nowhere { return diag.error("`yield` solo se usa dentro de una función con nombre", start, "por ejemplo `fn contar() -> fn() -> int? \{ yield 1 \}`") }
+            self.yields = Yields.Yes
+            return ast.StmtKind.Yield(try self.expr())
+        }
+        if self.at_when() { return ast.StmtKind.Block(try self.when_stmt()) }
+        if self.eat(Sym.Unsafe) { return ast.StmtKind.Unsafe(try self.block()) }
+        if self.eat(Sym.Match) { return try self.match_rest() }
+        return try self.simple()
+    }
+
+    fn for_rest(var self, label: ast.Name?) -> ast.StmtKind or Error {
+        var unpack: list[ast.Name]? = none
+        var unpack_second: list[ast.Name]? = none
+        var second: ast.Name? = none
+        let start = self.span()
+        var name = ast.Name(text: "_", span: start)
+        if self.eat(Sym.Open) {
+            unpack = try self.name_list(Sym.Close)
+            name.span = self.since(start)
+        } else { name = try self.name("nombre de variable") }
+        if self.eat(Sym.Comma) {
+            if self.eat(Sym.Open) {
+                unpack_second = try self.name_list(Sym.Close)
+                second = ast.Name(text: "_", span: self.prev_span())
+            } else { second = try self.name("nombre de variable") }
+        }
+        try self.expect(Sym.In)
+        let from = try self.expr()
+        let inclusive = self.at(Sym.RangeTo)
+        var over = ast.Iter.Each(from)
+        if self.eat(Sym.Range) or self.eat(Sym.RangeTo) {
+            let to = try self.expr()
+            var step: ast.Expr? = none
+            if self.eat_word("step") { step = try self.expr() }
+            over = ast.Iter.Range(from, to, step, inclusive)
+        }
+        return ast.StmtKind.For(ast.For(name: name, second: second, unpack: unpack, unpack_second: unpack_second, label: label, over: over, body: try self.block()))
+    }
+
+    // Los nombres de `(a, b)` o `{x, y}`, después del signo que abre.
+    fn name_list(var self, close: Sym) -> list[ast.Name] or Error {
+        var out: list[ast.Name] = []
+        while not self.eat(close) {
+            out.push(try self.name("nombre de variable"))
+            try self.comma(close)
+        }
+        if len(out) == 0 { return diag.error("faltan los nombres", self.prev_span()) }
+        return out
+    }
+
+    // `when debug { ... } else { ... }` dentro de una función.
+    fn when_stmt(var self) -> list[ast.Stmt] or Error {
+        self.next()
+        let ok = try self.when_cond()
+        let first = try self.block()
+        let mark = self.pos
+        self.skip_lines()
+        var other: list[ast.Stmt] = []
+        if self.eat(Sym.Else) { other = try self.block() } else { self.back(mark) }
+        return if ok { first } else { other }
+    }
+
+    fn simple(var self) -> ast.StmtKind or Error {
+        if self.at(Sym.Let) or self.at(Sym.Var) {
+            let mutable = self.at(Sym.Var)
+            self.next()
+            let by_field = self.at(Sym.OpenBlock)
+            if by_field or self.at(Sym.Open) {
+                self.next()
+                let names = try self.name_list(if by_field { Sym.CloseBlock } else { Sym.Close })
+                try self.expect(Sym.Assign)
+                return ast.StmtKind.Unpack(names, by_field, mutable, try self.expr())
+            }
+            let name = try self.name("nombre de variable")
+            let ty = try self.maybe_type()
+            try self.expect(Sym.Assign)
+            return ast.StmtKind.Let(name, mutable, ty, try self.expr())
+        }
+        if self.eat(Sym.Return) {
+            if self.at(Sym.Newline) or self.at(Sym.Eof) or self.at(Sym.CloseBlock) { return ast.StmtKind.Return(none) }
+            let e = try self.expr()
+            return ast.StmtKind.Return(e)
+        }
+        if self.at(Sym.Break) or self.at(Sym.Continue) {
+            let stops = self.at(Sym.Break)
+            self.next()
+            var label: ast.Name? = none
+            if self.at(Sym.Ident) { label = try self.name("nombre de ciclo") }
+            return if stops { ast.StmtKind.Break(label) } else { ast.StmtKind.Continue(label) }
+        }
+        if self.eat(Sym.Assert) { return ast.StmtKind.Assert(try self.expr()) }
+        if self.at(Sym.Elif) or self.at(Sym.Else) { return diag.error("este `{self.now.word()}` no sigue a ningún `if`", self.span()) }
+        return try self.assignment()
+    }
+
+    fn assignment(var self) -> ast.StmtKind or Error {
+        let target = try self.expr()
+        let op = assign_op(self.now)
+        if op == none and not self.at(Sym.Assign) { return ast.StmtKind.Expr(target) }
+        self.next()
+        return ast.StmtKind.Assign(target, op, try self.expr())
+    }
+
+    fn cond(var self) -> ast.Cond or Error {
+        if not self.eat(Sym.Let) { return ast.Cond.Expr(try self.expr()) }
+        let span = self.span()
+        let by_field = self.at(Sym.OpenBlock)
+        if by_field or self.at(Sym.Open) {
+            self.next()
+            let names = try self.name_list(if by_field { Sym.CloseBlock } else { Sym.Close })
+            try self.expect(Sym.Assign)
+            let from = try self.expr()
+            let value = ast.Expr(kind: ast.ExprKind.Var("?parts"), span: span)
+            self.prefix = ast.Stmt(kind: ast.StmtKind.Unpack(names, by_field, false, value), span: span)
+            return ast.Cond.Let(ast.Name(text: "?parts", span: span), from)
+        }
+        let name = try self.name("nombre de variable")
+        try self.expect(Sym.Assign)
+        return ast.Cond.Let(name, try self.expr())
+    }
+
+    fn if_rest(var self) -> ast.StmtKind or Error {
+        var spans = [self.prev_span()]
+        var conds = [try self.cond()]
+        var blocks = [try self.block()]
+        var other: list[ast.Stmt]? = none
+        while true {
+            // `elif` y `else` también pueden empezar la línea siguiente.
+            let mark = self.pos
+            self.skip_lines()
+            let span = self.span()
+            if self.eat(Sym.Elif) {
+                spans.push(span)
+                conds.push(try self.cond())
+                blocks.push(try self.block())
+            } elif self.at(Sym.Else) and not self.ahead(1, Sym.Colon) {
+                self.next()
+                if self.at(Sym.If) { return diag.error("se esperaba `\{`, pero hay `if`", self.span(), "`else if` se escribe `elif`") }
+                other = try self.block()
+                break
+            } else {
+                self.back(mark)
+                break
+            }
+        }
+        // Cada `elif` es un `if` dentro del `else` anterior.
+        for i in len(conds) - 1..0 step -1 { other = [ast.Stmt(kind: ast.StmtKind.If(conds[i], blocks[i], other), span: spans[i])] }
+        return ast.StmtKind.If(conds[0], blocks[0], other)
+    }
+
+    fn match_rest(var self) -> ast.StmtKind or Error {
+        let value = try self.expr()
+        var arms: list[ast.Arm] = []
+        var other: ast.Other? = none
+        try self.expect(Sym.OpenBlock)
+        while self.more() {
+            let start = self.span()
+            if other != none { return diag.error("`else` es el último caso de `match`", start) }
+            if self.eat(Sym.Else) { other = ast.Other(span: start, body: try self.arm_body()) } else {
+                var patterns = [try self.pattern()]
+                while self.eat(Sym.Comma) {
+                    self.skip_lines()
+                    patterns.push(try self.pattern())
+                }
+                var guard: ast.Expr? = none
+                if self.eat(Sym.If) { guard = try self.expr() }
+                let span = self.since(start)
+                arms.push(ast.Arm(patterns: patterns, guard: guard, span: span, body: try self.arm_body()))
+            }
+            try self.end_of_item()
+        }
+        return ast.StmtKind.Match(value, arms, other)
+    }
+
+    fn pattern(var self) -> ast.Pattern or Error {
+        if self.at(Sym.Ident) {
+            let name = try self.name("caso")
+            var data: list[ast.Name] = []
+            if self.eat(Sym.Open) {
+                while not self.eat(Sym.Close) {
+                    data.push(try self.name("nombre de variable"))
+                    try self.comma(Sym.Close)
+                }
+            }
+            return ast.Pattern.Case(name, data)
+        }
+        let e = try self.unary(COMPARE_LEVEL)
+        match e.kind {
+            Int(n): {
+                let inclusive = self.at(Sym.RangeTo)
+                if not inclusive and not self.at(Sym.Range) { return ast.Pattern.Int(n) }
+                self.next()
+                let last = try self.unary(COMPARE_LEVEL)
+                match last.kind {
+                    Int(to): {
+                        if to < n or to == n and not inclusive { return diag.error("este rango está vacío", e.span.to(last.span)) }
+                        return ast.Pattern.Range(n, if inclusive { to } else { to - 1 })
+                    }
+                    else: return diag.error("un rango de `match` lleva dos números", last.span)
+                }
+            }
+            Bool(b): return ast.Pattern.Bool(b)
+            Str(parts): {
+                if len(parts) == 0 { return ast.Pattern.Text("") }
+                if len(parts) == 1 {
+                    match parts[0] {
+                        Lit(s): return ast.Pattern.Text(s)
+                        else: {}
+                    }
+                }
+                return diag.error("un caso de `match` es un texto fijo", e.span)
+            }
+            else: return diag.error("esto no sirve como caso de `match`", e.span, "usa un caso de `enum`, un `int`, un `text`, `true` o `false`")
+        }
+    }
+
+    // ---- Expresiones ----
+
+    // Avisa si hay una palabra guardada para el futuro.
+    fn reserved(self) -> none or Error {
+        if self.now.is_reserved() {
+            return diag.error("`{self.now.word()}` está reservada para una versión futura de Vampire", self.span())
+        }
+    }
+
+    fn expr(var self) -> ast.Expr or Error { return try self.binary(1) }
+
+    fn binary(var self, least: int) -> ast.Expr or Error {
+        try self.deeper()
+        var left = try self.unary(least)
+        var compared = false
+        while true {
+            let level = level_of(self.now)
+            if level == 0 or level < least { break }
+            if level == COMPARE_LEVEL {
+                if compared { return diag.error("las comparaciones no se encadenan", self.span(), "escribe `a < b and b < c`") }
+                compared = true
+            }
+            let op = binary_op(self.now)
+            self.next()
+            self.skip_lines()
+            // `a ?? b ?? c` prueba uno por uno: `a ?? (b ?? c)`.
+            let right = try self.binary(if op == ast.BinOp.Default { level } else { level + 1 })
+            left = ast.Expr(kind: ast.ExprKind.Binary(op, left, right), span: left.span.to(right.span))
+        }
+        self.depth -= 1
+        return left
+    }
+
+    // Lo que sigue a un signo como `-` o `try`.
+    fn operand(var self) -> ast.Expr or Error {
+        try self.deeper()
+        let e = try self.unary(TIGHT)
+        self.depth -= 1
+        return e
+    }
+
+    // Una expresión que empieza con `not`, `try`, `~` o `-`.
+    fn prefixed(var self, least: int) -> ast.Expr or Error {
+        let start = self.span()
+        let sign = self.now
+        if sign == Sym.Not and least > NOT_LEVEL { return diag.error("aquí `not` y su condición van entre paréntesis", start) }
+        self.next()
+        let n = self.toks[self.pos].n
+        if sign == Sym.Minus and self.at(Sym.Int) and n != -1 {
+            // Se lee aquí para poder escribir el menor `int`.
+            let span = start.to(self.span())
+            self.next()
+            return try self.postfix(ast.Expr(kind: ast.ExprKind.Int(if n < 0 { n } else { -n }), span: span))
+        }
+        let e = if sign == Sym.Not { try self.binary(NOT_LEVEL) } else { try self.operand() }
+        let span = start.to(e.span)
+        return ast.Expr(span: span, kind: match sign {
+            Not: ast.ExprKind.Not(e)
+            Try: ast.ExprKind.Try(e)
+            Tilde: ast.ExprKind.Flip(e)
+            else: ast.ExprKind.Neg(e)
+        })
+    }
+
+    fn unary(var self, least: int) -> ast.Expr or Error {
+        match self.now {
+            Not, Try, Tilde, Minus: return try self.prefixed(least)
+            else: {}
+        }
+        let e = try self.primary()
+        // Casi siempre no sigue nada.
+        match self.now {
+            Dot, Maybe, OpenList, Open, Newline: return try self.postfix(e)
+            else: return e
+        }
+    }
+
+    fn postfix(var self, first: ast.Expr) -> ast.Expr or Error {
+        var e = first
+        while true {
+            // Una línea que empieza con `.` continúa la anterior.
+            if self.at(Sym.Newline) and (self.ahead(1, Sym.Dot) or self.ahead(1, Sym.Maybe)) { self.next() }
+            let start = e.span
+            if self.at(Sym.Maybe) {
+                // Lo que sigue se aplica solo si hay valor.
+                self.toks[self.pos].sym = Sym.Dot
+                self.now = Sym.Dot
+                try self.deeper()
+                let rest = try self.postfix(ast.Expr(kind: ast.ExprKind.Var("?"), span: start))
+                self.depth -= 1
+                e = ast.Expr(kind: ast.ExprKind.Chain(e, rest), span: self.since(start))
+            } elif self.eat(Sym.Dot) {
+                let n = self.toks[self.pos].n
+                var name = ast.Name(text: "", span: self.span())
+                if self.at(Sym.Int) and n >= 0 and n < 8 {
+                    // `par.0`
+                    name.text = TUPLE_FIELDS[n]
+                    self.next()
+                } else { name = try self.name("nombre de campo o función") }
+                if self.eat(Sym.Open) {
+                    self.needs_lists = self.needs_lists or is_list_function(name.text)
+                    self.needs_texts = self.needs_texts or is_text_function(name.text)
+                    let args = try self.args()
+                    e = ast.Expr(kind: ast.ExprKind.Method(e, name, args), span: self.since(start))
+                } else { e = ast.Expr(kind: ast.ExprKind.Field(e, name), span: self.since(start)) }
+            } elif self.eat(Sym.OpenList) {
+                var index = [try self.expr()]
+                while self.eat(Sym.Comma) { index.push(try self.expr()) }
+                try self.expect(Sym.CloseList)
+                e = ast.Expr(kind: ast.ExprKind.Index(e, index), span: self.since(start))
+            } elif self.eat(Sym.Open) {
+                let args = try self.args()
+                e = ast.Expr(kind: ast.ExprKind.CallValue(e, args), span: self.since(start))
+            } else { return e }
+        }
+        return e
+    }
+
+    fn args(var self) -> list[ast.Arg] or Error {
+        var out: list[ast.Arg] = []
+        while not self.eat(Sym.Close) {
+            var name: ast.Name? = none
+            if self.at(Sym.Ident) {
+                if self.ahead(1, Sym.Assign) {
+                    self.next()
+                    return self.unexpected("`:`", "los nombres llevan dos puntos: `vida: 100`")
+                }
+                if self.ahead(1, Sym.Colon) {
+                    name = try self.name("nombre")
+                    self.next()
+                }
+            }
+            out.push(ast.Arg(name: name, value: try self.expr()))
+            try self.comma(Sym.Close)
+        }
+        return out
+    }
+
+    // Lo que sigue a un `[`: `1, 2]` es una lista y `"a": 1]` un diccionario.
+    // `0; 100]` es una lista con un valor repetido.
+    fn list_or_dict(var self) -> ast.ExprKind or Error {
+        if self.at(Sym.Colon) { return self.unexpected("un valor", "un diccionario vacío se escribe `[]`") }
+        var items: list[ast.Expr] = []
+        var pairs: list[ast.Pair] = []
+        while not self.eat(Sym.CloseList) {
+            let first = try self.expr()
+            if self.at(Sym.Colon) and len(items) == 0 {
+                self.next()
+                pairs.push(ast.Pair(key: first, value: try self.expr()))
+            } elif len(items) == 0 and len(pairs) == 0 and self.eat(Sym.Semicolon) {
+                let count = try self.expr()
+                try self.expect(Sym.CloseList)
+                return ast.ExprKind.Repeat(first, count)
+            } elif len(pairs) == 0 { items.push(first) } else { return self.unexpected("`:` y el valor de esta clave") }
+            try self.comma(Sym.CloseList)
+        }
+        return if len(pairs) == 0 { ast.ExprKind.List(items) } else { ast.ExprKind.Dict(pairs) }
+    }
+
+    // Si el `(` actual abre los parámetros de `(a, b) => ...`.
+    fn at_closure(self) -> bool {
+        var deep = 0
+        for i in self.pos..len(self.toks) {
+            match self.toks[i].sym {
+                Open, OpenList: deep += 1
+                Close, CloseList: deep -= 1
+                // Ahí solo puede haber nombres y tipos.
+                Ident, Int, Comma, Colon, Dot, Question, Fn, Arrow, Or, None: {}
+                else: return false
+            }
+            if deep == 0 { return self.ahead(i + 1 - self.pos, Sym.FatArrow) }
+        }
+        return false
+    }
+
+    fn closure(var self) -> ast.ExprKind or Error {
+        try self.expect(Sym.Open)
+        var params: list[ast.ClosureParam] = []
+        while not self.eat(Sym.Close) {
+            let name = try self.name("nombre de parámetro")
+            params.push(ast.ClosureParam(name: name, ty: try self.maybe_type()))
+            try self.comma(Sym.Close)
+        }
+        try self.expect(Sym.FatArrow)
+        let outside = self.yields
+        self.yields = Yields.Nowhere
+        if self.at(Sym.OpenBlock) {
+            let body = try self.block()
+            self.yields = outside
+            return ast.ExprKind.Closure(params, ast.ClosureBody.Block(body))
+        }
+        let value = try self.expr()
+        self.yields = outside
+        return ast.ExprKind.Closure(params, ast.ClosureBody.Expr(value))
+    }
+
+    fn primary(var self) -> ast.Expr or Error {
+        let start = self.span()
+        match self.now {
+            Ident: {
+                if self.ahead(1, Sym.FatArrow) { return diag.error("los parámetros de una función van entre paréntesis", start, "por ejemplo `(x) => x * 2`") }
+                let word = self.toks[self.pos].word
+                self.next()
+                if not self.eat(Sym.Open) { return ast.Expr(kind: ast.ExprKind.Var(word), span: start) }
+                let args = try self.args()
+                return ast.Expr(kind: ast.ExprKind.Call(ast.Name(text: word, span: start), args), span: self.since(start))
+            }
+            Int: {
+                let n = self.toks[self.pos].n
+                if n < 0 { return diag.error("este número es demasiado grande para `int`", start) }
+                self.next()
+                return ast.Expr(kind: ast.ExprKind.Int(n), span: start)
+            }
+            Float: {
+                let x = self.floats[self.toks[self.pos].n]
+                self.next()
+                return ast.Expr(kind: ast.ExprKind.Float(x), span: start)
+            }
+            Str: return try self.string(start)
+            else: return try self.symbol(start)
+        }
+    }
+
+    fn string(var self, start: diag.Span) -> ast.Expr or Error {
+        let parts = self.texts[self.toks[self.pos].n]
+        self.next()
+        var out: list[ast.StrPart] = []
+        for part in parts {
+            match part {
+                Lit(s): out.push(ast.StrPart.Lit(s))
+                Code(toks): {
+                    var p = parser(toks, self.target)
+                    p.depth = self.depth + 1
+                    let e = try p.expr()
+                    self.needs_lists = self.needs_lists or p.needs_lists
+                    self.needs_texts = self.needs_texts or p.needs_texts
+                    self.tuples = self.tuples or p.tuples
+                    if not p.at(Sym.Eof) { return p.unexpected("`\}`") }
+                    out.push(ast.StrPart.Code(e))
+                }
+            }
+        }
+        return ast.Expr(kind: ast.ExprKind.Str(out), span: start)
+    }
+
+    fn symbol(var self, start: diag.Span) -> ast.Expr or Error {
+        let sym = self.now
+        var kind = ast.ExprKind.None
+        match sym {
+            Open: {
+                if self.at_closure() {
+                    let kind = try self.closure()
+                    return ast.Expr(kind: kind, span: self.since(start))
+                }
+                self.next()
+                let e = try self.expr()
+                if not self.at(Sym.Comma) {
+                    try self.expect(Sym.Close)
+                    return ast.Expr(kind: e.kind, span: self.since(start))
+                }
+                var all = [e]
+                while self.eat(Sym.Comma) and not self.at(Sym.Close) { all.push(try self.expr()) }
+                try self.expect(Sym.Close)
+                let span = self.since(start)
+                if len(all) > len(TUPLE_FIELDS) { return diag.error("una tupla lleva hasta 8 valores", span, "con tantos conviene un `struct`, que les da nombre") }
+                if len(all) == 1 { return ast.Expr(kind: all[0].kind, span: span) }
+                self.tuples = true
+                return ast.Expr(kind: ast.ExprKind.Tuple(all), span: span)
+            }
+            OpenList: {
+                self.next()
+                kind = try self.list_or_dict()
+            }
+            Self: {
+                self.next()
+                kind = ast.ExprKind.Var("self")
+            }
+            True, False: {
+                self.next()
+                kind = ast.ExprKind.Bool(sym == Sym.True)
+            }
+            None: self.next()
+            If: {
+                self.next()
+                kind = try self.if_value()
+            }
+            Match: {
+                self.next()
+                // Un caso de `match` usado como valor no puede entregar valores de a uno.
+                let outside = self.yields
+                self.yields = Yields.Nowhere
+                let inside = try self.match_rest()
+                self.yields = outside
+                kind = ast.ExprKind.Match(ast.Stmt(kind: inside, span: self.since(start)))
+            }
+            else: {
+                try self.reserved()
+                return self.unexpected("un valor", if sym == Sym.Amp { "para unir condiciones usa `and`" } elif sym == Sym.Bar { "para unir condiciones usa `or`" } else { "" })
+            }
+        }
+        return ast.Expr(kind: kind, span: self.since(start))
+    }
+
+    // `if a { 1 } elif b { 2 } else { 3 }` usado como valor.
+    fn if_value(var self) -> ast.ExprKind or Error {
+        try self.deeper()
+        let outside = self.yields
+        self.yields = Yields.Nowhere
+        let cond = try self.cond()
+        let then = try self.block()
+        // `else` puede empezar la línea siguiente.
+        let mark = self.pos
+        self.skip_lines()
+        let span = self.span()
+        var other: list[ast.Stmt] = []
+        if self.eat(Sym.Elif) {
+            let kind = try self.if_value()
+            other = [ast.Stmt(kind: ast.StmtKind.Expr(ast.Expr(kind: kind, span: span)), span: span)]
+        } elif self.eat(Sym.Else) { other = try self.block() } else {
+            self.back(mark)
+            return self.unexpected("`else`", "un `if` usado como valor necesita `else`, para tener siempre un valor")
+        }
+        self.yields = outside
+        self.depth -= 1
+        return ast.ExprKind.If(cond, then, other)
+    }
+}
+
+fn lit(p: lexer.Part) -> text? {
+    return match p {
+        Lit(s): s
+        else: none
+    }
+}

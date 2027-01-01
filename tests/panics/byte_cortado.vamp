@@ -1,0 +1,5 @@
+molly {
+    print("antes")
+    let t = "ñu"
+    print(t.byte_slice(0, 1)) //! de 0 a 1 se corta una letra por la mitad
+}

@@ -1,0 +1,1147 @@
+---
+import ast, builtins, diag, parser, typed
+---
+
+// Lo que declaran todos los archivos: tipos, funciones, constantes y permisos.
+
+pub enum Item {
+    Func(i: int)
+    Struct(i: int)
+    Enum(i: int)
+    Const(i: int)
+    Module(i: int)
+    Interface(i: int)
+    Alias(i: int)
+}
+
+pub struct Entry {
+    item: Item
+    public: bool
+}
+
+pub struct Scope {
+    names: dict[text, Entry] = []
+    uses: list[ast.Name] = []
+    bundled: bool
+
+    fn can(self, permission: text) -> bool {
+        for u in self.uses { if u.text == permission { return true } }
+        return false
+    }
+}
+
+pub struct Sig {
+    name: text
+    this: ast.SelfKind = ast.SelfKind.None
+    // Los tipos por elegir: primero los del `struct` y luego los propios.
+    generics: list[typed.Ty] = []
+    params: list[typed.Local] = []
+    // Función que calcula cada parámetro que se puede omitir, o -1.
+    defaults: list[int] = []
+    ret: typed.Ty
+    // Está escrita en C.
+    external: typed.External? = none
+    // Solo se usa desde el archivo que la define.
+    private: bool = false
+    file: int
+}
+
+// Un valor con nombre. Su tipo puede salir de su contenido, así que las
+// constantes se revisan antes que las funciones.
+pub struct Const {
+    public: bool
+    file: int
+    func: int
+    value: ast.Expr
+    ty: typed.Ty?
+    out: Out? = none
+}
+
+// Otro nombre para un tipo.
+pub struct Alias {
+    file: int
+    alias: ast.Alias
+    generics: list[typed.Ty]
+    // Depende de sí mismo, así que no es ningún tipo.
+    endless: bool = false
+}
+
+// Lo que queda de revisar una función.
+pub struct Out {
+    func: typed.Func = typed.Func()
+    diags: list[diag.Diag] = []
+    // Permisos que usa.
+    used: list[text] = []
+}
+
+pub enum Code {
+    Func(f: ast.Func)
+    // Valor inicial de un campo.
+    Default(value: ast.Expr)
+    Const(i: int)
+    // Un bloque `molly` o una prueba: ahí un `try` que falla cierra el programa.
+    Top(body: list[ast.Stmt])
+}
+
+pub struct Part {
+    file: int
+    code: Code
+}
+
+// Algo que se puede escribir en un lugar, para el editor.
+pub struct Hint {
+    name: text
+    // `field`, `function`, `variable`, `module`, `struct`, `enum`, `case`,
+    // `const`, `type` o `keyword`.
+    kind: text
+    // Su tipo, o cómo se llama.
+    detail: text = ""
+}
+
+// El editor agrega esta marca a la palabra donde está el cursor. Como nadie tiene
+// un nombre así, quien la busca no la encuentra, y en ese momento anota lo que sí
+// había.
+pub let MARK = "ʘʘ"
+
+pub fn is_asked(name: text) -> bool { return name.byte_count() > 3 and name.byte_at(name.byte_count() - 1) == 152 and name.ends_with(MARK) }
+
+// Un tipo que todavía no se sabe.
+pub let HOLE = typed.Ty.Param(-1, typed.Bound.None, "?")
+
+pub fn is_hole(t: typed.Ty) -> bool {
+    return match t {
+        Param(i, b, n): i < 0
+        else: false
+    }
+}
+
+pub fn has_hole(t: typed.Ty) -> bool {
+    return match t {
+        Param(i, b, n): i < 0
+        Int, Float, Float32, Byte, Bool, Text, Error, Pointer, Unit, Bad: false
+        else: t.any((t) => is_hole(t))
+    }
+}
+
+// Más allá de esto, un tipo que se usa a sí mismo crecería sin fin.
+pub let MAX_TYPE_DEPTH = 24
+
+pub struct Decls {
+    modules: list[ast.Module]
+    // Posición de los archivos con funciones de listas y de textos, o -1.
+    auto_lists: int
+    auto_texts: int
+    diags: list[diag.Diag] = []
+    scopes: list[Scope] = []
+    // Al final van las tuplas, de 2 a 8 valores.
+    structs: list[typed.Struct] = []
+    tuples: int = 0
+    enums: list[typed.Enum] = []
+    interfaces: list[typed.Interface] = []
+    aliases: list[Alias] = []
+    consts: list[Const] = []
+    sigs: list[Sig] = []
+    // Una por cada `Sig`, en el mismo orden.
+    code: list[Part] = []
+    hints: list[Hint] = []
+
+    fn error(var self, msg: text, span: diag.Span, help: text = "") { self.diags.push(diag.Diag(msg: msg, span: span, help: help)) }
+
+    // ---- Declaraciones ----
+
+    fn declare(var self) {
+        var structs: list[(int, ast.Struct)] = []
+        var enums: list[(int, ast.Enum)] = []
+        var interfaces: list[(int, ast.Interface)] = []
+        // Nombres. Las funciones y constantes reciben su número más abajo.
+        var next_func = 0
+        var next_const = 0
+        for m, file in self.modules {
+            self.scopes.push(Scope(bundled: file.bundled))
+            for i in file.imports { self.add(m, i.name, Item.Module(i.file), false) }
+            for s in file.structs {
+                self.add(m, s.name, Item.Struct(len(structs)), s.public)
+                structs.push((m, s))
+                self.structs.push(typed.Struct(name: s.name.text, generics: self.generics(s.generics, 0), file: m))
+            }
+            for i in file.interfaces {
+                self.add(m, i.name, Item.Interface(len(interfaces)), i.public)
+                interfaces.push((m, i))
+                self.interfaces.push(typed.Interface(name: i.name.text))
+            }
+            for a in file.aliases {
+                self.add(m, a.name, Item.Alias(len(self.aliases)), a.public)
+                self.aliases.push(Alias(file: m, alias: a, generics: self.generics(a.generics, 0)))
+            }
+            for e in file.enums {
+                self.add(m, e.name, Item.Enum(len(enums)), e.public)
+                enums.push((m, e))
+                self.enums.push(typed.Enum(name: e.name.text, generics: self.generics(e.generics, 0)))
+            }
+            for c in file.consts {
+                self.add(m, c.name, Item.Const(next_const), c.public)
+                next_const += 1
+            }
+            for f in file.funcs {
+                self.add(m, f.name, Item.Func(next_func), f.public)
+                next_func += 1
+            }
+            for u in file.uses { self.permission(m, u) }
+        }
+        self.tuples = len(self.structs)
+        if self.modules.any((m) => m.tuples) { self.add_tuples() }
+        for i in 0..len(self.aliases) {
+            let a = self.aliases[i]
+            if self.alias_loops(a.file, a.alias.ty, [i]) {
+                self.error("el tipo `{a.alias.name.text}` se define a partir de sí mismo", a.alias.name.span)
+                self.aliases[i].endless = true
+            }
+        }
+
+        // Tipos de cada función, campo, caso y constante.
+        for m, file in self.modules {
+            let links = file.links.map((l) => (l.name, l.span.file()))
+            for f in file.funcs {
+                self.sigs.push(if f.external { self.external(f, m, links) } else { self.signature(m, f, none) })
+                self.code.push(Part(file: m, code: Code.Func(f)))
+            }
+        }
+        var next = 0
+        for m, file in self.modules {
+            for f in file.funcs {
+                self.defaults(m, f, next)
+                next += 1
+            }
+        }
+        for i, (m, t) in interfaces {
+            for f in t.methods {
+                var params: list[(text, typed.Ty)] = []
+                for p in f.params { params.push((p.name.text, self.ty(m, p.ty, []))) }
+                self.interfaces[i].methods.push(typed.Method(name: f.name.text, changes: f.this == ast.SelfKind.Change, params: params, ret: self.ret(m, f.ret, [])))
+            }
+        }
+        for i, (m, s) in structs { self.struct_types(i, m, s) }
+        for i, (m, e) in enums { self.enum_types(i, m, e) }
+        for m, file in self.modules { for c in file.consts { self.constant(m, c) } }
+        for i, (m, s) in structs {
+            for c in s.consts {
+                if self.structs[i].methods.contains(c.name.text) { self.error("`{c.name.text}` ya está definido", c.name.span) }
+                let n = self.constant(m, c)
+                self.structs[i].consts[c.name.text] = n
+            }
+        }
+        for i, (m, e) in enums {
+            for c in e.consts {
+                let n = self.constant(m, c)
+                self.enums[i].consts[c.name.text] = n
+            }
+        }
+
+        // Lo que solo se puede revisar cuando todos los tipos están completos.
+        self.sizes(structs, enums)
+        next = 0
+        for m, file in self.modules {
+            for f in file.funcs {
+                if not f.external { self.check_signature(m, f, self.sigs[next].generics) }
+                next += 1
+            }
+        }
+        for i, (m, s) in structs {
+            let gs = self.structs[i].generics
+            for p in s.fields { self.check_type(m, p.ty, gs) }
+            for f in s.methods { self.check_signature(m, f, self.sigs[self.structs[i].methods[f.name.text] ?? 0].generics) }
+        }
+        for (m, t) in interfaces { for f in t.methods { self.check_signature(m, f, []) } }
+        for i, (m, e) in enums {
+            for c in e.cases { for p in c.data { self.check_type(m, p.ty, self.enums[i].generics) } }
+            for f in e.methods { self.check_signature(m, f, self.sigs[self.enums[i].methods[f.name.text] ?? 0].generics) }
+        }
+        for m, file in self.modules { for c in file.consts { if let t = c.ty { self.check_type(m, t, []) } } }
+
+        for m, file in self.modules {
+            if let f = file.molly_block { self.add_value("molly", m, [], typed.Ty.Unit, Code.Top(f.body)) }
+            for t in file.tests { self.add_value("test", m, [], typed.Ty.Unit, Code.Top(t.body)) }
+        }
+    }
+
+    fn add(var self, m: int, n: ast.Name, item: Item, public: bool) {
+        // Una biblioteca puede llamarse como una función: `input.x` e `input()`
+        // no se confunden.
+        let is_module = match item {
+            Module(i): true
+            else: false
+        }
+        if builtins.is_type_name(n.text) or builtins.is_function(n.text) and not is_module or builtins.is_permission(n.text) {
+            self.error("`{n.text}` ya es parte de Vampire", n.span)
+            return
+        }
+        if self.scopes[m].names.contains(n.text) { self.error("`{n.text}` ya está definido", n.span) }
+        self.scopes[m].names[n.text] = Entry(item: item, public: public)
+    }
+
+    fn add_tuples(var self) {
+        for n in 2..=len(parser.TUPLE_FIELDS) {
+            var generics: list[typed.Ty] = []
+            for i in 0..n { generics.push(typed.Ty.Param(i, typed.Bound.None, parser.TUPLE_FIELDS[i])) }
+            var fields: list[typed.Field] = []
+            for i in 0..n { fields.push(typed.Field(name: parser.TUPLE_FIELDS[i], ty: generics[i])) }
+            self.structs.push(typed.Struct(name: "tuple", fields: fields, generics: generics, file: -1, tuple: true))
+        }
+    }
+
+    // Declara algo que se calcula sin recibir nada, y entrega su número.
+    fn add_value(var self, name: text, m: int, generics: list[typed.Ty], ret: typed.Ty, code: Code) -> int {
+        self.sigs.push(Sig(name: name, file: m, generics: generics, ret: ret))
+        self.code.push(Part(file: m, code: code))
+        return len(self.code) - 1
+    }
+
+    fn struct_types(var self, i: int, m: int, s: ast.Struct) {
+        let gs = self.structs[i].generics
+        var fields: list[typed.Field] = []
+        for f in s.fields {
+            if fields.any((g) => g.name == f.name.text) { self.error("el campo `{f.name.text}` está repetido", f.name.span) }
+            let ty = self.ty(m, f.ty, gs)
+            var default: int? = none
+            if let e = f.default { default = self.add_value(f.name.text, m, gs, ty, Code.Default(e)) }
+            fields.push(typed.Field(name: f.name.text, ty: ty, default: default, private: f.private))
+        }
+        for f in s.methods { if fields.any((g) => g.name == f.name.text) { self.error("`{f.name.text}` ya está definido", f.name.span) } }
+        self.structs[i].fields = fields
+        let methods = self.methods(m, s.methods, typed.Ty.Struct(i, gs))
+        self.structs[i].methods = methods
+    }
+
+    fn enum_types(var self, i: int, m: int, e: ast.Enum) {
+        let gs = self.enums[i].generics
+        var cases: list[typed.Case] = []
+        for c in e.cases {
+            if cases.any((k) => k.name == c.name.text) { self.error("el caso `{c.name.text}` está repetido", c.name.span) }
+            var data: list[(text, typed.Ty)] = []
+            for p in c.data { data.push((p.name.text, self.ty(m, p.ty, gs))) }
+            cases.push(typed.Case(name: c.name.text, data: data))
+        }
+        for f in e.methods { if cases.any((k) => k.name == f.name.text) { self.error("`{f.name.text}` ya está definido", f.name.span) } }
+        self.enums[i].cases = cases
+        let methods = self.methods(m, e.methods, typed.Ty.Enum(i, gs))
+        self.enums[i].methods = methods
+    }
+
+    // Declara un valor con nombre y entrega su número de constante.
+    fn constant(var self, m: int, c: ast.Const) -> int {
+        var ty: typed.Ty? = none
+        if let t = c.ty { ty = self.ty(m, t, []) }
+        // Si no hay tipo escrito, el resultado se completa al revisarla.
+        let func = self.add_value(c.name.text, m, [], ty ?? HOLE, Code.Const(len(self.consts)))
+        self.consts.push(Const(public: c.public, file: m, func: func, value: c.value, ty: ty))
+        return len(self.consts) - 1
+    }
+
+    // Declara las funciones de un `struct` o `enum`.
+    fn methods(var self, m: int, funcs: list[ast.Func], owner: typed.Ty) -> dict[text, int] {
+        var out: dict[text, int] = []
+        for f in funcs {
+            let i = len(self.code)
+            if out.contains(f.name.text) { self.error("`{f.name.text}` ya está definido", f.name.span) }
+            out[f.name.text] = i
+            self.sigs.push(self.signature(m, f, owner))
+            self.code.push(Part(file: m, code: Code.Func(f)))
+            self.defaults(m, f, i)
+        }
+        return out
+    }
+
+    // Declara los valores que toman los parámetros que se omiten en la función `i`.
+    fn defaults(var self, m: int, f: ast.Func, i: int) {
+        if f.params.all((p) => p.default == none) { return }
+        let first = len(self.sigs[i].params) - len(f.params)
+        for j, p in f.params {
+            if let e = p.default {
+                let n = self.add_value(p.name.text, m, self.sigs[i].generics, self.sigs[i].params[first + j].ty, Code.Default(e))
+                self.sigs[i].defaults[first + j] = n
+            } elif j > 0 and self.sigs[i].defaults[first + j - 1] >= 0 {
+                self.error("`{p.name.text}` necesita un valor inicial, como el parámetro anterior", p.name.span, "los parámetros que se pueden omitir van al final")
+            }
+        }
+    }
+
+    fn generics(var self, gs: list[ast.Generic], first: int) -> list[typed.Ty] {
+        var out: list[typed.Ty] = []
+        for i, g in gs {
+            var bound = typed.Bound.None
+            if let b = g.bound {
+                match b.text {
+                    "key": bound = typed.Bound.Key
+                    "order": bound = typed.Bound.Order
+                    "number": bound = typed.Bound.Number
+                    else: self.error("no existe la condición `{b.text}`", b.span, "son `key` (sirve como clave), `order` (se puede ordenar) y `number`")
+                }
+            }
+            out.push(typed.Ty.Param(first + i, bound, g.name.text))
+        }
+        return out
+    }
+
+    fn permission(var self, m: int, u: ast.Name) {
+        if builtins.is_permission(u.text) {
+            if self.scopes[m].can(u.text) { self.error("el permiso `{u.text}` está repetido", u.span) } else { self.scopes[m].uses.push(u) }
+        } elif builtins.is_planned(u.text) {
+            self.error("el permiso `{u.text}` todavía no está disponible", u.span)
+        } else {
+            let names = builtins.PERMISSIONS.map((p) => "`{p.0}`").join(", ")
+            self.error("no existe el permiso `{u.text}`", u.span, "los disponibles son {names}; para usar otro archivo escribe `import {u.text}`")
+        }
+    }
+
+    // `owner` es el `struct` o `enum` que la contiene.
+    fn signature(var self, m: int, f: ast.Func, owner: typed.Ty?) -> Sig {
+        var all: list[typed.Ty] = []
+        var params: list[typed.Local] = []
+        if let t = owner {
+            all = t.args()
+            if f.this != ast.SelfKind.None { params.push(typed.Local(name: "self", ty: t)) }
+        }
+        if len(f.generics) > 0 { all += self.generics(f.generics, len(all)) }
+        for p in f.params { params.push(typed.Local(name: p.name.text, ty: self.ty(m, p.ty, all))) }
+        let ret = self.ret(m, f.ret, all)
+        if f.yields and yielded(ret) == none and not ret.has_bad() {
+            self.error("una función con `yield` entrega sus valores de a uno", f.name.span, "se escribe `-> fn() -> int?`: cada llamada da el siguiente, o `none` al terminar")
+        }
+        if f.yields and f.this == ast.SelfKind.Change { self.error("una función con `yield` no puede cambiar el objeto", f.name.span, "usa `self`: trabaja con su propia copia") }
+        return Sig(name: f.name.text, this: f.this, generics: all, params: params, defaults: [-1; len(params)], ret: ret, private: f.private, file: m)
+    }
+
+    fn external(var self, f: ast.Func, m: int, links: list[(text, int)]) -> Sig {
+        var params: list[typed.Local] = []
+        var types: list[typed.CType] = []
+        for p in f.params {
+            let (c, t) = self.to_c(p.ty, p.name.span, false)
+            params.push(typed.Local(name: p.name.text, ty: t))
+            types.push(c)
+        }
+        var ret: typed.CType? = none
+        var ty = typed.Ty.Unit
+        if let t = f.ret.ty {
+            let (c, of) = self.to_c(t, f.name.span, true)
+            ret = c
+            ty = of
+        }
+        return Sig(name: f.name.text, params: params, defaults: [-1; len(params)], ret: ty, external: typed.External(params: types, ret: ret, links: links, span: f.name.span), file: m)
+    }
+
+    // Cómo se pasa un tipo a C, o con `back` cómo se recibe.
+    fn to_c(var self, t: ast.Type, span: diag.Span, back: bool) -> (typed.CType, typed.Ty) {
+        if let (c, ty) = builtins.c_type(t) {
+            // Una lista no se puede recibir: C no dice su largo.
+            let sized = match c {
+                Ints, Floats, Floats32, Bytes: true
+                else: false
+            }
+            if not (back and sized) { return (c, ty) }
+        }
+        if not back { if let t = c_callback(t) { return (typed.CType.Func, t) } }
+        self.error("este tipo no puede {if back { "entregarse desde" } else { "pasarse a" }} C", span, "sirven `int`, `i8` a `i64`, `u8` a `u64`, `float`, `f32`, `bool`, `text`, `pointer`, y como parámetros `list[int]`, `list[float]`, `list[float32]`, `list[byte]` y funciones con valores simples")
+        return (typed.CType.Bool, typed.Ty.Bad)
+    }
+
+    // ---- Tipos ----
+
+    fn show(self, t: typed.Ty) -> text {
+        return match t {
+            Int: "int"
+            Float: "float"
+            Bool: "bool"
+            Float32: "float32"
+            Byte: "byte"
+            Text: "text"
+            Error: "Error"
+            Pointer: "pointer"
+            List(t): "list[{self.show(t)}]"
+            Dict(k, v): "dict[{self.show(k)}, {self.show(v)}]"
+            Opt(t): match t {
+                Fn(ps, r): "({self.show(t)})?"
+                else: "{self.show(t)}?"
+            }
+            Result(t): "{self.show(t)} or Error"
+            Array(t, n): "array[{self.show(t)}, {n}]"
+            Boxed(t): self.show(t)
+            Interface(i): self.interfaces[i].name
+            Struct(i, ts): if self.structs[i].tuple { "({self.show_all(ts)})" } else { self.show_named(self.structs[i].name, ts) }
+            Enum(i, ts): self.show_named(self.enums[i].name, ts)
+            Fn(ps, r): if r == typed.Ty.Unit { "fn({self.show_all(ps)})" } else { "fn({self.show_all(ps)}) -> {self.show(r)}" }
+            Param(i, b, name): name
+            Unit: "none"
+            Bad: "?"
+        }
+    }
+
+    fn show_all(self, ts: list[typed.Ty]) -> text { return ts.map((t) => self.show(t)).join(", ") }
+
+    fn show_named(self, name: text, ts: list[typed.Ty]) -> text { return if len(ts) == 0 { name } else { "{name}[{self.show_all(ts)}]" } }
+
+    // Una tupla con esos tipos.
+    fn tuple(self, types: list[typed.Ty]) -> typed.Ty { return typed.Ty.Struct(self.tuples + len(types) - 2, types) }
+
+    // Si para saber qué es `t` hace falta alguno de los tipos de `seen`.
+    fn alias_loops(self, m: int, t: ast.Type, seen: list[int]) -> bool {
+        match t {
+            List(t): return self.alias_loops(m, t, seen)
+            Opt(t): return self.alias_loops(m, t, seen)
+            Array(t, n): return self.alias_loops(m, t, seen)
+            Dict(k, v, span): return self.alias_loops(m, k, seen) or self.alias_loops(m, v, seen)
+            Fn(ps, r): {
+                if let t = r.ty { if self.alias_loops(m, t, seen) { return true } }
+                return ps.any((t) => self.alias_loops(m, t, seen))
+            }
+            Tuple(ts, span): return ts.any((t) => self.alias_loops(m, t, seen))
+            Named(file, n, args): {
+                if args.any((t) => self.alias_loops(m, t, seen)) { return true }
+                var from = m
+                if let f = file {
+                    from = -1
+                    if let e = self.scopes[m].names[f.text] {
+                        match e.item {
+                            Module(i): from = i
+                            else: {}
+                        }
+                    }
+                    if from < 0 { return false }
+                }
+                if let e = self.scopes[from].names[n.text] {
+                    match e.item {
+                        Alias(i): return seen.contains(i) or self.alias_loops(self.aliases[i].file, self.aliases[i].alias.ty, seen + [i])
+                        else: {}
+                    }
+                }
+                return false
+            }
+        }
+    }
+
+    // `gs` son los tipos por elegir que se conocen en ese lugar.
+    fn ty(var self, m: int, t: ast.Type, gs: list[typed.Ty]) -> typed.Ty {
+        match t {
+            List(t): return typed.Ty.List(self.ty(m, t, gs))
+            Dict(k, v, span): {
+                let key = self.ty(m, k, gs)
+                return typed.Ty.Dict(key, self.ty(m, v, gs))
+            }
+            Opt(t): return typed.Ty.Opt(self.ty(m, t, gs))
+            Array(t, n): return typed.Ty.Array(self.ty(m, t, gs), n)
+            Tuple(ts, span): {
+                var types: list[typed.Ty] = []
+                for t in ts { types.push(self.ty(m, t, gs)) }
+                if len(types) > len(parser.TUPLE_FIELDS) {
+                    self.error("una tupla lleva hasta 8 valores", span)
+                    return typed.Ty.Bad
+                }
+                return self.tuple(types)
+            }
+            Fn(ps, r): {
+                var types: list[typed.Ty] = []
+                for p in ps { types.push(self.ty(m, p, gs)) }
+                return typed.Ty.Fn(types, self.ret(m, r, gs))
+            }
+            Named(file, n, args): return self.named_type(m, file, n, args, gs)
+        }
+    }
+
+    fn named_type(var self, m: int, file: ast.Name?, n: ast.Name, written: list[ast.Type], gs: list[typed.Ty]) -> typed.Ty {
+        var args: list[typed.Ty] = []
+        for t in written { args.push(self.ty(m, t, gs)) }
+        var from = m
+        if let f = file {
+            from = -1
+            if let e = self.scopes[m].names[f.text] {
+                match e.item {
+                    Module(i): from = i
+                    else: {}
+                }
+            }
+            if from < 0 {
+                self.error("no hay ningún archivo importado como `{f.text}`", f.span)
+                return typed.Ty.Bad
+            }
+        } elif let t = simple_type(n.text, gs) {
+            if len(args) > 0 { self.error("`{n.text}` no lleva otro tipo entre corchetes", n.span) }
+            return t
+        }
+        if let e = self.scopes[from].names[n.text] {
+            var ty = typed.Ty.Bad
+            var wanted: list[typed.Ty] = []
+            var alias = -1
+            match e.item {
+                Struct(i): {
+                    ty = typed.Ty.Struct(i, args)
+                    wanted = self.structs[i].generics
+                }
+                Enum(i): {
+                    ty = typed.Ty.Enum(i, args)
+                    wanted = self.enums[i].generics
+                }
+                Interface(i): {
+                    ty = typed.Ty.Interface(i)
+                    args = []
+                }
+                Alias(i): {
+                    if self.aliases[i].endless { return typed.Ty.Bad }
+                    alias = i
+                    ty = self.alias_type(i)
+                    wanted = self.aliases[i].generics
+                }
+                else: return self.no_type(from, n)
+            }
+            if from != m and not e.public { self.diags.push(private(n)) }
+            if len(args) != len(wanted) {
+                let help = if len(wanted) == 0 { "escribe solo `{n.text}`" } else { "se escribe `{n.text}[{self.show_all(wanted)}]`, con los tipos que quieras usar" }
+                self.error("`{n.text}` lleva {count(len(wanted), "tipo")} entre corchetes", n.span, help)
+                return typed.Ty.Bad
+            }
+            return if alias >= 0 { ty.with(args) } else { ty }
+        }
+        return self.no_type(from, n)
+    }
+
+    // Lo que nombra un `type`, sin elegir sus tipos.
+    fn alias_type(var self, i: int) -> typed.Ty {
+        let before = len(self.diags)
+        let ty = self.ty(self.aliases[i].file, self.aliases[i].alias.ty, self.aliases[i].generics)
+        // Si tiene un error, ya se avisa donde se define.
+        while len(self.diags) > before { self.diags.pop() }
+        return ty
+    }
+
+    // Como `ty`, sin informar errores.
+    fn quiet_type(var self, m: int, t: ast.Type, gs: list[typed.Ty]) -> typed.Ty {
+        let before = len(self.diags)
+        let ty = self.ty(m, t, gs)
+        while len(self.diags) > before { self.diags.pop() }
+        return ty
+    }
+
+    fn no_type(var self, from: int, n: ast.Name) -> typed.Ty {
+        if is_asked(n.text) {
+            self.hints += self.type_hints(from)
+            return typed.Ty.Bad
+        }
+        self.error("no existe el tipo `{n.text}`", n.span, match n.text.lower() {
+            "str", "string", "text", "texto": "los textos son de tipo `text`"
+            "int", "integer", "entero": "los números enteros son de tipo `int`"
+            "float", "double": "los números con decimales son de tipo `float`"
+            "bool", "boolean": "verdadero o falso es de tipo `bool`"
+            "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64": "ese tipo solo existe dentro de `extern`; aquí usa `int`"
+            "f32": "ese tipo solo existe dentro de `extern`; aquí usa `float`"
+            else: ""
+        })
+        return typed.Ty.Bad
+    }
+
+    fn ret(var self, m: int, r: ast.Ret, gs: list[typed.Ty]) -> typed.Ty {
+        var t = typed.Ty.Unit
+        if let of = r.ty { t = self.ty(m, of, gs) }
+        return if r.fails { typed.Ty.Result(t) } else { t }
+    }
+
+    fn check_signature(var self, m: int, f: ast.Func, gs: list[typed.Ty]) {
+        for p in f.params { self.check_type(m, p.ty, gs) }
+        if let t = f.ret.ty { self.check_type(m, t, gs) }
+    }
+
+    // Revisa las claves de cada `dict` y las condiciones de cada tipo escrito.
+    // Necesita que los campos de todos los `struct` ya estén definidos. Los
+    // tipos que no se conocen no se informan, porque `ty` ya lo hizo.
+    fn check_type(var self, m: int, t: ast.Type, gs: list[typed.Ty]) {
+        match t {
+            List(t): self.check_type(m, t, gs)
+            Opt(t): self.check_type(m, t, gs)
+            Array(t, n): self.check_type(m, t, gs)
+            Tuple(ts, span): for t in ts { self.check_type(m, t, gs) }
+            Dict(k, v, span): {
+                if let d = self.unmet(typed.Bound.Key, self.quiet_type(m, k, gs), span) { self.diags.push(d) }
+                match v {
+                    Opt(of): self.diags.push(optional_value(span))
+                    else: {}
+                }
+                self.check_type(m, k, gs)
+                self.check_type(m, v, gs)
+            }
+            Fn(ps, r): {
+                for t in ps { self.check_type(m, t, gs) }
+                if let t = r.ty { self.check_type(m, t, gs) }
+            }
+            Named(file, n, args): {
+                if len(args) == 0 { return }
+                let ty = self.quiet_type(m, t, gs)
+                let generics = self.generics_of(ty)
+                for i, c in ty.args() { if i < len(generics) { if let d = self.unmet(bound(generics[i]), c, n.span) { self.diags.push(d) } } }
+                for t in args { self.check_type(m, t, gs) }
+            }
+        }
+    }
+
+    fn generics_of(self, t: typed.Ty) -> list[typed.Ty] {
+        return match t {
+            Struct(i, ts): self.structs[i].generics
+            Enum(i, ts): self.enums[i].generics
+            else: []
+        }
+    }
+
+    // El error que corresponde si `t` no cumple la condición.
+    fn unmet(self, b: typed.Bound, t: typed.Ty, span: diag.Span) -> diag.Diag? {
+        if b == typed.Bound.None or t.has_bad() { return none }
+        if b == typed.Bound.Key {
+            if let part = self.unfit_key(t, []) {
+                return diag.Diag(msg: "`{self.show(t)}` no sirve como clave de un `dict`", span: span, help: match part {
+                    Float: "un `float` se redondea, así que dos claves que parecen iguales pueden no serlo"
+                    Param(i, b, n): "exige que sirva como clave: `[{n}: key]`"
+                    else: "sirven `int`, `text`, `bool`, y los `struct`, `enum` y listas hechos con ellos"
+                })
+            }
+        } elif b == typed.Bound.Order and not t.is_ordered() {
+            return diag.Diag(msg: "`{self.show(t)}` no se puede ordenar", span: span, help: "se pueden ordenar `int`, `float` y `text`")
+        } elif b == typed.Bound.Number and not t.is_number() {
+            return diag.Diag(msg: "`{self.show(t)}` no es un número", span: span, help: "sirven `int` y `float`")
+        }
+        return none
+    }
+
+    // El primer tipo dentro de `t` que impide usarlo como clave. `above` son los
+    // que lo contienen.
+    fn unfit_key(self, t: typed.Ty, above: list[typed.Ty]) -> typed.Ty? {
+        var parts: list[typed.Ty] = []
+        match t {
+            Int, Byte, Text, Bool, Bad: return none
+            Param(i, b, n): return if b == typed.Bound.Key { none } else { t }
+            List(t): parts.push(t)
+            Opt(t): parts.push(t)
+            Array(t, n): parts.push(t)
+            Struct(i, ts): parts = self.parts(t)
+            Enum(i, ts): parts = self.parts(t)
+            else: return t
+        }
+        // Un tipo que crece sin fin no se puede usar de todos modos.
+        if t.depth() > MAX_TYPE_DEPTH or above.contains(t) { return none }
+        for p in parts { if let bad = self.unfit_key(p, above + [t]) { return bad } }
+        return none
+    }
+
+    // Los tipos que guarda un `struct` o `enum`, ya completos.
+    fn parts(self, t: typed.Ty) -> list[typed.Ty] {
+        return match t {
+            Struct(i, args): self.structs[i].fields.map((f) => f.ty.with(args))
+            Enum(i, args): self.enums[i].cases.flat_map((c) => c.data.map((d) => d.1.with(args)))
+            else: []
+        }
+    }
+
+    // Como `parts`, sin lo que se guarda aparte.
+    fn inside(self, t: typed.Ty) -> list[typed.Ty] {
+        var out: list[typed.Ty] = []
+        match t {
+            Struct(i, args): for f in self.structs[i].fields { if not f.boxed { out.push(f.ty.with(args)) } }
+            Enum(i, args): for c, case in self.enums[i].cases {
+                for j, d in case.data { if not self.enums[i].boxed.contains((c, j)) { out.push(d.1.with(args)) } }
+            }
+            else: {}
+        }
+        return out
+    }
+
+    // Lo que se guarda aparte y los tipos que serían infinitos. Un valor opcional
+    // del mismo tipo se guarda aparte: `next: Node?`.
+    fn sizes(var self, structs: list[(int, ast.Struct)], enums: list[(int, ast.Enum)]) {
+        for i in 0..len(structs) {
+            if not self.contains_itself(Item.Struct(i)) { continue }
+            for j in 0..len(self.structs[i].fields) {
+                let ty = self.structs[i].fields[j].ty
+                if ty.inside_opt() != none and self.reaches([ty], Item.Struct(i)) { self.structs[i].fields[j].boxed = true }
+            }
+        }
+        for i in 0..len(enums) {
+            if not self.contains_itself(Item.Enum(i)) { continue }
+            var boxed: list[(int, int)] = []
+            for c, case in self.enums[i].cases { for j, d in case.data { if self.reaches([d.1], Item.Enum(i)) { boxed.push((c, j)) } } }
+            self.enums[i].boxed = boxed
+        }
+        for i, (m, s) in structs { if self.contains_itself(Item.Struct(i)) { self.infinite(s.name) } }
+        for i, (m, e) in enums { if self.contains_itself(Item.Enum(i)) { self.infinite(e.name) } }
+    }
+
+    fn infinite(var self, n: ast.Name) { self.error("`{n.text}` se contiene a sí mismo, así que su tamaño sería infinito", n.span, "hazlo opcional, `{n.text}?`, o guárdalo en una lista: `list[{n.text}]`") }
+
+    // Si guarda dentro otro valor de su mismo tipo. Las listas no cuentan,
+    // porque su contenido vive aparte.
+    fn contains_itself(self, item: Item) -> bool {
+        return match item {
+            Struct(i): self.reaches(self.inside(typed.Ty.Struct(i, self.structs[i].generics)), item)
+            Enum(i): self.reaches(self.inside(typed.Ty.Enum(i, self.enums[i].generics)), item)
+            else: false
+        }
+    }
+
+    // Si alguno de esos tipos es `item` o lo guarda dentro.
+    fn reaches(self, types: list[typed.Ty], item: Item) -> bool {
+        var pending = types
+        var seen: dict[typed.Ty, bool] = []
+        while let t = pending.pop() {
+            match t {
+                Opt(of): pending.push(of)
+                Array(of, n): pending.push(of)
+                Struct(i, ts): {
+                    if item == Item.Struct(i) { return true }
+                    if t.depth() <= MAX_TYPE_DEPTH and not seen.contains(t) {
+                        seen[t] = true
+                        pending += self.inside(t)
+                    }
+                }
+                Enum(i, ts): {
+                    if item == Item.Enum(i) { return true }
+                    if t.depth() <= MAX_TYPE_DEPTH and not seen.contains(t) {
+                        seen[t] = true
+                        pending += self.inside(t)
+                    }
+                }
+                else: {}
+            }
+        }
+        return false
+    }
+
+    // Las funciones que define un `struct` o `enum`: el número de la que se llama `name`.
+    fn method(self, t: typed.Ty, name: text) -> int? {
+        return match t {
+            Struct(i, ts): self.structs[i].methods[name]
+            Enum(i, ts): self.enums[i].methods[name]
+            else: none
+        }
+    }
+
+    // ---- Resúmenes ----
+
+    fn brackets(self, gs: list[typed.Ty]) -> text {
+        if len(gs) == 0 { return "" }
+        let names = gs.map((g) => match g {
+            Param(i, b, n): n + match b {
+                Key: ": key"
+                Order: ": order"
+                Number: ": number"
+                None: ""
+            }
+            else: self.show(g)
+        })
+        return "[{names.join(", ")}]"
+    }
+
+    // Cómo se escribe una función. `outer` son los tipos que elige su `struct`, y
+    // `skip` cuántos parámetros ya están puestos.
+    fn write_func(self, i: int, outer: int, skip: int) -> text {
+        let s = self.sigs[i]
+        var params: list[text] = []
+        for j, p in s.params {
+            if j < skip { continue }
+            if j == 0 and s.this == ast.SelfKind.Read { params.push("self") } elif j == 0 and s.this == ast.SelfKind.Change { params.push("var self") } else {
+                params.push("{p.name}: {self.show(p.ty)}{if s.defaults[j] >= 0 { " = ..." } else { "" }}")
+            }
+        }
+        let ret = if s.ret == typed.Ty.Unit { "" } else { " -> {self.show(s.ret)}" }
+        return "fn {s.name}{self.brackets(s.generics.skip(outer))}({params.join(", ")}){ret}"
+    }
+
+    fn outline(var self, m: int) -> list[Line] {
+        let file = self.modules[m]
+        let names = self.scopes[m].names
+        var out: list[Line] = []
+        for u in self.scopes[m].uses { out.push(Line(text: "use {u.text}", private: true)) }
+        for i in file.imports { out.push(Line(text: "import {i.name.text}", private: true)) }
+        for c in file.consts {
+            if let e = names[c.name.text] {
+                match e.item {
+                    Const(i): {
+                        var ty = "?"
+                        if let t = self.consts[i].ty { ty = self.show(t) }
+                        out.push(Line(text: "{public(e.public)}let {c.name.text}: {ty}", name: c.name, private: not e.public))
+                    }
+                    else: {}
+                }
+            }
+        }
+        for s in file.structs {
+            if let e = names[s.name.text] {
+                match e.item {
+                    Struct(i): {
+                        let def = self.structs[i]
+                        out.push(Line(text: "{public(s.public)}struct {s.name.text}{self.brackets(def.generics)}", name: s.name, private: not s.public))
+                        for j, f in def.fields { out.push(Line(text: "    {f.name}: {self.show(f.ty)}", name: s.fields[j].name, private: f.private)) }
+                        for f in s.methods { out.push(Line(text: "    {self.write_func(def.methods[f.name.text] ?? 0, len(def.generics), 0)}", name: f.name, private: f.private)) }
+                    }
+                    else: {}
+                }
+            }
+        }
+        for s in file.enums {
+            if let e = names[s.name.text] {
+                match e.item {
+                    Enum(i): {
+                        let def = self.enums[i]
+                        out.push(Line(text: "{public(s.public)}enum {s.name.text}{self.brackets(def.generics)}", name: s.name, private: not s.public))
+                        for j, c in def.cases { out.push(Line(text: "    {c.name}{self.show_data(c.data)}", name: s.cases[j].name)) }
+                        for f in s.methods { out.push(Line(text: "    {self.write_func(def.methods[f.name.text] ?? 0, len(def.generics), 0)}", name: f.name, private: f.private)) }
+                    }
+                    else: {}
+                }
+            }
+        }
+        for t in file.interfaces {
+            if let e = names[t.name.text] {
+                match e.item {
+                    Interface(i): {
+                        out.push(Line(text: "{public(t.public)}interface {t.name.text}", name: t.name, private: not t.public))
+                        for j, f in self.interfaces[i].methods {
+                            let params = f.params.map((p) => ", {p.0}: {self.show(p.1)}").join("")
+                            let ret = if f.ret == typed.Ty.Unit { "" } else { " -> {self.show(f.ret)}" }
+                            out.push(Line(text: "    fn {f.name}({if f.changes { "var self" } else { "self" }}{params}){ret}", name: t.methods[j].name))
+                        }
+                    }
+                    else: {}
+                }
+            }
+        }
+        for a in file.aliases {
+            if let e = names[a.name.text] {
+                match e.item {
+                    Alias(i): {
+                        let gs = self.aliases[i].generics
+                        out.push(Line(text: "{public(a.public)}type {a.name.text}{self.brackets(gs)} = {self.show(self.quiet_type(m, a.ty, gs))}", name: a.name, private: not a.public))
+                    }
+                    else: {}
+                }
+            }
+        }
+        for f in file.funcs {
+            if let e = names[f.name.text] {
+                match e.item {
+                    Func(i): out.push(Line(text: "{public(e.public)}{self.write_func(i, 0, 0)}", name: f.name, private: not e.public))
+                    else: {}
+                }
+            }
+        }
+        if file.molly_block != none { out.push(Line(text: "molly", private: true)) }
+        for t in file.tests { out.push(Line(text: "test {quoted(t.name)}", private: true)) }
+        return out
+    }
+
+    fn show_data(self, data: list[(text, typed.Ty)]) -> text { return if len(data) == 0 { "" } else { "({data.map((d) => "{d.0}: {self.show(d.1)}").join(", ")})" } }
+
+    // ---- Para el editor ----
+
+    fn hint(self, name: text, item: Item) -> Hint {
+        return match item {
+            Func(i): Hint(name: name, kind: "function", detail: self.write_func(i, 0, 0))
+            Struct(i): Hint(name: name, kind: "struct", detail: "struct {name}{self.brackets(self.structs[i].generics)}")
+            Enum(i): Hint(name: name, kind: "enum", detail: "enum {name}{self.brackets(self.enums[i].generics)}")
+            Const(i): {
+                var ty = "?"
+                if let t = self.consts[i].ty { ty = self.show(t) }
+                Hint(name: name, kind: "const", detail: "let {name}: {ty}")
+            }
+            Module(i): Hint(name: name, kind: "module", detail: "import {name}")
+            Interface(i): Hint(name: name, kind: "type", detail: "interface {name}")
+            Alias(i): Hint(name: name, kind: "type", detail: "type {name}")
+        }
+    }
+
+    // Lo que ofrece un archivo a los demás.
+    fn module_hints(self, m: int) -> list[Hint] {
+        var out: list[Hint] = []
+        for n, e in self.scopes[m].names {
+            match e.item {
+                Module(i): {}
+                else: if e.public { out.push(self.hint(n, e.item)) }
+            }
+        }
+        return out
+    }
+
+    fn permission_hints(self, name: text) -> list[Hint] {
+        var out: list[Hint] = []
+        for n in ["read", "write", "exists", "append", "delete", "copy", "move", "list", "make_folder", "is_folder", "size", "modified", "read_bytes", "write_bytes", "now", "zone", "wait"] {
+            if let s = builtins.guarded(name, n) { out.push(Hint(name: n, kind: "function", detail: self.write_call(n, s.params, s.ret))) }
+        }
+        return out
+    }
+
+    fn write_call(self, name: text, params: list[typed.Ty], ret: typed.Ty) -> text { return "fn {name}({self.show_all(params)}){if ret == typed.Ty.Unit { "" } else { " -> {self.show(ret)}" }}" }
+
+    fn case_hints(self, e: int) -> list[Hint] { return self.enums[e].cases.map((c) => Hint(name: c.name, kind: "case", detail: "{self.enums[e].name}.{c.name}{self.show_data(c.data)}")) }
+
+    // Los campos que faltan por escribir en `Punto(...)`.
+    fn field_hints(self, s: int) -> list[Hint] { return self.structs[s].fields.filter((f) => not f.private).map((f) => Hint(name: f.name, kind: "field", detail: "{f.name}: {self.show(f.ty)}")) }
+
+    // Lo que va después de un punto. `from` es el archivo que pregunta.
+    fn member_hints(self, ty: typed.Ty, from: int) -> list[Hint] {
+        var out: list[Hint] = []
+        var methods: dict[text, int] = []
+        var file = -1
+        var outer = 0
+        var builtin: list[text] = []
+        var auto = -1
+        match ty {
+            Struct(i, args): {
+                let s = self.structs[i]
+                for f in s.fields { if not f.private or s.file == from { out.push(Hint(name: f.name, kind: "field", detail: "{f.name}: {self.show(f.ty.with(args))}")) } }
+                methods = s.methods
+                file = s.file
+                outer = len(s.generics)
+            }
+            Enum(i, args): {
+                methods = self.enums[i].methods
+                outer = len(self.enums[i].generics)
+            }
+            Interface(i): for m in self.interfaces[i].methods { out.push(Hint(name: m.name, kind: "function", detail: self.write_call(m.name, m.params.map((p) => p.1), m.ret))) }
+            Text: {
+                builtin = ["contains", "starts_with", "ends_with", "trim", "replace", "split", "chars", "codes", "byte_at", "byte_count", "byte_slice", "bytes", "slice", "index_of", "upper", "lower"]
+                auto = self.auto_texts
+            }
+            List(t): {
+                builtin = ["to_text", "contains", "slice", "join", "sorted", "push", "insert", "pop", "remove"]
+                auto = self.auto_lists
+            }
+            Array(t, n): builtin = ["to_list"]
+            Dict(k, v): builtin = ["contains", "keys", "values", "remove"]
+            Result(t): builtin = ["error"]
+            else: {}
+        }
+        for name, i in methods {
+            let s = self.sigs[i]
+            if s.this != ast.SelfKind.None and (not s.private or file == from) { out.push(Hint(name: name, kind: "function", detail: self.write_func(i, outer, 1))) }
+        }
+        for n in builtin { if let m = builtins.method(ty, n) { out.push(Hint(name: n, kind: "function", detail: self.write_call(n, m.params, m.ret))) } }
+        // Las que están escritas en Vampire.
+        if auto >= 0 {
+            for n, e in self.scopes[auto].names {
+                match e.item {
+                    Func(i): if e.public { out.push(Hint(name: n, kind: "function", detail: self.write_func(i, 0, 1))) }
+                    else: {}
+                }
+            }
+        }
+        return out
+    }
+
+    fn type_hints(self, from: int) -> list[Hint] {
+        var out: list[Hint] = []
+        for n, e in self.scopes[from].names {
+            match e.item {
+                Func(i): {}
+                Const(i): {}
+                else: out.push(self.hint(n, e.item))
+            }
+        }
+        return out + builtins.TYPE_NAMES.map((n) => Hint(name: n, kind: "type"))
+    }
+
+    // Lo que se puede nombrar en cualquier parte de un archivo.
+    fn name_hints(self, from: int) -> list[Hint] {
+        var out: list[Hint] = []
+        for n, e in self.scopes[from].names { out.push(self.hint(n, e.item)) }
+        for (n, detail) in [("print", "fn print(value)"), ("input", "fn input(question: text) -> text?"), ("len", "fn len(x) -> int"), ("max", "fn max(a: number, b: number)"), ("min", "fn min(a: number, b: number)"), ("abs", "fn abs(x: number)"), ("panic", "fn panic(message: text)"), ("int", "fn int(value) -> int?"), ("float", "fn float(value) -> float"), ("byte", "fn byte(value: int) -> byte"), ("Error", "Error(message: text)")] {
+            out.push(Hint(name: n, kind: "function", detail: detail))
+        }
+        for (n, about) in builtins.PERMISSIONS { if self.scopes[from].can(n) { out.push(Hint(name: n, kind: "module", detail: "use {n}: {about}")) } }
+        return out
+    }
+}
+
+// Una línea del resumen de un archivo: un permiso, un tipo, un campo, una función.
+pub struct Line {
+    text: text
+    // Su nombre, y dónde se escribió.
+    name: ast.Name? = none
+    // No se ve desde otros archivos.
+    private: bool = false
+}
+
+fn public(p: bool) -> text { return if p { "pub " } else { "" } }
+
+fn simple_type(name: text, gs: list[typed.Ty]) -> typed.Ty? {
+    for g in gs {
+        match g {
+            Param(i, b, n): if n == name and not is_simple(name) { return g }
+            else: {}
+        }
+    }
+    return match name {
+        "int": typed.Ty.Int
+        "float": typed.Ty.Float
+        "float32": typed.Ty.Float32
+        "byte": typed.Ty.Byte
+        "bool": typed.Ty.Bool
+        "text": typed.Ty.Text
+        "Error": typed.Ty.Error
+        "pointer": typed.Ty.Pointer
+        else: none
+    }
+}
+
+fn is_simple(name: text) -> bool {
+    return match name {
+        "int", "float", "float32", "byte", "bool", "text", "Error", "pointer": true
+        else: false
+    }
+}
+
+// Lo que entrega cada vez una función que recorre algo: `fn() -> T?`.
+pub fn yielded(t: typed.Ty) -> typed.Ty? {
+    return match t {
+        Fn(ps, r): if len(ps) == 0 { r.inside_opt() } else { none }
+        else: none
+    }
+}
+
+// Una función que C puede llamar solo usa valores simples.
+fn c_callback(t: ast.Type) -> typed.Ty? {
+    match t {
+        Fn(ps, r): {
+            var params: list[typed.Ty] = []
+            for p in ps { if let t = callback_type(p) { params.push(t) } else { return none } }
+            var ret = typed.Ty.Unit
+            if let t = r.ty { if let t = callback_type(t) { ret = t } else { return none } }
+            return typed.Ty.Fn(params, ret)
+        }
+        else: return none
+    }
+}
+
+fn callback_type(t: ast.Type) -> typed.Ty? {
+    if let (c, ty) = builtins.c_type(t) {
+        let simple = match c {
+            Int(signed, bits): signed and bits == 64
+            F64, Bool, Pointer: true
+            else: false
+        }
+        if simple { return ty }
+    }
+    return none
+}
+
+pub fn bound(g: typed.Ty) -> typed.Bound {
+    return match g {
+        Param(i, b, n): b
+        else: typed.Bound.None
+    }
+}
+
+// Con valores opcionales no se distinguiría una clave que falta de una que
+// está y guarda `none`.
+pub fn optional_value(span: diag.Span) -> diag.Diag { return diag.Diag(msg: "los valores de un `dict` no pueden ser opcionales", span: span, help: "no hace falta: leer una clave que no está ya entrega `none`") }
+
+pub fn private(n: ast.Name) -> diag.Diag { return diag.Diag(msg: "`{n.text}` es privado de su archivo", span: n.span, help: "escribe `pub` antes de su definición para poder usarlo desde otros") }
+
+pub fn count(n: int, what: text) -> text {
+    if n == 1 { return "1 {what}" }
+    return "{n} {what}{if what == "valor" or what == "lugar" { "es" } else { "s" }}"
+}
+
+// Un texto entre comillas, como se escribe en el código.
+pub fn quoted(s: text) -> text { return "\"{s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }

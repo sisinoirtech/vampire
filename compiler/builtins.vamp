@@ -1,0 +1,191 @@
+---
+import ast, typed
+---
+
+// Lo que trae el lenguaje: tipos, funciones, métodos y permisos.
+
+// Permisos disponibles y para qué sirve cada uno.
+pub let PERMISSIONS = [
+    ("files", "leer y escribir archivos"),
+    ("args", "leer los argumentos con que se abrió el programa"),
+    ("time", "saber la hora y esperar"),
+    ("net", "conectarse a internet"),
+    ("programs", "abrir otros programas"),
+    ("c", "usar código en C, que puede hacer cualquier cosa"),
+]
+
+pub fn is_permission(name: text) -> bool {
+    return match name {
+        "files", "args", "time", "net", "programs", "c": true
+        else: false
+    }
+}
+
+// Permisos con nombre decidido, todavía sin funciones.
+pub fn is_planned(name: text) -> bool { return name == "camera" or name == "microphone" or name == "location" }
+
+pub let TYPE_NAMES = ["int", "float", "float32", "byte", "text", "bool", "list", "array", "dict", "pointer", "Error"]
+
+pub let FUNCTIONS = ["print", "input", "len", "max", "min", "abs", "panic"]
+
+pub fn is_function(name: text) -> bool {
+    return match name {
+        "print", "input", "len", "max", "min", "abs", "panic": true
+        else: false
+    }
+}
+
+// Los nombres de tipos que no pueden ser el nombre de otra cosa. Los menos
+// comunes, como `byte`, no le quitan su nombre a nadie.
+pub fn is_type_name(name: text) -> bool {
+    return match name {
+        "int", "float", "text", "bool", "list", "dict", "pointer", "Error": true
+        else: false
+    }
+}
+
+pub let MAYBE_NONE = "puede ser `none`; revísalo con `if let` o da una alternativa con `??`"
+pub let MAYBE_ERROR = "puede ser un `Error`; usa `try`, `if let` o `??`"
+
+// Nombre interno, parámetros y resultado de una función.
+pub struct Signature {
+    id: text
+    params: list[typed.Ty]
+    ret: typed.Ty
+    changes: bool = false
+}
+
+fn gives(id: text, params: list[typed.Ty], ret: typed.Ty) -> Signature? { return Signature(id: id, params: params, ret: ret) }
+
+fn alters(id: text, params: list[typed.Ty], ret: typed.Ty) -> Signature? { return Signature(id: id, params: params, ret: ret, changes: true) }
+
+// Funciones que exigen un permiso: `files.read(...)`.
+pub fn guarded(permission: text, name: text) -> Signature? {
+    let one = [typed.Ty.Text]
+    let two = [typed.Ty.Text, typed.Ty.Text]
+    let done = typed.Ty.Result(typed.Ty.Unit)
+    let id = "{permission}.{name}"
+    return match id {
+        "files.read": gives(id, one, typed.Ty.Result(typed.Ty.Text))
+        "files.write", "files.append", "files.copy", "files.move": gives(id, two, done)
+        "files.delete", "files.make_folder": gives(id, one, done)
+        "files.exists", "files.is_folder": gives(id, one, typed.Ty.Bool)
+        "files.list": gives(id, one, typed.Ty.Result(typed.Ty.List(typed.Ty.Text)))
+        "files.size": gives(id, one, typed.Ty.Result(typed.Ty.Int))
+        "files.modified": gives(id, one, typed.Ty.Result(typed.Ty.Float))
+        "files.read_bytes": gives(id, one, typed.Ty.Result(typed.Ty.List(typed.Ty.Int)))
+        "files.write_bytes": gives(id, [typed.Ty.Text, typed.Ty.List(typed.Ty.Int)], done)
+        "args.list": gives(id, [], typed.Ty.List(typed.Ty.Text))
+        "time.now": gives(id, [], typed.Ty.Float)
+        "time.zone": gives(id, [], typed.Ty.Int)
+        "time.wait": gives(id, [typed.Ty.Float], typed.Ty.Unit)
+        else: none
+    }
+}
+
+// Funciones de C que solo pueden usar las bibliotecas que vienen con Vampire.
+pub fn native(name: text) -> Signature? {
+    if not name.starts_with("native_") { return none }
+    let id = "native." + name.byte_slice(7, name.byte_count())
+    return match name {
+        "native_sqrt", "native_sin", "native_cos", "native_floor", "native_log": gives(id, [typed.Ty.Float], typed.Ty.Float)
+        "native_atan2", "native_pow": gives(id, [typed.Ty.Float, typed.Ty.Float], typed.Ty.Float)
+        "native_cores": gives(id, [], typed.Ty.Int)
+        else: none
+    }
+}
+
+// El tipo de C que corresponde a uno escrito en `extern`, y el que se ve en
+// Vampire.
+pub fn c_type(t: ast.Type) -> (typed.CType, typed.Ty)? {
+    match t {
+        Opt(of): return match simple_name(of) {
+            "text": (typed.CType.OptText, typed.Ty.Opt(typed.Ty.Text))
+            "pointer": (typed.CType.OptPointer, typed.Ty.Opt(typed.Ty.Pointer))
+            else: none
+        }
+        List(of): return match simple_name(of) {
+            "int": (typed.CType.Ints, typed.Ty.List(typed.Ty.Int))
+            "float": (typed.CType.Floats, typed.Ty.List(typed.Ty.Float))
+            "float32": (typed.CType.Floats32, typed.Ty.List(typed.Ty.Float32))
+            "byte": (typed.CType.Bytes, typed.Ty.List(typed.Ty.Byte))
+            else: none
+        }
+        else: return match simple_name(t) {
+            "int", "i64": (typed.CType.Int(true, 64), typed.Ty.Int)
+            "i32": (typed.CType.Int(true, 32), typed.Ty.Int)
+            "i16": (typed.CType.Int(true, 16), typed.Ty.Int)
+            "i8": (typed.CType.Int(true, 8), typed.Ty.Int)
+            "u64": (typed.CType.Int(false, 64), typed.Ty.Int)
+            "u32": (typed.CType.Int(false, 32), typed.Ty.Int)
+            "u16": (typed.CType.Int(false, 16), typed.Ty.Int)
+            "u8": (typed.CType.Int(false, 8), typed.Ty.Int)
+            "float": (typed.CType.F64, typed.Ty.Float)
+            "f32": (typed.CType.F32, typed.Ty.Float)
+            "float32": (typed.CType.F32, typed.Ty.Float32)
+            "byte": (typed.CType.Int(false, 8), typed.Ty.Byte)
+            "bool": (typed.CType.Bool, typed.Ty.Bool)
+            "text": (typed.CType.Text, typed.Ty.Text)
+            "pointer": (typed.CType.Pointer, typed.Ty.Pointer)
+            else: none
+        }
+    }
+}
+
+// El nombre de un tipo sin archivo ni corchetes.
+fn simple_name(t: ast.Type) -> text {
+    return match t {
+        Named(file, n, args): if file == none and len(args) == 0 { n.text } else { "" }
+        else: ""
+    }
+}
+
+pub fn method(ty: typed.Ty, name: text) -> Signature? {
+    return match ty {
+        Text: text_method(name)
+        List(t): list_method(ty, t, name)
+        Dict(k, v): match name {
+            "contains": gives("dict.contains", [k], typed.Ty.Bool)
+            "keys": gives("dict.keys", [], typed.Ty.List(k))
+            "values": gives("dict.values", [], typed.Ty.List(v))
+            "remove": alters("dict.remove", [k], typed.Ty.Opt(v))
+            else: none
+        }
+        Array(t, n): if name == "to_list" { gives("array.to_list", [], typed.Ty.List(t)) } else { none }
+        Result(t): if name == "error" { gives("result.error", [], typed.Ty.Opt(typed.Ty.Error)) } else { none }
+        else: none
+    }
+}
+
+fn text_method(name: text) -> Signature? {
+    let one = [typed.Ty.Text]
+    let id = "text." + name
+    return match name {
+        "contains", "starts_with", "ends_with": gives(id, one, typed.Ty.Bool)
+        "trim", "upper", "lower": gives(id, [], typed.Ty.Text)
+        "replace": gives(id, [typed.Ty.Text, typed.Ty.Text], typed.Ty.Text)
+        "split": gives(id, one, typed.Ty.List(typed.Ty.Text))
+        "chars": gives(id, [], typed.Ty.List(typed.Ty.Text))
+        "codes", "bytes": gives(id, [], typed.Ty.List(typed.Ty.Int))
+        "byte_at": gives(id, [typed.Ty.Int], typed.Ty.Int)
+        "byte_count": gives(id, [], typed.Ty.Int)
+        "byte_slice", "slice": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Text)
+        "index_of": gives(id, one, typed.Ty.Opt(typed.Ty.Int))
+        else: none
+    }
+}
+
+fn list_method(ty: typed.Ty, t: typed.Ty, name: text) -> Signature? {
+    return match name {
+        "to_text": if t == typed.Ty.Int { gives("list.to_text", [], typed.Ty.Text) } else { none }
+        "contains": gives("list.contains", [t], typed.Ty.Bool)
+        "slice": gives("list.slice", [typed.Ty.Int, typed.Ty.Int], ty)
+        "join": if t == typed.Ty.Text { gives("list.join", [typed.Ty.Text], typed.Ty.Text) } else { none }
+        "sorted": if t.is_ordered() { gives("list.sorted", [], ty) } else { none }
+        "push": alters("push", [t], typed.Ty.Unit)
+        "insert": alters("insert", [typed.Ty.Int, t], typed.Ty.Unit)
+        "pop": alters("pop", [], typed.Ty.Opt(t))
+        "remove": alters("remove", [typed.Ty.Int], t)
+        else: none
+    }
+}

@@ -1,0 +1,543 @@
+---
+import ast, diag
+---
+
+// El programa ya revisado: cada expresión tiene su tipo y cada nombre apunta a
+// algo concreto.
+
+// El orden importa: con él se escriben los tipos en el código generado.
+pub enum Ty {
+    Int
+    Float
+    // Con la mitad de los dígitos de `Float`.
+    Float32
+    // De 0 a 255.
+    Byte
+    Bool
+    Text
+    // Un error con su mensaje.
+    Error
+    // Una dirección de memoria que entregó C.
+    Pointer
+    List(of: Ty)
+    // Una cantidad fija de valores, guardados en el lugar.
+    Array(of: Ty, size: int)
+    Dict(key: Ty, value: Ty)
+    // Un valor de cualquier tipo que tenga las funciones de esa `interface`.
+    Interface(i: int)
+    // Un valor guardado aparte, para que un tipo pueda contenerse a sí mismo.
+    // Solo lo usa el generador de código.
+    Boxed(of: Ty)
+    // `T?`
+    Opt(of: Ty)
+    // `T or Error`
+    Result(of: Ty)
+    // Su número y los tipos con que se completa.
+    Struct(i: int, args: list[Ty])
+    Enum(i: int, args: list[Ty])
+    Fn(params: list[Ty], ret: Ty)
+    // Un tipo por elegir. Su número cuenta primero los del `struct` y luego
+    // los de la función.
+    Param(i: int, bound: Bound, name: text)
+    // Ningún valor.
+    Unit
+    // Algo que ya se informó como error; no genera más mensajes.
+    Bad
+
+    // Reemplaza los tipos por elegir por los elegidos.
+    fn with(self, args: list[Ty]) -> Ty {
+        if len(args) == 0 { return self }
+        return match self {
+            Param(i, b, n): if i < len(args) { args[i] } else { self }
+            Struct(i, ts): if len(ts) == 0 { self } else { Ty.Struct(i, ts.map((t) => t.with(args))) }
+            Enum(i, ts): if len(ts) == 0 { self } else { Ty.Enum(i, ts.map((t) => t.with(args))) }
+            Fn(ps, r): Ty.Fn(ps.map((t) => t.with(args)), r.with(args))
+            List(t): Ty.List(t.with(args))
+            Array(t, n): Ty.Array(t.with(args), n)
+            Boxed(t): Ty.Boxed(t.with(args))
+            Dict(k, v): Ty.Dict(k.with(args), v.with(args))
+            Opt(t): Ty.Opt(t.with(args))
+            Result(t): Ty.Result(t.with(args))
+            else: self
+        }
+    }
+
+    // Si este tipo, o alguno de los que lleva dentro, cumple `f`.
+    fn any(self, f: fn(Ty) -> bool) -> bool {
+        if f(self) { return true }
+        return match self {
+            Struct(i, ts): ts.any((t) => t.any(f))
+            Enum(i, ts): ts.any((t) => t.any(f))
+            Fn(ps, r): ps.any((t) => t.any(f)) or r.any(f)
+            Dict(k, v): k.any(f) or v.any(f)
+            List(t): t.any(f)
+            Array(t, n): t.any(f)
+            Boxed(t): t.any(f)
+            Opt(t): t.any(f)
+            Result(t): t.any(f)
+            else: false
+        }
+    }
+
+    fn has_bad(self) -> bool {
+        return match self {
+            Bad: true
+            Int, Float, Float32, Byte, Bool, Text, Error, Pointer, Unit: false
+            else: self.any((t) => t == Ty.Bad)
+        }
+    }
+
+    // Cuántos tipos hay unos dentro de otros.
+    fn depth(self) -> int {
+        return 1 + match self {
+            Struct(i, ts): deepest(ts)
+            Enum(i, ts): deepest(ts)
+            Fn(ps, r): max(deepest(ps), r.depth())
+            Dict(k, v): max(k.depth(), v.depth())
+            List(t): t.depth()
+            Array(t, n): t.depth()
+            Boxed(t): t.depth()
+            Opt(t): t.depth()
+            Result(t): t.depth()
+            else: 0
+        }
+    }
+
+    fn is_number(self) -> bool {
+        return match self {
+            Int, Float, Float32: true
+            Param(i, b, n): b == Bound.Number
+            else: false
+        }
+    }
+
+    fn is_ordered(self) -> bool {
+        return match self {
+            Int, Float, Float32, Text, Byte: true
+            Param(i, b, n): b == Bound.Number or b == Bound.Order
+            else: false
+        }
+    }
+
+    // Lo que hay dentro de un `T?`.
+    fn inside_opt(self) -> Ty? {
+        return match self {
+            Opt(t): t
+            else: none
+        }
+    }
+
+    // Lo que hay dentro de un `T or Error`.
+    fn inside_result(self) -> Ty? {
+        return match self {
+            Result(t): t
+            else: none
+        }
+    }
+
+    // Los tipos con que se completa un `struct` o `enum`.
+    fn args(self) -> list[Ty] {
+        return match self {
+            Struct(i, ts): ts
+            Enum(i, ts): ts
+            else: []
+        }
+    }
+}
+
+fn deepest(ts: list[Ty]) -> int {
+    var n = 0
+    for t in ts { n = max(n, t.depth()) }
+    return n
+}
+
+// Lo que se puede hacer con un tipo por elegir, además de copiarlo, mostrarlo
+// y compararlo con `==`.
+pub enum Bound {
+    None
+    // Usarlo como clave de un diccionario.
+    Key
+    // Compararlo con `<`.
+    Order
+    // Calcular con él.
+    Number
+}
+
+pub struct Program {
+    // Algún archivo declara un permiso.
+    has_permissions: bool
+    structs: list[Struct]
+    enums: list[Enum]
+    interfaces: list[Interface]
+    // El archivo donde está cada módulo: dos `module` pueden compartirlo.
+    files: list[int]
+    funcs: list[Func]
+    // Función que calcula cada constante.
+    consts: list[int]
+    // Posición en `funcs` del bloque `molly` del archivo principal.
+    molly_func: int?
+    // Pruebas del archivo principal y su posición en `funcs`.
+    tests: list[(text, int)]
+}
+
+pub struct Struct {
+    name: text
+    generics: list[Ty]
+    fields: list[Field] = []
+    methods: dict[text, int] = []
+    // Sus valores fijos, por su número de constante.
+    consts: dict[text, int] = []
+    file: int
+    // Es una tupla: sus campos no se muestran con nombre.
+    tuple: bool = false
+
+    fn field(self, name: text) -> int? {
+        for i, f in self.fields { if f.name == name { return i } }
+        return none
+    }
+}
+
+pub struct Interface {
+    name: text
+    methods: list[Method] = []
+}
+
+// Una función que pide una `interface`. `self` no está entre sus parámetros.
+pub struct Method {
+    name: text
+    changes: bool
+    params: list[(text, Ty)]
+    ret: Ty
+}
+
+pub struct Field {
+    name: text
+    ty: Ty
+    // Función que calcula el valor inicial.
+    default: int? = none
+    private: bool = false
+    // Se guarda aparte, porque dentro lleva otro valor del mismo tipo.
+    boxed: bool = false
+}
+
+pub struct Enum {
+    name: text
+    generics: list[Ty]
+    cases: list[Case] = []
+    // Los datos que se guardan aparte: número de caso y de dato.
+    boxed: list[(int, int)] = []
+    methods: dict[text, int] = []
+    consts: dict[text, int] = []
+
+    fn case(self, name: text) -> int? {
+        for i, c in self.cases { if c.name == name { return i } }
+        return none
+    }
+}
+
+// Un caso y sus datos, con nombre y tipo.
+pub struct Case {
+    name: text
+    data: list[(text, Ty)]
+}
+
+pub struct Local {
+    name: text
+    ty: Ty
+}
+
+pub struct Func {
+    name: text = ""
+    // El archivo donde está escrita.
+    file: int = 0
+    // Las primeras `params` variables son los parámetros, incluido `self`.
+    params: int = 0
+    // El primer parámetro es `var self`: se recibe por referencia.
+    changes_self: bool = false
+    locals: list[Local] = []
+    // En una función guardada como valor, las variables de afuera que copia:
+    // su número afuera y su número adentro.
+    captures: list[(int, int)] = []
+    ret: Ty = Ty.Unit
+    body: list[Stmt] = []
+    // Está escrita en C.
+    external: External? = none
+    // Usa `yield`, y esto es lo que entrega cada vez.
+    yields: Ty? = none
+
+    // La misma función con `args` en lugar de sus tipos por elegir.
+    fn with(self, args: list[Ty]) -> Func {
+        if len(args) == 0 { return self }
+        var f = self
+        f.ret = self.ret.with(args)
+        if let y = self.yields { f.yields = y.with(args) }
+        f.locals = self.locals.map((l) => Local(name: l.name, ty: l.ty.with(args)))
+        f.body = block(self.body, args)
+        return f
+    }
+}
+
+// Cómo se llama en C una función declarada en `extern`.
+pub struct External {
+    params: list[CType]
+    // `none` si no entrega nada.
+    ret: CType?
+    // Bibliotecas y archivos `.c` que necesita, y el archivo que los nombra.
+    links: list[(text, int)]
+    span: diag.Span
+}
+
+// Tipos que se pueden pasar a C.
+pub enum CType {
+    // Entero con signo o sin él, y sus bits.
+    Int(signed: bool, bits: int)
+    F32
+    F64
+    Bool
+    Text
+    // `text?`: un puntero que puede ser nulo.
+    OptText
+    Pointer
+    OptPointer
+    // Listas: C recibe un puntero a los datos y el largo.
+    Ints
+    Floats
+    Floats32
+    Bytes
+    // Una función: C recibe dónde está y un puntero que debe devolverle.
+    Func
+}
+
+pub enum Stmt {
+    Let(id: int, value: Expr)
+    // Le da su primer valor a una variable de `Kind.Block`.
+    Set(id: int, value: Expr)
+    Assign(place: Place, op: ast.BinOp?, value: Expr, span: diag.Span)
+    // `a += b` cuando `a` es un `struct` que define la operación.
+    AssignCall(place: Place, func: int, types: list[Ty], value: Expr)
+    If(cond: Cond, then: list[Stmt], other: list[Stmt])
+    While(cond: Cond, body: list[Stmt])
+    Range(loop: Range)
+    // Recorre una lista, un `array` o una función que entrega valores de a uno.
+    // `index` es la variable que lleva la cuenta, si hay.
+    Each(index: int?, id: int, items: Expr, body: list[Stmt])
+    // Recorre un diccionario.
+    Pairs(key: int, value: int, items: Expr, body: list[Stmt])
+    Block(body: list[Stmt])
+    Match(value: Expr, arms: list[Arm], other: list[Stmt])
+    Return(value: Expr?)
+    // Cuántos ciclos más afuera está el que termina.
+    Break(out: int)
+    Continue(out: int)
+    Defer(body: list[Stmt])
+    Yield(value: Expr)
+    Assert(value: Expr, span: diag.Span)
+    Expr(value: Expr)
+}
+
+pub struct Range {
+    id: int
+    from: Expr
+    to: Expr
+    step: Expr?
+    inclusive: bool
+    body: list[Stmt]
+    span: diag.Span
+}
+
+pub struct Arm {
+    patterns: list[Pattern]
+    guard: Expr?
+    body: list[Stmt]
+}
+
+pub enum Cond {
+    Bool(value: Expr)
+    // Entra si hay valor, y lo guarda en la variable.
+    Let(id: int, value: Expr)
+}
+
+pub enum Pattern {
+    Case(i: int, data: list[int])
+    Int(n: int)
+    Range(from: int, to: int)
+    Text(s: text)
+    Bool(b: bool)
+}
+
+pub enum Step {
+    Field(i: int)
+    Index(at: Expr, span: diag.Span)
+    // El valor de una clave de un diccionario.
+    Key(key: Expr, span: diag.Span)
+}
+
+// Una variable, o una parte de ella, que se puede cambiar.
+pub struct Place {
+    id: int
+    steps: list[Step]
+    ty: Ty
+}
+
+pub struct Expr {
+    kind: Kind
+    ty: Ty
+    span: diag.Span
+}
+
+pub struct Pair {
+    key: Expr
+    value: Expr
+}
+
+pub struct Given {
+    field: int
+    value: Expr
+}
+
+pub enum Kind {
+    Int(n: int)
+    Float(x: float)
+    Bool(b: bool)
+    None
+    Text(s: text)
+    Interp(parts: list[Expr])
+    Local(id: int)
+    Const(i: int)
+    List(items: list[Expr])
+    // `[valor; cantidad]`, en una lista o un `array`.
+    Repeat(value: Expr, count: Expr)
+    // Instrucciones que dejan su valor en una variable, si entregan uno.
+    Block(body: list[Stmt], id: int?)
+    // Un valor usado como `interface`.
+    Object(value: Expr)
+    // `Tipo.from(objeto)`: el valor que hay adentro, si es de ese tipo.
+    Unwrap(value: Expr)
+    // Un error con un valor propio, y el texto que lo explica.
+    ErrorWith(value: Expr, message: Expr)
+    // Función de una `interface`: su número, el objeto y los argumentos.
+    CallObject(i: int, args: list[Expr])
+    CallObjectChange(i: int, place: Place, args: list[Expr])
+    Dict(pairs: list[Pair])
+    // Función, tipos elegidos y argumentos.
+    Call(func: int, types: list[Ty], args: list[Expr])
+    // Llamada a una función con `var self`.
+    CallChange(func: int, types: list[Ty], place: Place, args: list[Expr])
+    CallValue(func: Expr, args: list[Expr])
+    // Una función con nombre usada como valor.
+    Func(func: int, types: list[Ty])
+    Closure(func: Func)
+    New(fields: list[Given])
+    Case(i: int, data: list[Expr])
+    // Función incluida en el lenguaje. En los métodos, el objeto va primero.
+    Builtin(name: text, args: list[Expr])
+    // Método incluido que cambia su lista o diccionario.
+    Change(name: text, place: Place, args: list[Expr])
+    Field(object: Expr, i: int)
+    Index(object: Expr, at: Expr)
+    Neg(value: Expr)
+    Not(value: Expr)
+    Flip(value: Expr)
+    // `T` usado donde se espera `T?`.
+    Some(value: Expr)
+    // `T` usado donde se espera `T or Error`.
+    Ok(value: Expr)
+    // Un `Error` usado donde se espera `T or Error`.
+    Fail(value: Expr)
+    Try(value: Expr)
+    Binary(op: ast.BinOp, left: Expr, right: Expr)
+}
+
+// ---- Copias con los tipos ya elegidos ----
+
+fn types(ts: list[Ty], args: list[Ty]) -> list[Ty] { return ts.map((t) => t.with(args)) }
+
+fn all(es: list[Expr], args: list[Ty]) -> list[Expr] { return es.map((e) => expr(e, args)) }
+
+fn maybe(e: Expr?, args: list[Ty]) -> Expr? {
+    if let e = e { return expr(e, args) }
+    return none
+}
+
+fn block(b: list[Stmt], args: list[Ty]) -> list[Stmt] { return b.map((s) => stmt(s, args)) }
+
+fn stmt(s: Stmt, args: list[Ty]) -> Stmt {
+    return match s {
+        Let(id, e): Stmt.Let(id, expr(e, args))
+        Set(id, e): Stmt.Set(id, expr(e, args))
+        Assign(p, op, e, span): Stmt.Assign(place(p, args), op, expr(e, args), span)
+        AssignCall(p, f, ts, e): Stmt.AssignCall(place(p, args), f, types(ts, args), expr(e, args))
+        If(c, then, other): Stmt.If(cond(c, args), block(then, args), block(other, args))
+        While(c, body): Stmt.While(cond(c, args), block(body, args))
+        Range(r): Stmt.Range(Range(id: r.id, from: expr(r.from, args), to: expr(r.to, args), step: maybe(r.step, args), inclusive: r.inclusive, body: block(r.body, args), span: r.span))
+        Each(i, id, e, body): Stmt.Each(i, id, expr(e, args), block(body, args))
+        Pairs(k, v, e, body): Stmt.Pairs(k, v, expr(e, args), block(body, args))
+        Block(b): Stmt.Block(block(b, args))
+        Match(v, arms, other): Stmt.Match(expr(v, args), arms.map((a) => Arm(patterns: a.patterns, guard: maybe(a.guard, args), body: block(a.body, args))), block(other, args))
+        Return(e): Stmt.Return(maybe(e, args))
+        Break(n): s
+        Continue(n): s
+        Defer(b): Stmt.Defer(block(b, args))
+        Yield(e): Stmt.Yield(expr(e, args))
+        Assert(e, span): Stmt.Assert(expr(e, args), span)
+        Expr(e): Stmt.Expr(expr(e, args))
+    }
+}
+
+fn cond(c: Cond, args: list[Ty]) -> Cond {
+    return match c {
+        Bool(e): Cond.Bool(expr(e, args))
+        Let(id, e): Cond.Let(id, expr(e, args))
+    }
+}
+
+fn place(p: Place, args: list[Ty]) -> Place {
+    return Place(id: p.id, ty: p.ty.with(args), steps: p.steps.map((s) => match s {
+        Field(i): s
+        Index(e, span): Step.Index(expr(e, args), span)
+        Key(e, span): Step.Key(expr(e, args), span)
+    }))
+}
+
+fn expr(e: Expr, args: list[Ty]) -> Expr { return Expr(kind: kind(e.kind, args), ty: e.ty.with(args), span: e.span) }
+
+fn kind(k: Kind, args: list[Ty]) -> Kind {
+    return match k {
+        Int(n): k
+        Float(x): k
+        Bool(b): k
+        None: k
+        Text(s): k
+        Local(id): k
+        Const(i): k
+        Interp(es): Kind.Interp(all(es, args))
+        List(es): Kind.List(all(es, args))
+        Case(i, es): Kind.Case(i, all(es, args))
+        Builtin(n, es): Kind.Builtin(n, all(es, args))
+        CallObject(i, es): Kind.CallObject(i, all(es, args))
+        Block(b, id): Kind.Block(block(b, args), id)
+        CallObjectChange(i, p, es): Kind.CallObjectChange(i, place(p, args), all(es, args))
+        Dict(pairs): Kind.Dict(pairs.map((p) => Pair(key: expr(p.key, args), value: expr(p.value, args))))
+        Call(f, ts, es): Kind.Call(f, types(ts, args), all(es, args))
+        CallChange(f, ts, p, es): Kind.CallChange(f, types(ts, args), place(p, args), all(es, args))
+        CallValue(f, es): Kind.CallValue(expr(f, args), all(es, args))
+        Func(f, ts): Kind.Func(f, types(ts, args))
+        Closure(f): Kind.Closure(f.with(args))
+        New(fields): Kind.New(fields.map((g) => Given(field: g.field, value: expr(g.value, args))))
+        Change(n, p, es): Kind.Change(n, place(p, args), all(es, args))
+        Index(a, b): Kind.Index(expr(a, args), expr(b, args))
+        Binary(op, a, b): Kind.Binary(op, expr(a, args), expr(b, args))
+        Repeat(a, b): Kind.Repeat(expr(a, args), expr(b, args))
+        ErrorWith(a, b): Kind.ErrorWith(expr(a, args), expr(b, args))
+        Field(a, i): Kind.Field(expr(a, args), i)
+        Neg(a): Kind.Neg(expr(a, args))
+        Not(a): Kind.Not(expr(a, args))
+        Some(a): Kind.Some(expr(a, args))
+        Ok(a): Kind.Ok(expr(a, args))
+        Fail(a): Kind.Fail(expr(a, args))
+        Try(a): Kind.Try(expr(a, args))
+        Flip(a): Kind.Flip(expr(a, args))
+        Object(a): Kind.Object(expr(a, args))
+        Unwrap(a): Kind.Unwrap(expr(a, args))
+    }
+}

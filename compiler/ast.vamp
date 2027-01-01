@@ -1,0 +1,356 @@
+---
+import diag
+---
+
+// El programa tal como está escrito, antes de revisar los tipos.
+
+pub struct Name {
+    text: text
+    span: diag.Span
+}
+
+// Un archivo.
+pub struct Module {
+    uses: list[Name] = []
+    imports: list[Import] = []
+    consts: list[Const] = []
+    // Bibliotecas y archivos de C de los bloques `extern`.
+    links: list[Link] = []
+    structs: list[Struct] = []
+    enums: list[Enum] = []
+    interfaces: list[Interface] = []
+    aliases: list[Alias] = []
+    // Los bloques `module nombre { ... }`, que funcionan como otro archivo.
+    inner: list[Inner] = []
+    funcs: list[Func] = []
+    molly_block: Func? = none
+    tests: list[Test] = []
+    // Usa alguna función de listas o de textos escrita en Vampire; ver
+    // `lib/lists.vamp` y `lib/texts.vamp`.
+    needs_lists: bool = false
+    needs_texts: bool = false
+    // Usa alguna tupla.
+    tuples: bool = false
+    // Está dentro de un archivo, que ya avisa si sobra algún permiso.
+    shared: bool = false
+    // Viene con Vampire, así que puede usar funciones `native_...`.
+    bundled: bool = false
+}
+
+pub struct Inner {
+    name: Name
+    module_: Module
+}
+
+pub struct Link {
+    name: text
+    span: diag.Span
+}
+
+// Un valor con nombre fuera de las funciones.
+pub struct Const {
+    public: bool
+    name: Name
+    ty: Type?
+    value: Expr
+}
+
+// Un tipo por elegir: `T` en `fn primero[T](...)`.
+pub struct Generic {
+    name: Name
+    // Lo que se le exige: `key`, `order` o `number`.
+    bound: Name?
+}
+
+// `type Mapa = list[list[int]]`
+pub struct Alias {
+    public: bool
+    name: Name
+    generics: list[Generic]
+    ty: Type
+}
+
+// Lo que un valor tiene que saber hacer, sin importar de qué tipo es.
+pub struct Interface {
+    public: bool
+    name: Name
+    methods: list[Func]
+}
+
+pub struct Import {
+    // Cómo se llama en este archivo.
+    name: Name
+    // Cómo se llama el archivo importado; solo cambia con `import a as b`.
+    path: Name
+    // Posición del archivo importado; la completa el cargador.
+    file: int = 0
+}
+
+pub struct Param {
+    name: Name
+    ty: Type
+    default: Expr? = none
+    // Un campo que solo se usa desde su propio archivo.
+    private: bool = false
+}
+
+pub struct Struct {
+    public: bool
+    name: Name
+    generics: list[Generic]
+    fields: list[Param] = []
+    methods: list[Func] = []
+    consts: list[Const] = []
+    // `struct Balas columns Bala`: guarda cada campo de `Bala` en su propia lista.
+    columns: Name? = none
+}
+
+pub struct Enum {
+    public: bool
+    name: Name
+    generics: list[Generic]
+    cases: list[Case]
+    methods: list[Func]
+    consts: list[Const]
+}
+
+pub struct Case {
+    name: Name
+    data: list[Param]
+}
+
+pub enum SelfKind {
+    None
+    // `self`: solo lee.
+    Read
+    // `var self`: puede cambiar el objeto.
+    Change
+}
+
+pub struct Func {
+    public: bool = false
+    // Declarada en un bloque `extern`: está escrita en C y no tiene cuerpo.
+    external: bool = false
+    // Usa `yield`: entrega sus valores de a uno.
+    yields: bool = false
+    // Solo se usa desde su propio archivo.
+    private: bool = false
+    name: Name
+    generics: list[Generic] = []
+    this: SelfKind = SelfKind.None
+    params: list[Param] = []
+    ret: Ret = Ret()
+    body: list[Stmt] = []
+}
+
+pub struct Ret {
+    ty: Type? = none
+    // Termina en `or Error`.
+    fails: bool = false
+}
+
+pub struct Test {
+    name: text
+    body: list[Stmt]
+}
+
+pub enum Type {
+    // Archivo, nombre y tipos entre corchetes: `grid.Grid[int]`.
+    Named(file: Name?, name: Name, args: list[Type])
+    Fn(params: list[Type], ret: Ret)
+    List(of: Type)
+    // `array[float, 16]`
+    Array(of: Type, size: int)
+    Dict(key: Type, value: Type, span: diag.Span)
+    Opt(of: Type)
+    // `(int, text)`
+    Tuple(of: list[Type], span: diag.Span)
+}
+
+pub struct Stmt {
+    kind: StmtKind
+    span: diag.Span
+}
+
+pub enum StmtKind {
+    Let(name: Name, mutable: bool, ty: Type?, value: Expr)
+    // `let (a, b) = valor` y `let {x, y} = punto`, donde los nombres son los de los campos.
+    Unpack(names: list[Name], by_field: bool, mutable: bool, value: Expr)
+    Assign(target: Expr, op: BinOp?, value: Expr)
+    If(cond: Cond, then: list[Stmt], other: list[Stmt]?)
+    While(cond: Cond, body: list[Stmt], label: Name?)
+    For(loop: For)
+    Unsafe(body: list[Stmt])
+    Match(value: Expr, arms: list[Arm], other: Other?)
+    Return(value: Expr?)
+    // El ciclo del que se sale, si no es el de más adentro.
+    Break(label: Name?)
+    Continue(label: Name?)
+    // Se ejecuta al salir del bloque, pase lo que pase.
+    Defer(body: list[Stmt])
+    Yield(value: Expr)
+    // Un bloque suelto.
+    Block(body: list[Stmt])
+    Assert(value: Expr)
+    Expr(value: Expr)
+}
+
+// El `else` de un `match`.
+pub struct Other {
+    span: diag.Span
+    body: list[Stmt]
+}
+
+pub struct For {
+    name: Name
+    // Recibe el valor al recorrer un diccionario, o el elemento al recorrer
+    // una lista con su posición.
+    second: Name?
+    // `for (a, b) in pares`, y lo mismo para el segundo nombre
+    unpack: list[Name]?
+    unpack_second: list[Name]?
+    label: Name?
+    over: Iter
+    body: list[Stmt]
+}
+
+pub enum Cond {
+    Expr(value: Expr)
+    // `let nombre = valor_opcional`
+    Let(name: Name, value: Expr)
+}
+
+pub enum Iter {
+    // Con `inclusive` (`..=`) también pasa por el último.
+    Range(from: Expr, to: Expr, step: Expr?, inclusive: bool)
+    Each(value: Expr)
+}
+
+pub struct Arm {
+    patterns: list[Pattern]
+    // `caso if condición:`
+    guard: Expr?
+    span: diag.Span
+    body: list[Stmt]
+}
+
+pub enum Pattern {
+    // Un caso de `enum` y los nombres que reciben sus datos.
+    Case(name: Name, data: list[Name])
+    Int(n: int)
+    // `1..5` y `1..=5`, con el último ya incluido.
+    Range(from: int, to: int)
+    Text(s: text)
+    Bool(b: bool)
+}
+
+pub struct Expr {
+    kind: ExprKind
+    span: diag.Span
+}
+
+pub struct Arg {
+    name: Name?
+    value: Expr
+}
+
+pub enum ClosureBody {
+    Expr(value: Expr)
+    Block(body: list[Stmt])
+}
+
+pub struct ClosureParam {
+    name: Name
+    ty: Type?
+}
+
+pub enum StrPart {
+    Lit(s: text)
+    Code(value: Expr)
+}
+
+pub struct Pair {
+    key: Expr
+    value: Expr
+}
+
+pub enum ExprKind {
+    Int(n: int)
+    Float(x: float)
+    Bool(b: bool)
+    None
+    Str(parts: list[StrPart])
+    Var(name: text)
+    List(items: list[Expr])
+    // `[valor; cantidad]`
+    Repeat(value: Expr, count: Expr)
+    Dict(pairs: list[Pair])
+    Tuple(items: list[Expr])
+    // `if` y `match` usados como valor.
+    If(cond: Cond, then: list[Stmt], other: list[Stmt])
+    Match(inside: Stmt)
+    // `valor?.campo`: el segundo usa el valor con el nombre `?`.
+    Chain(value: Expr, rest: Expr)
+    Call(name: Name, args: list[Arg])
+    // Llamada a una función guardada en un valor.
+    CallValue(func: Expr, args: list[Arg])
+    // `(a, b) => a + b`
+    Closure(params: list[ClosureParam], body: ClosureBody)
+    Method(object: Expr, name: Name, args: list[Arg])
+    Field(object: Expr, name: Name)
+    // Lleva varias posiciones si el `struct` define `get` con varias.
+    Index(object: Expr, at: list[Expr])
+    Neg(value: Expr)
+    Not(value: Expr)
+    // `~n`: da vuelta sus bits.
+    Flip(value: Expr)
+    Try(value: Expr)
+    Binary(op: BinOp, left: Expr, right: Expr)
+}
+
+pub enum BinOp {
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+    BitAnd
+    BitOr
+    BitXor
+    Shl
+    Shr
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    And
+    Or
+    // `opcional ?? alternativa`
+    Default
+
+    fn symbol(self) -> text {
+        return match self {
+            Add: "+"
+            Sub: "-"
+            Mul: "*"
+            Div: "/"
+            Rem: "%"
+            BitAnd: "&"
+            BitOr: "|"
+            BitXor: "^"
+            Shl: "<<"
+            Shr: ">>"
+            Eq: "=="
+            Ne: "!="
+            Lt: "<"
+            Le: "<="
+            Gt: ">"
+            Ge: ">="
+            And: "and"
+            Or: "or"
+            Default: "??"
+        }
+    }
+}
