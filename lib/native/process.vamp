@@ -1,0 +1,158 @@
+---
+import core
+---
+
+// Ejecuta otros programas y recoge lo que escriben.
+
+// Las palabras del pedido, separadas por ceros; lo que escribió, y qué salió mal.
+let WORDS = 1
+let OUTPUT = 2
+let PROBLEM = 3
+
+pub fn proc_start() { core.set_note(WORDS, "") }
+
+pub fn proc_word(word: text) { core.set_note(WORDS, core.note(WORDS) + word + zero()) }
+
+// Un texto que es solo el carácter cero.
+fn zero() -> text { return native_own(core.add_byte(core.text_room(1), 0)) }
+
+pub fn proc_output() -> text { return core.note(OUTPUT) }
+
+pub fn proc_problem() -> text { return core.note(PROBLEM) }
+
+// La lista de direcciones que pide el sistema.
+fn words() -> list[int] {
+    let all = core.note(WORDS)
+    var out: list[int] = []
+    for w in all.byte_slice(0, max(all.byte_count() - 1, 0)).split(zero()) { out.push(core.path_of(w) + 24) }
+    return out + [0]
+}
+
+fn close(f: int) { native_system(3, f, 0, 0, 0, 0, 0) }
+
+// Dos puntas de un conducto: por una sale lo que entra por la otra. Se cierran
+// solas en el programa que se abre.
+fn pipe() -> (int, int) {
+    let p = core.take(16)
+    native_set(p, 0)
+    let bad = native_system(293, p, 0x80000, 0, 0, 0, 0) < 0
+    let both = native_get(p)
+    core.give(p, 16)
+    return if bad { (-1, -1) } else { (both & 0xFFFFFFFF, both >> 32) }
+}
+
+// Dónde puede estar un programa.
+fn places(name: text) -> list[int] {
+    if name.contains("/") { return [core.path_of(name) + 24] }
+    let path = core.env("PATH")
+    return (if path == "" { "/usr/local/bin:/usr/bin:/bin" } else { path }).split(":").map((f) => core.path_of(f + "/" + name) + 24)
+}
+
+// Pasa a ser el otro programa. Si no puede, avisa por `end` y termina.
+fn become(where: list[int], words: list[int], end: int) {
+    var code = -2
+    for p in where {
+        let c = native_system(59, p, native_hold(words) + 24, core.env_list(), 0, 0, 0)
+        if c != -2 and c != -20 { code = c }
+    }
+    let room = native_cell(191)
+    native_set(room, -code)
+    native_system(1, end, room, 8, 0, 0, 0)
+    native_system(231, 127, 0, 0, 0, 0, 0)
+}
+
+fn why(code: int) -> text {
+    return match code {
+        2: "no existe"
+        13: "no hay permiso para abrirlo"
+        else: core.reason(-code)
+    }
+}
+
+fn wait(child: int) -> int {
+    let room = core.take(16)
+    native_set(room, 0)
+    while native_system(61, child, room, 0, 0, 0, 0) == -4 {}
+    let status = native_get(room) & 0xFFFF
+    core.give(room, 16)
+    return if status & 127 == 0 { status >> 8 } else { 128 + (status & 127) }
+}
+
+// Qué error avisó el otro programa por `f`, o 0 si se abrió.
+fn failure(f: int) -> int {
+    let room = core.take(16)
+    native_set(room, 0)
+    var n = -4
+    while n == -4 { n = native_system(0, f, room, 8, 0, 0, 0) }
+    let code = native_get(room)
+    core.give(room, 16)
+    close(f)
+    return if n == 8 { code } else { 0 }
+}
+
+pub fn proc_run() -> int {
+    core.set_note(PROBLEM, "")
+    core.set_note(OUTPUT, "")
+    core.flush()
+    let all = words()
+    let where = places(core.note(WORDS).before(zero()))
+    let (out, into) = pipe()
+    let (fail, end) = pipe()
+    let child = if fail < 0 { -24 } else { native_system(57, 0, 0, 0, 0, 0, 0) }
+    if child < 0 {
+        core.set_note(PROBLEM, core.reason(child))
+        return -1
+    }
+    if child == 0 {
+        native_system(33, into, 1, 0, 0, 0, 0)
+        native_system(33, into, 2, 0, 0, 0, 0)
+        become(where, all, end)
+    }
+    close(into)
+    close(end)
+    let bad = failure(fail)
+    var t = core.text_room(256)
+    let room = core.take(4096)
+    while true {
+        let n = native_system(0, out, room, 4096, 0, 0, 0)
+        if n == -4 { continue }
+        if n <= 0 { break }
+        t = core.add_bytes(t, room, n)
+    }
+    core.give(room, 4096)
+    close(out)
+    let code = wait(child)
+    core.set_note(OUTPUT, core.clean(t + 24, native_get(t + 8)).replace(zero(), ""))
+    core.release_text(t)
+    if bad != 0 {
+        core.set_note(PROBLEM, why(bad))
+        return -1
+    }
+    return code
+}
+
+// Lo abre y sigue, sin esperar ni leer lo que escribe.
+pub fn proc_spawn() -> bool {
+    core.set_note(PROBLEM, "")
+    core.flush()
+    let all = words()
+    let where = places(core.note(WORDS).before(zero()))
+    let (fail, end) = pipe()
+    let child = if fail < 0 { -24 } else { native_system(57, 0, 0, 0, 0, 0, 0) }
+    if child < 0 {
+        core.set_note(PROBLEM, core.reason(child))
+        return false
+    }
+    if child == 0 {
+        // Un hijo del hijo: así queda suelto y nadie tiene que esperarlo.
+        if native_system(57, 0, 0, 0, 0, 0, 0) > 0 { native_system(231, 0, 0, 0, 0, 0, 0) }
+        let none_ = core.open("/dev/null", 2)
+        for f in 0..3 { native_system(33, none_, f, 0, 0, 0, 0) }
+        become(where, all, end)
+    }
+    close(end)
+    wait(child)
+    let bad = failure(fail)
+    if bad != 0 { core.set_note(PROBLEM, why(bad)) }
+    return bad == 0
+}

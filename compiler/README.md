@@ -11,6 +11,11 @@ Hace lo mismo que `src`, con las mismas partes:
 | `body.vamp` | Revisa el contenido de cada función |
 | `check.vamp` y `load.vamp` | Unen todo: leen los archivos y las bibliotecas, y los revisan |
 | `codegen.vamp` | Escribe el programa en C; `ctypes.vamp` y `uses.vamp` lo ayudan |
+| `native.vamp` | Traduce el programa a instrucciones de una máquina sencilla, `machine.vamp` |
+| `x64.vamp` | Reparte los registros y escribe el código del procesador |
+| `elf.vamp` | Arma el programa para Linux |
 | `diag.vamp` | Los mensajes de error |
 
-Se compila a sí mismo, y el resultado es idéntico. De las bibliotecas solo lee y revisa las funciones que el programa usa.
+Se compila a sí mismo, y el resultado es idéntico. Hay dos formas de generar un programa: la nativa, que no necesita ningún otro compilador, y la que pasa por C, que todavía hace falta para las bibliotecas escritas en C. Lo que un programa nativo usa mientras corre (memoria, textos, listas, archivos, hilos) está en `lib/native/core.vamp`.
+
+De las bibliotecas solo lee y revisa las funciones que el programa usa.

@@ -1,0 +1,273 @@
+---
+import core
+---
+
+// Conexiones TCP y mensajes UDP. Nada espera: cada función hace lo que se pueda
+// ahora y vuelve, así sirve dentro de un juego.
+
+let PROBLEM = 4
+let FROM = 5
+let DATA = 6
+
+pub fn sock_problem() -> text { return core.note(PROBLEM) }
+
+pub fn sock_from() -> text { return core.note(FROM) }
+
+pub fn sock_at(i: int) -> int { return core.result_at(DATA, i) }
+
+fn fail(why: text) -> int {
+    core.set_note(PROBLEM, why)
+    return -1
+}
+
+// Todavía no: está ocupado, conectando, o lo interrumpieron.
+fn later(code: int) -> bool { return code == -11 or code == -115 or code == -4 }
+
+fn option(s: int, level: int, name: int) {
+    let p = core.take(16)
+    native_set(p, 1)
+    native_system(54, s, level, name, p, 4, 0)
+    core.give(p, 16)
+}
+
+// Una conexión nueva, que no espera. `kind` es 1 para TCP y 2 para UDP.
+fn socket(kind: int) -> int { return native_system(41, 2, kind | 0x80800, 0, 0, 0, 0) }
+
+// ---- Direcciones ----
+//
+// Una dirección de internet es un número de 32 bits, con el primero de sus cuatro
+// números arriba.
+
+fn four(t: text) -> int? {
+    let parts = t.split(".")
+    if len(parts) != 4 { return none }
+    var out = 0
+    for p in parts {
+        let n = int(p) ?? -1
+        if n < 0 or n > 255 or p.trim() != p { return none }
+        out = out << 8 | n
+    }
+    return out
+}
+
+fn show(a: int) -> text { return "{a >> 24 & 255}.{a >> 16 & 255}.{a >> 8 & 255}.{a & 255}" }
+
+fn lookup(host: text) -> int? {
+    if let a = four(host) { return a }
+    if host == "localhost" { return 0x7F000001 }
+    if let t = core.files_read("/etc/hosts") {
+        for l in t.split("\n") {
+            let words = l.before("#").replace("\t", " ").split(" ").filter((w) => w != "")
+            if len(words) > 1 and words.slice(1, len(words)).contains(host) { if let a = four(words[0]) { return a } }
+        }
+    }
+    var servers: list[int] = []
+    if let t = core.files_read("/etc/resolv.conf") {
+        for l in t.split("\n") {
+            let words = l.replace("\t", " ").split(" ").filter((w) => w != "")
+            if len(words) > 1 and words[0] == "nameserver" { if let a = four(words[1]) { servers.push(a) } }
+        }
+    }
+    if len(servers) == 0 { servers = [0x7F000035, 0x7F000001] }
+    for turn in 0..2 { for s in servers { if let a = ask(s, host) { return a } } }
+    return none
+}
+
+// Le pregunta a un servidor de nombres (RFC 1035).
+fn ask(server: int, host: text) -> int? {
+    let id = core.state(5) & 0xFFFF
+    var q = [id >> 8, id & 255, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    for part in host.split(".") {
+        if part == "" { continue }
+        if part.byte_count() > 63 { return none }
+        q.push(part.byte_count())
+        q += part.bytes()
+    }
+    q += [0, 0, 1, 0, 1]
+    let s = socket(2)
+    if s < 0 { return none }
+    let to = address(server, 53)
+    let p = core.packed(q)
+    native_system(44, s, p, len(q), 0x4000, to, 16)
+    core.give(p, len(q) + 8)
+    core.give(to, 16)
+    // Espera hasta dos segundos.
+    let waits = core.take(16)
+    native_set(waits, s | 1 << 32)
+    let ready = native_system(7, waits, 1, 2000, 0, 0, 0)
+    core.give(waits, 16)
+    let room = core.take(4096)
+    let n = if ready > 0 { native_system(45, s, room, 4096, 0, 0, 0) } else { 0 }
+    let r = core.unpacked(room, max(n, 0))
+    core.give(room, 4096)
+    native_system(3, s, 0, 0, 0, 0, 0)
+    if len(r) < 12 or r[0] != q[0] or r[1] != q[1] or r[3] & 15 != 0 { return none }
+    var at = len(q)
+    for i in 0..r[6] << 8 | r[7] {
+        // El nombre, entero o como una referencia a otro lugar.
+        while at < len(r) and r[at] != 0 and r[at] < 192 { at += r[at] + 1 }
+        at += if at < len(r) and r[at] >= 192 { 2 } else { 1 }
+        if at + 10 > len(r) { return none }
+        let size = r[at + 8] << 8 | r[at + 9]
+        if r[at + 1] == 1 and size == 4 and at + 14 <= len(r) { return r[at + 10] << 24 | r[at + 11] << 16 | r[at + 12] << 8 | r[at + 13] }
+        at += 10 + size
+    }
+    return none
+}
+
+// Como la pide el sistema; se suelta con `give`.
+fn address(a: int, port: int) -> int {
+    let p = core.take(16)
+    native_set(p + 8, 0)
+    native_set_byte(p, 2)
+    native_set_byte(p + 1, 0)
+    native_set_byte(p + 2, port >> 8)
+    native_set_byte(p + 3, port & 255)
+    for i in 0..4 { native_set_byte(p + 4 + i, a >> 24 - i * 8 & 255) }
+    return p
+}
+
+fn host_of(p: int) -> int { return native_get_byte(p + 4) << 24 | native_get_byte(p + 5) << 16 | native_get_byte(p + 6) << 8 | native_get_byte(p + 7) }
+
+fn port_of(p: int) -> int { return native_get_byte(p + 2) << 8 | native_get_byte(p + 3) }
+
+fn name_of(p: int) -> text { return "{show(host_of(p))}:{port_of(p)}" }
+
+fn find(host: text, port: int) -> int {
+    if port >= 0 and port <= 65535 { if let a = lookup(host) { return a } }
+    return fail("no se encontró esa dirección")
+}
+
+// ---- Conexiones ----
+
+// Empieza a conectarse. Entrega el número de la conexión o -1.
+pub fn sock_connect(host: text, port: int) -> int {
+    let a = find(host, port)
+    if a < 0 { return -1 }
+    let s = socket(1)
+    if s < 0 { return fail("el otro lado no respondió") }
+    option(s, 6, 1)
+    let p = address(a, port)
+    let code = native_system(42, s, p, 16, 0, 0, 0)
+    core.give(p, 16)
+    if code < 0 and not later(code) {
+        sock_close(s)
+        return fail("el otro lado no respondió")
+    }
+    return s
+}
+
+// 0 todavía conectando, 1 conectado y -1 falló.
+pub fn sock_state(id: int) -> int {
+    let p = core.take(32)
+    native_set(p, id | 4 << 32)
+    let n = native_system(7, p, 1, 0, 0, 0, 0)
+    native_set(p, 0)
+    native_set(p + 8, 4)
+    let code = native_system(55, id, 1, 4, p, p + 8, 0)
+    let bad = native_get(p) != 0
+    core.give(p, 32)
+    if n == 0 { return 0 }
+    return if n < 0 or code < 0 or bad { fail("el otro lado no respondió") } else { 1 }
+}
+
+// Abre un puerto. Con `everyone` acepta a otros equipos; si no, solo a este.
+pub fn sock_open(port: int, udp: bool, everyone: bool) -> int {
+    if port < 0 or port > 65535 { return fail("no se encontró esa dirección") }
+    let s = socket(if udp { 2 } else { 1 })
+    if s >= 0 {
+        option(s, 1, 2)
+        if udp { option(s, 1, 6) }
+        let p = address(if everyone { 0 } else { 0x7F000001 }, port)
+        let code = native_system(49, s, p, 16, 0, 0, 0)
+        core.give(p, 16)
+        if code == 0 and (udp or native_system(50, s, 32, 0, 0, 0, 0) == 0) { return s }
+        sock_close(s)
+    }
+    return fail("no se pudo abrir el puerto {port}: quizá ya está en uso")
+}
+
+pub fn sock_port(id: int) -> int {
+    let p = core.take(40)
+    native_set(p + 32, 32)
+    let code = native_system(51, id, p, p + 32, 0, 0, 0)
+    let out = if code < 0 { 0 } else { port_of(p) }
+    core.give(p, 40)
+    return out
+}
+
+// Una conexión nueva, o -1 si no hay.
+pub fn sock_accept(id: int) -> int {
+    let p = core.take(40)
+    native_set(p + 32, 32)
+    let s = native_system(288, id, p, p + 32, 0x80800, 0, 0)
+    if s >= 0 {
+        option(s, 6, 1)
+        core.set_note(FROM, name_of(p))
+    }
+    core.give(p, 40)
+    return max(s, -1)
+}
+
+// Cuántos bytes salieron; -1 si se cortó.
+pub fn sock_send(id: int, bytes: list[int], start: int) -> int {
+    let n = min(len(bytes) - start, 65536)
+    if n <= 0 { return 0 }
+    let p = core.take(65536)
+    for i in 0..n { native_set_byte(p + i, bytes[start + i]) }
+    let sent = native_system(44, id, p, n, 0x4000, 0, 0)
+    core.give(p, 65536)
+    return if sent >= 0 { sent } elif later(sent) { 0 } else { fail("la conexión se cortó") }
+}
+
+// Cuántos bytes llegaron, que se leen con `sock_at`; 0 si nada y -1 si se cortó.
+pub fn sock_receive(id: int) -> int {
+    let p = core.take(65536)
+    let n = native_system(45, id, p, 65536, 0, 0, 0)
+    core.set_result(DATA, core.unpacked(p, max(n, 0)))
+    core.give(p, 65536)
+    return if n > 0 { n } elif n < 0 and later(n) { 0 } else { fail("la conexión se cortó") }
+}
+
+pub fn sock_send_to(id: int, host: text, port: int, bytes: list[int]) -> bool {
+    if len(bytes) > 65000 { return fail("un mensaje UDP lleva hasta 65000 bytes") == 0 }
+    let a = find(host, port)
+    if a < 0 { return false }
+    let to = address(a, port)
+    let p = core.packed(bytes)
+    let sent = native_system(44, id, p, len(bytes), 0x4000, to, 16)
+    core.give(p, len(bytes) + 8)
+    core.give(to, 16)
+    return sent == len(bytes)
+}
+
+// Como `sock_receive`; quién lo mandó queda en `sock_from`. -1 si no hay.
+pub fn sock_receive_from(id: int) -> int {
+    let p = core.take(65600)
+    native_set(p + 65568, 32)
+    let n = native_system(45, id, p, 65536, 0, p + 65536, p + 65568)
+    core.set_result(DATA, core.unpacked(p, max(n, 0)))
+    if n >= 0 { core.set_note(FROM, name_of(p + 65536)) }
+    core.give(p, 65600)
+    return max(n, -1)
+}
+
+// La dirección de este equipo que se usaría para hablar con otro. No envía nada.
+pub fn sock_local(host: text) -> text {
+    let a = find(host, 9)
+    let s = if a < 0 { -1 } else { socket(2) }
+    if s < 0 { return "" }
+    let p = address(a, 9)
+    var out = ""
+    if native_system(42, s, p, 16, 0, 0, 0) == 0 {
+        let me = core.take(40)
+        native_set(me + 32, 32)
+        if native_system(51, s, me, me + 32, 0, 0, 0) == 0 { out = show(host_of(me)) }
+        core.give(me, 40)
+    }
+    core.give(p, 16)
+    sock_close(s)
+    return out
+}
+
+pub fn sock_close(id: int) { native_system(3, id, 0, 0, 0, 0, 0) }

@@ -53,12 +53,23 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
             var to = "{folder(path)}{import_.path.text}.vamp"
             // Un archivo del proyecto tiene prioridad sobre la biblioteca.
             if not files.exists(to) and files.exists("{lib}/{import_.path.text}.vamp") { to = "{LIBRARY}/{import_.path.text}.vamp" }
-            if bundled { to = "{LIBRARY}/{import_.path.text}.vamp" }
+            if path.starts_with("{LIBRARY}/native/") and files.exists("{lib}/native/{import_.path.text}.vamp") { to = "{LIBRARY}/native/{import_.path.text}.vamp" } elif bundled { to = "{LIBRARY}/{import_.path.text}.vamp" }
             if not known.contains(to) {
                 known[to] = len(queue)
                 queue.push(Pending(path: to, from: import_.path.span))
             }
             m.imports[k].file = known[to] ?? 0
+        }
+        // Lo que las bibliotecas tienen en C está escrito también en Vampire, en un
+        // archivo con el mismo nombre. El código nativo usa ese.
+        if o.core and bundled {
+            for name in externals(m) {
+                let to = "{LIBRARY}/native/{name}.vamp"
+                if name != "" and not known.contains(to) and files.exists("{lib}/native/{name}.vamp") {
+                    known[to] = len(queue)
+                    queue.push(Pending(path: to, from: none))
+                }
+            }
         }
         modules.push(m)
         if len(modules) == len(queue) and o.auto_lists < 0 and (o.lazy or modules.any((m) => m.needs_lists)) {
@@ -68,6 +79,10 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
         if len(modules) == len(queue) and o.auto_texts < 0 and (o.lazy or modules.any((m) => m.needs_texts)) {
             o.auto_texts = len(queue)
             queue.push(Pending(path: "{LIBRARY}/texts.vamp", from: none))
+        }
+        if len(modules) == len(queue) and o.core and not known.contains("{LIBRARY}/native/core.vamp") {
+            known["{LIBRARY}/native/core.vamp"] = len(queue)
+            queue.push(Pending(path: "{LIBRARY}/native/core.vamp", from: none))
         }
     }
     if len(diags) > 0 { return Program(sources: sources, checked: check.Checked(program: none, diags: diags, body: body.Body(d: decls.Decls(modules: [], auto_lists: -1, auto_texts: -1), target: target))) }
@@ -98,3 +113,6 @@ fn parse(code: text, file: int, target: parser.Target, outline: bool) -> ast.Mod
     m.code = code
     return m
 }
+
+// Los archivos en C que usa un módulo, sin su terminación.
+fn externals(m: ast.Module) -> list[text] { return m.links.filter((l) => l.name.ends_with(".c")).map((l) => l.name.before(".c")) }

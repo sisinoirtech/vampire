@@ -1,0 +1,296 @@
+---
+import core
+---
+
+// Comprimir y descomprimir (RFC 1951).
+
+let LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258, 999]
+let LENGTH_EXTRA = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+let FAR_BASE = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 99999]
+
+struct Out {
+    data: list[int] = []
+    bits: int = 0
+    count: int = 0
+
+    fn put(var self, v: int, n: int) {
+        self.bits = self.bits | v << self.count
+        self.count += n
+        while self.count >= 8 {
+            self.data.push(self.bits & 255)
+            self.bits = self.bits >> 8
+            self.count -= 8
+        }
+    }
+
+    // Los códigos van con el primer bit adelante.
+    fn code(var self, v: int, n: int) {
+        var r = 0
+        for i in 0..n { r = r | (v >> i & 1) << n - 1 - i }
+        self.put(r, n)
+    }
+
+    fn symbol(var self, v: int) { if v < 144 { self.code(0x30 + v, 8) } elif v < 256 { self.code(0x190 + v - 144, 9) } elif v < 280 { self.code(v - 256, 7) } else { self.code(0xC0 + v - 280, 8) } }
+
+    fn repeat_(var self, size: int, back: int) {
+        var l = 0
+        var d = 0
+        while size >= LENGTH_BASE[l + 1] { l += 1 }
+        while back >= FAR_BASE[d + 1] { d += 1 }
+        self.symbol(257 + l)
+        self.put(size - LENGTH_BASE[l], LENGTH_EXTRA[l])
+        self.code(d, 5)
+        self.put(back - FAR_BASE[d], if d < 4 { 0 } else { d / 2 - 1 })
+    }
+}
+
+// Busca trozos repetidos en los últimos 32 KB.
+pub fn deflate(data: list[int]) -> list[int] {
+    let size = len(data)
+    let p = core.packed(data)
+    var head = [-1; 32768]
+    var before = [0; 32768]
+    var o = Out()
+    o.put(1, 1)
+    o.put(1, 2)
+    var i = 0
+    while i < size {
+        var best = 0
+        var from = 0
+        if i + 3 <= size {
+            var at = head[key(p + i)]
+            var tries = 0
+            while tries < 64 and at >= 0 and i - at < 32768 {
+                var n = 0
+                while n < 258 and i + n < size and native_get_byte(p + at + n) == native_get_byte(p + i + n) { n += 1 }
+                if n > best {
+                    best = n
+                    from = at
+                }
+                let next = before[at % 32768]
+                if next >= at { break }
+                at = next
+                tries += 1
+            }
+        }
+        var step = 1
+        if best >= 3 {
+            o.repeat_(best, i - from)
+            step = best
+        } else { o.symbol(native_get_byte(p + i)) }
+        for k in i..i + step {
+            if k + 3 > size { break }
+            let h = key(p + k)
+            before[k % 32768] = head[h]
+            head[h] = k
+        }
+        i += step
+    }
+    core.give(p, size + 8)
+    o.symbol(256)
+    if o.count > 0 { o.put(0, 8 - o.count) }
+    // Lo que no tiene repeticiones crece al comprimirlo: se guarda tal cual.
+    if len(o.data) > size + (size / 65535 + 1) * 5 {
+        var out: list[int] = []
+        var at = 0
+        while at == 0 or at < size {
+            let n = min(size - at, 65535)
+            out += [if at + 65535 >= size { 1 } else { 0 }, n & 255, n >> 8, ~n & 255, ~n >> 8 & 255]
+            out += data.slice(at, at + n).map((b) => b & 255)
+            at += 65535
+        }
+        return out
+    }
+    return o.data
+}
+
+fn key(p: int) -> int { return (native_get_byte(p) << 10 ^ native_get_byte(p + 1) << 5 ^ native_get_byte(p + 2)) % 32768 }
+
+// Descomprime. No confía en los datos: nunca lee ni escribe afuera.
+struct In {
+    data: int
+    size: int
+    at: int = 0
+    bits: int = 0
+    count: int = 0
+    out: int
+    room: int
+    done: int = 0
+
+    fn fill(var self) {
+        while self.count <= 48 and self.at < self.size {
+            self.bits = self.bits | native_get_byte(self.data + self.at) << self.count
+            self.at += 1
+            self.count += 8
+        }
+    }
+
+    // Entrega -1 si se acabaron los datos.
+    fn take(var self, n: int) -> int {
+        self.fill()
+        if self.count < n { return -1 }
+        let v = self.bits & (1 << n) - 1
+        self.bits = self.bits >> n
+        self.count -= n
+        return v
+    }
+
+    fn symbol(var self, codes: list[int]) -> int {
+        self.fill()
+        let e = codes[self.bits & 0x7FFF]
+        let n = e & 15
+        if n == 0 or n > self.count { return -1 }
+        self.bits = self.bits >> n
+        self.count -= n
+        return e >> 4
+    }
+
+    fn block(var self, symbols: list[int], distances: list[int]) -> bool {
+        while true {
+            let v = self.symbol(symbols)
+            if v < 0 { return false }
+            if v < 256 {
+                if self.done == self.room { return false }
+                native_set_byte(self.out + self.done, v)
+                self.done += 1
+                continue
+            }
+            if v == 256 { return true }
+            if v > 285 { return false }
+            let extra = self.take(LENGTH_EXTRA[v - 257])
+            let d = if extra < 0 { -1 } else { self.symbol(distances) }
+            if d < 0 or d > 29 { return false }
+            let more = self.take(if d < 4 { 0 } else { d / 2 - 1 })
+            if more < 0 { return false }
+            let n = LENGTH_BASE[v - 257] + extra
+            let back = FAR_BASE[d] + more
+            if back > self.done or n > self.room - self.done { return false }
+            // De a uno, porque el origen puede alcanzar al destino.
+            let to = self.out + self.done
+            for i in 0..n { native_set_byte(to + i, native_get_byte(to + i - back)) }
+            self.done += n
+        }
+        return false
+    }
+
+    // Lee los códigos propios de un bloque.
+    fn own_codes(var self) -> (list[int], list[int]) {
+        let bad: (list[int], list[int]) = ([], [])
+        let symbols = self.take(5) + 257
+        let distances = self.take(5) + 1
+        let codes = self.take(4) + 4
+        if symbols < 257 or distances < 1 or codes < 4 or symbols > 286 { return bad }
+        var lengths = [0; 19]
+        for i in 0..codes {
+            let v = self.take(3)
+            if v < 0 { return bad }
+            lengths[[16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15][i]] = v
+        }
+        let first = make_codes(lengths)
+        if len(first) == 0 { return bad }
+        let total = symbols + distances
+        var all: list[int] = []
+        while len(all) < total {
+            let v = self.symbol(first)
+            if v < 0 or v > 18 { return bad }
+            var times = 1
+            var value = v
+            if v >= 16 {
+                let n = self.take(if v == 16 { 2 } elif v == 17 { 3 } else { 7 })
+                if n < 0 or v == 16 and len(all) == 0 { return bad }
+                times = n + if v == 18 { 11 } else { 3 }
+                value = if v == 16 { all[len(all) - 1] } else { 0 }
+            }
+            if times > total - len(all) { return bad }
+            for i in 0..times { all.push(value) }
+        }
+        return (make_codes(all.slice(0, symbols)), make_codes(all.slice(symbols, total)))
+    }
+
+    fn run(var self) -> bool {
+        var last = false
+        while not last {
+            let head = self.take(3)
+            if head < 0 { return false }
+            last = head & 1 == 1
+            if head >> 1 == 0 {
+                self.take(self.count & 7)
+                let n = self.take(16)
+                let check = self.take(16)
+                if n < 0 or check < 0 or (n ^ 0xFFFF) != check { return false }
+                for i in 0..n {
+                    let v = self.take(8)
+                    if v < 0 or self.done == self.room { return false }
+                    native_set_byte(self.out + self.done, v)
+                    self.done += 1
+                }
+                continue
+            }
+            var codes: (list[int], list[int]) = ([], [])
+            if head >> 1 == 1 {
+                var lengths = [8; 288]
+                for i in 144..256 { lengths[i] = 9 }
+                for i in 256..280 { lengths[i] = 7 }
+                codes = (make_codes(lengths), make_codes([5; 30]))
+            } elif head >> 1 == 2 { codes = self.own_codes() }
+            if len(codes.0) == 0 or len(codes.1) == 0 or not self.block(codes.0, codes.1) { return false }
+        }
+        return self.done == self.room
+    }
+}
+
+// Lleva de los próximos 15 bits al símbolo y su largo. Vacía si no está bien.
+fn make_codes(lengths: list[int]) -> list[int] {
+    var per = [0; 16]
+    for n in lengths { per[n] = per[n] + 1 }
+    per[0] = 0
+    var next = [0; 16]
+    var code = 0
+    var left = 1
+    for n in 1..=15 {
+        left = left * 2 - per[n]
+        // Hay más códigos de los que caben.
+        if left < 0 { return [] }
+        code = code + per[n - 1] << 1
+        next[n] = code
+    }
+    var out = [0; 32768]
+    for i, n in lengths {
+        if n == 0 { continue }
+        // Los códigos vienen con el primer bit adelante; la tabla, al revés.
+        let value = next[n]
+        next[n] = value + 1
+        var reversed = 0
+        for b in 0..n { reversed = reversed | (value >> b & 1) << n - 1 - b }
+        var k = reversed
+        while k < 32768 {
+            out[k] = i << 4 | n
+            k += 1 << n
+        }
+    }
+    return out
+}
+
+// Llena `room` bytes en `out` con los `size` que hay en `data`.
+pub fn inflate(data: int, size: int, out: int, room: int) -> bool {
+    var s = In(data: data, size: size, out: out, room: room)
+    return s.run()
+}
+
+pub fn zip_pack(data: list[int]) -> int { return core.set_result(0, deflate(data)) }
+
+// Entrega cuántos bytes salieron, o -1 si los datos están dañados.
+pub fn zip_unpack(data: list[int], size: int) -> int {
+    // Nada se comprime más de mil veces: así un archivo falso no pide toda la
+    // memoria.
+    if size < 0 or size > len(data) * 1100 + 64 { return -1 }
+    let p = core.packed(data)
+    let out = core.take(size + 8)
+    let fine = inflate(p, len(data), out, size)
+    core.set_result(0, if fine { core.unpacked(out, size) } else { [] })
+    core.give(p, len(data) + 8)
+    core.give(out, size + 8)
+    return if fine { size } else { -1 }
+}
+
+pub fn zip_at(i: int) -> int { return core.result_at(0, i) }

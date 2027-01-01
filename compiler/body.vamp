@@ -1886,6 +1886,13 @@ pub struct Body {
             "native_channel": if let t = expected { return typed.Expr(kind: typed.Kind.Builtin("native.channel", []), ty: t, span: span) }
             // Guardar y leer cualquier valor: el tipo decide cómo.
             "native_write": if len(args) == 1 { return typed.Expr(kind: typed.Kind.Builtin("native.write", [self.value(args[0].value, none)]), ty: typed.Ty.Text, span: span) }
+            // Guardar un objeto como una dirección, y volver a tenerlo: `held` lo
+            // comparte y `taken` se lo lleva.
+            "native_hold": if len(args) == 1 { return typed.Expr(kind: typed.Kind.Builtin("native.hold", [self.value(args[0].value, none)]), ty: typed.Ty.Int, span: span) }
+            "native_held", "native_taken": {
+                let v = self.args(word, args, [typed.Ty.Int], span)
+                return typed.Expr(kind: typed.Kind.Builtin("native." + word.byte_slice(7, word.byte_count()), v), ty: expected ?? typed.Ty.Bad, span: span)
+            }
             "native_read": {
                 let v = self.args(word, args, [typed.Ty.Text], span)
                 let t = expected ?? typed.Ty.Bad

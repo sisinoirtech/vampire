@@ -1,0 +1,22 @@
+---
+import core
+---
+
+// Lo que se le pregunta al sistema.
+
+// La carpeta donde los programas guardan sus datos, o "" si no se sabe.
+pub fn sys_data_folder() -> text {
+    let data = core.env("XDG_DATA_HOME")
+    if data.starts_with("/") { return data }
+    let home = core.env("HOME")
+    return if home == "" { "" } else { home + "/.local/share" }
+}
+
+// El idioma del equipo, como `es` o `es-CL`, o "" si no se sabe.
+pub fn sys_language() -> text {
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        let v = core.env(name)
+        if v != "" and v != "C" and v != "POSIX" and not v.starts_with("C.") { return v.before(".").before("@").replace("_", "-") }
+    }
+    return ""
+}

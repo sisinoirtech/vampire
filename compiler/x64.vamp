@@ -1,0 +1,966 @@
+---
+import machine
+---
+
+// Escribe el código para procesadores x86-64.
+
+let RAX = 0
+let RCX = 1
+let RDX = 2
+let RSP = 4
+// Los que nunca guardan una variable: se usan de paso.
+let SPARE = 15
+
+// Los registros con los que se pasan los valores a una función.
+let PASS = [7, 6, 8, 9, 10, 11]
+// Los que una función puede cambiar sin avisar, y los que tiene que devolver como
+// estaban.
+let FREE = [6, 7, 8, 9, 10, 11]
+let KEPT = [3, 5, 12, 13, 14, 15]
+let FLOAT_FREE = [0, 1, 2, 3, 4, 5, 6, 7]
+let FLOAT_KEPT = [8, 9, 10, 11, 12, 13]
+
+// Dónde está una variable. Los registros con decimales van desde el 16.
+let NOWHERE = -1
+let CONSTANT = -2
+let SLOT = -3
+// Desde aquí, un lugar en la memoria de la función.
+let MEMORY = 64
+
+// Un salto por completar.
+struct Fix {
+    at: int
+    to: int
+}
+
+// Un control que no se cumple, y qué hacer.
+struct Trap {
+    at: int
+    kind: int
+    place: int
+    a: int = 0
+    b: int = 0
+}
+
+struct Pair {
+    to: int
+    from: int
+    v: int
+}
+
+pub struct Assembler {
+    code: list[byte] = []
+    // Dónde empieza cada función, y las llamadas por completar.
+    starts: list[int] = []
+    calls: list[Fix] = []
+    // Las que avisan: no cabe, dividir por cero, posición que no existe en una
+    // lista o en un `array`.
+    traps: list[int] = [0, 0, 0, 0]
+    // ---- La función que se está escribiendo ----
+    f: machine.Func = machine.Func()
+    where: list[int] = []
+    // El valor de cada variable que siempre vale lo mismo.
+    value: list[int] = []
+    jumps: list[Fix] = []
+    labels: list[int] = []
+    stops: list[Trap] = []
+    base: int = 0
+
+    fn byte(var self, b: int) { self.code.push(byte(b & 255)) }
+
+    fn word(var self, n: int) {
+        self.code.push(byte(n & 255))
+        self.code.push(byte(n >> 8 & 255))
+        self.code.push(byte(n >> 16 & 255))
+        self.code.push(byte(n >> 24 & 255))
+    }
+
+    fn patch(var self, at: int, n: int) {
+        self.code[at] = byte(n & 255)
+        self.code[at + 1] = byte(n >> 8 & 255)
+        self.code[at + 2] = byte(n >> 16 & 255)
+        self.code[at + 3] = byte(n >> 24 & 255)
+    }
+
+    // ---- Instrucciones ----
+
+    // Lo que va antes de los registros: un prefijo, los bits altos y el código.
+    fn head(var self, pre: int, wide: bool, op: int, reg: int, index: int, rm: int, bytes: bool) {
+        if pre != 0 { self.byte(pre) }
+        let wide_bits = (if wide { 8 } else { 0 }) + (reg >> 3 & 1) * 4 + (index >> 3 & 1) * 2 + (rm >> 3 & 1)
+        if wide_bits != 0 or bytes { self.byte(64 + wide_bits) }
+        if op > 0xFFFF { self.byte(op >> 16) }
+        if op > 0xFF { self.byte(op >> 8) }
+        self.byte(op)
+    }
+
+    fn regs(var self, pre: int, wide: bool, op: int, reg: int, rm: int) {
+        self.head(pre, wide, op, reg & 15, 0, rm & 15, false)
+        self.byte(192 + (reg & 7) * 8 + (rm & 7))
+    }
+
+    fn memory(var self, pre: int, wide: bool, op: int, reg: int, base: int, index: int, scale: int, off: int, bytes: bool) {
+        self.head(pre, wide, op, reg & 15, if index < 0 { 0 } else { index }, base, bytes)
+        let small = off >= -128 and off < 128
+        let mode = if off == 0 and base & 7 != 5 { 0 } elif small { 64 } else { 128 }
+        if index >= 0 or base & 7 == 4 {
+            self.byte(mode + (reg & 7) * 8 + 4)
+            let shift = match scale {
+                1: 0
+                2: 64
+                4: 128
+                else: 192
+            }
+            self.byte(shift + (if index < 0 { 4 } else { index & 7 }) * 8 + (base & 7))
+        } else { self.byte(mode + (reg & 7) * 8 + (base & 7)) }
+        if mode == 64 { self.byte(off) } elif mode == 128 { self.word(off) }
+    }
+
+    fn number(var self, r: int, n: int) {
+        if n == 0 { self.regs(0, false, 0x33, r, r) } elif n > 0 and n < 0x80000000 {
+            if r > 7 { self.byte(0x41) }
+            self.byte(0xB8 + (r & 7))
+            self.word(n)
+        } elif n >= -0x80000000 and n < 0 {
+            self.regs(0, true, 0xC7, 0, r)
+            self.word(n)
+        } else {
+            self.byte(0x48 + (r >> 3))
+            self.byte(0xB8 + (r & 7))
+            self.word(n)
+            self.word(n >> 32)
+        }
+    }
+
+    // op r, n
+    fn with_number(var self, ext: int, r: int, n: int) {
+        if n >= -128 and n < 128 {
+            self.regs(0, true, 0x83, ext, r)
+            self.byte(n)
+        } else {
+            self.regs(0, true, 0x81, ext, r)
+            self.word(n)
+        }
+    }
+
+    // Copia entre registros y memoria; los dos del mismo tipo.
+    fn move(var self, to: int, from: int) {
+        if to == from { return }
+        if to < 16 { self.regs(0, true, 0x8B, to, from) } else { self.regs(0, false, 0x0F28, to, from) }
+    }
+
+    fn read(var self, to: int, off: int) { if to < 16 { self.memory(0, true, 0x8B, to, RSP, -1, 1, off, false) } else { self.memory(0xF2, false, 0x0F10, to, RSP, -1, 1, off, false) } }
+
+    fn write(var self, off: int, from: int) { if from < 16 { self.memory(0, true, 0x89, from, RSP, -1, 1, off, false) } else { self.memory(0xF2, false, 0x0F11, from, RSP, -1, 1, off, false) } }
+
+    fn jump(var self, cc: int, label: int) {
+        if cc < 0 { self.byte(0xE9) } else {
+            self.byte(0x0F)
+            self.byte(0x80 + cc)
+        }
+        self.jumps.push(Fix(at: len(self.code), to: label))
+        self.word(0)
+    }
+
+    fn stop(var self, cc: int, kind: int, place: int, a: int, b: int) {
+        self.byte(0x0F)
+        self.byte(0x80 + cc)
+        self.stops.push(Trap(at: len(self.code), kind: kind, place: place, a: a, b: b))
+        self.word(0)
+    }
+
+    fn call(var self, func: int) {
+        self.byte(0xE8)
+        self.calls.push(Fix(at: len(self.code), to: func))
+        self.word(0)
+    }
+
+    // ---- Variables ----
+
+    // El registro donde está `v`; si está en la memoria, lo trae a `spare`.
+    fn use_(var self, v: int, spare: int) -> int {
+        let w = self.where[v]
+        if w >= MEMORY {
+            self.read(spare, w - MEMORY + self.base)
+            return spare
+        }
+        if w >= 0 { return w }
+        self.load(spare, v)
+        return spare
+    }
+
+    // Deja `v` en el registro `r`.
+    fn load(var self, r: int, v: int) {
+        let w = self.where[v]
+        if w >= MEMORY { self.read(r, w - MEMORY + self.base) } elif w >= 0 { self.move(r, w) } elif w == SLOT { self.memory(0, true, 0x8D, r, RSP, -1, 1, self.value[v] + self.base, false) } elif r < 16 { self.number(r, self.value[v]) } elif self.value[v] == 0 { self.regs(0, false, 0x0F57, r, r) } else {
+            self.number(RAX, self.value[v])
+            self.regs(0x66, true, 0x0F6E, r, RAX)
+        }
+    }
+
+    // Dónde calcular `v`.
+    fn target(self, v: int, spare: int) -> int {
+        let w = self.where[v]
+        return if w >= 0 and w < MEMORY { w } else { spare }
+    }
+
+    fn done(var self, v: int, r: int) {
+        let w = self.where[v]
+        if w >= MEMORY { self.write(w - MEMORY + self.base, r) } elif w >= 0 { self.move(w, r) }
+    }
+
+    fn small(self, v: int) -> bool { return self.where[v] == CONSTANT and self.value[v] >= -0x80000000 and self.value[v] < 0x80000000 }
+
+    // ---- Una función ----
+
+    // La función número `id`.
+    fn function(var self, id: int, f: machine.Func) {
+        while len(self.starts) <= id { self.starts.push(-1) }
+        self.starts[id] = len(self.code)
+        self.f = f
+        let plan = plan(f)
+        self.where = plan.where
+        self.value = plan.value
+        self.jumps = []
+        self.labels = [0; f.labels]
+        self.stops = []
+        // La memoria: valores para otras funciones, los lugares, y las variables
+        // que no tienen registro.
+        var out = 0
+        for a in f.args {
+            var ints = 0
+            var floats = 0
+            for v in a { if f.floats[v] { floats += 1 } else { ints += 1 } }
+            out = max(out, max(0, ints - 6) + max(0, floats - 8))
+        }
+        self.base = out * 8
+        let frame = self.base + plan.frame + len(plan.floats) * 8
+        for r in plan.kept {
+            if r > 7 { self.byte(0x41) }
+            self.byte(0x50 + (r & 7))
+        }
+        if frame > 0 { self.with_number(5, RSP, frame) }
+        for i, r in plan.floats { self.write(self.base + plan.frame + i * 8, r) }
+        self.enter(f, frame + len(plan.kept) * 8 + 8)
+        for i, ins in f.code { if plan.alive[i] { self.one(ins, i, plan, frame) } }
+        for j in self.jumps { self.patch(j.at, self.labels[j.to] - j.at - 4) }
+        for s in self.stops {
+            self.patch(s.at, len(self.code) - s.at - 4)
+            if s.kind >= 2 {
+                for r in [s.a, s.b] {
+                    if r > 7 { self.byte(0x41) }
+                    self.byte(0x50 + (r & 7))
+                }
+                self.byte(0x41)
+                self.byte(0x58)
+                self.byte(0x5E)
+            }
+            self.number(7, s.place)
+            self.call(self.traps[s.kind])
+        }
+    }
+
+    // Lleva los parámetros desde donde los dejó quien llama.
+    fn enter(var self, f: machine.Func, above: int) {
+        var moves: list[Pair] = []
+        var ints = 0
+        var floats = 0
+        var stack = 0
+        for p in f.params {
+            var from = 0
+            if f.floats[p] and floats < 8 {
+                from = 16 + floats
+                floats += 1
+            } elif not f.floats[p] and ints < 6 {
+                from = PASS[ints]
+                ints += 1
+            } else {
+                from = MEMORY + above + stack * 8
+                stack += 1
+            }
+            let w = self.where[p]
+            if w >= 0 { moves.push(Pair(to: if w >= MEMORY { w + self.base } else { w }, from: from, v: -1)) }
+        }
+        self.shuffle(moves)
+    }
+
+    fn give(var self, args: list[int]) {
+        var moves: list[Pair] = []
+        var ints = 0
+        var floats = 0
+        var stack = 0
+        for v in args {
+            var to = 0
+            if self.f.floats[v] and floats < 8 {
+                to = 16 + floats
+                floats += 1
+            } elif not self.f.floats[v] and ints < 6 {
+                to = PASS[ints]
+                ints += 1
+            } else {
+                to = MEMORY + stack * 8
+                stack += 1
+            }
+            let w = self.where[v]
+            moves.push(Pair(to: to, from: if w >= MEMORY { w + self.base } else { w }, v: v))
+        }
+        self.shuffle(moves)
+    }
+
+    // Hace varias copias como si fueran todas a la vez.
+    fn shuffle(var self, all: list[Pair]) {
+        var left: list[Pair] = []
+        var last: list[Pair] = []
+        for m in all {
+            if m.to >= MEMORY {
+                var r = m.from
+                if r < 0 or r >= MEMORY {
+                    let float = m.v >= 0 and self.f.floats[m.v]
+                    r = if float { 16 + SPARE } else { RAX }
+                    if m.from >= MEMORY { self.read(r, m.from - MEMORY) } else { self.load(r, m.v) }
+                }
+                self.write(m.to - MEMORY, r)
+            } elif m.from < 0 or m.from >= MEMORY { last.push(m) } elif m.to != m.from { left.push(m) }
+        }
+        while len(left) > 0 {
+            var k = 0
+            while k < len(left) {
+                let to = left[k].to
+                if left.any((m) => m.from == to) { k += 1 } else { break }
+            }
+            if k == len(left) {
+                // Un círculo: se corta pasando uno por el registro libre.
+                let from = left[0].from
+                let spare = if from >= 16 { 16 + SPARE } else { RAX }
+                self.move(spare, from)
+                for i in 0..len(left) { if left[i].from == from { left[i].from = spare } }
+                continue
+            }
+            self.move(left[k].to, left[k].from)
+            left.remove(k)
+        }
+        for m in last { if m.from >= MEMORY { self.read(m.to, m.from - MEMORY) } else { self.load(m.to, m.v) } }
+    }
+
+    fn one(var self, i: machine.Ins, at: int, plan: Plan, frame: int) {
+        match i.op {
+            Int, Float: if self.where[i.d] >= 0 {
+                let r = self.target(i.d, if self.f.floats[i.d] { 16 + SPARE } else { RAX })
+                if r < 16 { self.number(r, i.n) } elif i.n == 0 { self.regs(0, false, 0x0F57, r, r) } else {
+                    self.number(RAX, i.n)
+                    self.regs(0x66, true, 0x0F6E, r, RAX)
+                }
+                self.done(i.d, r)
+            }
+            Move: {
+                let w = self.where[i.d]
+                if w >= 0 and w < MEMORY { self.load(w, i.a) } else { self.done(i.d, self.use_(i.a, if self.f.floats[i.a] { 16 + SPARE } else { RAX })) }
+            }
+            Add: self.math(0x03, 0, i, true)
+            Sub: self.math(0x2B, 5, i, false)
+            And: self.math(0x23, 4, i, true)
+            Or: self.math(0x0B, 1, i, true)
+            Xor: self.math(0x33, 6, i, true)
+            Mul: self.multiply(i)
+            Div, Rem, Urem: self.divide(i)
+            Shl: self.shift(4, i)
+            Shr: self.shift(7, i)
+            Ushr: self.shift(5, i)
+            Neg: {
+                let r = self.target(i.d, RAX)
+                self.load(r, i.a)
+                self.regs(0, true, 0xF7, 3, r)
+                if i.at != 0 { self.stop(0, 0, i.at, 0, 0) }
+                self.done(i.d, r)
+            }
+            Not: {
+                let r = self.target(i.d, RAX)
+                self.load(r, i.a)
+                self.regs(0, true, 0xF7, 2, r)
+                self.done(i.d, r)
+            }
+            Set: {
+                let cc = self.compare(i)
+                self.regs(0, false, 0x0F90 + cc, 0, RAX)
+                let r = self.target(i.d, RAX)
+                self.regs(0, false, 0x0FB6, r, RAX)
+                self.done(i.d, r)
+            }
+            If: {
+                let cc = self.compare(i)
+                self.jump(cc, i.n)
+            }
+            FloatSet: {
+                let cc = self.compare_floats(i)
+                self.regs(0, false, 0x0F90 + cc, 0, RAX)
+                if i.cc == machine.EQ {
+                    self.regs(0, false, 0x0F9B, 0, RCX)
+                    self.regs(0, false, 0x23, RAX, RCX)
+                } elif i.cc == machine.NE {
+                    self.regs(0, false, 0x0F9A, 0, RCX)
+                    self.regs(0, false, 0x0B, RAX, RCX)
+                }
+                let r = self.target(i.d, RAX)
+                self.regs(0, false, 0x0FB6, r, RAX)
+                self.done(i.d, r)
+            }
+            FloatIf: {
+                let cc = self.compare_floats(i)
+                if i.cc == machine.EQ {
+                    // Con `nan` no son iguales: se saltea el salto.
+                    self.byte(0x7A)
+                    self.byte(6)
+                } elif i.cc == machine.NE { self.jump(10, i.n) }
+                self.jump(cc, i.n)
+            }
+            Label: self.labels[i.n] = len(self.code)
+            Jump: self.jump(-1, i.n)
+            Load: {
+                let float = self.f.floats[i.d]
+                let r = self.target(i.d, if float { 16 + SPARE } else { RAX })
+                let (base, off) = self.base_of(i.a, i.n)
+                let index = if i.c < 0 { -1 } else { self.use_(i.c, RDX) }
+                if i.w == 4 { self.memory(0xF3, false, 0x0F10, r, base, index, 4, off, false) } elif float { self.memory(0xF2, false, 0x0F10, r, base, index, 8, off, false) } elif i.w == 1 { self.memory(0, false, 0x0FB6, r, base, index, 1, off, false) } else { self.memory(0, true, 0x8B, r, base, index, 8, off, false) }
+                self.done(i.d, r)
+            }
+            Store: {
+                let float = self.f.floats[i.b]
+                let (base, off) = self.base_of(i.a, i.n)
+                let index = if i.c < 0 { -1 } else { self.use_(i.c, RDX) }
+                if not float and i.w == 8 and self.small(i.b) {
+                    self.memory(0, true, 0xC7, 0, base, index, 8, off, false)
+                    self.word(self.value[i.b])
+                    return
+                }
+                // Un `float` constante pasa por RAX, que puede tener la dirección.
+                if float and self.where[i.b] == CONSTANT and self.value[i.b] != 0 and base == RAX { self.move(RCX, RAX) }
+                let at = if float and self.where[i.b] == CONSTANT and self.value[i.b] != 0 and base == RAX { RCX } else { base }
+                let v = self.use_(i.b, if float { 16 + SPARE } else { RCX })
+                if i.w == 4 { self.memory(0xF3, false, 0x0F11, v, at, index, 4, off, false) } elif float { self.memory(0xF2, false, 0x0F11, v, at, index, 8, off, false) } elif i.w == 1 { self.memory(0, false, 0x88, v, at, index, 1, off, true) } else { self.memory(0, true, 0x89, v, at, index, 8, off, false) }
+            }
+            Address: if self.where[i.d] != SLOT {
+                let r = self.target(i.d, RAX)
+                let (base, off) = self.base_of(i.a, i.n)
+                self.memory(0, true, 0x8D, r, base, -1, 1, off, false)
+                self.done(i.d, r)
+            }
+            Copy: {
+                let (to, a) = self.base_of(i.a, i.n)
+                var b = i.at
+                var from = RSP
+                if i.b < 0 { b += self.base } elif self.where[i.b] == SLOT { b += self.base + self.value[i.b] } else { from = self.use_(i.b, RCX) }
+                var k = 0
+                while k + 16 <= i.w {
+                    self.memory(0, false, 0x0F10, SPARE, from, -1, 1, b + k, false)
+                    self.memory(0, false, 0x0F11, SPARE, to, -1, 1, a + k, false)
+                    k += 16
+                }
+                if k < i.w {
+                    self.memory(0, true, 0x8B, RDX, from, -1, 1, b + k, false)
+                    self.memory(0, true, 0x89, RDX, to, -1, 1, a + k, false)
+                }
+            }
+            Bytes: {
+                self.shuffle([Pair(to: 7, from: self.from(i.a), v: i.a), Pair(to: 6, from: self.from(i.b), v: i.b), Pair(to: RCX, from: self.from(i.c), v: i.c)])
+                self.byte(0xF3)
+                self.byte(0xA4)
+            }
+            Call: {
+                self.give(self.f.args[i.at])
+                self.call(i.n)
+                self.result(i)
+            }
+            CallAt: {
+                // El lugar puede estar en un registro que se usa para pasar valores.
+                self.load(RDX, i.a)
+                self.give(self.f.args[i.at])
+                self.byte(0xFF)
+                self.byte(0xD0 + RDX)
+                self.result(i)
+            }
+            System, Spawn: {
+                let args = self.f.args[i.at]
+                let to = [RAX, 7, 6, RDX, 10, 8, 9]
+                var moves: list[Pair] = []
+                // RAX se usa de paso, así que el número va al final.
+                for k in 1..len(args) { moves.push(Pair(to: to[k], from: self.from(args[k]), v: args[k])) }
+                let number = self.from(args[0])
+                if number >= 0 and number < MEMORY { moves.push(Pair(to: RCX, from: number, v: -1)) }
+                self.shuffle(moves)
+                if number >= 0 and number < MEMORY { self.move(RAX, RCX) } else { self.load(RAX, args[0]) }
+                self.byte(0x0F)
+                self.byte(0x05)
+                // En el hilo nuevo da 0: pop rax, pop rdi, call rax.
+                if i.op == machine.Op.Spawn { for b in [0x48, 0x85, 0xC0, 0x75, 4, 0x58, 0x5F, 0xFF, 0xD0] { self.byte(b) } }
+                self.done(i.d, RAX)
+            }
+            Here: {
+                let r = self.target(i.d, RAX)
+                // mov r, fs:[0]
+                for b in [0x64, 0x48 + (r >> 3) * 4, 0x8B, 4 + (r & 7) * 8, 0x25] { self.byte(b) }
+                self.word(0)
+                self.done(i.d, r)
+            }
+            Swap: {
+                let a = self.use_(i.a, RCX)
+                self.load(RAX, i.b)
+                self.memory(0, true, 0x87, RAX, a, -1, 1, 0, false)
+                self.done(i.d, RAX)
+            }
+            Ret: {
+                if i.a >= 0 { self.load(if self.f.floats[i.a] { 16 } else { RAX }, i.a) }
+                for k, r in plan.floats { self.read(r, self.base + plan.frame + k * 8) }
+                if frame > 0 { self.with_number(0, RSP, frame) }
+                for r in plan.kept.reversed() {
+                    if r > 7 { self.byte(0x41) }
+                    self.byte(0x58 + (r & 7))
+                }
+                self.byte(0xC3)
+            }
+            Bounds: {
+                let a = self.use_(i.a, RAX)
+                let b = self.use_(i.b, RCX)
+                self.regs(0, true, 0x3B, a, b)
+                self.stop(3, i.n, i.at, a, b)
+            }
+            Func: {
+                let r = self.target(i.d, RAX)
+                // lea r, [rip + función]
+                self.byte(0x48 + (r >> 3) * 4)
+                self.byte(0x8D)
+                self.byte((r & 7) * 8 + 5)
+                self.calls.push(Fix(at: len(self.code), to: i.n))
+                self.word(0)
+                self.done(i.d, r)
+            }
+            FloatAdd: self.float_math(0x0F58, i, true)
+            FloatSub: self.float_math(0x0F5C, i, false)
+            FloatMul: self.float_math(0x0F59, i, true)
+            FloatDiv: self.float_math(0x0F5E, i, false)
+            FloatNeg: {
+                let a = self.use_(i.a, 16 + SPARE)
+                if i.w == 4 {
+                    self.regs(0x66, false, 0x0F7E, a, RAX)
+                    self.with_number_32(6, RAX, -0x80000000)
+                } else {
+                    self.regs(0x66, true, 0x0F7E, a, RAX)
+                    self.number(RCX, 1 << 63)
+                    self.regs(0, true, 0x33, RAX, RCX)
+                }
+                let r = self.target(i.d, 16 + SPARE)
+                self.regs(0x66, i.w != 4, 0x0F6E, r, RAX)
+                self.done(i.d, r)
+            }
+            Sqrt: self.convert(if i.w == 4 { 0xF3 } else { 0xF2 }, false, 0x0F51, i)
+            Floor: {
+                let a = self.use_(i.a, 16 + SPARE)
+                let r = self.target(i.d, 16 + SPARE)
+                self.regs(0x66, false, 0x0F3A0B, r, a)
+                self.byte(9)
+                self.done(i.d, r)
+            }
+            ToFloat: self.convert(0xF2, true, 0x0F2A, i)
+            ToInt: self.convert(0xF2, true, 0x0F2C, i)
+            Double: self.convert(0xF3, false, 0x0F5A, i)
+            Single: self.convert(0xF2, false, 0x0F5A, i)
+            FromBits: self.convert(0x66, true, 0x0F6E, i)
+            Bits: {
+                let a = self.use_(i.a, 16 + SPARE)
+                let r = self.target(i.d, RAX)
+                self.regs(0x66, true, 0x0F7E, a, r)
+                self.done(i.d, r)
+            }
+        }
+    }
+
+    fn from(self, v: int) -> int {
+        let w = self.where[v]
+        return if w >= MEMORY { w + self.base } else { w }
+    }
+
+    fn result(var self, i: machine.Ins) { if i.d >= 0 and self.where[i.d] >= 0 { self.done(i.d, if self.f.floats[i.d] { 16 } else { RAX }) } }
+
+    // Desde dónde se cuenta una dirección.
+    fn base_of(var self, a: int, n: int) -> (int, int) {
+        if a < 0 { return (RSP, n + self.base) }
+        if self.where[a] == SLOT { return (RSP, self.value[a] + n + self.base) }
+        return (self.use_(a, RAX), n)
+    }
+
+    fn math(var self, op: int, ext: int, i: machine.Ins, swaps: bool) {
+        let r = self.target(i.d, RAX)
+        if self.small(i.b) {
+            let n = self.value[i.b]
+            // Sumar sin revisar se puede hacer a otro registro de una vez.
+            if op == 0x03 and i.at == 0 and self.where[i.a] >= 0 and self.where[i.a] < MEMORY and self.where[i.a] != r { self.memory(0, true, 0x8D, r, self.where[i.a], -1, 1, n, false) } else {
+                self.load(r, i.a)
+                self.with_number(ext, r, n)
+            }
+        } elif swaps and self.small(i.a) {
+            self.load(r, i.b)
+            self.with_number(ext, r, self.value[i.a])
+        } elif self.where[i.b] == r {
+            // El resultado va donde está el segundo.
+            if swaps { self.regs(0, true, op, r, self.use_(i.a, RAX)) } else {
+                self.move(RCX, r)
+                self.load(r, i.a)
+                self.regs(0, true, op, r, RCX)
+            }
+        } else {
+            let b = self.use_(i.b, RCX)
+            self.load(r, i.a)
+            self.regs(0, true, op, r, b)
+        }
+        if i.at != 0 { self.stop(0, 0, i.at, 0, 0) }
+        self.done(i.d, r)
+    }
+
+    fn multiply(var self, i: machine.Ins) {
+        let r = self.target(i.d, RAX)
+        if self.small(i.b) or self.small(i.a) {
+            let (v, k) = if self.small(i.b) { (i.a, self.value[i.b]) } else { (i.b, self.value[i.a]) }
+            self.regs(0, true, 0x69, r, self.use_(v, RCX))
+            self.word(k)
+        } elif self.where[i.b] == r { self.regs(0, true, 0x0FAF, r, self.use_(i.a, RAX)) } else {
+            let b = self.use_(i.b, RCX)
+            self.load(r, i.a)
+            self.regs(0, true, 0x0FAF, r, b)
+        }
+        if i.at != 0 { self.stop(0, 0, i.at, 0, 0) }
+        self.done(i.d, r)
+    }
+
+    fn divide(var self, i: machine.Ins) {
+        let known = self.where[i.b] == CONSTANT and self.value[i.b] != 0 and self.value[i.b] != -1
+        let b = self.use_(i.b, RCX)
+        if i.op == machine.Op.Urem {
+            self.load(RAX, i.a)
+            self.regs(0, false, 0x33, RDX, RDX)
+            self.regs(0, true, 0xF7, 6, b)
+            self.done(i.d, RDX)
+            return
+        }
+        let div = i.op == machine.Op.Div
+        var skip = -1
+        if not known {
+            if i.at != 0 {
+                self.regs(0, true, 0x85, b, b)
+                self.stop(4, 1, i.at, 0, 0)
+            }
+            // Dividir por -1 es cambiar el signo; el procesador falla con el menor.
+            self.with_number(7, b, -1)
+            self.byte(0x75)
+            let other = len(self.code)
+            self.byte(0)
+            self.load(RAX, i.a)
+            self.regs(0, true, 0xF7, 3, RAX)
+            if div and i.at != 0 { self.stop(0, 0, i.at, 0, 0) }
+            self.regs(0, false, 0x33, RDX, RDX)
+            self.byte(0xEB)
+            skip = len(self.code)
+            self.byte(0)
+            self.code[other] = byte(len(self.code) - other - 1)
+        }
+        self.load(RAX, i.a)
+        self.byte(0x48)
+        self.byte(0x99)
+        self.regs(0, true, 0xF7, 7, b)
+        if skip >= 0 { self.code[skip] = byte(len(self.code) - skip - 1) }
+        self.done(i.d, if div { RAX } else { RDX })
+    }
+
+    // Correr 64 lugares o más saca todos los bits.
+    fn shift(var self, ext: int, i: machine.Ins) {
+        if self.where[i.b] == CONSTANT {
+            let r = self.target(i.d, RAX)
+            var n = self.value[i.b]
+            self.load(r, i.a)
+            if n < 0 or n > 63 {
+                if ext == 7 { n = 63 } else {
+                    self.number(r, 0)
+                    n = 0
+                }
+            }
+            if n > 0 {
+                self.regs(0, true, 0xC1, ext, r)
+                self.byte(n)
+            }
+            self.done(i.d, r)
+            return
+        }
+        self.load(RCX, i.b)
+        self.load(RAX, i.a)
+        self.with_number(7, RCX, 63)
+        // Si es a lo sumo 63, se saltea lo que sigue.
+        self.byte(0x76)
+        if ext == 7 {
+            self.byte(5)
+            self.byte(0xB9)
+            self.word(63)
+        } else {
+            self.byte(2)
+            self.regs(0, false, 0x33, RAX, RAX)
+        }
+        self.regs(0, true, 0xD3, ext, RAX)
+        self.done(i.d, RAX)
+    }
+
+    fn with_number_32(var self, ext: int, r: int, n: int) {
+        self.regs(0, false, 0x81, ext, r)
+        self.word(n)
+    }
+
+    // Compara y dice qué condición revisar.
+    fn compare(var self, i: machine.Ins) -> int {
+        if self.small(i.b) {
+            let a = self.use_(i.a, RAX)
+            if self.value[i.b] == 0 and i.cc != machine.BELOW { self.regs(0, true, 0x85, a, a) } else { self.with_number(7, a, self.value[i.b]) }
+            return i.cc
+        }
+        let b = self.use_(i.b, RCX)
+        let a = self.use_(i.a, RAX)
+        self.regs(0, true, 0x3B, a, b)
+        return i.cc
+    }
+
+    fn compare_floats(var self, i: machine.Ins) -> int {
+        // `a < b` se pregunta al revés: así con `nan` da que no.
+        let back = i.cc == machine.LT or i.cc == machine.LE
+        let a = self.use_(if back { i.b } else { i.a }, 16 + SPARE)
+        let b = self.use_(if back { i.a } else { i.b }, 16 + SPARE - 1)
+        self.regs(if i.w == 4 { 0 } else { 0x66 }, false, 0x0F2E, a, b)
+        return match i.cc {
+            4: 4
+            12, 15: 7
+            13, 14: 3
+            else: i.cc
+        }
+    }
+
+    fn float_math(var self, op: int, i: machine.Ins, swaps: bool) {
+        let pre = if i.w == 4 { 0xF3 } else { 0xF2 }
+        let r = self.target(i.d, 16 + SPARE)
+        if self.where[i.b] == r {
+            if swaps { self.regs(pre, false, op, r, self.use_(i.a, 16 + SPARE)) } else {
+                self.move(16 + SPARE - 1, r)
+                self.load(r, i.a)
+                self.regs(pre, false, op, r, 16 + SPARE - 1)
+            }
+        } else {
+            let b = self.use_(i.b, 16 + SPARE - 1)
+            self.load(r, i.a)
+            self.regs(pre, false, op, r, b)
+        }
+        self.done(i.d, r)
+    }
+
+    fn convert(var self, pre: int, wide: bool, op: int, i: machine.Ins) {
+        let a = self.use_(i.a, if self.f.floats[i.a] { 16 + SPARE } else { RAX })
+        let float = self.f.floats[i.d]
+        let r = self.target(i.d, if float { 16 + SPARE } else { RAX })
+        // Sin esto, el resultado espera a lo que había antes en el registro.
+        if float and a != r { self.regs(0, false, 0x0F57, r, r) }
+        self.regs(pre, wide, op, r, a)
+        self.done(i.d, r)
+    }
+
+    fn finish(var self) { for c in self.calls { self.patch(c.at, self.starts[c.to] - c.at - 4) } }
+}
+
+// ---- Reparto de los registros ----
+
+struct Plan {
+    // Dónde queda cada variable, y el valor de las que no cambian.
+    where: list[int]
+    value: list[int]
+    // Las instrucciones que sirven para algo.
+    alive: list[bool]
+    // Registros que hay que dejar como estaban.
+    kept: list[int] = []
+    floats: list[int] = []
+    frame: int = 0
+}
+
+// Si solo importa por su resultado.
+fn is_pure(i: machine.Ins) -> bool {
+    return match i.op {
+        Int, Float, Move, And, Or, Xor, Shl, Shr, Ushr, Not, Set, FloatSet, Load, Address, Func, Here: true
+        FloatAdd, FloatSub, FloatMul, FloatDiv, FloatNeg, Sqrt, Floor, ToFloat, ToInt, Double, Single, Bits, FromBits: true
+        Add, Sub, Mul, Neg: i.at == 0
+        else: false
+    }
+}
+
+fn is_call(op: machine.Op) -> bool {
+    return match op {
+        Call, CallAt, System, Spawn, Bytes: true
+        else: false
+    }
+}
+
+fn plan(f: machine.Func) -> Plan {
+    let n = len(f.code)
+    let count = len(f.floats)
+    var uses = [0; count]
+    var defs = [0; count]
+    for i in f.code {
+        if i.d >= 0 { defs[i.d] += 1 }
+        if i.a >= 0 { uses[i.a] += 1 }
+        if i.b >= 0 { uses[i.b] += 1 }
+        if i.c >= 0 { uses[i.c] += 1 }
+    }
+    for a in f.args { for v in a { uses[v] += 1 } }
+    var p = Plan(where: [NOWHERE; count], value: [0; count], alive: [true; n], frame: f.frame)
+    // Lo que no se usa no se calcula.
+    for k in n - 1..=0 step -1 {
+        let i = f.code[k]
+        if i.d >= 0 and uses[i.d] == 0 and is_pure(i) {
+            p.alive[k] = false
+            if i.a >= 0 { uses[i.a] -= 1 }
+            if i.b >= 0 { uses[i.b] -= 1 }
+            if i.c >= 0 { uses[i.c] -= 1 }
+        }
+    }
+    for v in f.params { defs[v] += 1 }
+    // Desde dónde hasta dónde hace falta cada variable, y cuánto se usa.
+    var first = [n; count]
+    var last = [-1; count]
+    var labels = [-1; f.labels]
+    var loops: list[(int, int)] = []
+    var calls = [0; n + 2]
+    for k, i in f.code {
+        calls[k + 1] = calls[k] + if p.alive[k] and is_call(i.op) { 1 } else { 0 }
+        match i.op {
+            Label: labels[i.n] = k
+            Jump, If, FloatIf: if labels[i.n] >= 0 { loops.push((labels[i.n], k)) }
+            else: {}
+        }
+    }
+    var deep = [0; n + 1]
+    for (from, to) in loops {
+        deep[from] += 1
+        deep[to + 1] -= 1
+    }
+    var weight = [0; count]
+    var depth = 0
+    for v in f.params {
+        first[v] = -1
+        last[v] = -1
+    }
+    for k, i in f.code {
+        depth += deep[k]
+        if not p.alive[k] { continue }
+        let w = 1 << min(depth, 6) * 3
+        for v in [i.d, i.a, i.b, i.c] {
+            if v < 0 { continue }
+            first[v] = min(first[v], k)
+            last[v] = max(last[v], k)
+            weight[v] += w
+        }
+        if i.d >= 0 and defs[i.d] == 1 {
+            match i.op {
+                Int, Float: {
+                    p.where[i.d] = CONSTANT
+                    p.value[i.d] = i.n
+                }
+                Address: if i.a < 0 {
+                    p.where[i.d] = SLOT
+                    p.value[i.d] = i.n
+                }
+                else: {}
+            }
+        }
+        match i.op {
+            Call, CallAt, System, Spawn: for v in f.args[i.at] {
+                first[v] = min(first[v], k)
+                last[v] = max(last[v], k)
+                weight[v] += w
+            }
+            else: {}
+        }
+    }
+    // Lo que viene de antes de un ciclo y se usa en él, hace falta hasta su fin.
+    for (from, to) in loops {
+        for k in from..=to {
+            if not p.alive[k] { continue }
+            let i = f.code[k]
+            for v in [i.d, i.a, i.b, i.c] { if v >= 0 and first[v] < from and last[v] < to { last[v] = to } }
+            match i.op {
+                Call, CallAt, System, Spawn: for v in f.args[i.at] { if first[v] < from and last[v] < to { last[v] = to } }
+                else: {}
+            }
+        }
+    }
+    // Las que están en uso se reparten en el orden en que aparecen.
+    var starting: list[list[int]] = [[]; n + 1]
+    for v in 0..count { if last[v] >= first[v] and p.where[v] == NOWHERE and (uses[v] > 0 or defs[v] > 0) and first[v] < n { starting[first[v] + 1].push(v) } }
+    var owner = [-1; 32]
+    var used = [false; 32]
+    for k in 0..=n {
+        if len(starting[k]) == 0 { continue }
+        let now = k - 1
+        for r in 0..32 { if owner[r] >= 0 and last[owner[r]] <= now { owner[r] = -1 } }
+        for v in starting[k] {
+            let float = f.floats[v]
+            let crosses = last[v] > now and calls[last[v]] - calls[now + 1] > 0
+            var got = -1
+            // Mejor el registro del que se copia: así no hay que copiar.
+            if now >= 0 and not crosses {
+                let i = f.code[now]
+                if i.a >= 0 {
+                    let w = p.where[i.a]
+                    if w >= 0 and w < MEMORY and owner[w] < 0 and f.floats[i.a] == float { got = w }
+                }
+            }
+            if got < 0 and not crosses {
+                for r in if float { FLOAT_FREE } else { FREE } {
+                    let r = if float { r + 16 } else { r }
+                    if owner[r] < 0 {
+                        got = r
+                        break
+                    }
+                }
+            }
+            if got < 0 {
+                for r in if float { FLOAT_KEPT } else { KEPT } {
+                    let r = if float { r + 16 } else { r }
+                    if owner[r] < 0 {
+                        got = r
+                        break
+                    }
+                }
+            }
+            if got < 0 {
+                // No hay: se queda en la memoria la que menos se usa.
+                var worst = v
+                var cost = worth(weight[v], last[v] - first[v])
+                for r in if float { FLOAT_KEPT } else { KEPT } {
+                    let r = if float { r + 16 } else { r }
+                    let o = owner[r]
+                    let c = worth(weight[o], last[o] - first[o])
+                    if c < cost {
+                        worst = o
+                        cost = c
+                    }
+                }
+                let place = MEMORY + p.frame
+                p.frame += 8
+                if worst != v {
+                    got = p.where[worst]
+                    p.where[worst] = place
+                } else {
+                    p.where[v] = place
+                    continue
+                }
+            }
+            p.where[v] = got
+            owner[got] = v
+            used[got] = true
+        }
+    }
+    for r in KEPT { if used[r] { p.kept.push(r) } }
+    for r in FLOAT_KEPT { if used[r + 16] { p.floats.push(r + 16) } }
+    return p
+}
+
+fn worth(weight: int, size: int) -> int { return weight * 1024 / (size + 8) }

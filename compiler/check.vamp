@@ -28,6 +28,8 @@ pub struct Options {
     trust: bool = false
     // Lo de las bibliotecas se lee y se revisa recién cuando alguien lo usa.
     lazy: bool = false
+    // Se agrega lo que necesita el código nativo.
+    core: bool = false
 }
 
 // `files` dice en qué archivo está cada módulo.

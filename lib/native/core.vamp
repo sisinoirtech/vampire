@@ -1,0 +1,3379 @@
+// Lo que todo programa necesita para funcionar: memoria, textos, listas,
+// diccionarios, números, consola y archivos.
+//
+// Aquí un `int` puede ser una dirección de la memoria, y las cuentas no avisan
+// si se pasan. Cada objeto empieza con cuántos lo usan; los fijos del programa
+// tienen -1 y nunca se liberan.
+//
+//   texto        usos, largo, lugar, bytes...
+//   lista        usos, largo, lugar, valores...
+//   diccionario  usos, largo, usados, lugares, pares, tabla
+//   error        usos, texto, valor propio
+//   aparte       usos, valor...
+//   función      usos, código, qué copió, clase, copias...
+//   interfaz     usos, tabla, valor...
+
+// ---- Lo que se sabe del programa mientras corre ----
+
+// Dónde está todo esto, en los programas con tareas: cada hilo tiene lo suyo.
+let HERE = 0
+let OUT = 15
+let OUT_SIZE = 1
+let OUT_LINES = 2
+let OUT_FAILED = 3
+let ARGS = 4
+let SEED = 5
+let STACK_END = 6
+let IN = 7
+let IN_AT = 8
+let IN_SIZE = 9
+let CHUNK = 10
+let CHUNK_END = 11
+let IN_TASK = 12
+let POOLS = 16
+// Lo último que calculó cada biblioteca, hasta que se lo piden.
+pub let RESULTS = 200
+let BIG_POOLS = 64
+
+let OUT_ROOM = 65536
+let HEAD = 24
+
+pub fn state(n: int) -> int { return native_get(native_cell(n)) }
+
+pub fn set_state(n: int, v: int) { native_set(native_cell(n), v) }
+
+// ---- Memoria ----
+//
+// Cada tamaño tiene una lista de los trozos que quedaron libres. Los de hasta 512
+// bytes van de a 16; los demás, en cuatro pasos por cada vez que se duplican. Los
+// de más de un millón se piden al sistema y se le devuelven.
+
+let HUGE = 1048576
+
+fn pages(size: int) -> int {
+    let p = native_system(9, 0, (size + 4095) & -4096, 3, 34, -1, 0)
+    if p < 0 and p > -4096 { no_memory() }
+    return p
+}
+
+fn no_memory() {
+    flush()
+    say_error("error: no queda memoria\n")
+    leave(101)
+}
+
+fn carve(size: int) -> int {
+    let p = state(CHUNK)
+    if p + size > state(CHUNK_END) {
+        let room = max(size, HUGE)
+        let fresh = pages(room)
+        set_state(CHUNK, fresh + size)
+        set_state(CHUNK_END, fresh + room)
+        return fresh
+    }
+    set_state(CHUNK, p + size)
+    return p
+}
+
+// La lista que le toca a un tamaño grande, y cuánto ocupa de verdad.
+fn big_class(size: int) -> int {
+    var step = 128
+    var class = 0
+    while step * 8 < size {
+        step = step * 2
+        class += 4
+    }
+    return class + (size - step * 4 + step - 1) / step
+}
+
+fn big_size(class: int) -> int {
+    let step = 128 << class / 4
+    return step * 4 + step * (class % 4)
+}
+
+pub fn take(size: int) -> int {
+    if size <= 512 {
+        let c = (size + 15) >> 4
+        let cell = native_cell(POOLS + c)
+        let p = native_get(cell)
+        if p != 0 {
+            native_set(cell, native_get(p))
+            return p
+        }
+        return carve(c << 4)
+    }
+    if size >= HUGE {
+        if size > 1 << 46 { no_memory() }
+        return pages(size)
+    }
+    let c = big_class(size)
+    let p = state(BIG_POOLS + c)
+    if p != 0 {
+        set_state(BIG_POOLS + c, native_get(p))
+        return p
+    }
+    return carve(big_size(c))
+}
+
+pub fn give(p: int, size: int) {
+    if size <= 512 {
+        let cell = native_cell(POOLS + ((size + 15) >> 4))
+        native_set(p, native_get(cell))
+        native_set(cell, p)
+    } elif size >= HUGE { native_system(11, p, (size + 4095) & -4096, 0, 0, 0, 0) } else {
+        let c = big_class(size)
+        native_set(p, state(BIG_POOLS + c))
+        set_state(BIG_POOLS + c, p)
+    }
+}
+
+fn resize(p: int, old: int, size: int) -> int {
+    if old >= HUGE and size >= HUGE {
+        let moved = native_system(25, p, (old + 4095) & -4096, (size + 4095) & -4096, 1, 0, 0)
+        if moved < 0 and moved > -4096 { no_memory() }
+        return moved
+    }
+    if old <= 512 and size <= 512 and (old + 15) >> 4 == (size + 15) >> 4 { return p }
+    let q = take(size)
+    copy(q, p, min(old, size))
+    give(p, old)
+    return q
+}
+
+pub fn copy(to: int, from: int, size: int) {
+    if size > 256 {
+        native_copy(to, from, size)
+        return
+    }
+    var i = 0
+    while i + 8 <= size {
+        native_set(to + i, native_get(from + i))
+        i += 8
+    }
+    while i < size {
+        native_set_byte(to + i, native_get_byte(from + i))
+        i += 1
+    }
+}
+
+// Como `copy`, cuando el destino está más adelante y se pisan.
+fn copy_back(to: int, from: int, size: int) {
+    var i = size
+    while i >= 8 {
+        i -= 8
+        native_set(to + i, native_get(from + i))
+    }
+    while i > 0 {
+        i -= 1
+        native_set_byte(to + i, native_get_byte(from + i))
+    }
+}
+
+pub fn same(a: int, b: int, size: int) -> bool {
+    var i = 0
+    while i + 8 <= size {
+        if native_get(a + i) != native_get(b + i) { return false }
+        i += 8
+    }
+    while i < size {
+        if native_get_byte(a + i) != native_get_byte(b + i) { return false }
+        i += 1
+    }
+    return true
+}
+
+// ---- Consola ----
+
+pub fn flush() {
+    let size = state(OUT_SIZE)
+    var done = 0
+    while done < size {
+        let n = native_system(1, 1, state(OUT) + done, size - done, 0, 0, 0)
+        if n == -4 { continue }
+        if n <= 0 {
+            set_state(OUT_FAILED, 1)
+            break
+        }
+        done += n
+    }
+    set_state(OUT_SIZE, 0)
+}
+
+fn write(data: int, size: int) {
+    var from = data
+    var left = size
+    while left > 0 {
+        if state(OUT_SIZE) == OUT_ROOM { flush() }
+        let n = min(left, OUT_ROOM - state(OUT_SIZE))
+        copy(state(OUT) + state(OUT_SIZE), from, n)
+        set_state(OUT_SIZE, state(OUT_SIZE) + n)
+        from += n
+        left -= n
+    }
+}
+
+pub fn print_text(t: text) {
+    let p = native_address(t)
+    write(p + HEAD, native_get(p + 8))
+    write(native_address("\n") + HEAD, 1)
+    // En una terminal, cada línea se ve al instante.
+    if state(OUT_LINES) != 0 { flush() }
+}
+
+fn say_error(t: text) {
+    let p = native_address(t)
+    var n = native_system(1, 2, p + HEAD, native_get(p + 8), 0, 0, 0)
+}
+
+fn leave(code: int) { native_system(231, code, 0, 0, 0, 0, 0) }
+
+// Se detiene y explica qué pasó.
+pub fn fail(at: text, why: text) {
+    flush()
+    say_error("error en {at}: {why}\n")
+    leave(101)
+}
+
+pub fn fail_big(at: text) { fail(at, "el resultado no cabe en un `int`") }
+
+pub fn fail_zero(at: text) { fail(at, "no se puede dividir por cero") }
+
+pub fn fail_index(at: text, i: int, size: int) { fail(at, "la posición {i} no existe en una lista de largo {size}") }
+
+pub fn fail_array(at: text, i: int, size: int) { fail(at, "la posición {i} no existe en un array de largo {size}") }
+
+pub fn console_panic(why: text, at: text) { fail(at, why) }
+
+pub fn uncaught(e: int, at: text) { fail(at, native_own(native_get(e + 8))) }
+
+fn on_signal(sig: int, info: int) {
+    flush()
+    let at = native_get(info + 16)
+    let end = state(STACK_END)
+    if state(IN_TASK) != 0 or end == 0 or at > end - 1048576 and at < end + 1048576 { say_error("error: demasiadas llamadas una dentro de otra; ¿hay una función que se llama a sí misma sin parar?\n") } else { say_error("error: el programa tocó memoria que no es suya\n") }
+    leave(101)
+}
+
+// `stack` es dónde el sistema dejó los argumentos.
+pub fn begin(stack: int) {
+    if native_tasks() { native_system(158, 0x1002, new_place(), 0, 0, 0, 0) }
+    set_state(ARGS, stack)
+    set_shared(ARGS_TOO, stack)
+    set_state(OUT, pages(OUT_ROOM))
+    let room = take(64)
+    if native_system(16, 1, 0x5401, room, 0, 0, 0) == 0 { set_state(OUT_LINES, 1) }
+    native_system(228, 1, room, 0, 0, 0, 0)
+    set_state(SEED, mix(mix(native_get(room), native_get(room + 8)), stack))
+    // Un manejador con su propia pila, porque la normal puede haberse agotado.
+    if native_system(97, 3, room, 0, 0, 0, 0) == 0 and native_get(room) > 0 { set_state(STACK_END, stack - native_get(room)) }
+    native_set(room, pages(65536))
+    native_set(room + 8, 0)
+    native_set(room + 16, 65536)
+    native_system(131, room, 0, 0, 0, 0, 0)
+    native_set(room, native_handler())
+    native_set(room + 8, 0x0C000004)
+    native_set(room + 16, native_handler())
+    native_set(room + 24, 0)
+    native_system(13, 11, room, 0, 8, 0, 0)
+    native_system(13, 7, room, 0, 8, 0, 0)
+}
+
+pub fn finish() {
+    flush()
+    leave(if state(OUT_FAILED) != 0 { 1 } else { 0 })
+}
+
+pub fn console_input(prompt: text) -> text? {
+    let p = native_address(prompt)
+    write(p + HEAD, native_get(p + 8))
+    flush()
+    if state(IN) == 0 { set_state(IN, pages(65536)) }
+    var line = new_text(0, 0)
+    var ended = false
+    while true {
+        if state(IN_AT) == state(IN_SIZE) {
+            var n = -4
+            while n == -4 { n = native_system(0, 0, state(IN), 65536, 0, 0, 0) }
+            if n <= 0 {
+                ended = true
+                break
+            }
+            set_state(IN_AT, 0)
+            set_state(IN_SIZE, n)
+        }
+        let from = state(IN) + state(IN_AT)
+        let left = state(IN_SIZE) - state(IN_AT)
+        var n = 0
+        while n < left and native_get_byte(from + n) != 10 { n += 1 }
+        line = add_bytes(line, from, n)
+        if n < left {
+            set_state(IN_AT, state(IN_AT) + n + 1)
+            break
+        }
+        set_state(IN_AT, state(IN_SIZE))
+    }
+    var size = native_get(line + 8)
+    if ended and size == 0 {
+        release_text(line)
+        return none
+    }
+    if size > 0 and native_get_byte(line + HEAD + size - 1) == 13 { size -= 1 }
+    let out = clean(line + HEAD, size)
+    release_text(line)
+    return out
+}
+
+pub fn args_list() -> list[text] {
+    var out: list[text] = []
+    let stack = state(ARGS)
+    for i in 1..native_get(stack) { out.push(from_c(native_get(stack + 8 + i * 8))) }
+    return out
+}
+
+// Un texto que termina en cero.
+pub fn from_c(p: int) -> text {
+    var n = 0
+    while native_get_byte(p + n) != 0 { n += 1 }
+    return clean(p, n)
+}
+
+// ---- Textos ----
+
+pub fn new_text(data: int, size: int) -> int {
+    let t = take(HEAD + size)
+    native_set(t, 1)
+    native_set(t + 8, size)
+    native_set(t + 16, size)
+    copy(t + HEAD, data, size)
+    return t
+}
+
+pub fn text_room(room: int) -> int {
+    let t = take(HEAD + room)
+    native_set(t, 1)
+    native_set(t + 8, 0)
+    native_set(t + 16, room)
+    return t
+}
+
+pub fn free_text(t: int) { give(t, HEAD + native_get(t + 16)) }
+
+pub fn release_text(t: int) {
+    let n = native_get(t)
+    if n == 1 { free_text(t) } elif n > 0 { native_set(t, n - 1) }
+}
+
+fn grow_text(t: int, total: int) -> int {
+    let size = native_get(t + 8)
+    let room = if total < 16 { 16 } else { total + total / 2 }
+    if native_get(t) == 1 {
+        let b = resize(t, HEAD + native_get(t + 16), HEAD + room)
+        native_set(b + 16, room)
+        return b
+    }
+    let b = text_room(room)
+    copy(b + HEAD, t + HEAD, size)
+    native_set(b + 8, size)
+    release_text(t)
+    return b
+}
+
+// Agrega bytes al final de `t`, que pasa a ser lo que entrega.
+pub fn add_bytes(t: int, data: int, size: int) -> int {
+    let old = native_get(t + 8)
+    let total = old + size
+    var b = t
+    if native_get(t) != 1 or total > native_get(t + 16) { b = grow_text(t, total) }
+    copy(b + HEAD + old, data, size)
+    native_set(b + 8, total)
+    return b
+}
+
+pub fn add_text(t: int, more: int) -> int { return add_bytes(t, more + HEAD, native_get(more + 8)) }
+
+pub fn add_byte(t: int, b: int) -> int {
+    let old = native_get(t + 8)
+    var r = t
+    if native_get(t) != 1 or old + 1 > native_get(t + 16) { r = grow_text(t, old + 1) }
+    native_set_byte(r + HEAD + old, b)
+    native_set(r + 8, old + 1)
+    return r
+}
+
+pub fn same_text(a: int, b: int) -> bool { return a == b or native_get(a + 8) == native_get(b + 8) and same(a + HEAD, b + HEAD, native_get(a + 8)) }
+
+pub fn compare_text(a: int, b: int) -> int {
+    let x = native_get(a + 8)
+    let y = native_get(b + 8)
+    for i in 0..min(x, y) {
+        let d = native_get_byte(a + HEAD + i) - native_get_byte(b + HEAD + i)
+        if d != 0 { return d }
+    }
+    return x - y
+}
+
+fn tail(p: int, left: int, k: int) -> bool { return left > k and native_get_byte(p + k) & 0xC0 == 0x80 }
+
+// Bytes de la letra que empieza en `p`, o 0 si no es UTF-8 válido.
+fn letter_size(p: int, left: int) -> int {
+    let c = native_get_byte(p)
+    if c < 0x80 { return 1 }
+    let next = if left > 1 { native_get_byte(p + 1) } else { 0 }
+    if c >= 0xC2 and c <= 0xDF and tail(p, left, 1) { return 2 }
+    if c & 0xF0 == 0xE0 and tail(p, left, 1) and tail(p, left, 2) and not (c == 0xE0 and next < 0xA0) and not (c == 0xED and next > 0x9F) { return 3 }
+    if c >= 0xF0 and c <= 0xF4 and tail(p, left, 1) and tail(p, left, 2) and tail(p, left, 3) and not (c == 0xF0 and next < 0x90) and not (c == 0xF4 and next > 0x8F) { return 4 }
+    return 0
+}
+
+// Lo que no sea UTF-8 se reemplaza por U+FFFD.
+pub fn clean(data: int, size: int) -> text {
+    var t = text_room(size)
+    var i = 0
+    while i < size {
+        let n = letter_size(data + i, size - i)
+        if n > 0 { t = add_bytes(t, data + i, n) } else { t = add_text(t, native_address("�")) }
+        i += max(n, 1)
+    }
+    return native_own(t)
+}
+
+pub fn letters(t: int) -> int {
+    let size = native_get(t + 8)
+    var n = 0
+    for i in 0..size { if native_get_byte(t + HEAD + i) & 0xC0 != 0x80 { n += 1 } }
+    return n
+}
+
+// Posición de `b` dentro de `a` desde `from`, o -1.
+pub fn find(a: int, b: int, from: int) -> int {
+    let size = native_get(b + 8)
+    let last = native_get(a + 8) - size
+    if size == 0 { return if from <= last { from } else { -1 } }
+    let first = native_get_byte(b + HEAD)
+    var i = from
+    while i <= last {
+        if native_get_byte(a + HEAD + i) == first and same(a + HEAD + i, b + HEAD, size) { return i }
+        i += 1
+    }
+    return -1
+}
+
+// El byte donde empieza la letra número `n`, o -1 si hay menos.
+fn letter(t: int, n: int) -> int {
+    if n < 0 { return -1 }
+    let size = native_get(t + 8)
+    var i = 0
+    for k in 0..n {
+        if i >= size { return -1 }
+        i += 1
+        while i < size and native_get_byte(t + HEAD + i) & 0xC0 == 0x80 { i += 1 }
+    }
+    return i
+}
+
+pub fn text_slice(t: text, from: int, to: int, at: text) -> text {
+    let p = native_address(t)
+    let a = letter(p, from)
+    let b = if from <= to { letter(p, to) } else { -1 }
+    if a < 0 or b < 0 { fail(at, "no se puede tomar de {from} a {to} en un texto de {letters(p)} letras") }
+    return native_own(new_text(p + HEAD + a, b - a))
+}
+
+fn inside(t: int, i: int) -> bool { return i < native_get(t + 8) and native_get_byte(t + HEAD + i) & 0xC0 == 0x80 }
+
+pub fn text_byte_slice(t: text, from: int, to: int, at: text) -> text {
+    let p = native_address(t)
+    let size = native_get(p + 8)
+    if from < 0 or from > to or to > size { fail(at, "no se puede tomar de {from} a {to} en un texto de {size} bytes") }
+    if inside(p, from) or inside(p, to) { fail(at, "de {from} a {to} se corta una letra por la mitad") }
+    return native_own(new_text(p + HEAD + from, to - from))
+}
+
+pub fn text_byte_index_of(t: text, mark: text) -> int? {
+    let i = find(native_address(t), native_address(mark), 0)
+    return if i < 0 { none } else { i }
+}
+
+pub fn text_index_of(t: text, mark: text) -> int? {
+    let p = native_address(t)
+    let end = find(p, native_address(mark), 0)
+    if end < 0 { return none }
+    var n = 0
+    for i in 0..end { if native_get_byte(p + HEAD + i) & 0xC0 != 0x80 { n += 1 } }
+    return n
+}
+
+fn code_size(c: int) -> int { return if c < 0x80 { 1 } elif c < 0xE0 { 2 } elif c < 0xF0 { 3 } else { 4 } }
+
+// El número de la letra que empieza en `p`.
+fn code_at(p: int) -> int {
+    let b = native_get_byte(p)
+    let size = code_size(b)
+    if size == 1 { return b }
+    var c = b & 0x7F >> size
+    for k in 1..size { c = c << 6 | native_get_byte(p + k) & 0x3F }
+    return c
+}
+
+fn add_code(t: int, c: int) -> int {
+    if c < 0x80 { return add_byte(t, c) }
+    if c < 0x800 { return add_byte(add_byte(t, 0xC0 | c >> 6), 0x80 | c & 0x3F) }
+    var r = t
+    if c < 0x10000 { r = add_byte(r, 0xE0 | c >> 12) } else { r = add_byte(add_byte(r, 0xF0 | c >> 18), 0x80 | c >> 12 & 0x3F) }
+    return add_byte(add_byte(r, 0x80 | c >> 6 & 0x3F), 0x80 | c & 0x3F)
+}
+
+// Mayúsculas y minúsculas de los alfabetos latino, griego y cirílico.
+fn change_case(c: int, up: bool) -> int {
+    if c < 0x80 {
+        if up { return if c >= 97 and c <= 122 { c - 32 } else { c } }
+        return if c >= 65 and c <= 90 { c + 32 } else { c }
+    }
+    if up and c >= 0xE0 and c <= 0xFE and c != 0xF7 { return c - 32 }
+    if not up and c >= 0xC0 and c <= 0xDE and c != 0xD7 { return c + 32 }
+    if c == 0xFF and up { return 0x178 }
+    if c == 0x178 and not up { return 0xFF }
+    // En estos tramos se alternan: mayúscula, minúscula, mayúscula...
+    let even = c >= 0x100 and c <= 0x137 and c != 0x130 and c != 0x131 or c >= 0x14A and c <= 0x177 or c >= 0x218 and c <= 0x21B or c >= 0x460 and c <= 0x481 or c >= 0x48A and c <= 0x4BF or c >= 0x4D0 and c <= 0x52F or c >= 0x1E00 and c <= 0x1E95 or c >= 0x1EA0 and c <= 0x1EFF
+    let odd = c >= 0x139 and c <= 0x148 or c >= 0x179 and c <= 0x17E
+    if even or odd {
+        let is_up = (c % 2 == 0) == even
+        return if is_up == up { c } elif up { c - 1 } else { c + 1 }
+    }
+    if up {
+        if c >= 0x3B1 and c <= 0x3C9 and c != 0x3C2 or c >= 0x430 and c <= 0x44F { return c - 32 }
+        if c >= 0x450 and c <= 0x45F { return c - 80 }
+        if c == 0x3C2 { return 0x3A3 }
+        if c == 0x3AC { return 0x386 }
+        if c >= 0x3AD and c <= 0x3AF { return c - 37 }
+        if c == 0x3CC { return 0x38C }
+        if c == 0x3CD or c == 0x3CE { return c - 63 }
+    } else {
+        if c >= 0x391 and c <= 0x3A9 and c != 0x3A2 or c >= 0x410 and c <= 0x42F { return c + 32 }
+        if c >= 0x400 and c <= 0x40F { return c + 80 }
+        if c == 0x386 { return 0x3AC }
+        if c >= 0x388 and c <= 0x38A { return c + 37 }
+        if c == 0x38C { return 0x3CC }
+        if c == 0x38E or c == 0x38F { return c + 63 }
+    }
+    return c
+}
+
+fn with_case(t: text, up: bool) -> text {
+    let p = native_address(t)
+    let size = native_get(p + 8)
+    var r = text_room(size)
+    var i = 0
+    while i < size {
+        let c = code_at(p + HEAD + i)
+        i += code_size(native_get_byte(p + HEAD + i))
+        // La `ß` se escribe SS en mayúsculas.
+        if up and c == 0xDF { r = add_byte(add_byte(r, 83), 83) } else { r = add_code(r, change_case(c, up)) }
+    }
+    return native_own(r)
+}
+
+pub fn text_upper(t: text) -> text { return with_case(t, true) }
+
+pub fn text_lower(t: text) -> text { return with_case(t, false) }
+
+pub fn text_contains(t: text, part: text) -> bool { return find(native_address(t), native_address(part), 0) >= 0 }
+
+pub fn text_starts_with(t: text, part: text) -> bool {
+    let a = native_address(t)
+    let b = native_address(part)
+    return native_get(a + 8) >= native_get(b + 8) and same(a + HEAD, b + HEAD, native_get(b + 8))
+}
+
+pub fn text_ends_with(t: text, part: text) -> bool {
+    let a = native_address(t)
+    let b = native_address(part)
+    let from = native_get(a + 8) - native_get(b + 8)
+    return from >= 0 and same(a + HEAD + from, b + HEAD, native_get(b + 8))
+}
+
+fn is_space(c: int) -> bool { return c == 32 or c >= 9 and c <= 13 }
+
+pub fn text_trim(t: text) -> text {
+    let p = native_address(t) + HEAD
+    let size = native_get(p - 16)
+    var a = 0
+    var b = size
+    while a < b and is_space(native_get_byte(p + a)) { a += 1 }
+    while b > a and is_space(native_get_byte(p + b - 1)) { b -= 1 }
+    if a == 0 and b == size { return t }
+    return native_own(new_text(p + a, b - a))
+}
+
+pub fn text_replace(t: text, old: text, new: text) -> text {
+    let p = native_address(t)
+    let mark = native_address(old)
+    let size = native_get(mark + 8)
+    var at = if size > 0 { find(p, mark, 0) } else { -1 }
+    if at < 0 { return t }
+    var r = text_room(native_get(p + 8))
+    var i = 0
+    while at >= 0 {
+        r = add_text(add_bytes(r, p + HEAD + i, at - i), native_address(new))
+        i = at + size
+        at = find(p, mark, i)
+    }
+    return native_own(add_bytes(r, p + HEAD + i, native_get(p + 8) - i))
+}
+
+pub fn text_split(t: text, by: text, at: text) -> list[text] {
+    if by == "" { fail(at, "`split` necesita un separador; para separar letras usa `.chars()`") }
+    let p = native_address(t)
+    let mark = native_address(by)
+    var out: list[text] = []
+    var i = 0
+    var end = find(p, mark, 0)
+    while end >= 0 {
+        out.push(native_own(new_text(p + HEAD + i, end - i)))
+        i = end + native_get(mark + 8)
+        end = find(p, mark, i)
+    }
+    out.push(native_own(new_text(p + HEAD + i, native_get(p + 8) - i)))
+    return out
+}
+
+pub fn text_chars(t: text) -> list[text] {
+    let p = native_address(t)
+    let size = native_get(p + 8)
+    var out: list[text] = []
+    var i = 0
+    while i < size {
+        let n = code_size(native_get_byte(p + HEAD + i))
+        out.push(native_own(new_text(p + HEAD + i, n)))
+        i += n
+    }
+    return out
+}
+
+pub fn text_codes(t: text) -> list[int] {
+    let p = native_address(t)
+    let size = native_get(p + 8)
+    var out: list[int] = []
+    var i = 0
+    while i < size {
+        out.push(code_at(p + HEAD + i))
+        i += code_size(native_get_byte(p + HEAD + i))
+    }
+    return out
+}
+
+pub fn text_bytes(t: text) -> list[int] {
+    let p = native_address(t)
+    var out: list[int] = []
+    for i in 0..native_get(p + 8) { out.push(native_get_byte(p + HEAD + i)) }
+    return out
+}
+
+pub fn list_join(all: list[text], between: text) -> text {
+    var r = text_room(0)
+    for i, t in all {
+        if i > 0 { r = add_text(r, native_address(between)) }
+        r = add_text(r, native_address(t))
+    }
+    return native_own(r)
+}
+
+pub fn list_to_text(codes: list[int], at: text) -> text {
+    var r = text_room(len(codes))
+    for c in codes {
+        if c < 0 or c > 0x10FFFF or c >= 0xD800 and c <= 0xDFFF { fail(at, "ninguna letra tiene el número {c}") }
+        r = add_code(r, c)
+    }
+    return native_own(r)
+}
+
+pub fn to_byte(n: int, at: text) -> byte {
+    if n < 0 or n > 255 { fail(at, "{n} no cabe en un `byte`, que va de 0 a 255") }
+    return byte(n)
+}
+
+// ---- Listas ----
+
+// `stride` es lo que ocupa cada valor, y `d` cómo es.
+pub fn new_list(room: int, stride: int) -> int {
+    let l = take(HEAD + room * stride)
+    native_set(l, 1)
+    native_set(l + 8, 0)
+    native_set(l + 16, room)
+    return l
+}
+
+pub fn free_list(l: int, stride: int, d: int) {
+    if native_get(d + 16) == 0 { for i in 0..native_get(l + 8) { drop(l + HEAD + i * stride, d) } }
+    give(l, HEAD + native_get(l + 16) * stride)
+}
+
+// Una lista igual que nadie más usa.
+pub fn own_list(l: int, stride: int, d: int) -> int {
+    let uses = native_get(l)
+    if uses == 1 { return l }
+    let size = native_get(l + 8)
+    let b = new_list(size, stride)
+    copy(b + HEAD, l + HEAD, size * stride)
+    native_set(b + 8, size)
+    if native_get(d + 16) == 0 { for i in 0..size { keep(b + HEAD + i * stride, d) } }
+    if uses > 0 { native_set(l, uses - 1) }
+    return b
+}
+
+// Agranda la lista en uno; el lugar nuevo queda por llenar.
+pub fn push(l: int, stride: int, d: int) -> int {
+    var b = l
+    if native_get(l) != 1 { b = own_list(l, stride, d) }
+    let size = native_get(b + 8)
+    let room = native_get(b + 16)
+    if size == room {
+        let more = if room > 0 { room * 2 } else { 4 }
+        b = resize(b, HEAD + room * stride, HEAD + more * stride)
+        native_set(b + 16, more)
+    }
+    native_set(b + 8, size + 1)
+    return b
+}
+
+pub fn insert(l: int, i: int, stride: int, d: int, at: text) -> int {
+    let size = native_get(l + 8)
+    if i < 0 or i > size { fail(at, "no se puede insertar en la posición {i} de una lista de largo {size}") }
+    let b = push(l, stride, d)
+    copy_back(b + HEAD + (i + 1) * stride, b + HEAD + i * stride, (size - i) * stride)
+    return b
+}
+
+// Saca un valor y lo deja en `out`.
+pub fn remove(l: int, i: int, stride: int, d: int, out: int, at: text) -> int {
+    let size = native_get(l + 8)
+    if i < 0 or i >= size { fail_index(at, i, size) }
+    let b = own_list(l, stride, d)
+    let p = b + HEAD + i * stride
+    copy(out, p, stride)
+    copy(p, p + stride, (size - 1 - i) * stride)
+    native_set(b + 8, size - 1)
+    return b
+}
+
+pub fn add_list(a: int, b: int, stride: int, d: int) -> int {
+    let more = native_get(b + 8)
+    if more == 0 { return a }
+    var l = own_list(a, stride, d)
+    let size = native_get(l + 8)
+    let room = native_get(l + 16)
+    if size + more > room {
+        let want = max(size + more, room * 2)
+        l = resize(l, HEAD + room * stride, HEAD + want * stride)
+        native_set(l + 16, want)
+    }
+    let to = l + HEAD + size * stride
+    copy(to, b + HEAD, more * stride)
+    if native_get(d + 16) == 0 { for i in 0..more { keep(to + i * stride, d) } }
+    native_set(l + 8, size + more)
+    return l
+}
+
+pub fn list_contains[T](l: list[T], v: T) -> bool {
+    for x in l { if x == v { return true } }
+    return false
+}
+
+pub fn list_slice[T](l: list[T], from: int, to: int, at: text) -> list[T] {
+    if from < 0 or to < from or to > len(l) { fail(at, "el tramo {from} a {to} no existe en una lista de largo {len(l)}") }
+    var out: list[T] = []
+    for i in from..to { out.push(l[i]) }
+    return out
+}
+
+// Si `b` va antes que `a`. Los `nan` van al final.
+fn is_after[T: order](a: T, b: T) -> bool { return b < a or a != a and b == b }
+
+pub fn list_sorted[T: order](l: list[T]) -> list[T] {
+    let n = len(l)
+    if n < 2 { return l }
+    var a = l
+    // Tramos cortos ordenados a mano, y después se van uniendo.
+    var from = 0
+    while from < n {
+        let end = min(from + 12, n)
+        for i in from + 1..end {
+            let v = a[i]
+            var k = i
+            while k > from and is_after(a[k - 1], v) {
+                a[k] = a[k - 1]
+                k -= 1
+            }
+            if k != i { a[k] = v }
+        }
+        from = end
+    }
+    var size = 12
+    while size < n {
+        var out: list[T] = []
+        var start = 0
+        while start < n {
+            let middle = min(start + size, n)
+            let end = min(start + size * 2, n)
+            var i = start
+            var k = middle
+            while i < middle and k < end {
+                if is_after(a[i], a[k]) {
+                    out.push(a[k])
+                    k += 1
+                } else {
+                    out.push(a[i])
+                    i += 1
+                }
+            }
+            while i < middle {
+                out.push(a[i])
+                i += 1
+            }
+            while k < end {
+                out.push(a[k])
+                k += 1
+            }
+            start = end
+        }
+        a = out
+        size = size * 2
+    }
+    return a
+}
+
+// ---- Diccionarios ----
+//
+// Recuerdan el orden en que se agregaron las claves. Los pares van uno tras otro
+// en `pares`; la tabla guarda la posición de cada uno más uno, o cero si está
+// libre. Cada par empieza con su número de dispersión, o cero si se quitó.
+
+pub fn new_dict(want: int, d: int) -> int {
+    var size = if want > 0 { 8 } else { 0 }
+    while size / 2 < want { size = size * 2 }
+    let m = take(48)
+    native_set(m, 1)
+    native_set(m + 8, 0)
+    native_set(m + 16, 0)
+    native_set(m + 24, size)
+    if size > 0 {
+        native_set(m + 32, take(size / 2 * native_get(d + 48)))
+        let table = take(size * 8)
+        native_set(m + 40, table)
+        for i in 0..size { native_set(table + i * 8, 0) }
+    }
+    return m
+}
+
+fn give_dict(m: int, d: int) {
+    let size = native_get(m + 24)
+    if size > 0 {
+        give(native_get(m + 32), size / 2 * native_get(d + 48))
+        give(native_get(m + 40), size * 8)
+    }
+    give(m, 48)
+}
+
+pub fn free_dict(m: int, d: int) {
+    let k = native_get(d + 24)
+    let v = native_get(d + 32)
+    if native_get(k + 16) == 0 or native_get(v + 16) == 0 {
+        var p = native_get(m + 32)
+        for i in 0..native_get(m + 16) {
+            if native_get(p) != 0 {
+                drop(p + 8, k)
+                drop(p + native_get(d + 40), v)
+            }
+            p += native_get(d + 48)
+        }
+    }
+    give_dict(m, d)
+}
+
+fn hash_key(key: int, d: int) -> int { return hash(state(SEED), key, d) | 1 }
+
+// Dónde está el par de una clave, o 0.
+fn find_pair(m: int, key: int, number: int, d: int) -> int {
+    if native_get(m + 8) == 0 { return 0 }
+    let mask = native_get(m + 24) - 1
+    let table = native_get(m + 40)
+    let pairs = native_get(m + 32)
+    let stride = native_get(d + 48)
+    let of = native_get(d + 24)
+    let kind = native_get(of)
+    var s = native_ushr(number, 1) & mask
+    while true {
+        let i = native_get(table + s * 8)
+        if i == 0 { return 0 }
+        let p = pairs + (i - 1) * stride
+        if native_get(p) == number {
+            if kind == 0 {
+                if native_get(p + 8) == native_get(key) { return p }
+            } elif kind == 5 {
+                if same_text(native_get(p + 8), native_get(key)) { return p }
+            } elif equal(p + 8, key, of) { return p }
+        }
+        s = s + 1 & mask
+    }
+    return 0
+}
+
+// Dónde está el valor de una clave, o 0.
+pub fn dict_find(m: int, key: int, d: int) -> int {
+    if native_get(m + 8) == 0 { return 0 }
+    let p = find_pair(m, key, hash_key(key, native_get(d + 24)), d)
+    return if p == 0 { 0 } else { p + native_get(d + 40) }
+}
+
+// Agrega un par que no está, con lugar ya reservado, y dice dónde quedó.
+fn add_pair(m: int, number: int, d: int) -> int {
+    let mask = native_get(m + 24) - 1
+    let table = native_get(m + 40)
+    var s = native_ushr(number, 1) & mask
+    while native_get(table + s * 8) != 0 { s = s + 1 & mask }
+    let used = native_get(m + 16)
+    native_set(table + s * 8, used + 1)
+    native_set(m + 16, used + 1)
+    native_set(m + 8, native_get(m + 8) + 1)
+    let p = native_get(m + 32) + used * native_get(d + 48)
+    native_set(p, number)
+    return p
+}
+
+// Pasa los pares a un diccionario nuevo.
+fn rebuild(m: int, want: int, d: int) -> int {
+    let r = new_dict(want, d)
+    let stride = native_get(d + 48)
+    var p = native_get(m + 32)
+    for i in 0..native_get(m + 16) {
+        if native_get(p) != 0 { copy(add_pair(r, native_get(p), d) + 8, p + 8, stride - 8) }
+        p += stride
+    }
+    return r
+}
+
+pub fn own_dict(m: int, d: int) -> int {
+    let uses = native_get(m)
+    if uses == 1 { return m }
+    let r = rebuild(m, native_get(m + 8), d)
+    keep_pairs(r, d)
+    if uses > 0 { native_set(m, uses - 1) }
+    return r
+}
+
+fn keep_pairs(m: int, d: int) {
+    let k = native_get(d + 24)
+    let v = native_get(d + 32)
+    if native_get(k + 16) != 0 and native_get(v + 16) != 0 { return }
+    var p = native_get(m + 32)
+    for i in 0..native_get(m + 16) {
+        if native_get(p) != 0 {
+            keep(p + 8, k)
+            keep(p + native_get(d + 40), v)
+        }
+        p += native_get(d + 48)
+    }
+}
+
+// Guarda un par, cuya clave y valor pasan a ser del diccionario.
+pub fn dict_put(dict: int, key: int, value: int, d: int) -> int {
+    var m = own_dict(dict, d)
+    let of = native_get(d + 24)
+    let to = native_get(d + 32)
+    let number = hash_key(key, of)
+    let size = native_get(d + 48) - native_get(d + 40)
+    let old = find_pair(m, key, number, d)
+    if old != 0 {
+        let p = old + native_get(d + 40)
+        drop(key, of)
+        drop(p, to)
+        copy(p, value, size)
+        return m
+    }
+    if native_get(m + 16) == native_get(m + 24) / 2 {
+        let n = native_get(m + 8)
+        let r = rebuild(m, if n < 4 { 4 } else { n + n / 2 }, d)
+        give_dict(m, d)
+        m = r
+    }
+    let p = add_pair(m, number, d)
+    copy(p + 8, key, native_get(d + 40) - 8)
+    copy(p + native_get(d + 40), value, size)
+    return m
+}
+
+// Un valor que se va a cambiar en su lugar; la clave tiene que existir.
+pub fn dict_at(m: int, key: int, d: int, at: text) -> int {
+    let p = dict_find(m, key, d)
+    if p == 0 {
+        let shown = native_own(show(text_room(16), key, native_get(d + 24)))
+        fail(at, "la clave {shown} no existe en el diccionario")
+    }
+    return p
+}
+
+// Quita un par y deja su valor en `out`. Dice si estaba.
+pub fn dict_remove(m: int, key: int, d: int, out: int) -> bool {
+    if native_get(m + 8) == 0 { return false }
+    let p = find_pair(m, key, hash_key(key, native_get(d + 24)), d)
+    if p == 0 { return false }
+    copy(out, p + native_get(d + 40), native_get(d + 48) - native_get(d + 40))
+    drop(p + 8, native_get(d + 24))
+    native_set(p, 0)
+    native_set(m + 8, native_get(m + 8) - 1)
+    return true
+}
+
+pub fn dict_keys[K: key, V](m: dict[K, V]) -> list[K] {
+    var out: list[K] = []
+    for k, v in m { out.push(k) }
+    return out
+}
+
+pub fn dict_values[K: key, V](m: dict[K, V]) -> list[V] {
+    var out: list[V] = []
+    for k, v in m { out.push(v) }
+    return out
+}
+
+// ---- Cualquier valor ----
+//
+// `d` describe un tipo: su clase, cuánto ocupa, si es simple y de qué está hecho.
+// `p` es dónde está el valor.
+
+let INT = 0
+let FLOAT = 1
+let SINGLE = 2
+let BYTE = 3
+let BOOL = 4
+let TEXT = 5
+let ERROR = 6
+let LIST = 9
+let ARRAY = 10
+let DICT = 11
+let INTERFACE = 12
+let BOXED = 13
+let OPT = 14
+let RESULT = 15
+let STRUCT = 16
+let ENUM = 17
+let FN = 18
+
+// Anota otro uso de un valor.
+pub fn keep(p: int, d: int) {
+    if native_get(d + 16) != 0 { return }
+    let kind = native_get(d)
+    if kind < OPT and kind != ARRAY or kind == FN {
+        let o = native_get(p)
+        if o == 0 { return }
+        let uses = native_get(o)
+        if uses > 0 { native_set(o, uses + 1) }
+    } elif kind == STRUCT { keep_fields(p, d + 48, native_get(d + 40)) } elif kind == ENUM {
+        let case = native_get(d + 40 + native_get(p) * 8)
+        keep_fields(p, case + 16, native_get(case + 8))
+    } elif kind == OPT {
+        if native_get_byte(p) != 0 { keep(p + 8, native_get(d + 24)) }
+    } elif kind == RESULT {
+        if native_get_byte(p) != 0 { keep(p + 8, native_get(d + 24)) } else {
+            let o = native_get(p + 8)
+            if native_get(o) > 0 { native_set(o, native_get(o) + 1) }
+        }
+    } elif kind == ARRAY { for i in 0..native_get(d + 32) { keep(p + i * native_get(d + 40), native_get(d + 24)) } }
+}
+
+fn keep_fields(p: int, fields: int, n: int) { for i in 0..n { keep(p + native_get(fields + i * 24), native_get(fields + i * 24 + 8)) } }
+
+// Suelta un valor.
+pub fn drop(p: int, d: int) {
+    if native_get(d + 16) != 0 { return }
+    let kind = native_get(d)
+    if kind < OPT and kind != ARRAY or kind == FN {
+        let o = native_get(p)
+        if o == 0 { return }
+        let uses = native_get(o)
+        if uses == 1 { free(o, d) } elif uses > 0 { native_set(o, uses - 1) }
+    } elif kind == STRUCT { drop_fields(p, d + 48, native_get(d + 40)) } elif kind == ENUM {
+        let case = native_get(d + 40 + native_get(p) * 8)
+        drop_fields(p, case + 16, native_get(case + 8))
+    } elif kind == OPT {
+        if native_get_byte(p) != 0 { drop(p + 8, native_get(d + 24)) }
+    } elif kind == RESULT {
+        if native_get_byte(p) != 0 { drop(p + 8, native_get(d + 24)) } else { release_error(native_get(p + 8)) }
+    } elif kind == ARRAY { for i in 0..native_get(d + 32) { drop(p + i * native_get(d + 40), native_get(d + 24)) } }
+}
+
+fn drop_fields(p: int, fields: int, n: int) { for i in 0..n { drop(p + native_get(fields + i * 24), native_get(fields + i * 24 + 8)) } }
+
+// Libera un objeto que ya nadie usa.
+pub fn free(o: int, d: int) {
+    let kind = native_get(d)
+    if kind == TEXT { free_text(o) } elif kind == LIST { free_list(o, native_get(d + 32), native_get(d + 24)) } elif kind == BOXED {
+        let of = native_get(d + 24)
+        drop(o + 8, of)
+        give(o, 8 + native_get(of + 8))
+    } elif kind == DICT { free_dict(o, d) } elif kind == ERROR { free_error(o) } elif kind == INTERFACE { free_object(o) } elif kind == FN { free_function(o) }
+}
+
+fn free_object(o: int) {
+    let d = native_get(native_get(o + 8))
+    drop(o + 16, d)
+    give(o, 16 + native_get(d + 8))
+}
+
+// La que entrega valores de a uno sabe qué tiene que soltar: se la llama sin decir
+// dónde dejar el valor.
+fn free_function(o: int) {
+    let d = native_get(o + 16)
+    let kind = native_get(o + 24)
+    if kind == 1 { native_call(native_get(o + 8), 0, o) } elif kind == 2 { leave_job(native_get(o + 32)) } elif kind == 3 { leave_channel(native_get(o + 32)) } else { drop_fields(o, d + 48, native_get(d + 40)) }
+    give(o, native_get(d + 8))
+}
+
+pub fn new_error(t: int, object: int) -> int {
+    let e = take(HEAD)
+    native_set(e, 1)
+    native_set(e + 8, t)
+    native_set(e + 16, object)
+    return e
+}
+
+fn free_error(e: int) {
+    release_text(native_get(e + 8))
+    let o = native_get(e + 16)
+    if o != 0 {
+        let uses = native_get(o)
+        if uses == 1 { free_object(o) } else { native_set(o, uses - 1) }
+    }
+    give(e, HEAD)
+}
+
+pub fn release_error(e: int) {
+    let n = native_get(e)
+    if n == 1 { free_error(e) } elif n > 0 { native_set(e, n - 1) }
+}
+
+// Deja en `p` un valor aparte que nadie más usa, y dice dónde está su interior.
+pub fn own_box(p: int, d: int) -> int {
+    let of = native_get(d + 24)
+    let size = native_get(of + 8)
+    let o = native_get(p)
+    if o != 0 and native_get(o) == 1 { return o + 8 }
+    let b = take(8 + size)
+    native_set(b, 1)
+    if o == 0 { for i in 0..size / 8 { native_set(b + 8 + i * 8, 0) } } else {
+        copy(b + 8, o + 8, size)
+        keep(b + 8, of)
+        native_set(o, native_get(o) - 1)
+    }
+    native_set(p, b)
+    return b + 8
+}
+
+pub fn own_object(o: int) -> int {
+    if native_get(o) == 1 { return o }
+    let d = native_get(native_get(o + 8))
+    let size = 16 + native_get(d + 8)
+    let b = take(size)
+    copy(b, o, size)
+    native_set(b, 1)
+    keep(b + 16, d)
+    native_set(o, native_get(o) - 1)
+    return b
+}
+
+pub fn equal(a: int, b: int, d: int) -> bool {
+    let kind = native_get(d)
+    if kind == INT or kind == 7 { return native_get(a) == native_get(b) }
+    if kind == FLOAT { return native_get_float(a) == native_get_float(b) }
+    if kind == SINGLE { return native_get_single(a) == native_get_single(b) }
+    if kind == BYTE or kind == BOOL { return native_get_byte(a) == native_get_byte(b) }
+    if kind == TEXT { return same_text(native_get(a), native_get(b)) }
+    if kind == STRUCT { return equal_fields(a, b, d + 48, native_get(d + 40)) }
+    if kind == ENUM {
+        if native_get(a) != native_get(b) { return false }
+        let case = native_get(d + 40 + native_get(a) * 8)
+        return equal_fields(a, b, case + 16, native_get(case + 8))
+    }
+    if kind == OPT {
+        if native_get_byte(a) != native_get_byte(b) { return false }
+        return native_get_byte(a) == 0 or equal(a + 8, b + 8, native_get(d + 24))
+    }
+    if kind == RESULT {
+        if native_get_byte(a) != native_get_byte(b) { return false }
+        if native_get_byte(a) != 0 { return equal(a + 8, b + 8, native_get(d + 24)) }
+        return same_text(native_get(native_get(a + 8) + 8), native_get(native_get(b + 8) + 8))
+    }
+    if kind == ARRAY {
+        for i in 0..native_get(d + 32) { if not equal(a + i * native_get(d + 40), b + i * native_get(d + 40), native_get(d + 24)) { return false } }
+        return true
+    }
+    if kind == 8 { return true }
+    let x = native_get(a)
+    let y = native_get(b)
+    if x == y { return true }
+    if kind == FN or x == 0 or y == 0 { return false }
+    if kind == ERROR { return same_text(native_get(x + 8), native_get(y + 8)) }
+    if kind == BOXED { return equal(x + 8, y + 8, native_get(d + 24)) }
+    if kind == INTERFACE {
+        let of = native_get(native_get(x + 8))
+        return of == native_get(native_get(y + 8)) and equal(x + 16, y + 16, of)
+    }
+    if native_get(x + 8) != native_get(y + 8) { return false }
+    if kind == LIST {
+        let stride = native_get(d + 32)
+        for i in 0..native_get(x + 8) { if not equal(x + HEAD + i * stride, y + HEAD + i * stride, native_get(d + 24)) { return false } }
+        return true
+    }
+    // Dos diccionarios son iguales si tienen los mismos pares, en cualquier orden.
+    var p = native_get(x + 32)
+    for i in 0..native_get(x + 16) {
+        if native_get(p) != 0 {
+            let q = find_pair(y, p + 8, native_get(p), d)
+            if q == 0 or not equal(p + native_get(d + 40), q + native_get(d + 40), native_get(d + 32)) { return false }
+        }
+        p += native_get(d + 48)
+    }
+    return true
+}
+
+fn equal_fields(a: int, b: int, fields: int, n: int) -> bool {
+    for i in 0..n {
+        let at = native_get(fields + i * 24)
+        if not equal(a + at, b + at, native_get(fields + i * 24 + 8)) { return false }
+    }
+    return true
+}
+
+fn mix(h: int, v: int) -> int {
+    let n = (h ^ v) * -7046029254386353131
+    return n ^ native_ushr(n, 32)
+}
+
+fn hash_text(h: int, t: int) -> int {
+    let size = native_get(t + 8)
+    var out = h
+    var i = 0
+    while i + 8 <= size {
+        out = mix(out, native_get(t + HEAD + i))
+        i += 8
+    }
+    var part = 0
+    while i < size {
+        part = part << 8 | native_get_byte(t + HEAD + i)
+        i += 1
+    }
+    return mix(mix(out, part), size)
+}
+
+fn hash(h: int, p: int, d: int) -> int {
+    let kind = native_get(d)
+    if kind == TEXT { return hash_text(h, native_get(p)) }
+    if kind == INT { return mix(h, native_get(p)) }
+    if kind == BYTE or kind == BOOL { return mix(h, native_get_byte(p)) }
+    if kind == STRUCT { return hash_fields(h, p, d + 48, native_get(d + 40)) }
+    if kind == ENUM {
+        let case = native_get(d + 40 + native_get(p) * 8)
+        return hash_fields(mix(h, native_get(p)), p, case + 16, native_get(case + 8))
+    }
+    if kind == OPT { return if native_get_byte(p) != 0 { hash(mix(h, 1), p + 8, native_get(d + 24)) } else { mix(h, 0) } }
+    if kind == BOXED { return if native_get(p) != 0 { hash(mix(h, 1), native_get(p) + 8, native_get(d + 24)) } else { mix(h, 0) } }
+    var out = h
+    if kind == LIST {
+        let l = native_get(p)
+        for i in 0..native_get(l + 8) { out = hash(out, l + HEAD + i * native_get(d + 32), native_get(d + 24)) }
+        return mix(out, native_get(l + 8))
+    }
+    if kind == ARRAY { for i in 0..native_get(d + 32) { out = hash(out, p + i * native_get(d + 40), native_get(d + 24)) } }
+    return out
+}
+
+fn hash_fields(h: int, p: int, fields: int, n: int) -> int {
+    var out = h
+    for i in 0..n { out = hash(out, p + native_get(fields + i * 24), native_get(fields + i * 24 + 8)) }
+    return out
+}
+
+// ---- Mostrar ----
+
+fn say(t: int, s: text) -> int { return add_text(t, native_address(s)) }
+
+// Agrega un valor al final de `t`, como lo muestra `print`.
+pub fn show(t: int, p: int, d: int) -> int {
+    let kind = native_get(d)
+    if kind == INT { return show_int(t, native_get(p)) }
+    if kind == FLOAT { return show_float(t, native_get_float(p)) }
+    if kind == SINGLE { return show_single(t, native_get_single(p)) }
+    if kind == BYTE { return show_int(t, native_get_byte(p)) }
+    if kind == BOOL { return say(t, if native_get_byte(p) != 0 { "true" } else { "false" }) }
+    if kind == TEXT { return show_quoted(t, native_get(p)) }
+    if kind == ERROR { return say(show_quoted(say(t, "Error("), native_get(native_get(p) + 8)), ")") }
+    if kind == 7 { return say(t, "pointer") }
+    if kind == 8 { return say(t, "none") }
+    if kind == FN { return say(t, "fn") }
+    if kind == STRUCT { return say(show_fields(add_text(t, native_get(d + 24)), p, d + 48, native_get(d + 40)), ")") }
+    if kind == ENUM {
+        let case = native_get(d + 40 + native_get(p) * 8)
+        let out = add_text(t, native_get(case))
+        return if native_get(case + 8) == 0 { out } else { say(show_fields(out, p, case + 16, native_get(case + 8)), ")") }
+    }
+    if kind == OPT { return if native_get_byte(p) != 0 { show(t, p + 8, native_get(d + 24)) } else { say(t, "none") } }
+    if kind == RESULT { return if native_get_byte(p) != 0 { show(t, p + 8, native_get(d + 24)) } else { say(show_quoted(say(t, "Error("), native_get(native_get(p + 8) + 8)), ")") } }
+    let o = native_get(p)
+    if kind == BOXED { return if o != 0 { show(t, o + 8, native_get(d + 24)) } else { say(t, "none") } }
+    if kind == INTERFACE { return show(t, o + 16, native_get(native_get(o + 8))) }
+    var out = say(t, "[")
+    if kind == LIST {
+        for i in 0..native_get(o + 8) {
+            if i > 0 { out = say(out, ", ") }
+            out = show(out, o + HEAD + i * native_get(d + 32), native_get(d + 24))
+        }
+    } elif kind == ARRAY {
+        for i in 0..native_get(d + 32) {
+            if i > 0 { out = say(out, ", ") }
+            out = show(out, p + i * native_get(d + 40), native_get(d + 24))
+        }
+    } else {
+        var pair = native_get(o + 32)
+        var first = true
+        for i in 0..native_get(o + 16) {
+            if native_get(pair) != 0 {
+                if not first { out = say(out, ", ") }
+                first = false
+                out = say(show(out, pair + 8, native_get(d + 24)), ": ")
+                out = show(out, pair + native_get(d + 40), native_get(d + 32))
+            }
+            pair += native_get(d + 48)
+        }
+    }
+    return say(out, "]")
+}
+
+fn show_fields(t: int, p: int, fields: int, n: int) -> int {
+    var out = t
+    for i in 0..n {
+        out = add_text(out, native_get(fields + i * 24 + 16))
+        out = show(out, p + native_get(fields + i * 24), native_get(fields + i * 24 + 8))
+    }
+    return out
+}
+
+// Un texto dentro de una lista o ficha se muestra entre comillas.
+fn show_quoted(t: int, s: int) -> int {
+    var out = add_byte(t, 34)
+    for i in 0..native_get(s + 8) {
+        let c = native_get_byte(s + HEAD + i)
+        if c == 10 { out = say(out, "\\n") } elif c == 9 { out = say(out, "\\t") } elif c == 13 { out = say(out, "\\r") } else {
+            if c == 34 or c == 92 { out = add_byte(out, 92) }
+            out = add_byte(out, c)
+        }
+    }
+    return add_byte(out, 34)
+}
+
+pub fn show_bool(t: int, v: bool) -> int { return say(t, if v { "true" } else { "false" }) }
+
+pub fn show_int(t: int, v: int) -> int {
+    // El menor `int` no tiene opuesto: se cuenta desde abajo.
+    var size = if v < 0 { 2 } else { 1 }
+    var n = v / 10
+    while n != 0 {
+        size += 1
+        n = n / 10
+    }
+    let old = native_get(t + 8)
+    var r = t
+    if native_get(t) != 1 or old + size > native_get(t + 16) { r = grow_text(t, old + size) }
+    native_set(r + 8, old + size)
+    var p = r + HEAD + old + size
+    n = v
+    while true {
+        let d = n % 10
+        p -= 1
+        native_set_byte(p, 48 + if d < 0 { -d } else { d })
+        n = n / 10
+        if n == 0 { break }
+    }
+    if v < 0 { native_set_byte(r + HEAD + old, 45) }
+    return r
+}
+
+let POWERS = [1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22]
+
+// La escritura más corta que vuelve a dar el mismo número.
+pub fn show_float(t: int, v: float) -> int {
+    let bits = native_bits(v)
+    if v != v { return say(t, "nan") }
+    let out = if bits < 0 { say(t, "-") } else { t }
+    let x = if bits < 0 { -v } else { v }
+    if x == 0 { return say(out, "0.0") }
+    if x - x != 0 { return say(out, "inf") }
+    // Casi siempre alcanza con correr la coma unos lugares.
+    if x >= 1e-5 and x < 1e15 {
+        for k in 0..20 {
+            let y = x * POWERS[k]
+            if y >= 1e15 { break }
+            if native_floor(y) == y and y / POWERS[k] == x { return show_digits(out, native_to_int(y), k, 15) }
+        }
+    }
+    let e = native_ushr(bits & 0x7FF0000000000000, 52)
+    let m = bits & 0xFFFFFFFFFFFFF
+    return show_exact(out, if e == 0 { m } else { m | 0x10000000000000 }, max(e, 1) - 1075, e > 1 and m == 0, 15, 17)
+}
+
+pub fn show_single(t: int, v: float) -> int {
+    if v != v { return say(t, "nan") }
+    let bits = native_bits(v)
+    let out = if bits < 0 { say(t, "-") } else { t }
+    let x = if bits < 0 { -v } else { v }
+    if x == 0 { return say(out, "0.0") }
+    if x - x != 0 { return say(out, "inf") }
+    let e = native_ushr(bits & 0x7FF0000000000000, 52) - 1023
+    let m = (bits & 0xFFFFFFFFFFFFF | 0x10000000000000) >> 29
+    // Los más chicos tienen menos cifras.
+    let lost = if e < -126 { -126 - e } else { 0 }
+    return show_exact(out, m >> lost, e - 23 + lost, lost == 0 and m == 0x800000 and e > -126, 6, 9)
+}
+
+// Escribe `n` con `k` decimales. `digits` son las cifras con que se probó: un
+// número con más cifras enteras se escribe con exponente.
+fn show_digits(t: int, number: int, decimals: int, digits: int) -> int {
+    var n = number
+    var k = decimals
+    while n % 10 == 0 and n != 0 and k > -400 {
+        n = n / 10
+        k -= 1
+    }
+    let all = native_own(show_int(text_room(20), n))
+    let p = native_address(all) + HEAD
+    let size = native_get(p - 16)
+    // Cuántas cifras van antes de la coma.
+    let whole = size - k
+    if whole - 1 < -4 or whole - 1 >= digits {
+        var out = add_bytes(t, p, 1)
+        if size > 1 { out = add_bytes(say(out, "."), p + 1, size - 1) }
+        let e = whole - 1
+        out = say(out, if e < 0 { "e-" } else { "e+" })
+        let big = if e < 0 { -e } else { e }
+        if big < 10 { out = say(out, "0") }
+        return show_int(out, big)
+    }
+    if whole <= 0 {
+        var out = say(t, "0.")
+        for i in 0..-whole { out = add_byte(out, 48) }
+        return add_bytes(out, p, size)
+    }
+    if whole >= size {
+        var out = add_bytes(t, p, size)
+        for i in size..whole { out = add_byte(out, 48) }
+        return say(out, ".0")
+    }
+    return add_bytes(say(add_bytes(t, p, whole), "."), p + whole, size - whole)
+}
+
+// Las cifras de `m * 2^e` exactas, y cuántas van antes de la coma. Cada parte de
+// la cuenta lleva nueve.
+fn expand(m: int, e: int) -> (list[int], int) {
+    var parts = [m % 1000000000, m / 1000000000 % 1000000000, m / 1000000000000000000]
+    var left = if e < 0 { -e } else { e }
+    let base = if e < 0 { 5 } else { 2 }
+    let step = if e < 0 { 13 } else { 30 }
+    while left > 0 {
+        let n = min(left, step)
+        var by = 1
+        for i in 0..n { by = by * base }
+        var carry = 0
+        for i in 0..len(parts) {
+            let x = parts[i] * by + carry
+            parts[i] = x % 1000000000
+            carry = x / 1000000000
+        }
+        while carry > 0 {
+            parts.push(carry % 1000000000)
+            carry = carry / 1000000000
+        }
+        left -= n
+    }
+    var out: list[int] = []
+    for i in len(parts) - 1..=0 step -1 {
+        var unit = 100000000
+        for k in 0..9 {
+            let d = parts[i] / unit % 10
+            if len(out) > 0 or d != 0 { out.push(d) }
+            unit = unit / 10
+        }
+    }
+    return (out, if e < 0 { len(out) + e } else { len(out) })
+}
+
+// Compara dos números escritos como los de `expand`.
+fn compare_digits(a: list[int], at: int, b: list[int], bt: int) -> int {
+    if at != bt { return at - bt }
+    for i in 0..max(len(a), len(b)) {
+        let x = if i < len(a) { a[i] } else { 0 }
+        let y = if i < len(b) { b[i] } else { 0 }
+        if x != y { return x - y }
+    }
+    return 0
+}
+
+// Prueba con `from` cifras, y con más, hasta que vuelva a dar el mismo número.
+fn show_exact(t: int, m: int, e: int, edge: bool, from: int, to: int) -> int {
+    let (all, point) = expand(m * 4, e - 2)
+    let (low, low_at) = expand(if edge { m * 4 - 1 } else { m * 4 - 2 }, e - 2)
+    let (high, high_at) = expand(m * 4 + 2, e - 2)
+    for size in from..=to {
+        var digits = all.slice(0, min(size, len(all)))
+        var at = point
+        if size < len(all) {
+            // Se redondea; si queda justo en el medio, a la cifra par.
+            var up = all[size] > 5
+            if all[size] == 5 {
+                up = digits[size - 1] % 2 == 1
+                for i in size + 1..len(all) { if all[i] != 0 { up = true } }
+            }
+            if up {
+                var i = size - 1
+                while i >= 0 and digits[i] == 9 {
+                    digits[i] = 0
+                    i -= 1
+                }
+                if i < 0 {
+                    digits.insert(0, 1)
+                    at += 1
+                } else { digits[i] = digits[i] + 1 }
+            }
+        }
+        let a = compare_digits(digits, at, low, low_at)
+        let b = compare_digits(digits, at, high, high_at)
+        if size == to or a > 0 and b < 0 or m % 2 == 0 and (a == 0 or b == 0) {
+            var n = 0
+            var count = 0
+            for d in digits {
+                if count == 18 { break }
+                n = n * 10 + d
+                count += 1
+            }
+            return show_digits(t, n, count - at, size)
+        }
+    }
+    return t
+}
+
+// ---- Leer números ----
+
+pub fn to_int(t: text) -> int? {
+    let clean = text_trim(t)
+    let p = native_address(clean) + HEAD
+    let size = native_get(p - 16)
+    let negative = size > 0 and native_get_byte(p) == 45
+    var i = if size > 0 and (negative or native_get_byte(p) == 43) { 1 } else { 0 }
+    if i >= size { return none }
+    // Hacia abajo, porque el menor está más lejos que el mayor.
+    var v = 0
+    while i < size {
+        let d = native_get_byte(p + i) - 48
+        if d < 0 or d > 9 or v < -922337203685477580 { return none }
+        let next = v * 10 - d
+        if next > 0 { return none }
+        v = next
+        i += 1
+    }
+    if negative { return v }
+    return if v == 1 << 63 { none } else { -v }
+}
+
+pub fn float_to_int(v: float) -> int? {
+    if not (v >= -9223372036854775808.0 and v < 9223372036854775808.0) { return none }
+    return native_to_int(v)
+}
+
+pub fn to_float(t: text) -> float? {
+    let clean = text_trim(t)
+    let p = native_address(clean) + HEAD
+    let size = native_get(p - 16)
+    var i = 0
+    let negative = size > 0 and native_get_byte(p) == 45
+    if size > 0 and (negative or native_get_byte(p) == 43) { i = 1 }
+    var digits: list[int] = []
+    var point = 0
+    var seen = false
+    var dot = false
+    while i < size {
+        let c = native_get_byte(p + i)
+        if c == 46 and not dot { dot = true } elif c >= 48 and c <= 57 {
+            seen = true
+            if c != 48 or len(digits) > 0 {
+                digits.push(c - 48)
+                if not dot { point += 1 }
+            } elif dot { point -= 1 }
+        } else { break }
+        i += 1
+    }
+    if not seen { return none }
+    if i < size {
+        let c = native_get_byte(p + i)
+        if c != 101 and c != 69 { return none }
+        i += 1
+        let less = i < size and native_get_byte(p + i) == 45
+        if i < size and (less or native_get_byte(p + i) == 43) { i += 1 }
+        if i >= size { return none }
+        var e = 0
+        while i < size {
+            let c = native_get_byte(p + i) - 48
+            if c < 0 or c > 9 { return none }
+            if e < 100000 { e = e * 10 + c }
+            i += 1
+        }
+        point += if less { -e } else { e }
+    }
+    while len(digits) > 0 and digits[len(digits) - 1] == 0 { digits.pop() }
+    let v = read_digits(digits, point)
+    if v - v != 0 { return none }
+    return if negative { -v } else { v }
+}
+
+// El número más cercano a `0,cifras * 10^point`.
+fn read_digits(digits: list[int], point: int) -> float {
+    let size = len(digits)
+    if size == 0 or point < -330 { return 0.0 }
+    if point > 310 { return 1.0 / 0.0 }
+    var n = 0
+    for i in 0..min(size, 18) { n = n * 10 + digits[i] }
+    let e = point - min(size, 18)
+    var v = native_to_float(n)
+    // Hasta aquí las cuentas son exactas, y una sola se redondea.
+    if size <= 15 and e >= -22 and e <= 22 { return if e < 0 { v / POWERS[-e] } else { v * POWERS[e] } }
+    var left = e
+    while left >= 22 {
+        v = v * 1e22
+        left -= 22
+    }
+    while left <= -22 {
+        v = v / 1e22
+        left += 22
+    }
+    v = if left < 0 { v / POWERS[-left] } else { v * POWERS[left] }
+    if v - v != 0 { v = 1.7976931348623157e308 }
+    // Está cerca: se corrige comparando con la mitad de camino a sus vecinos.
+    var bits = native_bits(v)
+    for i in 0..64 {
+        let high = bits >> 52
+        let part = bits & 0xFFFFFFFFFFFFF
+        let m = if high == 0 { part } else { part | 0x10000000000000 }
+        let down = max(high, 1) - 1075
+        let (up, up_at) = expand(m * 2 + 1, down - 1)
+        let above = compare_digits(digits, point, up, up_at)
+        if above > 0 or above == 0 and m % 2 == 1 {
+            bits += 1
+            if bits == 0x7FF0000000000000 { break }
+            continue
+        }
+        if bits == 0 { break }
+        let edge = part == 0 and high > 1
+        let (low, low_at) = expand(if edge { m * 4 - 1 } else { m * 2 - 1 }, if edge { down - 2 } else { down - 1 })
+        let below = compare_digits(digits, point, low, low_at)
+        if below < 0 or below == 0 and m % 2 == 1 {
+            bits -= 1
+            continue
+        }
+        break
+    }
+    return native_from_bits(bits)
+}
+
+// ---- Archivos ----
+
+// Una ruta terminada en cero, como la pide el sistema.
+pub fn path_of(path: text) -> int {
+    let p = native_address(path)
+    return add_byte(new_text(p + HEAD, native_get(p + 8)), 0)
+}
+
+fn has_zero(path: text) -> bool {
+    let p = native_address(path)
+    for i in 0..native_get(p + 8) { if native_get_byte(p + HEAD + i) == 0 { return true } }
+    return false
+}
+
+pub fn open(path: text, how: int) -> int {
+    if has_zero(path) { return -2 }
+    let p = path_of(path)
+    var f = -4
+    while f == -4 { f = native_system(2, p + HEAD, how, 438, 0, 0, 0) }
+    release_text(p)
+    return f
+}
+
+pub fn close(f: int) { native_system(3, f, 0, 0, 0, 0, 0) }
+
+pub fn reason(code: int) -> text {
+    return match -code {
+        2: "no existe"
+        13, 1: "no hay permiso para usarlo"
+        21: "es una carpeta"
+        28: "no queda espacio en el disco"
+        20: "la ruta pasa por algo que no es una carpeta"
+        5: "el disco no responde"
+        24: "hay demasiados archivos abiertos"
+        30: "el disco es de solo lectura"
+        36: "el nombre es demasiado largo"
+        else: "el sistema respondió con el error {-code}"
+    }
+}
+
+pub fn read_all(path: text) -> int or Error {
+    let f = open(path, 0x80000)
+    if f < 0 { return Error("no se pudo leer `{path}`: {reason(f)}") }
+    let room = take(144)
+    var want = 0
+    if native_system(5, f, room, 0, 0, 0, 0) == 0 { want = native_get(room + 48) }
+    give(room, 144)
+    var t = text_room(max(want, 0) + 1)
+    while true {
+        let size = native_get(t + 8)
+        if native_get(t + 16) - size < 1 { t = grow_text(t, size + 65536) }
+        let n = native_system(0, f, t + HEAD + size, native_get(t + 16) - size, 0, 0, 0)
+        if n == -4 { continue }
+        if n < 0 {
+            close(f)
+            release_text(t)
+            return Error("no se pudo leer `{path}`: {reason(n)}")
+        }
+        if n == 0 { break }
+        native_set(t + 8, size + n)
+    }
+    close(f)
+    return t
+}
+
+// Si todo es UTF-8 válido.
+fn is_text(data: int, size: int) -> bool {
+    var i = 0
+    while i < size {
+        // Casi todo son letras sin tilde: se saltean de a ocho.
+        while i + 8 <= size and native_get(data + i) & -9187201950435737472 == 0 { i += 8 }
+        if i == size { break }
+        let n = letter_size(data + i, size - i)
+        if n == 0 { return false }
+        i += n
+    }
+    return true
+}
+
+pub fn files_read(path: text) -> text or Error {
+    let t = try read_all(path)
+    if not is_text(t + HEAD, native_get(t + 8)) {
+        release_text(t)
+        return Error("no se pudo leer `{path}`: su contenido no es texto UTF-8")
+    }
+    return native_own(t)
+}
+
+pub fn files_read_bytes(path: text) -> list[int] or Error { return text_bytes(native_own(try read_all(path))) }
+
+fn write_all(path: text, data: int, size: int, how: int) -> none or Error {
+    let f = open(path, how)
+    if f < 0 { return Error("no se pudo escribir `{path}`: {reason(f)}") }
+    var done = 0
+    while done < size {
+        let n = native_system(1, f, data + done, size - done, 0, 0, 0)
+        if n == -4 { continue }
+        if n < 0 {
+            close(f)
+            return Error("no se pudo escribir `{path}`: {reason(n)}")
+        }
+        done += n
+    }
+    close(f)
+}
+
+let NEW_FILE = 0x80241
+let MORE = 0x80441
+
+pub fn files_write(path: text, data: text) -> none or Error { try write_all(path, native_address(data) + HEAD, native_get(native_address(data) + 8), NEW_FILE) }
+
+pub fn files_append(path: text, data: text) -> none or Error { try write_all(path, native_address(data) + HEAD, native_get(native_address(data) + 8), MORE) }
+
+pub fn files_write_bytes(path: text, data: list[int], at: text) -> none or Error {
+    let t = text_room(len(data))
+    for i, b in data {
+        if b < 0 or b > 255 { fail(at, "{b} no es un byte: van de 0 a 255") }
+        native_set_byte(t + HEAD + i, b)
+    }
+    let made = write_all(path, t + HEAD, len(data), NEW_FILE)
+    release_text(t)
+    try made
+}
+
+pub fn files_copy(from: text, to: text) -> none or Error {
+    let t = try read_all(from)
+    let made = write_all(to, t + HEAD, native_get(t + 8), NEW_FILE)
+    release_text(t)
+    try made
+}
+
+pub struct Info {
+    size: int
+    modified: float
+    folder: bool
+}
+
+pub fn info(path: text) -> Info? {
+    let room = take(144)
+    let p = path_of(path)
+    let code = native_system(4, p + HEAD, room, 0, 0, 0, 0)
+    release_text(p)
+    let out = Info(size: native_get(room + 48), modified: native_to_float(native_get(room + 88)) + native_to_float(native_get(room + 96)) / 1e9, folder: native_get(room + 24) & 0xF000 == 0x4000)
+    give(room, 144)
+    return if code < 0 { none } else { out }
+}
+
+// Por qué no se puede ver un archivo.
+fn why_not(path: text) -> text {
+    let f = open(path, 0x80000)
+    if f >= 0 {
+        close(f)
+        return "no se puede usar"
+    }
+    return reason(f)
+}
+
+pub fn files_exists(path: text) -> bool {
+    let f = open(path, 0x80000)
+    if f < 0 { return false }
+    close(f)
+    return true
+}
+
+pub fn files_is_folder(path: text) -> bool {
+    if let i = info(path) { return i.folder }
+    return false
+}
+
+pub fn files_size(path: text) -> int or Error {
+    if let i = info(path) {
+        if i.folder { return Error("no se pudo leer `{path}`: es una carpeta") }
+        return i.size
+    }
+    return Error("no se pudo leer `{path}`: {why_not(path)}")
+}
+
+pub fn files_modified(path: text) -> float or Error {
+    if let i = info(path) { return i.modified }
+    return Error("no se pudo leer `{path}`: {why_not(path)}")
+}
+
+// Borra un archivo o una carpeta vacía.
+pub fn files_delete(path: text) -> none or Error {
+    let folder = files_is_folder(path)
+    let p = path_of(path)
+    let code = native_system(if folder { 84 } else { 87 }, p + HEAD, 0, 0, 0, 0, 0)
+    release_text(p)
+    if code < 0 { return Error("no se pudo borrar `{path}`: {if code == -39 or code == -17 { "la carpeta no está vacía" } else { reason(code) }}") }
+}
+
+// Crea la carpeta y las que falten antes de ella.
+pub fn files_make_folder(path: text) -> none or Error {
+    let p = native_address(path)
+    let size = native_get(p + 8)
+    for i in 1..=size {
+        let c = if i < size { native_get_byte(p + HEAD + i) } else { 47 }
+        if c != 47 and c != 92 { continue }
+        let part = native_own(new_text(p + HEAD, i))
+        let c_path = path_of(part)
+        let code = native_system(83, c_path + HEAD, 511, 0, 0, 0, 0)
+        release_text(c_path)
+        if code >= 0 { continue }
+        var why = ""
+        if let there = info(part) {
+            if not there.folder { why = if i == size { "ya hay un archivo con ese nombre" } else { "la ruta pasa por algo que no es una carpeta" } }
+        } elif i == size { why = reason(code) }
+        if why != "" { return Error("no se pudo crear la carpeta `{path}`: {why}") }
+    }
+}
+
+pub fn files_move(from: text, to: text) -> none or Error {
+    let a = path_of(from)
+    let b = path_of(to)
+    let code = native_system(82, a + HEAD, b + HEAD, 0, 0, 0, 0)
+    release_text(a)
+    release_text(b)
+    if code < 0 { return Error("no se pudo mover `{from}`: {reason(code)}") }
+}
+
+pub fn files_list(path: text) -> list[text] or Error {
+    let f = open(path, 0x90000)
+    if f < 0 { return Error("no se pudo abrir la carpeta `{path}`: {if f == -20 { "es un archivo" } else { reason(f) }}") }
+    var out: list[text] = []
+    let room = take(32768)
+    while true {
+        let n = native_system(217, f, room, 32768, 0, 0, 0)
+        if n <= 0 { break }
+        var at = 0
+        while at < n {
+            let name = from_c(room + at + 19)
+            if name != "." and name != ".." { out.push(name) }
+            at += native_get_byte(room + at + 16) + native_get_byte(room + at + 17) * 256
+        }
+    }
+    give(room, 32768)
+    close(f)
+    return out
+}
+
+// ---- Tiempo ----
+
+pub fn time_now() -> float {
+    let room = take(16)
+    native_system(228, 0, room, 0, 0, 0, 0)
+    let out = native_to_float(native_get(room)) + native_to_float(native_get(room + 8)) / 1e9
+    give(room, 16)
+    return out
+}
+
+pub fn time_wait(seconds: float) {
+    flush()
+    if not (seconds > 0) { return }
+    let s = min(seconds, 1e6)
+    let room = take(16)
+    native_set(room, native_to_int(s))
+    native_set(room + 8, native_to_int((s - native_floor(s)) * 1e9))
+    while native_system(35, room, room, 0, 0, 0, 0) == -4 {}
+    give(room, 16)
+}
+
+pub fn native_cores() -> int {
+    let room = take(128)
+    let size = native_system(204, 0, 128, room, 0, 0, 0)
+    var n = 0
+    for i in 0..max(size, 0) { for k in 0..8 { n += native_get_byte(room + i) >> k & 1 } }
+    give(room, 128)
+    return max(n, 1)
+}
+
+// ---- Cuentas con decimales ----
+
+// El resto de dividir `a` por `b`, exacto y con el signo de `a`.
+pub fn remainder(a: float, b: float) -> float {
+    let y = abs(b)
+    var x = abs(a)
+    if y == 0 or x - x != 0 or b != b { return 0.0 / 0.0 }
+    if x < y { return a }
+    while x >= y {
+        // El mayor `y * 2^n` que entra: restarlo no pierde nada.
+        var part = y
+        let gap = (native_bits(x) >> 52) - (native_bits(y) >> 52)
+        if gap > 0 and native_bits(y) >> 52 > 0 { part = native_from_bits(native_bits(y) + (gap << 52)) } else { while part * 2 <= x { part = part * 2 } }
+        if part > x { part = part / 2 }
+        x = x - part
+    }
+    return if native_bits(a) < 0 { -x } else { x }
+}
+
+// ---- Matemática ----
+//
+// Da exactamente lo mismo en todos los equipos. Las fórmulas son las de FreeBSD:
+//
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+// Developed at SunPro, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this software is freely
+// granted, provided that this notice is preserved.
+
+let HIGH = 0xFFFFFFFF
+let INFINITE = 0x7FF00000
+let PI = 3.1415926535897931160E+00
+let HALF_PI = 1.5707963267948965580E+00
+
+// Los 32 bits de arriba de un número, con su signo, y los de abajo.
+fn top(x: float) -> int { return native_bits(x) >> 32 }
+
+fn low_part(x: float) -> int { return native_bits(x) & HIGH }
+
+fn with_top(x: float, high: int) -> float { return native_from_bits(high << 32 | low_part(x)) }
+
+// Solo la mitad de arriba de sus cifras.
+fn cut(x: float) -> float { return native_from_bits(native_bits(x) & -4294967296) }
+
+fn scale(x: float, by: int) -> float {
+    // En dos pasos: el resultado puede ser de los más chicos que hay.
+    var v = x
+    var n = by
+    while n < -1000 {
+        v = v * native_from_bits(23 << 52)
+        n += 1000
+    }
+    return v * native_from_bits(n + 1023 << 52)
+}
+
+// Quita vueltas de un cuarto: cuántas, y lo que queda en dos partes.
+fn quarter(angle: float) -> (int, float, float) {
+    let x = if abs(angle) > 1647099.0 { remainder(angle, 6.283185307179586) } else { angle }
+    let n = native_floor(x * 0.6366197723675814 + 0.5)
+    var r = x - n * 1.5707963267341256
+    var w = n * 6.077100506506192e-11
+    // La resta borra cifras: si fueron muchas, se afina.
+    var a = r - w
+    let before = top(x) >> 20 & 0x7FF
+    if before - (top(a) >> 20 & 0x7FF) > 16 {
+        var t = r
+        w = n * 6.077100506303966e-11
+        r = t - w
+        w = n * 2.0222662487959506e-21 - ((t - r) - w)
+        a = r - w
+        if before - (top(a) >> 20 & 0x7FF) > 49 {
+            t = r
+            w = n * 2.0222662487111665e-21
+            r = t - w
+            w = n * 8.4784276603689e-32 - ((t - r) - w)
+            a = r - w
+        }
+    }
+    return (native_to_int(n), a, (r - a) - w)
+}
+
+fn sin_part(x: float, y: float) -> float {
+    let z = x * x
+    let w = z * z
+    let v = z * x
+    let r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * 2.75573137070700676789e-06) + z * w * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)
+    return x - ((z * (0.5 * y - v * r) - y) - v * -1.66666666666666324348e-01)
+}
+
+fn cos_part(x: float, y: float) -> float {
+    let z = x * x
+    let w = z * z
+    let h = 0.5 * z
+    let r = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * 2.48015872894767294178e-05)) + w * w * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11))
+    let v = 1.0 - h
+    return v + (((1.0 - v) - h) + (z * r - x * y))
+}
+
+pub fn native_sin(x: float) -> float {
+    if abs(x) <= 0.7853981633974483 { return if abs(x) < 7.450580596923828e-9 { x } else { sin_part(x, 0.0) } }
+    if not (abs(x) <= 1.7976931348623157e308) { return x - x }
+    let (n, a, b) = quarter(x)
+    let v = if n & 1 != 0 { cos_part(a, b) } else { sin_part(a, b) }
+    return if n & 2 != 0 { -v } else { v }
+}
+
+pub fn native_cos(x: float) -> float {
+    if abs(x) <= 0.7853981633974483 { return cos_part(x, 0.0) }
+    if not (abs(x) <= 1.7976931348623157e308) { return x - x }
+    let (turns, a, b) = quarter(x)
+    let n = turns & 3
+    let v = if n & 1 != 0 { sin_part(a, b) } else { cos_part(a, b) }
+    return if n == 1 or n == 2 { -v } else { v }
+}
+
+let ATAN_HIGH = [4.63647609000806093515e-01, 7.85398163397448278999e-01, 9.82793723247329054082e-01, 1.57079632679489655800e+00]
+let ATAN_LOW = [2.26987774529616870924e-17, 3.06161699786838301793e-17, 1.39033110312309984516e-17, 6.12323399573676603587e-17]
+
+fn arc(from: float) -> float {
+    var x = from
+    let hx = top(x)
+    let ix = hx & 0x7FFFFFFF
+    if ix >= 0x44100000 {
+        if ix > INFINITE or ix == INFINITE and low_part(x) != 0 { return x + x }
+        return if hx > 0 { ATAN_HIGH[3] + ATAN_LOW[3] } else { -ATAN_HIGH[3] - ATAN_LOW[3] }
+    }
+    var id = -1
+    if ix < 0x3FDC0000 {
+        if ix < 0x3E400000 { return x }
+    } else {
+        x = abs(x)
+        if ix < 0x3FE60000 {
+            id = 0
+            x = (2.0 * x - 1.0) / (2.0 + x)
+        } elif ix < 0x3FF30000 {
+            id = 1
+            x = (x - 1.0) / (x + 1.0)
+        } elif ix < 0x40038000 {
+            id = 2
+            x = (x - 1.5) / (1.0 + 1.5 * x)
+        } else {
+            id = 3
+            x = -1.0 / x
+        }
+    }
+    let z = x * x
+    let w = z * z
+    let a = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 + w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))))
+    let b = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 + w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))))
+    if id < 0 { return x - x * (a + b) }
+    let v = ATAN_HIGH[id] - ((x * (a + b) - ATAN_LOW[id]) - x)
+    return if hx < 0 { -v } else { v }
+}
+
+pub fn native_atan2(y: float, x: float) -> float {
+    if x != x or y != y { return x + y }
+    if x == 1.0 { return arc(y) }
+    let hx = top(x)
+    let hy = top(y)
+    let ix = hx & 0x7FFFFFFF
+    let iy = hy & 0x7FFFFFFF
+    // De qué lado están: 1 si `y` es negativo, 2 si `x` lo es.
+    let m = (if hy < 0 { 1 } else { 0 }) + if hx < 0 { 2 } else { 0 }
+    if y == 0 { return if m < 2 { y } elif m == 2 { PI } else { -PI } }
+    if x == 0 { return if hy < 0 { -HALF_PI } else { HALF_PI } }
+    if ix == INFINITE {
+        let v = if iy == INFINITE {
+            if m < 2 { 7.8539816339744827900E-01 } else { 3.0 * 7.8539816339744827900E-01 }
+        } elif m < 2 { 0.0 } else { PI }
+        return if m & 1 == 1 { -v } else { v }
+    }
+    if iy == INFINITE { return if hy < 0 { -HALF_PI } else { HALF_PI } }
+    let k = iy - ix >> 20
+    var z = 0.0
+    var side = m
+    if k > 60 {
+        z = HALF_PI + 0.5 * 1.2246467991473531772E-16
+        side = m & 1
+    } elif not (hx < 0 and k < -60) { z = arc(abs(y / x)) }
+    return if side == 0 { z } elif side == 1 { -z } elif side == 2 { PI - (z - 1.2246467991473531772E-16) } else { (z - 1.2246467991473531772E-16) - PI }
+}
+
+let LOG2_HIGH = 6.93147180369123816490e-01
+let LOG2_LOW = 1.90821492927058770002e-10
+
+pub fn native_log(from: float) -> float {
+    var x = from
+    var hx = top(x)
+    var k = 0
+    if hx < 0x00100000 {
+        if x == 0 { return -1.0 / 0.0 }
+        if hx < 0 { return (x - x) / 0.0 }
+        k = -54
+        x = x * 1.80143985094819840000e+16
+        hx = top(x)
+    }
+    if hx >= INFINITE { return x + x }
+    k += (hx >> 20) - 1023
+    hx = hx & 0xFFFFF
+    let up = hx + 0x95F64 & 0x100000
+    x = with_top(x, hx | up ^ 0x3FF00000)
+    k += up >> 20
+    let f = x - 1.0
+    let dk = native_to_float(k)
+    if 0xFFFFF & 2 + hx < 3 {
+        if f == 0 { return if k == 0 { 0.0 } else { dk * LOG2_HIGH + dk * LOG2_LOW } }
+        let r = f * f * (0.5 - 0.33333333333333333 * f)
+        return if k == 0 { f - r } else { dk * LOG2_HIGH - ((r - dk * LOG2_LOW) - f) }
+    }
+    let s = f / (2.0 + f)
+    let z = s * s
+    let w = z * z
+    let a = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01))
+    let b = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)))
+    let r = b + a
+    if hx - 0x6147A | 0x6B851 - hx > 0 {
+        let half = 0.5 * f * f
+        return if k == 0 { f - (half - s * (half + r)) } else { dk * LOG2_HIGH - ((half - (s * (half + r) + dk * LOG2_LOW)) - f) }
+    }
+    return if k == 0 { f - s * (f - r) } else { dk * LOG2_HIGH - ((s * (f - r) - dk * LOG2_LOW) - f) }
+}
+
+pub fn native_pow(x: float, y: float) -> float {
+    if y == 0 or x == 1.0 { return 1.0 }
+    if x != x or y != y { return x + y }
+    let hx = top(x)
+    let hy = top(y)
+    let lx = low_part(x)
+    var ix = hx & 0x7FFFFFFF
+    let iy = hy & 0x7FFFFFFF
+    // 0 si `y` no es entero, 1 si es impar y 2 si es par.
+    var whole = 0
+    if hx < 0 {
+        if abs(y) >= 9007199254740992.0 { whole = 2 } elif native_floor(y) == y { whole = if remainder(abs(y), 2.0) == 1.0 { 1 } else { 2 } }
+    }
+    if iy == INFINITE {
+        if abs(x) == 1.0 { return 1.0 }
+        if ix >= 0x3FF00000 { return if hy >= 0 { y } else { 0.0 } }
+        return if hy < 0 { -y } else { 0.0 }
+    }
+    if y == 1.0 { return x }
+    if y == -1.0 { return 1.0 / x }
+    if y == 2.0 { return x * x }
+    if y == 0.5 and hx >= 0 { return native_sqrt(x) }
+    var ax = abs(x)
+    if lx == 0 and (ix == INFINITE or ix == 0 or ix == 0x3FF00000) {
+        let z = if hy < 0 { 1.0 / ax } else { ax }
+        if hx >= 0 { return z }
+        if ix == 0x3FF00000 and whole == 0 { return 0.0 / 0.0 }
+        return if whole == 1 { -z } else { z }
+    }
+    if hx < 0 and whole == 0 { return 0.0 / 0.0 }
+    let s = if hx < 0 and whole == 1 { -1.0 } else { 1.0 }
+    let huge = s * 1.0e300 * 1.0e300
+    let tiny = s * 1.0e-300 * 1.0e-300
+    var t1 = 0.0
+    var t2 = 0.0
+    if iy > 0x41E00000 {
+        if iy > 0x43F00000 { return if ix <= 0x3FEFFFFF { if hy < 0 { 1.0 / 0.0 } else { 0.0 } } elif hy > 0 { 1.0 / 0.0 } else { 0.0 } }
+        if ix < 0x3FEFFFFF { return if hy < 0 { huge } else { tiny } }
+        if ix > 0x3FF00000 { return if hy > 0 { huge } else { tiny } }
+        let t = ax - 1.0
+        let w = (t * t) * (0.5 - t * (3.3333333333333331e-01 - t * 0.25))
+        let u = 1.44269502162933349609e+00 * t
+        let v = t * 1.92596299112661746887e-08 - w * 1.44269504088896338700e+00
+        t1 = cut(u + v)
+        t2 = v - (t1 - u)
+    } else {
+        var n = 0
+        if ix < 0x00100000 {
+            ax = ax * 9007199254740992.0
+            n = -53
+            ix = top(ax)
+        }
+        n += (ix >> 20) - 0x3FF
+        let j = ix & 0xFFFFF
+        ix = j | 0x3FF00000
+        var k = 0
+        if j > 0x3988E {
+            if j < 0xBB67A { k = 1 } else {
+                n += 1
+                ix -= 0x00100000
+            }
+        }
+        ax = with_top(ax, ix)
+        let bp = if k == 0 { 1.0 } else { 1.5 }
+        let dp_high = if k == 0 { 0.0 } else { 5.84962487220764160156e-01 }
+        let dp_low = if k == 0 { 0.0 } else { 1.35003920212974897128e-08 }
+        var u = ax - bp
+        var v = 1.0 / (ax + bp)
+        let ss = u * v
+        let s_high = cut(ss)
+        var t_high = with_top(0.0, (ix >> 1 | 0x20000000) + 0x00080000 + (k << 18))
+        var t_low = ax - (t_high - bp)
+        let s_low = v * ((u - s_high * t_high) - s_high * t_low)
+        var s2 = ss * ss
+        var r = s2 * s2 * (5.99999999999994648725e-01 + s2 * (4.28571428578550184252e-01 + s2 * (3.33333329818377432918e-01 + s2 * (2.72728123808534006489e-01 + s2 * (2.30660745775561754067e-01 + s2 * 2.06975017800338417784e-01)))))
+        r = r + s_low * (s_high + ss)
+        s2 = s_high * s_high
+        t_high = cut(3.0 + s2 + r)
+        t_low = r - ((t_high - 3.0) - s2)
+        u = s_high * t_high
+        v = s_low * t_high + t_low * ss
+        let p_high = cut(u + v)
+        let p_low = v - (p_high - u)
+        let z_high = 9.61796700954437255859e-01 * p_high
+        let z_low = -7.02846165095275826516e-09 * p_high + p_low * 9.61796693925975554329e-01 + dp_low
+        let t = native_to_float(n)
+        t1 = cut(((z_high + z_low) + dp_high) + t)
+        t2 = z_low - (((t1 - t) - dp_high) - z_high)
+    }
+    let y1 = cut(y)
+    let p_low = (y - y1) * t1 + y * t2
+    var p_high = y1 * t1
+    var z = p_low + p_high
+    let j = top(z)
+    if j >= 0x40900000 {
+        if j > 0x40900000 or low_part(z) != 0 or p_low + 8.0085662595372944372e-0017 > z - p_high { return huge }
+    } elif j & 0x7FFFFFFF >= 0x4090CC00 {
+        if j & 0x7FFFFFFF > 0x4090CC00 or low_part(z) != 0 or p_low <= z - p_high { return tiny }
+    }
+    let i = j & 0x7FFFFFFF
+    var n = 0
+    if i > 0x3FE00000 {
+        let k = (i >> 20) - 0x3FF
+        // En 32 bits, como la fórmula original.
+        n = (j & HIGH) + (0x00100000 >> k + 1)
+        let left = ((n & 0x7FFFFFFF) >> 20) - 0x3FF
+        let t = with_top(0.0, n & ~(0xFFFFF >> left) & HIGH)
+        n = (n & 0xFFFFF | 0x00100000) >> 20 - left
+        if j < 0 { n = -n }
+        p_high = p_high - t
+    }
+    var t = cut(p_low + p_high)
+    let u = t * 6.93147182464599609375e-01
+    let v = (p_low - (t - p_high)) * 6.93147180559945286227e-01 + t * -1.90465429995776804525e-09
+    z = u + v
+    let w = v - (z - u)
+    t = z * z
+    t1 = z - t * (1.66666666666666019037e-01 + t * (-2.77777777770155933842e-03 + t * (6.61375632143793436117e-05 + t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))))
+    let r = (z * t1) / (t1 - 2.0) - (w + z * w)
+    z = 1.0 - (r - z)
+    let e = top(z) + (n << 20)
+    z = if e >> 20 <= 0 { scale(z, n) } else { with_top(z, e) }
+    return s * z
+}
+
+// ---- Guardar un valor como JSON ----
+
+fn can_save(d: int) -> bool { return match native_get(d) {
+    7, 12, 18: false
+    else: true
+} }
+
+pub fn save(p: int, d: int) -> text { return native_own(save_to(text_room(64), p, d)) }
+
+// El nombre de un caso, sin el de su `enum`.
+fn case_name(case: int) -> int {
+    let t = native_get(case)
+    let p = t + HEAD
+    var i = 0
+    while native_get_byte(p + i) != 46 { i += 1 }
+    return new_text(p + i + 1, native_get(t + 8) - i - 1)
+}
+
+fn save_to(t: int, p: int, d: int) -> int {
+    let kind = native_get(d)
+    if kind == INT { return show_int(t, native_get(p)) }
+    if kind == BYTE { return show_int(t, native_get_byte(p)) }
+    if kind == BOOL { return show_bool(t, native_get_byte(p) != 0) }
+    if kind == FLOAT or kind == SINGLE {
+        let v = if kind == FLOAT { native_get_float(p) } else { native_get_single(p) }
+        // JSON no tiene infinito ni "no es un número": van como texto.
+        if v - v != 0 { return say(t, if v != v { "\"nan\"" } elif v < 0 { "\"-inf\"" } else { "\"inf\"" }) }
+        return if kind == FLOAT { show_float(t, v) } else { show_single(t, v) }
+    }
+    if kind == TEXT { return save_text(t, native_get(p)) }
+    if kind == LIST {
+        let l = native_get(p)
+        return save_items(t, l + HEAD, native_get(l + 8), native_get(d + 32), native_get(d + 24))
+    }
+    if kind == ARRAY { return save_items(t, p, native_get(d + 32), native_get(d + 40), native_get(d + 24)) }
+    if kind == OPT and can_save(native_get(d + 24)) {
+        let of = native_get(d + 24)
+        if native_get_byte(p) == 0 { return say(t, "null") }
+        // Un opcional dentro de otro va entre corchetes, para distinguirlos.
+        if native_get(of) == OPT { return say(save_to(say(t, "["), p + 8, of), "]") }
+        return save_to(t, p + 8, of)
+    }
+    if kind == BOXED {
+        let o = native_get(p)
+        return if o == 0 { say(t, "null") } else { save_to(t, o + 8, native_get(d + 24)) }
+    }
+    if kind == STRUCT {
+        let n = native_get(d + 40)
+        let info = native_get(d + 32)
+        if info == 1 { return save_row(t, p, d + 48, n) }
+        var out = say(t, "\{")
+        var some = false
+        for i in 0..n {
+            let f = d + 48 + i * 24
+            if not can_save(native_get(f + 8)) { continue }
+            if some { out = say(out, ",") }
+            some = true
+            out = say(add_text(say(out, "\""), native_get(info + i * 16)), "\":")
+            out = save_to(out, p + native_get(f), native_get(f + 8))
+        }
+        return say(out, "\}")
+    }
+    if kind == ENUM {
+        let case = native_get(d + 40 + native_get(p) * 8)
+        let name = case_name(case)
+        let n = native_get(case + 8)
+        var out = say(add_text(say(t, if n == 0 { "\"" } else { "\{\"" }), name), "\"")
+        release_text(name)
+        return if n == 0 { out } else { say(save_row(say(out, ":"), p, case + 16, n), "\}") }
+    }
+    if kind == DICT {
+        // Con claves de texto es un objeto; con otras, una lista de pares.
+        let of = native_get(d + 24)
+        let named = native_get(of) == TEXT
+        var out = say(t, if named { "\{" } else { "[" })
+        let m = native_get(p)
+        var pair = native_get(m + 32)
+        var first = true
+        for i in 0..native_get(m + 16) {
+            if native_get(pair) != 0 {
+                if not first { out = say(out, ",") }
+                first = false
+                out = save_to(if named { out } else { say(out, "[") }, pair + 8, of)
+                out = save_to(say(out, if named { ":" } else { "," }), pair + native_get(d + 40), native_get(d + 32))
+                if not named { out = say(out, "]") }
+            }
+            pair += native_get(d + 48)
+        }
+        return say(out, if named { "\}" } else { "]" })
+    }
+    // Una función o un puntero no se pueden guardar.
+    return say(t, "null")
+}
+
+fn save_items(t: int, p: int, n: int, stride: int, d: int) -> int {
+    var out = say(t, "[")
+    for i in 0..n { out = save_to(if i > 0 { say(out, ",") } else { out }, p + i * stride, d) }
+    return say(out, "]")
+}
+
+fn save_row(t: int, p: int, fields: int, n: int) -> int {
+    var out = say(t, "[")
+    for i in 0..n { out = save_to(if i > 0 { say(out, ",") } else { out }, p + native_get(fields + i * 24), native_get(fields + i * 24 + 8)) }
+    return say(out, "]")
+}
+
+fn save_text(t: int, s: int) -> int {
+    var out = add_byte(t, 34)
+    for i in 0..native_get(s + 8) {
+        let c = native_get_byte(s + HEAD + i)
+        if c == 34 { out = say(out, "\\\"") } elif c == 92 { out = say(out, "\\\\") } elif c == 10 { out = say(out, "\\n") } elif c < 32 {
+            out = say(out, if c < 16 { "\\u000" } else { "\\u001" })
+            out = add_byte(out, native_get_byte(native_address("0123456789abcdef") + HEAD + (c & 15)))
+        } else { out = add_byte(out, c) }
+    }
+    return add_byte(out, 34)
+}
+
+// ---- Leerlo ----
+
+struct Reader {
+    at: int
+    end: int
+    problem: text = ""
+    depth: int = 0
+
+    fn bad(var self, why: text) -> bool {
+        if self.problem == "" { self.problem = why }
+        return false
+    }
+
+    fn byte_(self) -> int { return if self.at < self.end { native_get_byte(self.at) } else { 0 } }
+
+    // Lo que sigue, sin los espacios, o 0 al final.
+    fn peek(var self) -> int {
+        while self.at < self.end and (self.byte_() == 32 or self.byte_() == 10 or self.byte_() == 9 or self.byte_() == 13) { self.at += 1 }
+        return self.byte_()
+    }
+
+    fn eat(var self, c: int) -> bool {
+        if self.peek() != c { return false }
+        self.at += 1
+        return true
+    }
+
+    fn word(var self, w: text) -> bool {
+        self.peek()
+        let n = w.byte_count()
+        if self.end - self.at < n or not same(self.at, native_address(w) + HEAD, n) { return false }
+        self.at += n
+        return true
+    }
+
+    fn open(var self, c: int) -> bool {
+        self.depth += 1
+        if self.depth > 401 { return self.bad("los datos tienen demasiados niveles") }
+        return self.eat(c) or self.bad("se esperaba `{letter_of(c)}`")
+    }
+
+    // Si viene otro elemento de una lista.
+    fn more(var self, first: bool, close: int) -> bool {
+        if self.problem != "" { return false }
+        if self.eat(close) {
+            self.depth -= 1
+            return false
+        }
+        if not first and not self.eat(44) { return self.bad("falta `,` o `{letter_of(close)}`") }
+        return true
+    }
+
+    fn hex(var self) -> int {
+        var n = 0
+        for i in 0..4 {
+            let c = self.byte_()
+            self.at += 1
+            let d = if c >= 48 and c <= 57 { c - 48 } elif c >= 97 and c <= 102 { c - 87 } elif c >= 65 and c <= 70 { c - 55 } else { -1 }
+            if d < 0 { return -1 }
+            n = n * 16 + d
+        }
+        return n
+    }
+
+    fn words(var self) -> text? {
+        if not self.eat(34) {
+            self.bad("se esperaba un texto")
+            return none
+        }
+        var t = text_room(16)
+        while self.at < self.end {
+            let from = self.at
+            while self.at < self.end and self.byte_() != 34 and self.byte_() != 92 { self.at += 1 }
+            t = add_bytes(t, from, self.at - from)
+            if self.at >= self.end { break }
+            self.at += 1
+            if native_get_byte(self.at - 1) == 34 { return native_own(t) }
+            let c = self.byte_()
+            self.at += 1
+            if c == 117 {
+                var n = self.hex()
+                // Las letras grandes vienen en dos partes.
+                if n >= 0xD800 and n < 0xDC00 and self.end - self.at > 6 and native_get_byte(self.at) == 92 and native_get_byte(self.at + 1) == 117 {
+                    self.at += 2
+                    let low = self.hex()
+                    n = if low >= 0xDC00 and low < 0xE000 { 0x10000 + (n - 0xD800 << 10) + (low - 0xDC00) } else { -1 }
+                }
+                if n < 0 or n >= 0xD800 and n < 0xE000 { break }
+                t = add_code(t, n)
+                continue
+            }
+            let x = match c {
+                110: 10
+                116: 9
+                114: 13
+                98: 8
+                102: 12
+                34, 92, 47: c
+                else: -1
+            }
+            if x < 0 { break }
+            t = add_byte(t, x)
+        }
+        release_text(t)
+        self.bad("un texto no termina o tiene una letra que no se entiende")
+        return none
+    }
+
+    fn number(var self) -> float? {
+        if self.word("\"nan\"") { return 0.0 / 0.0 }
+        if self.word("\"inf\"") { return 1.0 / 0.0 }
+        if self.word("\"-inf\"") { return -1.0 / 0.0 }
+        self.peek()
+        let from = self.at
+        while true {
+            let c = self.byte_()
+            if c >= 48 and c <= 57 or c == 45 or c == 43 or c == 46 or c == 101 or c == 69 { self.at += 1 } else { break }
+        }
+        if self.at > from { if let v = to_float(native_own(new_text(from, self.at - from))) { return v } }
+        self.bad("se esperaba un número")
+        return none
+    }
+
+    fn whole(var self) -> int? {
+        self.peek()
+        let from = self.at
+        while self.byte_() >= 48 and self.byte_() <= 57 or self.byte_() == 45 { self.at += 1 }
+        let next = self.byte_()
+        if self.at > from and next != 46 and next != 101 and next != 69 { if let v = to_int(native_own(new_text(from, self.at - from))) { return v } }
+        // `5.0` también es un entero.
+        self.at = from
+        if self.at < self.end { if let v = self.number() { if let n = float_to_int(v) { if native_to_float(n) == v { return n } } } }
+        self.bad("se esperaba un número entero")
+        return none
+    }
+
+    // Pasa por encima de un valor que no se usa.
+    fn skip_one(var self) -> bool {
+        let c = self.peek()
+        if c == 34 { return self.words() != none }
+        if c == 91 or c == 123 {
+            if not self.open(c) { return false }
+            var first = true
+            while self.more(first, c + 2) {
+                first = false
+                if c == 123 and (not self.skip_one() or not self.eat(58) and not self.bad("falta `:`")) { return false }
+                if not self.skip_one() { return false }
+            }
+            return self.problem == ""
+        }
+        return self.word("null") or self.word("true") or self.word("false") or self.number() != none
+    }
+
+    // La clave de un par, tal como está escrita.
+    fn key(var self) -> text? {
+        if let k = self.words() {
+            if self.eat(58) { return k }
+            self.bad("falta `:`")
+        }
+        return none
+    }
+
+    // Lee un valor y lo deja en `p`. Si no puede, no deja nada por soltar.
+    fn value(var self, p: int, d: int) -> bool {
+        let kind = native_get(d)
+        if kind == INT or kind == BYTE {
+            if let n = self.whole() {
+                if kind == INT { native_set(p, n) } elif n >= 0 and n < 256 { native_set_byte(p, n) } else { return self.bad("un `byte` va de 0 a 255") }
+                return true
+            }
+            return false
+        }
+        if kind == FLOAT or kind == SINGLE {
+            if let v = self.number() {
+                if kind == FLOAT { native_set(p, native_bits(v)) } else { native_set_single(p, v) }
+                return true
+            }
+            return false
+        }
+        if kind == TEXT {
+            if let t = self.words() {
+                native_set(p, give_text(t))
+                return true
+            }
+            return false
+        }
+        if kind == BOOL {
+            if self.word("true") { native_set_byte(p, 1) } elif self.word("false") { native_set_byte(p, 0) } else { return self.bad("se esperaba `true` o `false`") }
+            return true
+        }
+        if kind == 8 { return self.word("null") or self.bad("se esperaba `null`") }
+        if kind == LIST { return self.items(p, native_get(d + 24), native_get(d + 32)) }
+        if kind == ARRAY { return self.row_of(p, d) }
+        if kind == DICT { return self.pairs(p, d) }
+        if kind == STRUCT { return if native_get(d + 32) == 1 { self.row(p, d + 48, native_get(d + 40)) } else { self.fields(p, d) } }
+        if kind == ENUM { return self.case(p, d) }
+        if kind == BOXED {
+            let of = native_get(d + 24)
+            let b = take(8 + native_get(of + 8))
+            native_set(b, 1)
+            if not self.value(b + 8, of) {
+                give(b, 8 + native_get(of + 8))
+                return false
+            }
+            native_set(p, b)
+            return true
+        }
+        if kind == OPT and can_save(native_get(d + 24)) {
+            let of = native_get(d + 24)
+            native_set(p, 0)
+            if self.word("null") { return true }
+            if native_get(of) != OPT {
+                if not self.value(p + 8, of) { return false }
+            } else {
+                if not self.open(91) or not self.value(p + 8, of) { return false }
+                self.depth -= 1
+                if not self.eat(93) {
+                    drop(p + 8, of)
+                    return self.bad("falta `]`")
+                }
+            }
+            native_set(p, 1)
+            return true
+        }
+        return self.bad("una función o un puntero no se pueden leer")
+    }
+
+    fn items(var self, p: int, d: int, stride: int) -> bool {
+        if not self.open(91) { return false }
+        var l = new_list(0, stride)
+        let room = take(native_get(d + 8))
+        var first = true
+        while self.more(first, 93) {
+            first = false
+            if not self.value(room, d) { break }
+            l = push(l, stride, d)
+            copy(l + HEAD + (native_get(l + 8) - 1) * stride, room, stride)
+        }
+        give(room, native_get(d + 8))
+        if self.problem != "" {
+            free_list(l, stride, d)
+            return false
+        }
+        native_set(p, l)
+        return true
+    }
+
+    fn row_of(var self, p: int, d: int) -> bool {
+        let of = native_get(d + 24)
+        let stride = native_get(d + 40)
+        if not self.open(91) { return false }
+        var n = 0
+        while self.more(n == 0, 93) {
+            if n == native_get(d + 32) {
+                self.bad("sobran valores en un array")
+                break
+            }
+            if not self.value(p + n * stride, of) { break }
+            n += 1
+        }
+        if self.problem == "" and n == native_get(d + 32) { return true }
+        for i in 0..n { drop(p + i * stride, of) }
+        return self.bad("faltan valores en un array")
+    }
+
+    fn pairs(var self, p: int, d: int) -> bool {
+        let k = native_get(d + 24)
+        let v = native_get(d + 32)
+        let named = native_get(k) == TEXT
+        if not self.open(if named { 123 } else { 91 }) { return false }
+        var m = new_dict(0, d)
+        let size = native_get(k + 8) + native_get(v + 8)
+        let key_at = take(size)
+        let value_at = key_at + native_get(k + 8)
+        var first = true
+        while self.more(first, if named { 125 } else { 93 }) {
+            first = false
+            if named {
+                if let key = self.key() { native_set(key_at, give_text(key)) } else { break }
+            } elif not self.open(91) or not self.more(true, 93) or not self.value(key_at, k) { break }
+            if not named and not self.more(false, 93) or not self.value(value_at, v) {
+                drop(key_at, k)
+                break
+            }
+            if not named and (self.more(false, 93) or self.problem != "") {
+                self.bad("un par lleva dos valores")
+                drop(key_at, k)
+                drop(value_at, v)
+                break
+            }
+            m = dict_put(m, key_at, value_at, d)
+        }
+        give(key_at, size)
+        if self.problem != "" {
+            free_dict(m, d)
+            return false
+        }
+        native_set(p, m)
+        return true
+    }
+
+    // Valores uno tras otro, como los de una tupla.
+    fn row(var self, p: int, fields: int, n: int) -> bool {
+        if not self.open(91) { return false }
+        var i = 0
+        while self.more(i == 0, 93) {
+            if i == n {
+                self.bad("sobran valores")
+                break
+            }
+            if not self.value(p + native_get(fields + i * 24), native_get(fields + i * 24 + 8)) { break }
+            i += 1
+        }
+        if self.problem == "" and i == n { return true }
+        drop_fields(p, fields, i)
+        return self.bad("faltan valores")
+    }
+
+    fn fields(var self, p: int, d: int) -> bool {
+        let n = native_get(d + 40)
+        let info = native_get(d + 32)
+        if not self.open(123) { return false }
+        var got = [false; n]
+        var first = true
+        while self.more(first, 125) {
+            first = false
+            if let key = self.key() {
+                var j = 0
+                while j < n and not (same_text(native_get(info + j * 16), native_address(key)) and can_save(native_get(d + 48 + j * 24 + 8))) { j += 1 }
+                if j == n {
+                    self.skip_one()
+                    continue
+                }
+                let at = p + native_get(d + 48 + j * 24)
+                let of = native_get(d + 48 + j * 24 + 8)
+                if got[j] { drop(at, of) }
+                got[j] = self.value(at, of)
+            } else { break }
+        }
+        // Lo que falta toma su valor inicial, como al crear uno nuevo.
+        for j in 0..n {
+            if self.problem != "" { break }
+            if got[j] { continue }
+            let at = p + native_get(d + 48 + j * 24)
+            let default = native_get(info + j * 16 + 8)
+            if default != 0 { native_call(default, at, 0) } elif native_get(native_get(d + 48 + j * 24 + 8)) == OPT { native_set(at, 0) } else {
+                let name = native_own(new_text(native_get(info + j * 16) + HEAD, native_get(native_get(info + j * 16) + 8)))
+                let whole = native_own(new_text(native_get(d + 24) + HEAD, native_get(native_get(d + 24) + 8) - 1))
+                self.bad("falta el campo `{name}` de `{whole}`")
+                break
+            }
+            got[j] = true
+        }
+        if self.problem == "" { return true }
+        for j in 0..n { if got[j] { drop(p + native_get(d + 48 + j * 24), native_get(d + 48 + j * 24 + 8)) } }
+        return false
+    }
+
+    fn case(var self, p: int, d: int) -> bool {
+        let data = self.peek() == 123
+        if data and not self.open(123) { return false }
+        let name = if data { self.key() } else { self.words() }
+        if let name = name {
+            for c in 0..native_get(d + 32) {
+                let info = native_get(d + 40 + c * 8)
+                let own = native_own(case_name(info))
+                if own != name { continue }
+                let n = native_get(info + 8)
+                native_set(p, c)
+                if n == 0 { return not data or self.bad("ese caso no lleva datos") }
+                if not data { return self.bad("a ese caso le faltan sus datos") }
+                if not self.row(p, info + 16, n) { return false }
+                self.depth -= 1
+                if self.eat(125) { return true }
+                drop_fields(p, info + 16, n)
+                return self.bad("falta `\}`")
+            }
+            let whole = native_own(new_text(native_get(d + 24) + HEAD, native_get(native_get(d + 24) + 8)))
+            return self.bad("`{whole}` no tiene el caso `{name}`")
+        }
+        return false
+    }
+}
+
+fn letter_of(c: int) -> text { return native_own(add_byte(text_room(1), c)) }
+
+// La dirección de un texto, con un uso más para quien la recibe.
+fn give_text(t: text) -> int {
+    let p = native_address(t)
+    if native_get(p) > 0 { native_set(p, native_get(p) + 1) }
+    return p
+}
+
+// Lee `t` en `p`. Entrega qué salió mal, o nada.
+pub fn restore(t: text, p: int, d: int) -> text {
+    let data = native_address(t) + HEAD
+    var r = Reader(at: data, end: data + t.byte_count())
+    if r.value(p, d) and r.peek() != 0 {
+        drop(p, d)
+        r.bad("sobra algo al final")
+    }
+    return r.problem
+}
+
+// ---- Hora local ----
+
+// Minutos entre la hora de aquí y la universal.
+pub fn time_zone() -> int {
+    let read = read_all("/etc/localtime")
+    if let t = read {
+        let all = native_own(t)
+        return zone_at(t + HEAD, native_get(t + 8), native_to_int(time_now()))
+    }
+    return 0
+}
+
+fn big(p: int, size: int) -> int {
+    var n = native_get_byte(p)
+    if n > 127 { n -= 256 }
+    for i in 1..size { n = n << 8 | native_get_byte(p + i) }
+    return n
+}
+
+// El formato de los archivos de zonas: cambios de hora, y qué vale desde cada uno.
+fn zone_at(data: int, size: int, now: int) -> int {
+    if size < 44 or native_get_byte(data) != 84 { return 0 }
+    var p = data
+    var wide = 4
+    if native_get_byte(data + 4) >= 50 {
+        // La primera parte es para programas viejos.
+        p += 44 + big(p + 32, 4) * 5 + big(p + 36, 4) * 6 + big(p + 40, 4) + big(p + 28, 4) * 8 + big(p + 24, 4) + big(p + 20, 4)
+        wide = 8
+    }
+    let changes = big(p + 32, 4)
+    let kinds = big(p + 36, 4)
+    let letters = big(p + 40, 4)
+    let times = p + 44
+    let infos = times + changes * (wide + 1)
+    var kind = 0
+    for i in 0..changes { if big(times + i * wide, wide) <= now { kind = native_get_byte(times + changes * wide + i) } }
+    let after = infos + kinds * 6 + letters + big(p + 28, 4) * (wide + 4) + big(p + 24, 4) + big(p + 20, 4)
+    // Después del último cambio vale la regla del final.
+    if wide == 8 and after < data + size and (changes == 0 or big(times + (changes - 1) * wide, wide) <= now) {
+        if let m = rule(native_own(new_text(after + 1, max(data + size - after - 2, 0))), now) { return m }
+    }
+    return big(infos + kind * 6, 4) / 60
+}
+
+// Lee una regla como `CLT4CLST,M9.1.6/24,M4.1.6/24`.
+struct Rule {
+    t: text
+    i: int = 0
+
+    fn now(self) -> int { return self.t.byte_at(self.i) }
+
+    fn name(var self) {
+        if self.now() == 60 {
+            while self.now() != 62 and self.now() >= 0 { self.i += 1 }
+            self.i += 1
+        } else { while self.now() >= 65 { self.i += 1 } }
+    }
+
+    fn number(var self) -> int {
+        let less = self.now() == 45
+        if less or self.now() == 43 { self.i += 1 }
+        var n = 0
+        while self.now() >= 48 and self.now() <= 57 {
+            n = n * 10 + self.now() - 48
+            self.i += 1
+        }
+        return if less { -n } else { n }
+    }
+
+    // Horas, minutos y segundos, en segundos.
+    fn clock(var self) -> int {
+        let less = self.now() == 45
+        let h = self.number()
+        var s = abs(h) * 3600
+        if self.now() == 58 {
+            self.i += 1
+            s += self.number() * 60
+        }
+        if self.now() == 58 {
+            self.i += 1
+            s += self.number()
+        }
+        return if less { -s } else { s }
+    }
+
+    // El segundo del año en que cae un cambio.
+    fn change(var self, year: int, first: int) -> int {
+        self.i += 1
+        let leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+        var day = 0
+        if self.now() == 77 {
+            self.i += 1
+            let month = self.number()
+            self.i += 1
+            let week = self.number()
+            self.i += 1
+            let weekday = self.number()
+            let sizes = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+            for m in 0..month - 1 { day += sizes[m] }
+            let starts = (first + day + 4) % 7
+            var d = (weekday - starts + 7) % 7 + (week - 1) * 7
+            while d >= sizes[month - 1] { d -= 7 }
+            day += d
+        } elif self.now() == 74 {
+            self.i += 1
+            day = self.number() - 1
+            if leap and day >= 59 { day += 1 }
+        } else { day = self.number() }
+        var at = 7200
+        if self.now() == 47 {
+            self.i += 1
+            at = self.clock()
+        }
+        return day * 86400 + at
+    }
+}
+
+fn rule(t: text, now: int) -> int? {
+    if t == "" { return none }
+    var r = Rule(t: t)
+    r.name()
+    let normal = -r.clock()
+    if r.now() < 0 { return normal / 60 }
+    r.name()
+    var summer = normal + 3600
+    if r.now() != 44 { summer = -r.clock() }
+    if r.now() != 44 { return normal / 60 }
+    // Qué año es, y en qué día empezó.
+    let here = now + normal
+    var year = 1970
+    var first = 0
+    while true {
+        let size = if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) { 366 } else { 365 }
+        if (first + size) * 86400 > here { break }
+        first += size
+        year += 1
+    }
+    let start = r.change(year, first) - normal
+    let end = r.change(year, first) - summer
+    let at = now - first * 86400
+    let on = if start < end { at >= start and at < end } else { at >= start or at < end }
+    return (if on { summer } else { normal }) / 60
+}
+
+// ---- Tareas en paralelo ----
+//
+// Cada tarea corre en un hilo con su propia memoria. Lo que recibe y lo que
+// entrega se copia entero, así que dos hilos nunca usan el mismo valor. Lo único
+// compartido es lo de aquí abajo, siempre bajo un mismo candado. Los hilos se
+// reutilizan; si todos están ocupados se crea otro.
+
+let DOOR = 0
+let BELL = 1
+let FIRST = 2
+let LAST = 3
+let BUSY = 4
+let QUEUED = 5
+let THREADS = 6
+// Lo que ocupa lo propio de cada hilo.
+let PLACE_SIZE = 7
+let ARGS_TOO = 10
+
+fn shared(n: int) -> int { return native_get(native_shared(n)) }
+
+fn set_shared(n: int, v: int) { native_set(native_shared(n), v) }
+
+fn new_place() -> int {
+    let p = pages(shared(PLACE_SIZE))
+    native_set(p, p)
+    return p
+}
+
+fn lock() {
+    let door = native_shared(DOOR)
+    if native_swap(door, 1) == 0 { return }
+    while native_swap(door, 2) != 0 { native_system(202, door, 128, 2, 0, 0, 0) }
+}
+
+fn unlock() {
+    let door = native_shared(DOOR)
+    if native_swap(door, 0) == 2 { native_system(202, door, 129, 1, 0, 0, 0) }
+}
+
+// Espera a que alguien avise. Suelta el candado mientras tanto.
+fn sleep() {
+    let seen = shared(BELL) & 0xFFFFFFFF
+    unlock()
+    native_system(202, native_shared(BELL), 128, seen, 0, 0, 0)
+    lock()
+}
+
+fn wake() {
+    set_shared(BELL, shared(BELL) + 1)
+    native_system(202, native_shared(BELL), 129, 0x7FFFFFFF, 0, 0, 0)
+}
+
+// Un trabajo: si terminó, cuántos lo tienen, qué hacer, el resultado, cómo es, con
+// qué función se hace y el que sigue.
+let DONE = 0
+let OWNERS = 8
+let WORK = 16
+let RESULT_AT = 24
+let RESULT_OF = 32
+let RUN = 40
+let NEXT = 48
+let JOB = 56
+
+fn work(unused: int) {
+    set_state(IN_TASK, 1)
+    set_state(OUT_LINES, 1)
+    set_state(ARGS, shared(ARGS_TOO))
+    set_state(OUT, pages(OUT_ROOM))
+    set_state(SEED, mix(1, state(HERE)))
+    let room = take(32)
+    native_set(room, pages(65536))
+    native_set(room + 8, 0)
+    native_set(room + 16, 65536)
+    native_system(131, room, 0, 0, 0, 0, 0)
+    lock()
+    while true {
+        while shared(FIRST) == 0 { sleep() }
+        let j = shared(FIRST)
+        set_shared(FIRST, native_get(j + NEXT))
+        if native_get(j + NEXT) == 0 { set_shared(LAST, 0) }
+        set_shared(QUEUED, shared(QUEUED) - 1)
+        set_shared(BUSY, shared(BUSY) + 1)
+        unlock()
+        let d = native_get(j + RESULT_OF)
+        let size = native_get(d + 8)
+        let made = take(size)
+        let f = native_get(j + WORK)
+        native_call(native_get(j + RUN), made, f)
+        if native_get(f) > 0 { free_function(f) }
+        // Lo que entrega puede ser parte de algo que queda en este hilo.
+        let out = take(size)
+        clone(out, made, d)
+        drop(made, d)
+        give(made, size)
+        native_set(j + RESULT_AT, out)
+        flush()
+        lock()
+        native_set(j + DONE, 1)
+        set_shared(BUSY, shared(BUSY) - 1)
+        let left = native_get(j + OWNERS) - 1
+        native_set(j + OWNERS, left)
+        wake()
+        if left == 0 {
+            unlock()
+            end_job(j)
+            lock()
+        }
+    }
+}
+
+fn end_job(j: int) {
+    let d = native_get(j + RESULT_OF)
+    let out = native_get(j + RESULT_AT)
+    if out != 0 {
+        drop(out, d)
+        give(out, native_get(d + 8))
+    }
+    give(j, JOB)
+}
+
+// Un valor que es una función con algo adentro: su código, su clase y lo suyo.
+fn special(code: int, kind: int, inside: int) -> int {
+    let f = take(40)
+    native_set(f, 1)
+    native_set(f + 8, code)
+    native_set(f + 16, native_shared(8))
+    native_set(f + 24, kind)
+    native_set(f + 32, inside)
+    return f
+}
+
+// Empieza una tarea. Con `true`, lo que entrega espera el resultado; con `false`,
+// solo lo da si ya está.
+pub fn start_task(f: int, d: int, run: int) -> int {
+    set_shared(9, 40)
+    let j = take(JOB)
+    native_set(j + DONE, 0)
+    native_set(j + OWNERS, 2)
+    native_set(j + RESULT_AT, 0)
+    native_set(j + RESULT_OF, d)
+    native_set(j + RUN, run)
+    native_set(j + NEXT, 0)
+    native_set(j + WORK, clone_function(f))
+    flush()
+    lock()
+    if shared(LAST) != 0 { native_set(shared(LAST) + NEXT, j) } else { set_shared(FIRST, j) }
+    set_shared(LAST, j)
+    set_shared(QUEUED, shared(QUEUED) + 1)
+    if shared(THREADS) - shared(BUSY) < shared(QUEUED) {
+        if new_thread() { set_shared(THREADS, shared(THREADS) + 1) } elif shared(THREADS) == 0 {
+            unlock()
+            fail("parallel", "el sistema no permite crear más hilos")
+        }
+    }
+    wake()
+    unlock()
+    return special(native_task(), 2, j)
+}
+
+fn new_thread() -> bool {
+    let size = 8388608
+    let stack = native_system(9, 0, size, 3, 0x20022, -1, 0)
+    if stack < 0 and stack > -4096 { return false }
+    // Lo primero que encuentra el hilo es qué función hacer y con qué.
+    let end = stack + size - 64
+    native_set(end, native_worker())
+    native_set(end + 8, 0)
+    return native_spawn(end, new_place()) > 0
+}
+
+pub fn task_ask(out: int, f: int, wait: bool) {
+    let j = native_get(f + 32)
+    if wait { flush() }
+    lock()
+    while wait and native_get(j + DONE) == 0 { sleep() }
+    let done = native_get(j + DONE) != 0
+    unlock()
+    native_set(out, 0)
+    if done {
+        let d = native_get(j + RESULT_OF)
+        copy(out + 8, native_get(j + RESULT_AT), native_get(d + 8))
+        keep(out + 8, d)
+        native_set(out, 1)
+    }
+}
+
+fn leave_job(j: int) {
+    lock()
+    let left = native_get(j + OWNERS) - 1
+    native_set(j + OWNERS, left)
+    unlock()
+    if left == 0 { end_job(j) }
+}
+
+// Un canal: el primero de la fila, el último, cuántos lo tienen, si se cerró y
+// cómo son sus valores. En la fila, cada uno es el que sigue y su valor.
+pub fn new_channel(d: int) -> int {
+    set_shared(9, 40)
+    let c = take(40)
+    native_set(c, 0)
+    native_set(c + 8, 0)
+    native_set(c + 16, 1)
+    native_set(c + 24, 0)
+    native_set(c + 32, d)
+    return special(native_channel_use(), 3, c)
+}
+
+pub fn use_channel(out: int, f: int, what: int, value: int) {
+    let c = native_get(f + 32)
+    let d = native_get(c + 32)
+    let size = native_get(d + 8)
+    native_set(out, 0)
+    if what == 0 {
+        let n = take(8 + size)
+        native_set(n, 0)
+        clone(n + 8, value + 8, d)
+        lock()
+        let fine = native_get(c + 24) == 0
+        if fine {
+            if native_get(c + 8) != 0 { native_set(native_get(c + 8), n) } else { native_set(c, n) }
+            native_set(c + 8, n)
+            wake()
+        }
+        unlock()
+        if fine {
+            copy(out + 8, value + 8, size)
+            keep(out + 8, d)
+            native_set(out, 1)
+        } else {
+            drop(n + 8, d)
+            give(n, 8 + size)
+        }
+    } elif what == 3 {
+        lock()
+        native_set(c + 24, 1)
+        wake()
+        unlock()
+    } else {
+        if what == 2 { flush() }
+        lock()
+        while what == 2 and native_get(c) == 0 and native_get(c + 24) == 0 and native_get(c + 16) > 1 { sleep() }
+        let n = native_get(c)
+        if n != 0 {
+            native_set(c, native_get(n))
+            if native_get(n) == 0 { native_set(c + 8, 0) }
+        }
+        unlock()
+        if n != 0 {
+            copy(out + 8, n + 8, size)
+            native_set(out, 1)
+            give(n, 8 + size)
+        }
+    }
+}
+
+fn leave_channel(c: int) {
+    lock()
+    let left = native_get(c + 16) - 1
+    native_set(c + 16, left)
+    wake()
+    unlock()
+    if left > 0 { return }
+    let d = native_get(c + 32)
+    var n = native_get(c)
+    while n != 0 {
+        let next = native_get(n)
+        drop(n + 8, d)
+        give(n, 8 + native_get(d + 8))
+        n = next
+    }
+    give(c, 40)
+}
+
+// Copia un valor sin compartir nada con el original.
+fn clone(to: int, p: int, d: int) {
+    copy(to, p, native_get(d + 8))
+    clone_inside(to, d)
+}
+
+// Cambia cada cosa que usa el valor de `p` por una copia.
+fn clone_inside(p: int, d: int) {
+    if native_get(d + 16) != 0 { return }
+    let kind = native_get(d)
+    if kind == STRUCT { clone_fields(p, d + 48, native_get(d + 40)) } elif kind == ENUM {
+        let case = native_get(d + 40 + native_get(p) * 8)
+        clone_fields(p, case + 16, native_get(case + 8))
+    } elif kind == OPT {
+        if native_get_byte(p) != 0 { clone_inside(p + 8, native_get(d + 24)) }
+    } elif kind == RESULT {
+        if native_get_byte(p) != 0 { clone_inside(p + 8, native_get(d + 24)) } else { native_set(p + 8, clone_error(native_get(p + 8))) }
+    } elif kind == ARRAY { for i in 0..native_get(d + 32) { clone_inside(p + i * native_get(d + 40), native_get(d + 24)) } } else {
+        let o = native_get(p)
+        if o != 0 and native_get(o) > 0 { native_set(p, clone_object(o, d, kind)) }
+    }
+}
+
+fn clone_fields(p: int, fields: int, n: int) { for i in 0..n { clone_inside(p + native_get(fields + i * 24), native_get(fields + i * 24 + 8)) } }
+
+fn clone_error(e: int) -> int {
+    let t = native_get(e + 8)
+    let o = native_get(e + 16)
+    return new_error(if native_get(t) < 0 { t } else { new_text(t + HEAD, native_get(t + 8)) }, if o == 0 { 0 } else { clone_object(o, 0, INTERFACE) })
+}
+
+fn clone_object(o: int, d: int, kind: int) -> int {
+    if kind == TEXT { return new_text(o + HEAD, native_get(o + 8)) }
+    if kind == ERROR { return clone_error(o) }
+    if kind == FN { return clone_function(o) }
+    if kind == LIST {
+        let stride = native_get(d + 32)
+        let size = native_get(o + 8)
+        let l = new_list(size, stride)
+        copy(l + HEAD, o + HEAD, size * stride)
+        native_set(l + 8, size)
+        for i in 0..size { clone_inside(l + HEAD + i * stride, native_get(d + 24)) }
+        return l
+    }
+    if kind == DICT {
+        // Cada hilo reparte las claves a su manera.
+        var m = new_dict(native_get(o + 8), d)
+        var p = native_get(o + 32)
+        for i in 0..native_get(o + 16) {
+            if native_get(p) != 0 {
+                let q = add_pair(m, hash_key(p + 8, native_get(d + 24)), d)
+                copy(q + 8, p + 8, native_get(d + 48) - 8)
+                clone_inside(q + 8, native_get(d + 24))
+                clone_inside(q + native_get(d + 40), native_get(d + 32))
+            }
+            p += native_get(d + 48)
+        }
+        return m
+    }
+    let of = if kind == INTERFACE { native_get(native_get(o + 8)) } else { native_get(d + 24) }
+    let head = if kind == INTERFACE { 16 } else { 8 }
+    let b = take(head + native_get(of + 8))
+    copy(b, o, head + native_get(of + 8))
+    native_set(b, 1)
+    clone_inside(b + head, of)
+    return b
+}
+
+fn clone_function(f: int) -> int {
+    if native_get(f) < 0 { return f }
+    let kind = native_get(f + 24)
+    if kind == 3 {
+        let c = native_get(f + 32)
+        lock()
+        native_set(c + 16, native_get(c + 16) + 1)
+        unlock()
+        return special(native_get(f + 8), 3, c)
+    }
+    if kind != 0 { fail("parallel", "una tarea no se puede pasar a otra; pásale su resultado") }
+    let d = native_get(f + 16)
+    let b = take(native_get(d + 8))
+    copy(b, f, native_get(d + 8))
+    native_set(b, 1)
+    clone_fields(b, d + 48, native_get(d + 40))
+    return b
+}
+
+// ---- Para las bibliotecas ----
+
+// Una variable del equipo, como `HOME`, o "" si no está.
+pub fn env(name: text) -> text {
+    let start = state(ARGS)
+    var p = start + 16 + native_get(start) * 8
+    while native_get(p) != 0 {
+        let t = from_c(native_get(p))
+        if t.starts_with(name + "=") { return t.byte_slice(name.byte_count() + 1, t.byte_count()) }
+        p += 8
+    }
+    return ""
+}
+
+// Dónde están todas, como las pide el sistema para abrir un programa.
+pub fn env_list() -> int { return state(ARGS) + 16 + native_get(state(ARGS)) * 8 }
+
+// Guarda los bytes que después se leen de a uno.
+pub fn set_result(n: int, l: list[int]) -> int {
+    let old = state(RESULTS + n)
+    if old != 0 { let gone: list[int] = native_taken(old) }
+    set_state(RESULTS + n, native_hold(l))
+    return len(l)
+}
+
+pub fn result_at(n: int, i: int) -> int {
+    let l = state(RESULTS + n)
+    return if l != 0 and i >= 0 and i < native_get(l + 8) { native_get(l + HEAD + i * 8) } else { 0 }
+}
+
+pub fn set_note(n: int, t: text) {
+    let old = state(RESULTS + n)
+    if old != 0 { let gone: text = native_taken(old) }
+    set_state(RESULTS + n, native_hold(t))
+}
+
+pub fn note(n: int) -> text {
+    let t = state(RESULTS + n)
+    if t == 0 { return "" }
+    return native_held(t)
+}
+
+// Los bytes de una lista uno junto al otro, en un trozo que se suelta con `give`.
+pub fn packed(l: list[int]) -> int {
+    let p = take(len(l) + 8)
+    for i, b in l { native_set_byte(p + i, b) }
+    return p
+}
+
+pub fn unpacked(p: int, size: int) -> list[int] {
+    var out: list[int] = []
+    for i in 0..size { out.push(native_get_byte(p + i)) }
+    return out
+}

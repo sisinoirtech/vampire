@@ -1,0 +1,34 @@
+---
+import core
+---
+
+// Los archivos que vienen con un juego.
+
+// La carpeta del programa, terminada en `/`.
+pub fn home_folder() -> text {
+    let set = core.env("VAMPIRE_DIR")
+    if set != "" { return set + "/" }
+    let room = core.take(4096)
+    let link = core.path_of("/proc/self/exe")
+    let n = native_system(89, link + 24, room, 4096, 0, 0, 0)
+    core.release_text(link)
+    var out = ""
+    var end = n
+    while end > 0 and native_get_byte(room + end - 1) != 47 { end -= 1 }
+    if end > 0 { out = core.clean(room, end) }
+    core.give(room, 4096)
+    return out
+}
+
+// Una ruta relativa se busca primero en la carpeta del programa, para que el juego
+// los encuentre se abra desde donde se abra, y después en la actual.
+pub fn asset_path(path: text) -> text {
+    if path.starts_with("/") { return path }
+    let near = home_folder() + path
+    return if core.files_exists(near) { near } else { path }
+}
+
+pub fn read_asset(path: text) -> text? {
+    if let t = core.files_read(asset_path(path)) { return t }
+    return none
+}

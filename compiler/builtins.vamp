@@ -83,7 +83,7 @@ pub fn guarded(permission: text, name: text) -> Signature? {
     }
 }
 
-// Funciones de C que solo pueden usar las bibliotecas que vienen con Vampire.
+// Funciones que solo pueden usar las bibliotecas que vienen con Vampire.
 pub fn native(name: text) -> Signature? {
     if not name.starts_with("native_") { return none }
     let id = "native." + name.byte_slice(7, name.byte_count())
@@ -91,6 +91,22 @@ pub fn native(name: text) -> Signature? {
         "native_sqrt", "native_sin", "native_cos", "native_floor", "native_log": gives(id, [typed.Ty.Float], typed.Ty.Float)
         "native_atan2", "native_pow": gives(id, [typed.Ty.Float, typed.Ty.Float], typed.Ty.Float)
         "native_cores": gives(id, [], typed.Ty.Int)
+        // Lo que usa `core`: la memoria, el sistema y los bits de un número.
+        "native_get", "native_get_byte", "native_cell": gives(id, [typed.Ty.Int], typed.Ty.Int)
+        "native_get_float", "native_get_single", "native_from_bits", "native_to_float": gives(id, [typed.Ty.Int], typed.Ty.Float)
+        "native_bits", "native_to_int": gives(id, [typed.Ty.Float], typed.Ty.Int)
+        "native_set", "native_set_byte": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Unit)
+        "native_ushr": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
+        "native_copy": gives(id, [typed.Ty.Int, typed.Ty.Int, typed.Ty.Int], typed.Ty.Unit)
+        "native_call": gives(id, [typed.Ty.Int, typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
+        "native_system": gives(id, [typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
+        "native_address": gives(id, [typed.Ty.Text], typed.Ty.Int)
+        "native_own": gives(id, [typed.Ty.Int], typed.Ty.Text)
+        "native_handler", "native_task", "native_channel_use", "native_worker": gives(id, [], typed.Ty.Int)
+        "native_tasks": gives(id, [], typed.Ty.Bool)
+        "native_shared": gives(id, [typed.Ty.Int], typed.Ty.Int)
+        "native_swap", "native_spawn": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
+        "native_set_single": gives(id, [typed.Ty.Int, typed.Ty.Float], typed.Ty.Unit)
         else: none
     }
 }

@@ -1,0 +1,2922 @@
+---
+import ast, body, decls, diag, elf, machine, typed, uses, x64
+---
+
+// Traduce el programa revisado a código del procesador, sin pasar por otro
+// lenguaje.
+//
+// Un valor simple (un número, un texto, una lista) está en una variable de la
+// máquina. Uno compuesto (un `struct`, un opcional) está en la memoria, y la
+// variable dice dónde. Quien recibe un parámetro no lo cambia ni lo libera; lo
+// que una función entrega es de quien la llamó. Si es compuesto, quien llama dice
+// dónde dejarlo.
+
+pub struct Output {
+    program: list[byte]
+    // Lo que usa y todavía no existe sin C.
+    missing: list[text]
+    diags: list[diag.Diag]
+    funcs: list[(text, int)]
+}
+
+// Dónde está un valor: en la variable `reg`, o en la memoria.
+struct At {
+    reg: int = -1
+    // Sin `base`, en los lugares de la función.
+    base: int = -1
+    off: int = 0
+    index: int = -1
+    scale: int = 8
+}
+
+enum Cleanup {
+    Drop(at: At, ty: typed.Ty)
+    Defer(body: list[typed.Stmt])
+}
+
+struct Block {
+    owned: list[Cleanup] = []
+    // A dónde van `continue` y `break`, o -1 si no es un ciclo.
+    again: int = -1
+    out: int = -1
+    pending: int = 0
+}
+
+struct Held {
+    at: At
+    ty: typed.Ty
+}
+
+struct Lent {
+    v: list[int]
+    owned: list[Held]
+}
+
+// Un trozo de función que se escribe después.
+struct Part {
+    label: int
+    code: list[machine.Ins]
+}
+
+// Todo lo de la función que se está escribiendo.
+struct State {
+    f: machine.Func = machine.Func()
+    func: typed.Func = typed.Func()
+    vars: list[At] = []
+    scopes: list[Block] = []
+    pending: list[Held] = []
+    last: dict[int, int] = []
+    // Hasta dónde están ocupados sus lugares.
+    top: int = 0
+    // Dónde dejar lo que entrega, si es compuesto.
+    out: int = -1
+    // Trabaja directo con la memoria: sus cuentas no avisan. Las de `core`
+    // tampoco revisan las posiciones.
+    raw: bool = false
+    core: bool = false
+    // Usa `yield`: sus variables viven en `env`, cuyo tamaño va creciendo.
+    env: int = -1
+    room: int = 0
+    resumes: list[int] = []
+    frees: list[Part] = []
+}
+
+struct Copy {
+    func: int
+    types: list[typed.Ty]
+    id: int
+}
+
+// Lo que se sabe de un tipo.
+struct Shape {
+    size: int
+    scalar: bool
+    plain: bool
+}
+
+pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool) -> Output {
+    var g = Gen(b: b, p: p, sources: sources)
+    return g.program(tests)
+}
+
+let EMPTY = machine.Ins(op: machine.Op.Ret)
+
+// Lugares para el estado del programa, al comienzo de los datos.
+let CELLS = 2048
+
+// Dónde empieza lo que comparten todos los hilos.
+let SHARED = 4096
+
+struct Gen {
+    b: body.Body
+    p: typed.Program
+    sources: list[diag.Source]
+    starts: list[list[int]] = []
+    diags: list[diag.Diag] = []
+    missing: list[text] = []
+    core: int = -1
+    // Usa tareas: cada hilo tiene su propio estado, que ocupa `own_size`.
+    tasks: bool = false
+    own_size: int = CELLS * 8
+    named: dict[text, int] = []
+    // Las que reemplazan a una escrita en C.
+    ported: dict[text, int] = []
+    a: x64.Assembler = x64.Assembler()
+    data: list[byte] = []
+    // Direcciones de funciones que hay que escribir en los datos.
+    fixes: list[(int, int)] = []
+    texts: dict[text, int] = []
+    descs: dict[typed.Ty, int] = []
+    shapes: dict[typed.Ty, Shape] = []
+    consts: dict[int, int] = []
+    tables: dict[(int, typed.Ty), int] = []
+    wraps: dict[int, int] = []
+    saved: dict[typed.Ty, bool] = []
+    copies: dict[(int, list[typed.Ty]), int] = []
+    queue: list[Copy] = []
+    funcs: int = 0
+    names: list[(text, int)] = []
+    s: State = State()
+
+    // ---- El programa ----
+
+    fn program(var self, tests: bool) -> Output {
+        for s in self.sources { self.starts.push(line_starts(s.code)) }
+        for i in 0..len(self.sources) { if self.sources[i].name == "<vampire>/native/core.vamp" { self.core = i } }
+        self.tasks = self.sources.any((s) => s.name == "<vampire>/parallel.vamp")
+        for i, f in self.p.funcs {
+            if f.file == self.core { self.named[f.name] = i } elif self.sources[self.p.files[f.file]].name.starts_with("<vampire>/native/") { self.ported[f.name] = i }
+        }
+        self.data = [0; CELLS * 8]
+        self.a.traps = [self.core_id("fail_big"), self.core_id("fail_zero"), self.core_id("fail_index"), self.core_id("fail_array")]
+        let start = self.start(tests)
+        while let c = self.queue.pop() {
+            let f = self.function(c.func)
+            self.func(f.with(c.types), c.id)
+        }
+        // Lo primero que se ejecuta: dónde están los argumentos, y a empezar.
+        let entry = len(self.a.code)
+        for b in [0x48, 0x8B, 0xFC] { self.a.byte(b) }
+        self.a.call(start)
+        self.a.finish()
+        for (at, id) in self.fixes { self.set_word(at, elf.CODE + self.a.starts[id]) }
+        self.set_word(elf.DATA + SHARED + 7 * 8, self.own_size)
+        let names = self.names.map((n) => (n.0, self.a.starts[n.1]))
+        return Output(program: elf.build(self.a.code, self.data, 0, entry), missing: self.missing, diags: self.diags, funcs: names)
+    }
+
+    fn start(var self, tests: bool) -> int {
+        let id = self.new_func("main")
+        self.s = State()
+        self.s.raw = true
+        let stack = self.fresh(false)
+        self.s.f.params = [stack]
+        self.core_call("begin", [stack])
+        if tests {
+            for t in self.p.tests { let v = self.emit_call(self.func_id(t.1, []), [], false, false) }
+        } elif let i = self.p.molly_func { let v = self.emit_call(self.func_id(i, []), [], false, false) }
+        self.core_call("finish", [])
+        self.put(machine.Ins(op: machine.Op.Ret))
+        self.write_func(id)
+        return id
+    }
+
+    fn new_func(var self, name: text) -> int {
+        self.funcs += 1
+        self.names.push((name, self.funcs - 1))
+        return self.funcs - 1
+    }
+
+    fn write_func(var self, id: int) { self.a.function(id, self.s.f) }
+
+    fn function(var self, i: int) -> typed.Func {
+        if not self.p.funcs[i].later { return self.p.funcs[i] }
+        let out = self.b.finish(i)
+        for d in out.diags { if not d.warning { self.diags.push(d) } }
+        self.p.funcs[i] = out.func
+        return out.func
+    }
+
+    fn func_id(var self, i: int, types: list[typed.Ty]) -> int {
+        if let id = self.copies[(i, types)] { return id }
+        if self.p.funcs[i].external != none { if let to = self.ported[self.p.funcs[i].name] { return self.func_id(to, types) } }
+        let id = self.new_func(self.p.funcs[i].name)
+        self.copies[(i, types)] = id
+        self.queue.push(Copy(func: i, types: types, id: id))
+        return id
+    }
+
+    fn core_id(var self, name: text) -> int {
+        if let i = self.named[name] { return self.func_id(i, []) }
+        self.lacks(name)
+        return 0
+    }
+
+    fn lacks(var self, what: text) { if not self.missing.contains(what) { self.missing.push(what) } }
+
+    // ---- Datos fijos ----
+
+    fn add_word(var self, n: int) { for i in 0..8 { self.data.push(byte(n >> i * 8 & 255)) } }
+
+    fn set_word(var self, at: int, n: int) { for i in 0..8 { self.data[at - elf.DATA + i] = byte(n >> i * 8 & 255) } }
+
+    fn room(var self, size: int) -> int {
+        let at = elf.DATA + len(self.data)
+        for i in 0..size { self.data.push(0) }
+        return at
+    }
+
+    fn static_text(var self, s: text) -> int {
+        if let at = self.texts[s] { return at }
+        let at = elf.DATA + len(self.data)
+        let size = s.byte_count()
+        self.add_word(-1)
+        self.add_word(size)
+        self.add_word(size)
+        for i in 0..size { self.data.push(byte(s.byte_at(i))) }
+        while len(self.data) % 8 != 0 { self.data.push(0) }
+        self.texts[s] = at
+        return at
+    }
+
+    // Dónde está algo, para los mensajes del programa.
+    fn place(var self, s: diag.Span) -> int {
+        let f = s.file()
+        return self.static_text("{self.sources[f].name}:{line_of(self.starts[f], s.start())}")
+    }
+
+    // ---- Tipos ----
+
+    fn shape(var self, t: typed.Ty) -> Shape {
+        match t {
+            Int, Float, Float32, Byte, Bool, Pointer, Unit, Bad: return Shape(size: 8, scalar: true, plain: true)
+            Text, Error, List, Dict, Interface, Boxed, Fn: return Shape(size: 8, scalar: true, plain: false)
+            else: {}
+        }
+        if let s = self.shapes[t] { return s }
+        var out = Shape(size: 8, scalar: false, plain: true)
+        match t {
+            Opt(of): {
+                let s = self.shape(of)
+                out = Shape(size: 8 + s.size, scalar: false, plain: s.plain)
+            }
+            Result(of): out = Shape(size: 8 + self.shape(of).size, scalar: false, plain: false)
+            Array(of, n): {
+                let s = self.shape(of)
+                out = Shape(size: max(8, (n * self.stride(of) + 7) / 8 * 8), scalar: false, plain: s.plain)
+            }
+            Struct(i, ts): {
+                var size = 0
+                for f in self.fields(t) {
+                    let s = self.shape(f)
+                    size += s.size
+                    out.plain = out.plain and s.plain
+                }
+                out.size = max(size, 8)
+            }
+            Enum(i, ts): {
+                out.scalar = true
+                for c in self.cases(t) {
+                    var size = 8
+                    for d in c {
+                        let s = self.shape(d)
+                        size += s.size
+                        out.plain = out.plain and s.plain
+                        out.scalar = false
+                    }
+                    out.size = max(out.size, size)
+                }
+            }
+            else: {}
+        }
+        self.shapes[t] = out
+        return out
+    }
+
+    fn scalar(var self, t: typed.Ty) -> bool { return self.shape(t).scalar }
+
+    fn plain(var self, t: typed.Ty) -> bool { return self.shape(t).plain }
+
+    // Lo que ocupa un valor dentro de una lista.
+    fn stride(var self, t: typed.Ty) -> int {
+        return match t {
+            Byte, Bool: 1
+            Float32: 4
+            else: self.shape(t).size
+        }
+    }
+
+    fn fields(self, t: typed.Ty) -> list[typed.Ty] {
+        return match t {
+            Struct(i, args): self.p.structs[i].fields.map((f) => if f.boxed { typed.Ty.Boxed(f.ty.with(args)) } else { f.ty.with(args) })
+            else: []
+        }
+    }
+
+    fn cases(self, t: typed.Ty) -> list[list[typed.Ty]] {
+        var out: list[list[typed.Ty]] = []
+        match t {
+            Enum(i, args): {
+                let boxed = self.p.enums[i].boxed
+                for c, case in self.p.enums[i].cases {
+                    var data: list[typed.Ty] = []
+                    for j, d in case.data { data.push(if len(boxed) > 0 and boxed.contains((c, j)) { typed.Ty.Boxed(d.1.with(args)) } else { d.1.with(args) }) }
+                    out.push(data)
+                }
+            }
+            else: {}
+        }
+        return out
+    }
+
+    // Dónde empieza el campo `n`, contado desde `from`.
+    fn offset(var self, types: list[typed.Ty], n: int, from: int) -> int {
+        var at = from
+        for i in 0..n { at += self.shape(types[i]).size }
+        return at
+    }
+
+    // La tabla que describe un tipo; ver `core`.
+    fn desc(var self, t: typed.Ty) -> int {
+        if let at = self.descs[t] { return at }
+        let s = self.shape(t)
+        var words = 9
+        match t {
+            Struct(i, ts): words = 6 + len(self.p.structs[i].fields) * 3
+            Enum(i, ts): words = 5 + len(self.p.enums[i].cases)
+            else: {}
+        }
+        let at = self.room(words * 8)
+        self.descs[t] = at
+        self.set_word(at + 8, s.size)
+        self.set_word(at + 16, if s.plain { 1 } else { 0 })
+        var kind = 0
+        match t {
+            Int: {}
+            Float: kind = 1
+            Float32: kind = 2
+            Byte: kind = 3
+            Bool: kind = 4
+            Text: kind = 5
+            Error: kind = 6
+            Pointer: kind = 7
+            Unit, Bad, Param: kind = 8
+            List(of): {
+                kind = 9
+                self.set_word(at + 24, self.desc(of))
+                self.set_word(at + 32, self.stride(of))
+            }
+            Array(of, n): {
+                kind = 10
+                self.set_word(at + 24, self.desc(of))
+                self.set_word(at + 32, n)
+                self.set_word(at + 40, self.stride(of))
+            }
+            Dict(k, v): {
+                kind = 11
+                let from = 8 + self.shape(k).size
+                self.set_word(at + 24, self.desc(k))
+                self.set_word(at + 32, self.desc(v))
+                self.set_word(at + 40, from)
+                self.set_word(at + 48, from + self.shape(v).size)
+            }
+            Interface(i): kind = 12
+            Boxed(of): {
+                kind = 13
+                self.set_word(at + 24, self.desc(of))
+            }
+            Opt(of): {
+                kind = 14
+                self.set_word(at + 24, self.desc(of))
+            }
+            Result(of): {
+                kind = 15
+                self.set_word(at + 24, self.desc(of))
+            }
+            Struct(i, ts): {
+                kind = 16
+                let def = self.p.structs[i]
+                self.set_word(at + 24, self.static_text(if def.tuple { "(" } else { "{def.name}(" }))
+                self.set_word(at + 32, if def.tuple { 1 } else { 0 })
+                let types = self.fields(t)
+                self.set_word(at + 40, len(types))
+                let labels = def.fields.map((f) => if def.tuple { "" } else { "{f.name}: " })
+                self.describe(at + 48, types, labels, 0, "")
+            }
+            Enum(i, ts): {
+                kind = 17
+                let def = self.p.enums[i]
+                self.set_word(at + 24, self.static_text(def.name))
+                self.set_word(at + 32, len(def.cases))
+                for c, types in self.cases(t) {
+                    let case = self.room(16 + len(types) * 24)
+                    self.set_word(at + 40 + c * 8, case)
+                    self.set_word(case, self.static_text("{def.name}.{def.cases[c].name}"))
+                    self.set_word(case + 8, len(types))
+                    self.describe(case + 16, types, types.map((t) => ""), 8, "(")
+                }
+            }
+            Fn(ps, r): kind = 18
+        }
+        self.set_word(at, kind)
+        return at
+    }
+
+    // Campos uno tras otro desde `from`, y qué se escribe antes de cada uno.
+    fn describe(var self, at: int, types: list[typed.Ty], labels: list[text], from: int, open: text) {
+        var off = from
+        for i, t in types {
+            self.set_word(at + i * 24, off)
+            self.set_word(at + i * 24 + 8, self.desc(t))
+            self.set_word(at + i * 24 + 16, self.static_text("{if i > 0 { ", " } else { open }}{labels[i]}"))
+            off += self.shape(t).size
+        }
+    }
+
+    // ---- Instrucciones ----
+
+    fn put(var self, i: machine.Ins) { self.s.f.code.push(i) }
+
+    fn fresh(var self, float: bool) -> int {
+        self.s.f.floats.push(float)
+        return len(self.s.f.floats) - 1
+    }
+
+    fn fresh_for(var self, t: typed.Ty) -> int { return self.fresh(t == typed.Ty.Float or t == typed.Ty.Float32) }
+
+    fn number(var self, n: int) -> int {
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Int, d: d, n: n))
+        return d
+    }
+
+    fn label(var self) -> int {
+        self.s.f.labels += 1
+        return self.s.f.labels - 1
+    }
+
+    fn here(var self, label: int) { self.put(machine.Ins(op: machine.Op.Label, n: label)) }
+
+    fn go(var self, label: int) { self.put(machine.Ins(op: machine.Op.Jump, n: label)) }
+
+    fn go_if(var self, a: int, cc: int, b: int, label: int) { self.put(machine.Ins(op: machine.Op.If, a: a, b: b, cc: cc, n: label)) }
+
+    fn math(var self, op: machine.Op, a: int, b: int) -> int {
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: op, d: d, a: a, b: b))
+        return d
+    }
+
+    fn unary(var self, op: machine.Op, a: int, float: bool, w: int = 8) -> int {
+        let d = self.fresh(float)
+        self.put(machine.Ins(op: op, d: d, a: a, w: w))
+        return d
+    }
+
+    fn plus(var self, a: int, n: int) -> int {
+        if n == 0 { return a }
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Address, d: d, a: a, n: n))
+        return d
+    }
+
+    fn get(var self, base: int, off: int) -> int {
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Load, d: d, a: base, n: off))
+        return d
+    }
+
+    fn set(var self, base: int, off: int, v: int) { self.put(machine.Ins(op: machine.Op.Store, a: base, n: off, b: v)) }
+
+    fn get_byte(var self, base: int, off: int) -> int {
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Load, d: d, a: base, n: off, w: 1))
+        return d
+    }
+
+    // Un lugar libre de la función. Vuelve a estarlo al terminar la instrucción.
+    fn slot(var self, size: int) -> int {
+        let at = self.s.top
+        self.s.top += size
+        self.s.f.frame = max(self.s.f.frame, self.s.top)
+        return at
+    }
+
+    // ---- Valores en la memoria ----
+
+    fn load(var self, t: typed.Ty, at: At) -> int {
+        if at.reg >= 0 { return at.reg }
+        if not self.scalar(t) { return self.address(at) }
+        if t == typed.Ty.Unit { return self.number(0) }
+        let d = self.fresh_for(t)
+        self.put(machine.Ins(op: machine.Op.Load, d: d, a: at.base, c: at.index, n: at.off, w: width(t)))
+        return d
+    }
+
+    fn store(var self, t: typed.Ty, at: At, v: int) {
+        if at.reg >= 0 { self.put(machine.Ins(op: machine.Op.Move, d: at.reg, a: v)) } elif t == typed.Ty.Unit {} elif self.scalar(t) { self.put(machine.Ins(op: machine.Op.Store, a: at.base, c: at.index, n: at.off, b: v, w: width(t))) } else { self.copy(at, v, self.shape(t).size) }
+    }
+
+    fn copy(var self, to: At, from: int, size: int) {
+        if size <= 128 {
+            let at = if to.index >= 0 { At(base: self.address(to)) } else { to }
+            self.put(machine.Ins(op: machine.Op.Copy, a: at.base, n: at.off, b: from, w: size))
+        } else { self.core_call("copy", [self.address(to), from, self.number(size)]) }
+    }
+
+    fn address(var self, at: At) -> int {
+        if at.index >= 0 {
+            var i = at.index
+            if at.scale > 1 { i = self.math(machine.Op.Mul, i, self.number(at.scale)) }
+            return self.plus(self.math(machine.Op.Add, at.base, i), at.off)
+        }
+        if at.base >= 0 { return self.plus(at.base, at.off) }
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Address, d: d, n: at.off))
+        return d
+    }
+
+    // Dónde está un valor ya calculado, para funciones que piden una dirección.
+    fn spill(var self, t: typed.Ty, v: int) -> int {
+        if not self.scalar(t) { return v }
+        let at = At(off: self.slot(8))
+        self.store(t, at, v)
+        return self.address(at)
+    }
+
+    // Una copia del valor en una variable propia.
+    fn own_copy(var self, t: typed.Ty, v: int) -> int {
+        if not self.scalar(t) { return v }
+        let d = self.fresh_for(t)
+        self.put(machine.Ins(op: machine.Op.Move, d: d, a: v))
+        return d
+    }
+
+    fn retain(var self, t: typed.Ty, v: int) {
+        if self.plain(t) { return }
+        if not self.scalar(t) {
+            self.core_call("keep", [v, self.number(self.desc(t))])
+            return
+        }
+        let skip = self.label()
+        if is_boxed(t) { self.go_if(v, machine.EQ, self.number(0), skip) }
+        let n = self.get(v, 0)
+        self.go_if(n, machine.LE, self.number(0), skip)
+        self.set(v, 0, self.math(machine.Op.Add, n, self.number(1)))
+        self.here(skip)
+    }
+
+    fn release(var self, t: typed.Ty, v: int) {
+        if self.plain(t) { return }
+        if not self.scalar(t) {
+            self.core_call("drop", [v, self.number(self.desc(t))])
+            return
+        }
+        let skip = self.label()
+        let more = self.label()
+        if is_boxed(t) { self.go_if(v, machine.EQ, self.number(0), skip) }
+        let n = self.get(v, 0)
+        self.go_if(n, machine.NE, self.number(1), more)
+        if t == typed.Ty.Text { self.core_call("free_text", [v]) } else { self.core_call("free", [v, self.number(self.desc(t))]) }
+        self.go(skip)
+        self.here(more)
+        self.go_if(n, machine.LT, self.number(1), skip)
+        self.set(v, 0, self.math(machine.Op.Sub, n, self.number(1)))
+        self.here(skip)
+    }
+
+    fn release_at(var self, at: At, t: typed.Ty) { if not self.plain(t) { self.release(t, self.load(t, at)) } }
+
+    // ---- Llamadas ----
+
+    fn emit_call(var self, id: int, args: list[int], gives: bool, float: bool) -> int {
+        let d = if gives { self.fresh(float) } else { -1 }
+        self.s.f.args.push(args)
+        self.put(machine.Ins(op: machine.Op.Call, d: d, n: id, at: len(self.s.f.args) - 1))
+        return d
+    }
+
+    fn core_call(var self, name: text, args: list[int]) { let v = self.emit_call(self.core_id(name), args, false, false) }
+
+    fn ask(var self, name: text, args: list[int]) -> int { return self.emit_call(self.core_id(name), args, true, false) }
+
+    // Llama a la función `id`, o a la que está en la variable `code`. Si lo que
+    // entrega es compuesto, lo deja en `to`.
+    fn call(var self, id: int, code: int, args: list[int], t: typed.Ty, to: At?) -> int {
+        var all = args
+        var out = -1
+        if not self.scalar(t) {
+            var at = At(off: 0)
+            if let given = to { at = given } else { at = At(off: self.slot(self.shape(t).size)) }
+            out = self.address(at)
+            all = [out] + args
+        }
+        if code < 0 {
+            let v = self.emit_call(id, all, out < 0 and t != typed.Ty.Unit, t == typed.Ty.Float or t == typed.Ty.Float32)
+            return if out >= 0 { out } elif v < 0 { self.number(0) } else { v }
+        }
+        let d = if out < 0 and t != typed.Ty.Unit { self.fresh_for(t) } else { -1 }
+        self.s.f.args.push(all)
+        self.put(machine.Ins(op: machine.Op.CallAt, d: d, a: code, at: len(self.s.f.args) - 1))
+        return if out >= 0 { out } elif d < 0 { self.number(0) } else { d }
+    }
+
+    // ---- Funciones ----
+
+    fn enter(var self, f: typed.Func) {
+        self.s = State()
+        self.s.func = f
+        let from = self.p.files[f.file]
+        self.s.raw = from == self.core or self.sources[from].name.starts_with("<vampire>/native/")
+        self.s.core = from == self.core
+        self.s.f.name = f.name
+        self.s.scopes = [Block()]
+        self.s.vars = [At(); len(f.locals)]
+    }
+
+    fn params(var self, f: typed.Func) {
+        for id in 0..f.params {
+            let t = f.locals[id].ty
+            let v = self.fresh_for(t)
+            self.s.f.params.push(v)
+            self.s.vars[id] = if not self.scalar(t) or id == 0 and f.changes_self { At(base: v) } else { At(reg: v) }
+        }
+    }
+
+    fn func(var self, f: typed.Func, id: int) {
+        self.enter(f)
+        if f.external != none {
+            self.lacks("extern {f.name}")
+            self.put(machine.Ins(op: machine.Op.Ret))
+            self.write_func(id)
+            return
+        }
+        if f.yields != none {
+            self.stepped(f, id)
+            return
+        }
+        if not self.scalar(f.ret) {
+            self.s.out = self.fresh(false)
+            self.s.f.params.push(self.s.out)
+        }
+        self.params(f)
+        self.body(f)
+        self.write_func(id)
+    }
+
+    fn body(var self, f: typed.Func) {
+        self.block(f.body, -1, -1)
+        self.leave(0)
+        if self.s.out >= 0 { self.set(self.s.out, 0, self.number(1)) }
+        self.put(machine.Ins(op: machine.Op.Ret))
+    }
+
+    // Una función con `yield`. Llamarla guarda sus parámetros; el trabajo lo hace
+    // otra, que sigue cada vez desde donde quedó. Si se la llama sin decir dónde
+    // dejar el valor, suelta lo que tenía.
+    fn stepped(var self, f: typed.Func, id: int) {
+        let run = self.new_func("{f.name}.paso")
+        self.s.out = self.fresh(false)
+        self.s.env = self.fresh(false)
+        self.s.f.params = [self.s.out, self.s.env]
+        // usos, código, tabla, clase, y por dónde va.
+        self.s.room = 40
+        let choose = self.label()
+        self.go(choose)
+        let first = self.label()
+        self.here(first)
+        self.s.resumes = [first]
+        for i in 0..f.params {
+            let t = f.locals[i].ty
+            self.s.vars[i] = self.env_place(t)
+            self.own(self.s.vars[i], t)
+        }
+        self.free_state()
+        self.block(f.body, -1, -1)
+        self.leave(0)
+        self.set(self.s.env, 32, self.number(-1))
+        self.set(self.s.out, 0, self.number(0))
+        self.put(machine.Ins(op: machine.Op.Ret))
+        self.here(choose)
+        let drop = self.label()
+        self.go_if(self.s.out, machine.EQ, self.number(0), drop)
+        let state = self.get(self.s.env, 32)
+        for k, to in self.s.resumes { self.go_if(state, machine.EQ, self.number(k), to) }
+        self.set(self.s.out, 0, self.number(0))
+        self.put(machine.Ins(op: machine.Op.Ret))
+        self.here(drop)
+        let at = self.get(self.s.env, 32)
+        for k, part in self.s.frees { self.go_if(at, machine.EQ, self.number(k), part.label) }
+        self.put(machine.Ins(op: machine.Op.Ret))
+        for part in self.s.frees {
+            self.here(part.label)
+            for i in part.code { self.put(i) }
+            self.put(machine.Ins(op: machine.Op.Ret))
+        }
+        self.write_func(run)
+        let places = self.s.vars
+        let size = self.s.room
+        // La que se llama primero.
+        self.enter(f)
+        self.params(f)
+        let env = self.ask("take", [self.number(size)])
+        let info = self.room(48)
+        self.set_word(info + 8, size)
+        self.set(env, 0, self.number(1))
+        let code = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Func, d: code, n: run))
+        self.set(env, 8, code)
+        self.set(env, 16, self.number(info))
+        self.set(env, 24, self.number(1))
+        self.set(env, 32, self.number(0))
+        for i in 0..f.params {
+            let t = f.locals[i].ty
+            let v = self.load(t, self.s.vars[i])
+            self.store(t, At(base: env, off: places[i].off), v)
+            self.retain(t, v)
+        }
+        self.put(machine.Ins(op: machine.Op.Ret, a: env))
+        self.write_func(id)
+    }
+
+    // Un lugar que sigue ahí después de un `yield`.
+    fn env_place(var self, t: typed.Ty) -> At {
+        let at = At(base: self.s.env, off: self.s.room)
+        self.s.room += self.shape(t).size
+        return at
+    }
+
+    // Anota qué soltar si se la abandona en este punto.
+    fn free_state(var self) {
+        let code = self.s.f.code
+        self.s.f.code = []
+        self.leave(0)
+        self.s.frees.push(Part(label: self.label(), code: self.s.f.code))
+        self.s.f.code = code
+    }
+
+    // Una función escrita como valor, con una copia de lo que usa de afuera.
+    fn closure(var self, f: typed.Func) -> int {
+        let saved = self.s
+        let id = self.new_func(f.name)
+        self.enter(f)
+        if not self.scalar(f.ret) {
+            self.s.out = self.fresh(false)
+            self.s.f.params.push(self.s.out)
+        }
+        let env = self.fresh(false)
+        self.s.f.params.push(env)
+        self.params(f)
+        var types: list[typed.Ty] = []
+        var off = 32
+        for (o, i) in f.captures {
+            let t = f.locals[i].ty
+            let at = At(base: env, off: off)
+            self.s.vars[i] = if self.scalar(t) { At(reg: self.load(t, at)) } else { at }
+            types.push(t)
+            off += self.shape(t).size
+        }
+        self.body(f)
+        self.write_func(id)
+        self.s = saved
+        if len(types) == 0 { return self.number(self.static_func(id)) }
+        let info = self.room(48 + len(types) * 24)
+        self.set_word(info + 8, off)
+        self.set_word(info + 40, len(types))
+        self.describe(info + 48, types, types.map((t) => ""), 32, "")
+        let p = self.ask("take", [self.number(off)])
+        self.set(p, 0, self.number(1))
+        let code = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Func, d: code, n: id))
+        self.set(p, 8, code)
+        self.set(p, 16, self.number(info))
+        self.set(p, 24, self.number(0))
+        off = 32
+        for (o, i) in f.captures {
+            let t = f.locals[i].ty
+            let v = self.load(t, self.s.vars[o])
+            self.store(t, At(base: p, off: off), v)
+            self.retain(t, v)
+            off += self.shape(t).size
+        }
+        return p
+    }
+
+    // Un valor que apunta a la función `id` y no guarda nada.
+    fn static_func(var self, id: int) -> int {
+        let at = self.room(32)
+        self.set_word(at, -1)
+        self.fixes.push((at + 8, id))
+        return at
+    }
+
+    // Una función con nombre usada como valor: la que se llama así recibe antes
+    // qué copió, que aquí no es nada.
+    fn func_value(var self, i: int, types: list[typed.Ty], ty: typed.Ty) -> int {
+        let to = self.func_id(i, types)
+        if let at = self.wraps[to] { return self.number(at) }
+        let saved = self.s
+        let id = self.new_func("{self.p.funcs[i].name}.valor")
+        self.enter(typed.Func(name: self.p.funcs[i].name))
+        match ty {
+            Fn(ps, r): {
+                var args: list[int] = []
+                if not self.scalar(r) {
+                    let out = self.fresh(false)
+                    self.s.f.params.push(out)
+                    args.push(out)
+                }
+                let env = self.fresh(false)
+                self.s.f.params.push(env)
+                for t in ps {
+                    let v = self.fresh_for(t)
+                    self.s.f.params.push(v)
+                    args.push(v)
+                }
+                let gives = self.scalar(r) and r != typed.Ty.Unit
+                let v = self.emit_call(to, args, gives, r == typed.Ty.Float or r == typed.Ty.Float32)
+                self.put(machine.Ins(op: machine.Op.Ret, a: v))
+            }
+            else: {}
+        }
+        self.write_func(id)
+        self.s = saved
+        let at = self.static_func(id)
+        self.wraps[to] = at
+        return self.number(at)
+    }
+
+    // ---- Constantes ----
+
+    // Dónde está una constante. Se calcula la primera vez que se usa.
+    fn constant(var self, i: int, t: typed.Ty) -> At {
+        let func = self.p.consts[i]
+        var at = 0
+        if let known = self.consts[i] { at = known } else {
+            at = self.own_size
+            if self.tasks { self.own_size += 8 + self.shape(t).size } else { at = self.room(8 + self.shape(t).size) }
+            self.consts[i] = at
+        }
+        // Con tareas, cada hilo tiene las suyas.
+        let base = if self.tasks { self.here_at(at) } else { self.number(at) }
+        let ready = self.label()
+        let state = self.get(base, 0)
+        self.go_if(state, machine.EQ, self.number(2), ready)
+        let first = self.label()
+        self.go_if(state, machine.EQ, self.number(0), first)
+        let f = self.p.funcs[func]
+        self.core_call("fail", [self.number(self.place(returned(self.function(func)).span)), self.number(self.static_text("`{f.name}` se calcula a partir de sí misma"))])
+        self.here(first)
+        self.set(base, 0, self.number(1))
+        let to = At(base: base, off: 8)
+        let v = self.call(self.func_id(func, []), -1, [], t, to)
+        if self.scalar(t) { self.store(t, to, v) }
+        self.set(base, 0, self.number(2))
+        self.here(ready)
+        return At(base: base, off: 8)
+    }
+
+    fn here_at(var self, off: int) -> int {
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Here, d: d))
+        return self.plus(d, off)
+    }
+
+    // Calcula al compilar lo que ya se puede saber, como `60 * 60 * 24`.
+    fn fold(var self, e: typed.Expr, depth: int) -> typed.Kind? {
+        if depth > 64 { return none }
+        match e.kind {
+            Int(n): return e.kind
+            Float(x): return e.kind
+            Bool(b): return e.kind
+            Text(s): return e.kind
+            Const(i): return self.fold(returned(self.function(self.p.consts[i])), depth + 1)
+            Neg(v): if let k = self.fold(v, depth + 1) {
+                match k {
+                    Int(n): if n != SMALLEST { return typed.Kind.Int(-n) }
+                    Float(x): return typed.Kind.Float(-x)
+                    else: {}
+                }
+            }
+            Not(v): if let k = self.fold(v, depth + 1) {
+                match k {
+                    Bool(b): return typed.Kind.Bool(not b)
+                    else: {}
+                }
+            }
+            Binary(op, l, r): if let a = self.fold(l, depth + 1) { if let b = self.fold(r, depth + 1) { return fold_two(op, a, b, e.ty == typed.Ty.Float) } }
+            else: {}
+        }
+        return none
+    }
+
+    // ---- Bloques ----
+
+    fn own(var self, at: At, t: typed.Ty) { if not self.plain(t) { self.s.scopes[len(self.s.scopes) - 1].owned.push(Cleanup.Drop(at, t)) } }
+
+    fn leave(var self, from: int) {
+        for i in len(self.s.pending) - 1..=self.s.scopes[from].pending step -1 { self.release_at(self.s.pending[i].at, self.s.pending[i].ty) }
+        for i in len(self.s.scopes) - 1..=from step -1 {
+            for j in len(self.s.scopes[i].owned) - 1..=0 step -1 {
+                match self.s.scopes[i].owned[j] {
+                    Drop(at, t): self.release_at(at, t)
+                    Defer(b): self.block(b, -1, -1)
+                }
+            }
+        }
+    }
+
+    fn open(var self, again: int = -1, out: int = -1) { self.s.scopes.push(Block(again: again, out: out, pending: len(self.s.pending))) }
+
+    fn close(var self) {
+        self.leave(len(self.s.scopes) - 1)
+        self.s.scopes.pop()
+    }
+
+    fn block(var self, b: list[typed.Stmt], again: int, out: int) {
+        self.open(again, out)
+        let outside = self.s.last
+        let here = len(self.s.scopes) - 1
+        let found = if self.s.env >= 0 { [] } else { uses.last_uses(b) }
+        let start = self.s.top
+        for i, s in b {
+            self.s.last = []
+            if i < len(found) { for id in found[i] { if self.owner_of(id, here, here) >= 0 { self.s.last[id] = here } } }
+            let top = self.s.top
+            self.stmt(s)
+            if not is_let(s) { self.s.top = top }
+        }
+        self.s.last = outside
+        self.close()
+        self.s.top = start
+    }
+
+    fn owner_of(self, id: int, first: int, end: int) -> int {
+        let at = self.s.vars[id]
+        for i in first..=end {
+            for c in self.s.scopes[i].owned {
+                match c {
+                    Drop(a, t): if a == at { return i }
+                    else: {}
+                }
+            }
+        }
+        return -1
+    }
+
+    fn giving(var self, e: typed.Expr) {
+        self.s.last = []
+        if self.s.env >= 0 or self.s.scopes.any((b) => b.owned.any((c) => is_defer(c))) { return }
+        var u = uses.Uses()
+        u.expr(e, false)
+        for id, n in u.times {
+            if n != 1 { continue }
+            let block = self.owner_of(id, 0, len(self.s.scopes) - 1)
+            if block >= 0 { self.s.last[id] = block }
+        }
+    }
+
+    // Reserva el lugar de una variable.
+    fn variable(var self, id: int) -> At {
+        let t = self.s.func.locals[id].ty
+        var at = At()
+        if self.s.env >= 0 { at = self.env_place(t) } elif self.scalar(t) and not self.changes_itself(t) { at = At(reg: self.fresh_for(t)) } else { at = At(off: self.slot(self.shape(t).size)) }
+        self.s.vars[id] = at
+        return at
+    }
+
+    // Un `enum` sin datos cabe en una variable, salvo que alguna función suya lo
+    // cambie: ahí tiene que tener una dirección.
+    fn changes_itself(self, t: typed.Ty) -> bool {
+        match t {
+            Enum(i, ts): for n, f in self.p.enums[i].methods { if self.p.funcs[f].changes_self { return true } }
+            else: {}
+        }
+        return false
+    }
+
+    // Le da a una variable un valor que pasa a ser suyo.
+    fn declare(var self, id: int, v: int) {
+        let t = self.s.func.locals[id].ty
+        let at = self.variable(id)
+        self.store(t, at, v)
+        self.own(at, t)
+    }
+
+    // ---- Instrucciones del programa ----
+
+    fn stmt(var self, s: typed.Stmt) {
+        match s {
+            Let(id, value): {
+                let t = self.s.func.locals[id].ty
+                let at = self.variable(id)
+                let top = self.s.top
+                self.into(value, at)
+                self.s.top = top
+                self.own(at, t)
+            }
+            Set(id, value): self.into(value, self.s.vars[id])
+            Defer(b): self.s.scopes[len(self.s.scopes) - 1].owned.push(Cleanup.Defer(b))
+            Yield(value): {
+                self.into(value, At(base: self.s.out, off: 8))
+                self.set(self.s.out, 0, self.number(1))
+                self.set(self.s.env, 32, self.number(len(self.s.resumes)))
+                self.free_state()
+                self.put(machine.Ins(op: machine.Op.Ret))
+                let next = self.label()
+                self.here(next)
+                self.s.resumes.push(next)
+            }
+            Assign(place, op, value, span): self.assign(place, op, value, span)
+            AssignCall(place, func, types, value): {
+                let steps = self.indices(place)
+                let lent = self.lend([value], -1)
+                let at = self.path(place, place.steps, steps)
+                let all = [self.load(place.ty, at), lent.v[0]]
+                let v = self.call(self.func_id(func, types), -1, all, place.ty, none)
+                self.release_at(at, place.ty)
+                self.store(place.ty, at, v)
+                self.release_all(lent.owned)
+            }
+            If(c, then, other): {
+                let end = self.label()
+                self.cond(c, then, -1, -1, end)
+                self.block(other, -1, -1)
+                self.here(end)
+            }
+            While(c, body): {
+                let again = self.label()
+                let out = self.label()
+                self.here(again)
+                self.cond(c, body, again, out, again)
+                self.here(out)
+            }
+            Range(r): self.range(r)
+            Each(index, id, items, body): self.each(index, id, items, body)
+            Pairs(key, value, items, body): self.pairs(key, value, items, body)
+            Block(b): self.block(b, -1, -1)
+            Match(value, arms, other): self.matching(value, arms, other)
+            Return(value): self.returning(value)
+            Break(level): self.jump(false, level)
+            Continue(level): self.jump(true, level)
+            Assert(e, span): self.assert_(e, span)
+            Expr(e): {
+                let v = self.expr(e)
+                self.release(e.ty, v)
+            }
+        }
+    }
+
+    fn assign(var self, place: typed.Place, op: ast.BinOp?, value: typed.Expr, span: diag.Span) {
+        let steps = self.indices(place)
+        if let o = op {
+            // No se presta lo que puede ser parte del lugar que cambia.
+            let lent = self.lend([value], place.id)
+            let at = self.path(place, place.steps, steps)
+            self.store(place.ty, at, self.arith(o, place.ty, self.load(place.ty, at), lent.v[0], span))
+            self.release_all(lent.owned)
+            return
+        }
+        let v = self.expr(value)
+        if len(place.steps) > 0 {
+            match place.steps[len(place.steps) - 1] {
+                Key(k, span): {
+                    // En un diccionario, la última clave puede ser nueva.
+                    let at = self.path(place, place.steps.take(len(place.steps) - 1), steps)
+                    let t = typed.Ty.Dict(k.ty, place.ty)
+                    let key = self.spill(k.ty, steps[len(steps) - 1])
+                    let new = self.ask("dict_put", [self.load(t, at), key, self.spill(place.ty, v), self.number(self.desc(t))])
+                    self.store(t, at, new)
+                    return
+                }
+                else: {}
+            }
+        }
+        let at = self.path(place, place.steps, steps)
+        if self.plain(place.ty) {
+            self.store(place.ty, at, v)
+            return
+        }
+        if self.scalar(place.ty) {
+            let old = self.own_copy(place.ty, self.load(place.ty, at))
+            self.store(place.ty, at, v)
+            self.release(place.ty, old)
+            return
+        }
+        // Lo anterior se suelta después de guardar lo nuevo.
+        let size = self.shape(place.ty).size
+        let old = At(off: self.slot(size))
+        let to = At(base: self.address(at))
+        self.copy(old, to.base, size)
+        self.copy(to, v, size)
+        self.release(place.ty, self.address(old))
+    }
+
+    fn range(var self, r: typed.Range) {
+        let a = self.expr(r.from)
+        let t = typed.Ty.Int
+        let stepping = self.s.env >= 0
+        let b = self.lasting(t, self.expr(r.to))
+        let k = if stepping { self.env_place(t) } else { At(reg: self.fresh(false)) }
+        var by = At()
+        var fixed = 1
+        if let e = r.step {
+            fixed = match e.kind {
+                Int(n): n
+                Neg(v): match v.kind {
+                    Int(n): -n
+                    else: 0
+                }
+                else: 0
+            }
+            if fixed == 0 {
+                by = self.lasting(t, self.expr(e))
+                let fine = self.label()
+                self.go_if(self.load(t, by), machine.NE, self.number(0), fine)
+                self.core_call("fail", [self.number(self.place(r.span)), self.number(self.static_text("con `step 0` este ciclo no avanzaría nunca"))])
+                self.here(fine)
+            }
+        }
+        self.store(t, k, a)
+        let again = self.label()
+        let out = self.label()
+        let top = self.label()
+        self.range_test(k, b, by, fixed, r.inclusive, top)
+        self.go(out)
+        self.here(top)
+        self.open(again, out)
+        // La variable no cambia en el ciclo, así que puede ser la cuenta misma.
+        if stepping { self.declare(r.id, self.load(t, k)) } else { self.s.vars[r.id] = k }
+        self.block(r.body, -1, -1)
+        self.close()
+        self.here(again)
+        let step = if fixed == 0 { self.load(t, by) } else { self.number(fixed) }
+        self.store(t, k, self.math(machine.Op.Add, self.load(t, k), step))
+        self.range_test(k, b, by, fixed, r.inclusive, top)
+        self.here(out)
+    }
+
+    // Salta a `label` si al ciclo le falta dar otra vuelta.
+    fn range_test(var self, k: At, b: At, by: At, fixed: int, inclusive: bool, label: int) {
+        let t = typed.Ty.Int
+        let v = self.load(t, k)
+        let end = self.load(t, b)
+        let up = if inclusive { machine.LE } else { machine.LT }
+        let down = if inclusive { machine.GE } else { machine.GT }
+        if fixed > 0 { self.go_if(v, up, end, label) } elif fixed < 0 { self.go_if(v, down, end, label) } else {
+            let back = self.label()
+            let skip = self.label()
+            self.go_if(self.load(t, by), machine.LT, self.number(0), back)
+            self.go_if(v, up, end, label)
+            self.go(skip)
+            self.here(back)
+            self.go_if(v, down, end, label)
+            self.here(skip)
+        }
+    }
+
+    // Una copia que dura todo un ciclo, aunque tenga un `yield`.
+    fn lasting(var self, t: typed.Ty, v: int) -> At {
+        let at = if self.s.env >= 0 { self.env_place(t) } elif self.scalar(t) { At(reg: self.fresh_for(t)) } else { return At(base: v) }
+        self.store(t, at, v)
+        return at
+    }
+
+    fn each(var self, index: int?, item: int, items: typed.Expr, body: list[typed.Stmt]) {
+        self.open()
+        let l = self.lasting(items.ty, self.expr(items))
+        self.own(l, items.ty)
+        let stepping = self.s.env >= 0
+        let int_ = typed.Ty.Int
+        let k = if stepping { self.env_place(int_) } else { At(reg: self.fresh(false)) }
+        self.store(int_, k, self.number(0))
+        let again = self.label()
+        let out = self.label()
+        let top = self.label()
+        self.here(top)
+        match items.ty {
+            List(t): {
+                let p = self.load(items.ty, l)
+                self.go_if(self.load(int_, k), machine.GE, self.get(p, 8), out)
+                self.open(again, out)
+                self.count(index, k)
+                let at = At(base: p, off: 24, index: self.load(int_, k), scale: self.stride(t))
+                // La lista no cambia mientras se la recorre: cada valor se usa donde
+                // está.
+                if stepping {
+                    let v = self.load(t, self.near(at))
+                    self.retain(t, v)
+                    self.declare(item, v)
+                } else { self.s.vars[item] = if self.scalar(t) and not self.changes_itself(t) { At(reg: self.load(t, self.near(at))) } else { At(base: self.address(at)) } }
+            }
+            Array(t, n): {
+                self.go_if(self.load(int_, k), machine.GE, self.number(n), out)
+                self.open(again, out)
+                self.count(index, k)
+                let v = self.load(t, self.near(At(base: self.load(items.ty, l), index: self.load(int_, k), scale: self.stride(t))))
+                self.retain(t, v)
+                self.declare(item, v)
+            }
+            Fn(ps, r): {
+                let p = self.load(items.ty, l)
+                let v = self.call(-1, self.get(p, 8), [p], r, none)
+                self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), out)
+                self.open(again, out)
+                self.count(index, k)
+                self.declare(item, self.load(r.inside_opt() ?? r, At(base: v, off: 8)))
+            }
+            else: {}
+        }
+        self.block(body, -1, -1)
+        self.close()
+        self.here(again)
+        self.store(int_, k, self.math(machine.Op.Add, self.load(int_, k), self.number(1)))
+        self.go(top)
+        self.here(out)
+        self.close()
+    }
+
+    fn count(var self, index: int?, k: At) { if let i = index { self.declare(i, self.load(typed.Ty.Int, k)) } }
+
+    // El procesador solo sabe multiplicar la posición por 1, 4 u 8.
+    fn near(var self, at: At) -> At { return if at.index >= 0 and at.scale != 1 and at.scale != 4 and at.scale != 8 { At(base: self.address(at)) } else { at } }
+
+    fn pairs(var self, key: int, value: int, items: typed.Expr, body: list[typed.Stmt]) {
+        self.open()
+        let d = self.lasting(items.ty, self.expr(items))
+        self.own(d, items.ty)
+        let int_ = typed.Ty.Int
+        let stepping = self.s.env >= 0
+        let k = if stepping { self.env_place(int_) } else { At(reg: self.fresh(false)) }
+        self.store(int_, k, self.number(0))
+        let again = self.label()
+        let out = self.label()
+        let top = self.label()
+        self.here(top)
+        let m = self.load(items.ty, d)
+        self.go_if(self.load(int_, k), machine.GE, self.get(m, 16), out)
+        match items.ty {
+            Dict(kt, vt): {
+                let from = 8 + self.shape(kt).size
+                let p = self.address(At(base: self.get(m, 32), index: self.load(int_, k), scale: from + self.shape(vt).size))
+                self.go_if(self.get(p, 0), machine.EQ, self.number(0), again)
+                self.open(again, out)
+                for (id, t, off) in [(key, kt, 8), (value, vt, from)] {
+                    let at = At(base: p, off: off)
+                    if stepping {
+                        let v = self.load(t, at)
+                        self.retain(t, v)
+                        self.declare(id, v)
+                    } else { self.s.vars[id] = if self.scalar(t) and not self.changes_itself(t) { At(reg: self.load(t, at)) } else { at } }
+                }
+            }
+            else: {}
+        }
+        self.block(body, -1, -1)
+        self.close()
+        self.here(again)
+        self.store(int_, k, self.math(machine.Op.Add, self.load(int_, k), self.number(1)))
+        self.go(top)
+        self.here(out)
+        self.close()
+    }
+
+    fn returning(var self, value: typed.Expr?) {
+        let ret = self.s.func.ret
+        if self.s.env >= 0 {
+            self.leave(0)
+            self.set(self.s.env, 32, self.number(-1))
+            self.set(self.s.out, 0, self.number(0))
+            self.put(machine.Ins(op: machine.Op.Ret))
+            return
+        }
+        var v = -1
+        if let e = value {
+            self.giving(e)
+            let scopes = self.s.scopes
+            if self.s.out >= 0 { self.into(e, At(base: self.s.out)) } else { v = self.own_copy(ret, self.expr(e)) }
+            self.leave(0)
+            // El código que sigue es de otro camino: ahí siguen vivas.
+            self.s.last = []
+            self.s.scopes = scopes
+        } else {
+            self.leave(0)
+            if self.s.out >= 0 { self.set(self.s.out, 0, self.number(1)) }
+        }
+        self.put(machine.Ins(op: machine.Op.Ret, a: if ret == typed.Ty.Unit { -1 } else { v }))
+    }
+
+    fn jump(var self, again: bool, level: int) {
+        var left = level
+        var from = len(self.s.scopes) - 1
+        while from > 0 {
+            if self.s.scopes[from].out >= 0 {
+                if left == 0 { break }
+                left -= 1
+            }
+            from -= 1
+        }
+        self.leave(from)
+        self.go(if again { self.s.scopes[from].again } else { self.s.scopes[from].out })
+    }
+
+    // Si se cumple, hace `then` y salta a `end`; si no, sigue.
+    fn cond(var self, c: typed.Cond, then: list[typed.Stmt], again: int, out: int, end: int) {
+        let other = self.label()
+        match c {
+            Bool(e): {
+                self.branch(e, false, other)
+                self.block(then, again, out)
+                self.go(end)
+                self.here(other)
+            }
+            Let(id, e): {
+                let v = self.expr(e)
+                self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), other)
+                self.open(again, out)
+                let inside = e.ty.inside_result() ?? e.ty.inside_opt() ?? e.ty
+                self.declare(id, self.load(inside, At(base: v, off: 8)))
+                self.block(then, -1, -1)
+                self.close()
+                self.go(end)
+                self.here(other)
+                if e.ty.inside_result() != none { self.release(typed.Ty.Error, self.get(v, 8)) }
+            }
+        }
+    }
+
+    // Salta a `label` si `e` da `when`.
+    fn branch(var self, e: typed.Expr, when: bool, label: int) {
+        match e.kind {
+            Not(v): {
+                self.branch(v, not when, label)
+                return
+            }
+            Binary(op, l, r): {
+                if op == ast.BinOp.And or op == ast.BinOp.Or {
+                    // `and` no se cumple con que falle uno; `or` se cumple con uno.
+                    if (op == ast.BinOp.Or) == when {
+                        self.branch(l, when, label)
+                        self.branch(r, when, label)
+                    } else {
+                        let skip = self.label()
+                        self.branch(l, not when, skip)
+                        self.branch(r, when, label)
+                        self.here(skip)
+                    }
+                    return
+                }
+                let cc = condition(op)
+                if cc >= 0 and self.simple(l.ty) {
+                    let v = self.lend([l, r], -1).v
+                    self.go_if(v[0], if when { cc } else { cc ^ 1 }, v[1], label)
+                    return
+                }
+                if cc >= 0 and (l.ty == typed.Ty.Float or l.ty == typed.Ty.Float32) {
+                    let v = self.lend([l, r], -1).v
+                    let yes = if when { label } else { self.label() }
+                    self.put(machine.Ins(op: machine.Op.FloatIf, a: v[0], b: v[1], cc: cc, n: yes, w: width(l.ty)))
+                    if not when {
+                        self.go(label)
+                        self.here(yes)
+                    }
+                    return
+                }
+            }
+            else: {}
+        }
+        self.go_if(self.expr(e), if when { machine.NE } else { machine.EQ }, self.number(0), label)
+    }
+
+    // Los que se comparan como números enteros.
+    fn simple(var self, t: typed.Ty) -> bool {
+        return match t {
+            Int, Byte, Bool, Pointer: true
+            Enum(i, ts): self.scalar(t)
+            else: false
+        }
+    }
+
+    fn assert_(var self, e: typed.Expr, span: diag.Span) {
+        let fine = self.label()
+        let at = self.number(self.place(span))
+        // En una comparación se muestran los dos lados.
+        match e.kind {
+            Binary(op, l, r): if condition(op) >= 0 {
+                let lent = self.lend([l, r], -1)
+                self.go_if(self.compare(op, l.ty, lent.v[0], lent.v[1]), machine.NE, self.number(0), fine)
+                var t = self.ask("text_room", [self.number(64)])
+                t = self.ask("add_text", [t, self.number(self.static_text("no se cumple: "))])
+                t = self.ask("show", [t, self.spill(l.ty, lent.v[0]), self.number(self.desc(l.ty))])
+                t = self.ask("add_text", [t, self.number(self.static_text(" {op.symbol()} "))])
+                t = self.ask("show", [t, self.spill(r.ty, lent.v[1]), self.number(self.desc(r.ty))])
+                self.core_call("fail", [at, t])
+                self.here(fine)
+                self.release_all(lent.owned)
+                return
+            }
+            else: {}
+        }
+        self.branch(e, true, fine)
+        self.core_call("fail", [at, self.number(self.static_text("no se cumple la condición"))])
+        self.here(fine)
+    }
+
+    // ---- match ----
+
+    fn matching(var self, value: typed.Expr, arms: list[typed.Arm], other: list[typed.Stmt]) {
+        self.open()
+        let guarded = arms.any((a) => a.guard != none)
+        let t = value.ty
+        var v = -1
+        if not guarded and self.s.env < 0 and is_place(value) and not changes(value) {
+            // Solo se mira antes de entrar a un caso, así que no hace falta una copia.
+            v = self.load(t, self.read(value).0)
+        } else {
+            let at = self.lasting(t, self.expr(value))
+            self.own(at, t)
+            v = self.load(t, at)
+        }
+        let end = self.label()
+        let tag = if self.scalar(t) { v } else { self.get(v, 0) }
+        for arm in arms {
+            let yes = self.label()
+            let next = self.label()
+            for i, p in arm.patterns {
+                let final = i == len(arm.patterns) - 1
+                match p {
+                    Case(c, data): self.choose(tag, self.number(c), final, yes, next)
+                    Int(n): self.choose(v, self.number(n), final, yes, next)
+                    Bool(b): self.choose(v, self.number(if b { 1 } else { 0 }), final, yes, next)
+                    Range(a, b): {
+                        let skip = if final { next } else { self.label() }
+                        self.go_if(v, machine.LT, self.number(a), skip)
+                        self.go_if(v, machine.LE, self.number(b), yes)
+                        if final { self.go(next) } else { self.here(skip) }
+                    }
+                    Text(s): self.choose(self.ask("same_text", [v, self.number(self.static_text(s))]), self.number(1), final, yes, next)
+                }
+            }
+            self.here(yes)
+            self.open()
+            self.bind(v, t, arm)
+            if let g = arm.guard {
+                let no = self.label()
+                self.branch(g, false, no)
+                self.block(arm.body, -1, -1)
+                self.leave(len(self.s.scopes) - 1)
+                self.go(end)
+                self.here(no)
+                self.close()
+            } else {
+                self.block(arm.body, -1, -1)
+                self.close()
+                self.go(end)
+            }
+            self.here(next)
+        }
+        self.block(other, -1, -1)
+        self.here(end)
+        self.close()
+    }
+
+    fn choose(var self, a: int, b: int, final: bool, yes: int, next: int) { if final { self.go_if(a, machine.NE, b, next) } else { self.go_if(a, machine.EQ, b, yes) } }
+
+    // Guarda en variables los datos del caso, los que se usan.
+    fn bind(var self, v: int, t: typed.Ty, arm: typed.Arm) {
+        if len(arm.patterns) != 1 { return }
+        match arm.patterns[0] {
+            Case(c, locals): {
+                if len(locals) == 0 { return }
+                var u = uses.Uses()
+                if let g = arm.guard { u.expr(g, true) }
+                u.block(arm.body)
+                let types = self.cases(t)[c]
+                for j, id in locals {
+                    if not u.times.contains(id) { continue }
+                    let at = At(base: v, off: self.offset(types, j, 8))
+                    let of = self.s.func.locals[id].ty
+                    let x = self.load(of, if is_boxed(types[j]) { self.peek(at) } else { at })
+                    self.retain(of, x)
+                    self.declare(id, x)
+                }
+            }
+            else: {}
+        }
+    }
+
+    // Lo que hay dentro de un valor guardado aparte. Si está vacío, ceros.
+    fn peek(var self, at: At) -> At {
+        let p = self.load(typed.Ty.Int, at)
+        let d = self.fresh(false)
+        let skip = self.label()
+        self.put(machine.Ins(op: machine.Op.Move, d: d, a: self.plus(p, 8)))
+        self.go_if(p, machine.NE, self.number(0), skip)
+        // Estos lugares del comienzo de los datos nunca se usan.
+        self.put(machine.Ins(op: machine.Op.Move, d: d, a: self.number(elf.DATA + 8192)))
+        self.here(skip)
+        return At(base: d)
+    }
+
+    // ---- Lugares que se pueden cambiar ----
+
+    // Calcula las posiciones y claves de un lugar, antes de tocar nada.
+    fn indices(var self, p: typed.Place) -> list[int] {
+        var out: list[int] = []
+        for s in p.steps {
+            match s {
+                Index(e, span): out.push(self.index(e))
+                Key(e, span): out.push(self.index(e))
+                else: {}
+            }
+        }
+        return out
+    }
+
+    fn index(var self, e: typed.Expr) -> int {
+        let i = self.own_copy(e.ty, self.expr(e))
+        if not self.plain(e.ty) { self.s.pending.push(Held(at: self.held(e.ty, i), ty: e.ty)) }
+        return i
+    }
+
+    fn held(var self, t: typed.Ty, v: int) -> At { return if self.scalar(t) { At(reg: v) } else { At(base: v) } }
+
+    // Busca un lugar, separando antes las listas y diccionarios compartidos.
+    // Consume las claves que calculó `indices`, salvo la última si no está en
+    // `steps`.
+    fn path(var self, p: typed.Place, steps: list[typed.Step], indices: list[int]) -> At {
+        for s in p.steps {
+            match s {
+                Key(e, span): if not self.plain(e.ty) { self.s.pending.pop() }
+                else: {}
+            }
+        }
+        var at = self.s.vars[p.id]
+        var t = self.s.func.locals[p.id].ty
+        var next = 0
+        for s in steps {
+            match s {
+                Field(f): {
+                    let types = self.fields(t)
+                    at = self.inside(at, self.offset(types, f, 0))
+                    t = types[f]
+                    match t {
+                        Boxed(of): {
+                            at = At(base: self.ask("own_box", [self.address(at), self.number(self.desc(t))]))
+                            t = of
+                        }
+                        else: {}
+                    }
+                }
+                Index(e, span): {
+                    (at, t) = self.element(at, t, indices[next], span, true)
+                    next += 1
+                }
+                Key(k, span): {
+                    let m = self.ask("own_dict", [self.load(t, at), self.number(self.desc(t))])
+                    self.store(t, at, m)
+                    let key = self.spill(k.ty, indices[next])
+                    at = At(base: self.ask("dict_at", [m, key, self.number(self.desc(t)), self.number(self.place(span))]))
+                    self.release(k.ty, indices[next])
+                    next += 1
+                    t = match t {
+                        Dict(a, b): b
+                        else: t
+                    }
+                }
+            }
+        }
+        return at
+    }
+
+    fn inside(var self, at: At, off: int) -> At { return if at.index >= 0 { At(base: self.address(at), off: off) } else { At(base: at.base, off: at.off + off) } }
+
+    // El elemento `i` de una lista o un `array`. Para cambiarlo, la lista no puede
+    // ser de nadie más.
+    fn element(var self, at: At, t: typed.Ty, i: int, span: diag.Span, own: bool) -> (At, typed.Ty) {
+        match t {
+            Array(of, n): {
+                self.put(machine.Ins(op: machine.Op.Bounds, a: i, b: self.number(n), n: 3, at: self.place(span)))
+                let base = if at.index >= 0 or at.base < 0 { At(base: self.address(at)) } else { at }
+                return (self.near(At(base: base.base, off: base.off, index: i, scale: self.stride(of))), of)
+            }
+            List(of): {
+                var l = self.load(t, at)
+                if own {
+                    let mine = self.label()
+                    l = self.own_copy(t, l)
+                    self.go_if(self.get(l, 0), machine.EQ, self.number(1), mine)
+                    let new = self.ask("own_list", [l, self.number(self.stride(of)), self.number(self.desc(of))])
+                    self.put(machine.Ins(op: machine.Op.Move, d: l, a: new))
+                    self.store(t, at, l)
+                    self.here(mine)
+                }
+                if not self.s.core { self.put(machine.Ins(op: machine.Op.Bounds, a: i, b: self.get(l, 8), n: 2, at: self.place(span))) }
+                return (self.near(At(base: l, off: 24, index: i, scale: self.stride(of))), of)
+            }
+            else: return (at, t)
+        }
+    }
+
+    // ---- Expresiones ----
+
+    fn operands(var self, es: list[typed.Expr]) -> list[int] {
+        let start = len(self.s.pending)
+        var out: list[int] = []
+        for e in es {
+            let v = self.expr(e)
+            if not self.plain(e.ty) { self.s.pending.push(Held(at: self.held(e.ty, v), ty: e.ty)) }
+            out.push(v)
+        }
+        while len(self.s.pending) > start { self.s.pending.pop() }
+        return out
+    }
+
+    // Como `operands`, pero lo que está en una variable se presta.
+    fn lend(var self, es: list[typed.Expr], changing: int) -> Lent {
+        let safe = not es.any((e) => changes(e))
+        let start = len(self.s.pending)
+        var out: list[int] = []
+        for e in es {
+            if safe and is_place(e) and (changing < 0 or root(e) != changing) {
+                let (at, owned) = self.read(e)
+                out.push(self.load(e.ty, at))
+                continue
+            }
+            match e.kind {
+                // Una constante no cambia nunca.
+                Const(i): if not self.plain(e.ty) {
+                    if self.fold(e, 0) == none {
+                        out.push(self.load(e.ty, self.constant(i, e.ty)))
+                        continue
+                    }
+                }
+                else: {}
+            }
+            let v = self.expr(e)
+            if not self.plain(e.ty) { self.s.pending.push(Held(at: self.held(e.ty, v), ty: e.ty)) }
+            out.push(v)
+        }
+        let owned = self.s.pending.skip(start)
+        while len(self.s.pending) > start { self.s.pending.pop() }
+        return Lent(v: out, owned: owned)
+    }
+
+    fn release_all(var self, owned: list[Held]) { for h in owned { self.release_at(h.at, h.ty) } }
+
+    // Calcula `e` y deja su valor en `to`, que nadie más está usando.
+    fn into(var self, e: typed.Expr, to: At) {
+        if self.scalar(e.ty) {
+            self.store(e.ty, to, self.expr(e))
+            return
+        }
+        match e.kind {
+            None: self.set(to.base, to.off, self.number(0))
+            Some(v): self.wrap(1, v, to)
+            Ok(v): self.wrap(1, v, to)
+            Fail(v): self.wrap(0, v, to)
+            New(fields): {
+                let types = self.fields(e.ty)
+                let start = len(self.s.pending)
+                for f in fields { self.part(f.value, types[f.field], self.inside(to, self.offset(types, f.field, 0))) }
+                while len(self.s.pending) > start { self.s.pending.pop() }
+            }
+            Case(c, data): {
+                let types = self.cases(e.ty)[c]
+                let start = len(self.s.pending)
+                for i, d in data { self.part(d, types[i], self.inside(to, self.offset(types, i, 8))) }
+                self.set(to.base, to.off, self.number(c))
+                while len(self.s.pending) > start { self.s.pending.pop() }
+            }
+            Call(i, types, args): {
+                let lent = self.lend(args, -1)
+                let v = self.call(self.func_id(i, types), -1, lent.v, e.ty, to)
+                self.release_all(lent.owned)
+            }
+            Local(id): {
+                let at = self.s.vars[id]
+                let v = self.load(e.ty, at)
+                self.copy(to, v, self.shape(e.ty).size)
+                if not self.taken(id) { self.retain(e.ty, self.address(to)) }
+            }
+            Repeat(value, count): self.repeat_array(value, e.ty, to)
+            List(items): {
+                let of = match e.ty {
+                    Array(of, n): of
+                    else: e.ty
+                }
+                let start = len(self.s.pending)
+                for i, item in items { self.part(item, of, self.inside(to, i * self.stride(of))) }
+                while len(self.s.pending) > start { self.s.pending.pop() }
+            }
+            else: self.copy(to, self.value(e), self.shape(e.ty).size)
+        }
+    }
+
+    // Una parte de un valor que se está armando. Espera a las demás.
+    fn part(var self, e: typed.Expr, t: typed.Ty, at: At) {
+        if is_boxed(t) { self.store(t, at, self.box(e, t)) } else { self.into(e, at) }
+        if not self.plain(t) { self.s.pending.push(Held(at: at, ty: t)) }
+    }
+
+    fn wrap(var self, tag: int, v: typed.Expr, to: At) {
+        self.into(v, self.inside(to, 8))
+        self.set(to.base, to.off, self.number(tag))
+    }
+
+    fn box(var self, e: typed.Expr, t: typed.Ty) -> int {
+        let size = self.shape(e.ty).size
+        let v = self.expr(e)
+        let d = self.fresh(false)
+        let skip = self.label()
+        // Un opcional vacío no ocupa nada.
+        if e.ty.inside_opt() != none {
+            self.put(machine.Ins(op: machine.Op.Int, d: d, n: 0))
+            self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), skip)
+        }
+        let b = self.ask("take", [self.number(8 + size)])
+        self.set(b, 0, self.number(1))
+        self.store(e.ty, At(base: b, off: 8), v)
+        self.put(machine.Ins(op: machine.Op.Move, d: d, a: b))
+        self.here(skip)
+        return d
+    }
+
+    // Si esta es la última vez que se usa una variable, su valor se entrega.
+    fn taken(var self, id: int) -> bool {
+        let at = self.s.vars[id]
+        if let block = self.s.last[id] {
+            self.s.last.remove(id)
+            self.s.scopes[block].owned = self.s.scopes[block].owned.filter((c) => not is_drop_of(c, at))
+            return true
+        }
+        return false
+    }
+
+    // Escribe el cálculo de `e`. Su valor pasa a ser de quien llamó.
+    fn expr(var self, e: typed.Expr) -> int {
+        if self.scalar(e.ty) { return self.value(e) }
+        match e.kind {
+            None, Some, Ok, Fail, New, Case, Call, Local, Repeat, List: {
+                let at = At(off: self.slot(self.shape(e.ty).size))
+                self.into(e, at)
+                return self.address(at)
+            }
+            else: return self.value(e)
+        }
+    }
+
+    fn value(var self, e: typed.Expr) -> int {
+        match e.kind {
+            Int(n): return self.number(n)
+            Float(x): {
+                let d = self.fresh(true)
+                self.put(machine.Ins(op: machine.Op.Float, d: d, n: if e.ty == typed.Ty.Float32 { single_bits(x) } else { float_bits(x) }))
+                return d
+            }
+            Bool(b): return self.number(if b { 1 } else { 0 })
+            Text(s): return self.number(self.static_text(s))
+            Interp(parts): return self.interp(parts)
+            Local(id): {
+                let v = self.load(e.ty, self.s.vars[id])
+                if self.plain(e.ty) or self.taken(id) { return v }
+                self.retain(e.ty, v)
+                // La variable puede cambiar antes de que esto se use.
+                return self.own_copy(e.ty, v)
+            }
+            List(items): return self.list_value(items, e.ty)
+            Repeat(value, count): return self.repeat(value, count, e)
+            Block(b, slot): {
+                if let id = slot {
+                    let at = self.variable(id)
+                    self.block(b, -1, -1)
+                    return self.load(e.ty, at)
+                }
+                self.block(b, -1, -1)
+                return self.number(0)
+            }
+            Object(v): return match e.ty {
+                Interface(i): self.object(v.ty, i, self.expr(v))
+                else: self.expr(v)
+            }
+            ErrorWith(v, message): {
+                let x = self.operands([v, message])
+                return self.ask("new_error", [x[1], self.object(v.ty, -1, x[0])])
+            }
+            Unwrap(v): return self.unwrap(v, e.ty)
+            CallObject(n, args): {
+                let lent = self.lend(args, -1)
+                let o = lent.v[0]
+                let r = self.call(-1, self.get(self.get(o, 8), 8 + n * 8), [self.plus(o, 16)] + lent.v.skip(1), e.ty, none)
+                self.release_all(lent.owned)
+                return r
+            }
+            CallObjectChange(n, place, args): {
+                let steps = self.indices(place)
+                let lent = self.lend(args, place.id)
+                let at = self.path(place, place.steps, steps)
+                let o = self.ask("own_object", [self.load(place.ty, at)])
+                self.store(place.ty, at, o)
+                let r = self.call(-1, self.get(self.get(o, 8), 8 + n * 8), [self.plus(o, 16)] + lent.v, e.ty, none)
+                self.release_all(lent.owned)
+                return r
+            }
+            Dict(pairs): {
+                let info = self.desc(e.ty)
+                let d = self.own_copy(e.ty, self.ask("new_dict", [self.number(len(pairs)), self.number(info)]))
+                self.s.pending.push(Held(at: At(reg: d), ty: e.ty))
+                for p in pairs {
+                    let v = self.operands([p.key, p.value])
+                    let new = self.ask("dict_put", [d, self.spill(p.key.ty, v[0]), self.spill(p.value.ty, v[1]), self.number(info)])
+                    self.put(machine.Ins(op: machine.Op.Move, d: d, a: new))
+                }
+                self.s.pending.pop()
+                return d
+            }
+            Const(i): {
+                if let k = self.fold(e, 0) { return self.value(typed.Expr(kind: k, ty: e.ty, span: e.span)) }
+                return self.kept(e.ty, self.constant(i, e.ty))
+            }
+            Func(i, types): return self.func_value(i, types, e.ty)
+            Closure(f): return self.closure(f)
+            Call(i, types, args): {
+                let lent = self.lend(args, -1)
+                let r = self.call(self.func_id(i, types), -1, lent.v, e.ty, none)
+                self.release_all(lent.owned)
+                return r
+            }
+            CallChange(i, types, place, args): {
+                let steps = self.indices(place)
+                let lent = self.lend(args, place.id)
+                let at = self.path(place, place.steps, steps)
+                let r = self.call(self.func_id(i, types), -1, [self.address(at)] + lent.v, e.ty, none)
+                self.release_all(lent.owned)
+                return r
+            }
+            CallValue(f, args): {
+                let lent = self.lend([f] + args, -1)
+                let r = self.call(-1, self.get(lent.v[0], 8), lent.v, e.ty, none)
+                self.release_all(lent.owned)
+                return r
+            }
+            Case(c, data): return self.number(c)
+            Builtin(name, args): return self.builtin(name, args, e)
+            Change(name, place, args): return self.change(name, place, args, e)
+            Field(r, i): return self.read_kept(e)
+            Index(r, i): return self.read_kept(e)
+            Neg(v): {
+                let x = self.expr(v)
+                if v.ty == typed.Ty.Int {
+                    let d = self.fresh(false)
+                    self.put(machine.Ins(op: machine.Op.Neg, d: d, a: x, at: if self.s.raw { 0 } else { self.place(e.span) }))
+                    return d
+                }
+                return self.unary(machine.Op.FloatNeg, x, true, width(e.ty))
+            }
+            Flip(v): return self.unary(machine.Op.Not, self.expr(v), false)
+            Not(v): return self.math(machine.Op.Xor, self.expr(v), self.number(1))
+            Try(v): {
+                let r = self.expr(v)
+                let fine = self.label()
+                self.go_if(self.get_byte(r, 0), machine.NE, self.number(0), fine)
+                let error = self.get(r, 8)
+                if self.s.func.ret.inside_result() != none and self.s.env < 0 {
+                    self.leave(0)
+                    self.set(self.s.out, 0, self.number(0))
+                    self.set(self.s.out, 8, error)
+                    self.put(machine.Ins(op: machine.Op.Ret))
+                } else { self.core_call("uncaught", [error, self.number(self.place(e.span))]) }
+                self.here(fine)
+                return self.load(e.ty, At(base: r, off: 8))
+            }
+            Binary(op, l, r): return self.binary(op, l, r, e)
+            // El valor de lo que no entrega nada.
+            None: return if self.scalar(e.ty) { self.number(0) } else { self.expr(e) }
+            Some, Ok, Fail, New: return self.expr(e)
+        }
+    }
+
+    // Una copia propia de algo que sigue estando en otro lado.
+    fn kept(var self, t: typed.Ty, at: At) -> int {
+        let v = self.load(t, at)
+        if self.scalar(t) {
+            self.retain(t, v)
+            return v
+        }
+        let to = At(off: self.slot(self.shape(t).size))
+        self.copy(to, v, self.shape(t).size)
+        let p = self.address(to)
+        self.retain(t, p)
+        return p
+    }
+
+    fn interp(var self, parts: list[typed.Expr]) -> int {
+        var room = 0
+        for p in parts {
+            room += match p.kind {
+                Text(s): s.byte_count()
+                else: 16
+            }
+        }
+        let t = self.own_copy(typed.Ty.Text, self.ask("text_room", [self.number(room)]))
+        self.s.pending.push(Held(at: At(reg: t), ty: typed.Ty.Text))
+        for p in parts {
+            let lent = self.lend([p], -1)
+            self.show(t, lent.v[0], p.ty)
+            self.release_all(lent.owned)
+        }
+        self.s.pending.pop()
+        return t
+    }
+
+    // Agrega un valor al texto de la variable `t`.
+    fn show(var self, t: int, v: int, ty: typed.Ty) {
+        let new = match ty {
+            Text: self.ask("add_text", [t, v])
+            Int, Byte: self.ask("show_int", [t, v])
+            Bool: self.ask("show_bool", [t, v])
+            Float: self.ask("show_float", [t, v])
+            Float32: self.ask("show_single", [t, self.unary(machine.Op.Double, v, true)])
+            else: self.ask("show", [t, self.spill(ty, v), self.number(self.desc(ty))])
+        }
+        self.put(machine.Ins(op: machine.Op.Move, d: t, a: new))
+    }
+
+    fn list_value(var self, items: list[typed.Expr], t: typed.Ty) -> int {
+        let of = match t {
+            List(of): of
+            else: t
+        }
+        let stride = self.stride(of)
+        // Una lista de valores fijos ya viene hecha; se copia si alguien la cambia.
+        if len(items) == 0 or self.scalar(of) and items.all((i) => is_fixed(i)) {
+            let at = self.room(24 + (len(items) * stride + 7) / 8 * 8)
+            self.set_word(at, -1)
+            self.set_word(at + 8, len(items))
+            self.set_word(at + 16, len(items))
+            for i, e in items {
+                let n = match e.kind {
+                    Int(n): n
+                    Float(x): if stride == 4 { single_bits(x) } else { float_bits(x) }
+                    Bool(b): if b { 1 } else { 0 }
+                    Text(s): self.static_text(s)
+                    Case(c, data): c
+                    else: 0
+                }
+                for k in 0..stride { self.data[at - elf.DATA + 24 + i * stride + k] = byte(n >> k * 8 & 255) }
+            }
+            return self.number(at)
+        }
+        let l = self.ask("new_list", [self.number(len(items)), self.number(stride)])
+        self.s.pending.push(Held(at: At(reg: l), ty: t))
+        for i, e in items {
+            self.into(e, At(base: l, off: 24 + i * stride))
+            // Si algo falla a la mitad, se sueltan solo los que ya están.
+            self.set(l, 8, self.number(i + 1))
+        }
+        self.s.pending.pop()
+        return l
+    }
+
+    fn repeat(var self, value: typed.Expr, count: typed.Expr, e: typed.Expr) -> int {
+        let v = self.operands([value, count])
+        let t = value.ty
+        let n = self.own_copy(typed.Ty.Int, v[1])
+        let fine = self.label()
+        self.go_if(n, machine.GE, self.number(0), fine)
+        var m = self.ask("text_room", [self.number(64)])
+        m = self.ask("add_text", [m, self.number(self.static_text("una lista no puede tener "))])
+        m = self.ask("show_int", [m, n])
+        m = self.ask("add_text", [m, self.number(self.static_text(" elementos"))])
+        self.core_call("fail", [self.number(self.place(e.span)), m])
+        self.here(fine)
+        let stride = self.stride(t)
+        let l = self.ask("new_list", [n, self.number(stride)])
+        self.set(l, 8, n)
+        self.fill(t, v[0], At(base: l, off: 24), n)
+        self.release(t, v[0])
+        return l
+    }
+
+    fn repeat_array(var self, value: typed.Expr, ty: typed.Ty, to: At) {
+        let v = self.expr(value)
+        let n = match ty {
+            Array(of, n): n
+            else: 0
+        }
+        self.fill(value.ty, v, At(base: self.address(to)), self.number(n))
+        self.release(value.ty, v)
+    }
+
+    // `n` copias de un valor, una tras otra.
+    fn fill(var self, t: typed.Ty, v: int, to: At, n: int) {
+        let k = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Int, d: k, n: 0))
+        let top = self.label()
+        let out = self.label()
+        self.go_if(n, machine.LE, self.number(0), out)
+        self.here(top)
+        self.store(t, self.near(At(base: to.base, off: to.off, index: k, scale: self.stride(t))), v)
+        self.retain(t, v)
+        self.put(machine.Ins(op: machine.Op.Add, d: k, a: k, b: self.number(1)))
+        self.go_if(k, machine.LT, n, top)
+        self.here(out)
+    }
+
+    fn unwrap(var self, v: typed.Expr, ty: typed.Ty) -> int {
+        let want = ty.inside_opt() ?? ty
+        let x = self.expr(v)
+        let o = if v.ty == typed.Ty.Error { self.get(x, 16) } else { x }
+        let to = At(off: self.slot(self.shape(ty).size))
+        let skip = self.label()
+        self.set(to.base, to.off, self.number(0))
+        self.go_if(o, machine.EQ, self.number(0), skip)
+        self.go_if(self.get(self.get(o, 8), 0), machine.NE, self.number(self.desc(want)), skip)
+        let inner = self.load(want, At(base: o, off: 16))
+        self.store(want, self.inside(to, 8), inner)
+        self.retain(want, inner)
+        self.set(to.base, to.off, self.number(1))
+        self.here(skip)
+        self.release(v.ty, x)
+        return self.address(to)
+    }
+
+    // Lo que puede cambiar una lista o un diccionario.
+    fn change(var self, name: text, place: typed.Place, args: list[typed.Expr], e: typed.Expr) -> int {
+        let steps = self.indices(place)
+        let v = self.operands(args)
+        let at = self.path(place, place.steps, steps)
+        let now = self.load(place.ty, at)
+        if name == "dict.remove" {
+            let info = self.number(self.desc(place.ty))
+            let m = self.ask("own_dict", [now, info])
+            self.store(place.ty, at, m)
+            let to = At(off: self.slot(self.shape(e.ty).size))
+            let found = self.ask("dict_remove", [m, self.spill(args[0].ty, v[0]), info, self.address(self.inside(to, 8))])
+            self.set(to.base, to.off, found)
+            self.release(args[0].ty, v[0])
+            return self.address(to)
+        }
+        let of = match place.ty {
+            List(of): of
+            else: place.ty
+        }
+        let stride = self.stride(of)
+        let info = self.number(self.desc(of))
+        match name {
+            "push": {
+                let l = self.ask("push", [now, self.number(stride), info])
+                self.store(place.ty, at, l)
+                let last = self.math(machine.Op.Sub, self.get(l, 8), self.number(1))
+                self.store(of, self.near(At(base: l, off: 24, index: last, scale: stride)), v[0])
+                return self.number(0)
+            }
+            "insert": {
+                let l = self.ask("insert", [now, v[0], self.number(stride), info, self.number(self.place(e.span))])
+                self.store(place.ty, at, l)
+                self.store(of, self.near(At(base: l, off: 24, index: v[0], scale: stride)), v[1])
+                return self.number(0)
+            }
+            "pop": {
+                let to = At(off: self.slot(self.shape(e.ty).size))
+                let skip = self.label()
+                self.set(to.base, to.off, self.number(0))
+                let size = self.get(now, 8)
+                self.go_if(size, machine.EQ, self.number(0), skip)
+                let last = self.math(machine.Op.Sub, size, self.number(1))
+                let l = self.ask("remove", [now, last, self.number(stride), info, self.address(self.inside(to, 8)), self.number(self.place(e.span))])
+                self.store(place.ty, at, l)
+                self.set(to.base, to.off, self.number(1))
+                self.here(skip)
+                return self.address(to)
+            }
+            else: {
+                let to = At(off: self.slot(self.shape(of).size))
+                let l = self.ask("remove", [now, v[0], self.number(stride), info, self.address(to), self.number(self.place(e.span))])
+                self.store(place.ty, at, l)
+                return self.load(of, to)
+            }
+        }
+    }
+
+    fn binary(var self, op: ast.BinOp, l: typed.Expr, r: typed.Expr, e: typed.Expr) -> int {
+        if op == ast.BinOp.And or op == ast.BinOp.Or {
+            let d = self.fresh(false)
+            let out = self.label()
+            let no = self.label()
+            self.branch(e, false, no)
+            self.put(machine.Ins(op: machine.Op.Int, d: d, n: 1))
+            self.go(out)
+            self.here(no)
+            self.put(machine.Ins(op: machine.Op.Int, d: d, n: 0))
+            self.here(out)
+            return d
+        }
+        if op == ast.BinOp.Default {
+            let v = self.expr(l)
+            let to = if self.scalar(e.ty) { At(reg: self.fresh_for(e.ty)) } else { At(off: self.slot(self.shape(e.ty).size)) }
+            let other = self.label()
+            let end = self.label()
+            self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), other)
+            self.store(e.ty, to, self.load(e.ty, At(base: v, off: 8)))
+            self.go(end)
+            self.here(other)
+            if l.ty.inside_result() != none { self.release(typed.Ty.Error, self.get(v, 8)) }
+            let stops = match r.kind {
+                Builtin(name, args): name == "panic"
+                else: false
+            }
+            if stops { let x = self.expr(r) } else { self.into(r, to) }
+            self.here(end)
+            return self.load(e.ty, to)
+        }
+        if condition(op) >= 0 {
+            let lent = self.lend([l, r], -1)
+            let d = self.compare(op, l.ty, lent.v[0], lent.v[1])
+            self.release_all(lent.owned)
+            return d
+        }
+        if self.plain(e.ty) {
+            let v = self.lend([l, r], -1).v
+            return self.arith(op, e.ty, v[0], v[1], e.span)
+        }
+        // Lo de la izquierda se alarga con lo de la derecha.
+        let a = self.expr(l)
+        self.s.pending.push(Held(at: self.held(l.ty, a), ty: l.ty))
+        let lent = self.lend([r], -1)
+        self.s.pending.pop()
+        let d = self.arith(op, e.ty, a, lent.v[0], e.span)
+        self.release_all(lent.owned)
+        return d
+    }
+
+    fn compare(var self, op: ast.BinOp, t: typed.Ty, a: int, b: int) -> int {
+        let cc = condition(op)
+        let d = self.fresh(false)
+        if self.simple(t) { self.put(machine.Ins(op: machine.Op.Set, d: d, a: a, b: b, cc: cc)) } elif t == typed.Ty.Float or t == typed.Ty.Float32 { self.put(machine.Ins(op: machine.Op.FloatSet, d: d, a: a, b: b, cc: cc, w: width(t))) } elif op == ast.BinOp.Eq or op == ast.BinOp.Ne {
+            let same = if t == typed.Ty.Text { self.ask("same_text", [a, b]) } else { self.ask("equal", [self.spill(t, a), self.spill(t, b), self.number(self.desc(t))]) }
+            return if op == ast.BinOp.Eq { same } else { self.math(machine.Op.Xor, same, self.number(1)) }
+        } else { self.put(machine.Ins(op: machine.Op.Set, d: d, a: self.ask("compare_text", [a, b]), b: self.number(0), cc: cc)) }
+        return d
+    }
+
+    // En un texto o una lista, `a` pasa a ser el resultado.
+    fn arith(var self, op: ast.BinOp, t: typed.Ty, a: int, b: int, span: diag.Span) -> int {
+        match t {
+            Text: return self.ask("add_text", [a, b])
+            List(of): return self.ask("add_list", [a, b, self.number(self.stride(of)), self.number(self.desc(of))])
+            Float, Float32: {
+                if op == ast.BinOp.Rem {
+                    if t == typed.Ty.Float { return self.emit_call(self.core_id("remainder"), [a, b], true, true) }
+                    let r = self.emit_call(self.core_id("remainder"), [self.unary(machine.Op.Double, a, true), self.unary(machine.Op.Double, b, true)], true, true)
+                    return self.unary(machine.Op.Single, r, true)
+                }
+                let d = self.fresh(true)
+                self.put(machine.Ins(op: match op {
+                    Add: machine.Op.FloatAdd
+                    Sub: machine.Op.FloatSub
+                    Mul: machine.Op.FloatMul
+                    else: machine.Op.FloatDiv
+                }, d: d, a: a, b: b, w: width(t)))
+                return d
+            }
+            else: {}
+        }
+        let d = self.fresh(false)
+        let (way, checks) = match op {
+            Add: (machine.Op.Add, true)
+            Sub: (machine.Op.Sub, true)
+            Mul: (machine.Op.Mul, true)
+            Div: (machine.Op.Div, true)
+            Rem: (machine.Op.Rem, true)
+            BitAnd: (machine.Op.And, false)
+            BitOr: (machine.Op.Or, false)
+            BitXor: (machine.Op.Xor, false)
+            Shl: (machine.Op.Shl, false)
+            else: (machine.Op.Shr, false)
+        }
+        self.put(machine.Ins(op: way, d: d, a: a, b: b, at: if checks and not self.s.raw { self.place(span) } else { 0 }))
+        return d
+    }
+
+    // Lee un campo o elemento donde está. Dice también qué hay que soltar después
+    // de usarlo, si lo que lo contiene no estaba en una variable.
+    fn read(var self, e: typed.Expr) -> (At, Held?) {
+        var chain: list[typed.Expr] = []
+        var base = e
+        while true {
+            match base.kind {
+                Field(r, i): {
+                    chain.push(base)
+                    base = r
+                }
+                Index(r, i): {
+                    chain.push(base)
+                    base = r
+                }
+                else: break
+            }
+        }
+        var owned: Held? = none
+        var at = At()
+        match base.kind {
+            Local(id): at = self.s.vars[id]
+            Const(i): at = self.constant(i, base.ty)
+            else: {
+                at = self.held(base.ty, self.expr(base))
+                owned = Held(at: at, ty: base.ty)
+                self.s.pending.push(Held(at: at, ty: base.ty))
+            }
+        }
+        // Primero todas las posiciones, porque calcularlas puede cambiar listas.
+        var indices: list[int] = []
+        for i in len(chain) - 1..=0 step -1 {
+            match chain[i].kind {
+                Index(r, n): indices.push(if len(chain) == 1 { self.expr(n) } else { self.own_copy(typed.Ty.Int, self.expr(n)) })
+                else: {}
+            }
+        }
+        var next = 0
+        for i in len(chain) - 1..=0 step -1 {
+            match chain[i].kind {
+                Field(r, f): {
+                    let types = self.fields(r.ty)
+                    at = self.inside(at, self.offset(types, f, 0))
+                    if is_boxed(types[f]) { at = self.peek(at) }
+                }
+                Index(r, n): {
+                    let found = self.element(at, r.ty, indices[next], chain[i].span, false)
+                    at = found.0
+                    next += 1
+                }
+                else: {}
+            }
+        }
+        if owned != none { self.s.pending.pop() }
+        return (at, owned)
+    }
+
+    fn read_kept(var self, e: typed.Expr) -> int {
+        let (at, owned) = self.read(e)
+        let v = self.kept(e.ty, at)
+        if let h = owned { self.release_at(h.at, h.ty) }
+        return v
+    }
+
+    // ---- Interfaces ----
+
+    fn object(var self, t: typed.Ty, i: int, v: int) -> int {
+        let size = self.shape(t).size
+        let table = self.table(t, i)
+        let o = self.ask("take", [self.number(16 + size)])
+        self.set(o, 0, self.number(1))
+        self.set(o, 8, self.number(table))
+        self.store(t, At(base: o, off: 16), v)
+        return o
+    }
+
+    // La descripción del tipo y dónde está cada una de sus funciones.
+    fn table(var self, t: typed.Ty, i: int) -> int {
+        if let at = self.tables[(i, t)] { return at }
+        let methods = if i >= 0 { self.p.interfaces[i].methods } else { [] }
+        let at = self.room(8 + len(methods) * 8)
+        self.tables[(i, t)] = at
+        self.set_word(at, self.desc(t))
+        for n, m in methods {
+            let func = match t {
+                Struct(k, ts): self.p.structs[k].methods[m.name] ?? 0
+                Enum(k, ts): self.p.enums[k].methods[m.name] ?? 0
+                else: 0
+            }
+            var id = self.func_id(func, t.args())
+            if self.scalar(t) and not self.p.funcs[func].changes_self { id = self.direct(id, t, m) }
+            self.fixes.push((at + 8 + n * 8, id))
+        }
+        return at
+    }
+
+    // Un valor simple se pasa tal cual, pero a una `interface` se le da su
+    // dirección: esta lo lee y llama a la otra.
+    fn direct(var self, to: int, t: typed.Ty, m: typed.Method) -> int {
+        let saved = self.s
+        let id = self.new_func("{m.name}.directo")
+        self.enter(typed.Func(name: m.name))
+        var args: list[int] = []
+        if not self.scalar(m.ret) {
+            let out = self.fresh(false)
+            self.s.f.params.push(out)
+            args.push(out)
+        }
+        let p = self.fresh(false)
+        self.s.f.params.push(p)
+        args.push(self.load(t, At(base: p)))
+        for param in m.params {
+            let v = self.fresh_for(param.1)
+            self.s.f.params.push(v)
+            args.push(v)
+        }
+        let v = self.emit_call(to, args, self.scalar(m.ret) and m.ret != typed.Ty.Unit, m.ret == typed.Ty.Float or m.ret == typed.Ty.Float32)
+        self.put(machine.Ins(op: machine.Op.Ret, a: v))
+        self.write_func(id)
+        self.s = saved
+        return id
+    }
+
+    // ---- Funciones incluidas ----
+
+    fn builtin(var self, name: text, args: list[typed.Expr], e: typed.Expr) -> int {
+        if name.starts_with("native.") and self.s.raw { return self.native(name.byte_slice(7, name.byte_count()), args, e) }
+        match name {
+            "print": {
+                let t = args[0].ty
+                let lent = self.lend(args, -1)
+                if t == typed.Ty.Text { self.core_call("print_text", [lent.v[0]]) } else {
+                    let out = self.own_copy(typed.Ty.Text, self.ask("text_room", [self.number(32)]))
+                    self.show(out, lent.v[0], t)
+                    self.core_call("print_text", [out])
+                    self.release(typed.Ty.Text, out)
+                }
+                self.release_all(lent.owned)
+                return self.number(0)
+            }
+            "len": {
+                let lent = self.lend(args, -1)
+                let n = match args[0].ty {
+                    Array(t, n): self.number(n)
+                    Text: self.ask("letters", [lent.v[0]])
+                    else: self.get(lent.v[0], 8)
+                }
+                self.release_all(lent.owned)
+                return n
+            }
+            "text.byte_count": {
+                let lent = self.lend(args, -1)
+                let n = self.get(lent.v[0], 8)
+                self.release_all(lent.owned)
+                return n
+            }
+            "text.byte_at": {
+                let lent = self.lend(args, -1)
+                let d = self.fresh(false)
+                let out = self.label()
+                self.put(machine.Ins(op: machine.Op.Int, d: d, n: -1))
+                // Sin signo, una posición negativa también queda afuera.
+                self.go_if(lent.v[1], 3, self.get(lent.v[0], 8), out)
+                let b = self.fresh(false)
+                self.put(machine.Ins(op: machine.Op.Load, d: b, a: lent.v[0], c: lent.v[1], n: 24, w: 1))
+                self.put(machine.Ins(op: machine.Op.Move, d: d, a: b))
+                self.here(out)
+                self.release_all(lent.owned)
+                return d
+            }
+            "abs", "max", "min": return self.pick(name, args, e)
+            "float32": {
+                let v = self.expr(args[0])
+                return self.unary(machine.Op.Single, if args[0].ty == typed.Ty.Float { v } else { self.unary(machine.Op.ToFloat, v, true) }, true)
+            }
+            "byte": {
+                let v = self.expr(args[0])
+                return if self.s.raw { v } else { self.ask("to_byte", [v, self.number(self.place(e.span))]) }
+            }
+            "int": {
+                if args[0].ty == typed.Ty.Byte { return self.expr(args[0]) }
+                var v = self.lend(args, -1)
+                if args[0].ty == typed.Ty.Float32 { v.v = [self.unary(machine.Op.Double, v.v[0], true)] }
+                let r = self.call(self.core_id(if args[0].ty == typed.Ty.Text { "to_int" } else { "float_to_int" }), -1, v.v, e.ty, none)
+                self.release_all(v.owned)
+                return r
+            }
+            "float": match args[0].ty {
+                Int, Byte: return self.unary(machine.Op.ToFloat, self.expr(args[0]), true)
+                Float32: return self.unary(machine.Op.Double, self.expr(args[0]), true)
+                else: {
+                    let lent = self.lend(args, -1)
+                    let r = self.call(self.core_id("to_float"), -1, lent.v, e.ty, none)
+                    self.release_all(lent.owned)
+                    return r
+                }
+            }
+            "Error": return self.ask("new_error", [self.expr(args[0]), self.number(0)])
+            "Error.message": {
+                let lent = self.lend(args, -1)
+                let t = self.get(lent.v[0], 8)
+                self.retain(typed.Ty.Text, t)
+                self.release_all(lent.owned)
+                return t
+            }
+            "result.error": {
+                let lent = self.lend(args, -1)
+                let to = At(off: self.slot(16))
+                let skip = self.label()
+                self.set(to.base, to.off, self.number(0))
+                self.go_if(self.get_byte(lent.v[0], 0), machine.NE, self.number(0), skip)
+                let error = self.get(lent.v[0], 8)
+                self.retain(typed.Ty.Error, error)
+                self.set(to.base, to.off + 8, error)
+                self.set(to.base, to.off, self.number(1))
+                self.here(skip)
+                self.release_all(lent.owned)
+                return self.address(to)
+            }
+            "array.to_list": {
+                let v = self.expr(args[0])
+                match args[0].ty {
+                    Array(t, n): {
+                        let size = self.stride(t)
+                        let l = self.ask("new_list", [self.number(n), self.number(size)])
+                        self.set(l, 8, self.number(n))
+                        self.core_call("copy", [self.plus(l, 24), v, self.number(n * size)])
+                        return l
+                    }
+                    else: {}
+                }
+                return v
+            }
+            "native.start": return self.task(args[0])
+            "native.channel": {
+                let t = match e.ty {
+                    Fn(ps, r): r.inside_opt() ?? r
+                    else: e.ty
+                }
+                return self.ask("new_channel", [self.number(self.desc(t))])
+            }
+            "native.write": {
+                let t = args[0].ty
+                self.savable(t)
+                let lent = self.lend(args, -1)
+                let out = self.ask("save", [self.spill(t, lent.v[0]), self.number(self.desc(t))])
+                self.release_all(lent.owned)
+                return out
+            }
+            "native.read": {
+                let t = e.ty.inside_result() ?? e.ty
+                self.savable(t)
+                let lent = self.lend(args, -1)
+                let to = At(off: self.slot(self.shape(e.ty).size))
+                let bad = self.ask("restore", [lent.v[0], self.address(self.inside(to, 8)), self.number(self.desc(t))])
+                let fine = self.label()
+                let end = self.label()
+                self.go_if(self.get(bad, 8), machine.EQ, self.number(0), fine)
+                self.set(to.base, to.off, self.number(0))
+                self.set(to.base, to.off + 8, self.ask("new_error", [bad, self.number(0)]))
+                self.go(end)
+                self.here(fine)
+                self.release(typed.Ty.Text, bad)
+                self.set(to.base, to.off, self.number(1))
+                self.here(end)
+                self.release_all(lent.owned)
+                return self.address(to)
+            }
+            "native.sqrt": return self.unary(machine.Op.Sqrt, self.expr(args[0]), true)
+            "native.floor": return self.unary(machine.Op.Floor, self.expr(args[0]), true)
+            "dict.get", "dict.contains": {
+                let lent = self.lend(args, -1)
+                let p = self.ask("dict_find", [lent.v[0], self.spill(args[1].ty, lent.v[1]), self.number(self.desc(args[0].ty))])
+                if name == "dict.contains" {
+                    let d = self.fresh(false)
+                    self.put(machine.Ins(op: machine.Op.Set, d: d, a: p, b: self.number(0), cc: machine.NE))
+                    self.release_all(lent.owned)
+                    return d
+                }
+                let t = e.ty.inside_opt() ?? e.ty
+                let to = At(off: self.slot(self.shape(e.ty).size))
+                let skip = self.label()
+                self.set(to.base, to.off, self.number(0))
+                self.go_if(p, machine.EQ, self.number(0), skip)
+                let v = self.load(t, At(base: p))
+                self.store(t, self.inside(to, 8), v)
+                self.retain(t, v)
+                self.set(to.base, to.off, self.number(1))
+                self.here(skip)
+                self.release_all(lent.owned)
+                return self.address(to)
+            }
+            else: return self.library(name, args, e)
+        }
+    }
+
+    // Las demás están en `core` con el mismo nombre. Si piden un parámetro más, es
+    // en qué parte del programa se las llamó.
+    fn library(var self, name: text, args: list[typed.Expr], e: typed.Expr) -> int {
+        let at = self.named[if name.contains(".") { name.replace(".", "_") } else { "console_{name}" }] ?? -1
+        if at < 0 {
+            self.lacks(name)
+            return self.call(0, -1, [], e.ty, none)
+        }
+        let f = self.p.funcs[at]
+        let lent = self.lend(args, -1)
+        var v = lent.v
+        if name == "input" and len(args) == 0 { v.push(self.number(self.static_text(""))) }
+        if f.params > len(v) { v.push(self.number(self.place(e.span))) }
+        var types: list[typed.Ty] = []
+        if f.params > 0 and f.locals[0].ty.any((t) => is_param(t)) {
+            types = match args[0].ty {
+                List(t): [t]
+                Dict(k, x): [k, x]
+                else: []
+            }
+        }
+        let r = self.call(self.func_id(at, types), -1, v, e.ty, none)
+        self.release_all(lent.owned)
+        return r
+    }
+
+    fn pick(var self, name: text, args: list[typed.Expr], e: typed.Expr) -> int {
+        let float = e.ty == typed.Ty.Float or e.ty == typed.Ty.Float32
+        let v = self.lend(args, -1).v
+        let d = self.fresh(float)
+        let out = self.label()
+        self.put(machine.Ins(op: machine.Op.Move, d: d, a: v[0]))
+        if name == "abs" {
+            if float {
+                // Se apaga el bit del signo.
+                let w = width(e.ty)
+                let mask = self.number(if w == 4 { 0x7FFFFFFF } else { 0x7FFFFFFFFFFFFFFF })
+                return self.unary(machine.Op.FromBits, self.math(machine.Op.And, self.unary(machine.Op.Bits, v[0], false), mask), true)
+            }
+            self.go_if(v[0], machine.GE, self.number(0), out)
+            self.put(machine.Ins(op: machine.Op.Neg, d: d, a: v[0], at: if self.s.raw { 0 } else { self.place(e.span) }))
+        } else {
+            let cc = if name == "max" { machine.GT } else { machine.LT }
+            if float { self.put(machine.Ins(op: machine.Op.FloatIf, a: v[0], b: v[1], cc: cc, n: out, w: width(e.ty))) } else { self.go_if(v[0], cc, v[1], out) }
+            self.put(machine.Ins(op: machine.Op.Move, d: d, a: v[1]))
+        }
+        self.here(out)
+        return d
+    }
+
+    fn code_of(var self, id: int) -> int {
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Func, d: d, n: id))
+        return d
+    }
+
+    // Empieza una tarea. Quien la hace llama a una función de aquí, que sabe de qué
+    // tipo es el resultado.
+    fn task(var self, f: typed.Expr) -> int {
+        let t = match f.ty {
+            Fn(ps, r): r
+            else: f.ty
+        }
+        let saved = self.s
+        let id = self.new_func("tarea")
+        self.enter(typed.Func(name: "tarea"))
+        let out = self.fresh(false)
+        let work = self.fresh(false)
+        self.s.f.params = [out, work]
+        let to = At(base: out)
+        let v = self.call(-1, self.get(work, 8), [work], t, to)
+        if self.scalar(t) { self.store(t, to, v) }
+        self.put(machine.Ins(op: machine.Op.Ret, a: self.number(0)))
+        self.write_func(id)
+        self.s = saved
+        let lent = self.lend([f], -1)
+        let d = self.ask("start_task", [lent.v[0], self.number(self.desc(t)), self.code_of(id)])
+        self.release_all(lent.owned)
+        return d
+    }
+
+    // Prepara un tipo para guardarlo o leerlo: los nombres de sus campos, y cómo se
+    // calcula el valor inicial de cada uno.
+    fn savable(var self, t: typed.Ty) {
+        if self.saved.contains(t) { return }
+        self.saved[t] = true
+        match t {
+            List(of): self.savable(of)
+            Array(of, n): self.savable(of)
+            Opt(of): self.savable(of)
+            Boxed(of): self.savable(of)
+            Dict(k, v): {
+                self.savable(k)
+                self.savable(v)
+            }
+            Enum(i, ts): for c in self.cases(t) { for d in c { self.savable(d) } }
+            Struct(i, ts): {
+                let types = self.fields(t)
+                let def = self.p.structs[i]
+                if not def.tuple {
+                    let info = self.room(max(len(types), 1) * 16)
+                    self.set_word(self.desc(t) + 32, info)
+                    for j, f in def.fields {
+                        self.set_word(info + j * 16, self.static_text(f.name))
+                        if let d = f.default { self.fixes.push((info + j * 16 + 8, self.initial(d, ts, types[j]))) }
+                    }
+                }
+                for f in types { self.savable(f) }
+            }
+            else: {}
+        }
+    }
+
+    // Una función que deja en su parámetro el valor inicial de un campo.
+    fn initial(var self, func: int, args: list[typed.Ty], t: typed.Ty) -> int {
+        let saved = self.s
+        let id = self.new_func("inicial")
+        self.enter(typed.Func(name: "inicial"))
+        let out = self.fresh(false)
+        let unused = self.fresh(false)
+        self.s.f.params = [out, unused]
+        let e = typed.Expr(kind: typed.Kind.Call(func, args, []), ty: inside_box(t), span: diag.Span())
+        if is_boxed(t) { self.store(t, At(base: out), self.box(e, t)) } else { self.into(e, At(base: out)) }
+        self.put(machine.Ins(op: machine.Op.Ret, a: self.number(0)))
+        self.write_func(id)
+        self.s = saved
+        return id
+    }
+
+    // Lo que solo usa `core`.
+    fn native(var self, name: text, args: list[typed.Expr], e: typed.Expr) -> int {
+        if name == "hold" { return self.expr(args[0]) }
+        let lent = self.lend(args, -1)
+        let v = lent.v
+        match name {
+            "get": return self.get(v[0], 0)
+            "get_byte": return self.get_byte(v[0], 0)
+            "get_float": return self.load(typed.Ty.Float, At(base: v[0]))
+            "get_single": return self.unary(machine.Op.Double, self.load(typed.Ty.Float32, At(base: v[0])), true)
+            "set": self.set(v[0], 0, v[1])
+            "set_byte": self.put(machine.Ins(op: machine.Op.Store, a: v[0], b: v[1], w: 1))
+            "cell": return self.math(machine.Op.Add, if self.tasks { self.here_at(0) } else { self.number(elf.DATA) }, self.math(machine.Op.Shl, v[0], self.number(3)))
+            "shared": return self.math(machine.Op.Add, self.number(elf.DATA + SHARED), self.math(machine.Op.Shl, v[0], self.number(3)))
+            "tasks": return self.number(if self.tasks { 1 } else { 0 })
+            "swap": {
+                let d = self.fresh(false)
+                self.put(machine.Ins(op: machine.Op.Swap, d: d, a: v[0], b: v[1]))
+                return d
+            }
+            "spawn": {
+                // Un hilo que comparte todo, con su pila y su propio estado.
+                self.s.f.args.push([self.number(56), self.number(0xD0F00), v[0], self.number(0), self.number(0), v[1]])
+                let d = self.fresh(false)
+                self.put(machine.Ins(op: machine.Op.Spawn, d: d, at: len(self.s.f.args) - 1))
+                return d
+            }
+            "ushr": return self.math(machine.Op.Ushr, v[0], v[1])
+            "copy": self.put(machine.Ins(op: machine.Op.Bytes, a: v[0], b: v[1], c: v[2]))
+            "call": return self.call(-1, v[0], [v[1], v[2]], typed.Ty.Int, none)
+            "system": {
+                self.s.f.args.push(v)
+                let d = self.fresh(false)
+                self.put(machine.Ins(op: machine.Op.System, d: d, at: len(self.s.f.args) - 1))
+                return d
+            }
+            "address", "taken": return v[0]
+            "held": {
+                self.retain(e.ty, v[0])
+                return v[0]
+            }
+            "own": return v[0]
+            "handler": return self.code_of(self.core_id("on_signal"))
+            "task": return self.code_of(self.core_id("task_ask"))
+            "channel_use": return self.code_of(self.core_id("use_channel"))
+            "worker": return self.code_of(self.core_id("work"))
+            "set_single": self.store(typed.Ty.Float32, At(base: v[0]), self.unary(machine.Op.Single, v[1], true))
+            "bits": return self.unary(machine.Op.Bits, v[0], false)
+            "from_bits": return self.unary(machine.Op.FromBits, v[0], true)
+            "to_float": return self.unary(machine.Op.ToFloat, v[0], true)
+            "to_int": return self.unary(machine.Op.ToInt, v[0], false)
+            "sqrt": return self.unary(machine.Op.Sqrt, v[0], true)
+            "floor": return self.unary(machine.Op.Floor, v[0], true)
+            else: self.lacks("native.{name}")
+        }
+        return self.number(0)
+    }
+}
+
+let SMALLEST = -9223372036854775808
+
+fn width(t: typed.Ty) -> int {
+    return match t {
+        Byte, Bool: 1
+        Float32: 4
+        else: 8
+    }
+}
+
+// Qué condición revisar para una comparación, o -1 si no lo es.
+fn condition(op: ast.BinOp) -> int {
+    return match op {
+        Eq: machine.EQ
+        Ne: machine.NE
+        Lt: machine.LT
+        Le: machine.LE
+        Gt: machine.GT
+        Ge: machine.GE
+        else: -1
+    }
+}
+
+// Los bits de un número con decimales, sin funciones especiales: así el
+// compilador se puede compilar con cualquier versión.
+fn float_bits(x: float) -> int { return pack(x, 52, 1023) }
+
+fn single_bits(x: float) -> int { return pack(x, 23, 127) }
+
+fn pack(x: float, size: int, bias: int) -> int {
+    let sign = if x < 0 or x == 0 and 1 / x < 0 { 1 << size + (if size == 52 { 11 } else { 8 }) } else { 0 }
+    let v = abs(x)
+    let full = bias * 2 + 1
+    if v != v { return full << size | 1 << size - 1 }
+    if v == 0 { return sign }
+    if v - v != 0 { return sign | full << size }
+    var m = v
+    var e = 0
+    while m >= 4294967296 {
+        m = m / 4294967296
+        e += 32
+    }
+    while m >= 2 {
+        m = m / 2
+        e += 1
+    }
+    while m < 1 and e > 1 - bias {
+        m = m * 2
+        e -= 1
+    }
+    // Lo que no entra se redondea a la cifra par.
+    let scaled = m * float(1 << size)
+    var n = int(scaled) ?? 0
+    let rest = scaled - float(n)
+    if rest > 0.5 or rest == 0.5 and n % 2 == 1 { n += 1 }
+    // Los más chicos no llevan el uno del comienzo, y al redondear puede aparecer.
+    return sign | if n >= 1 << size { (e + bias << size) + n - (1 << size) } else { n }
+}
+
+fn line_starts(code: text) -> list[int] {
+    var out = [0]
+    for i in 0..code.byte_count() { if code.byte_at(i) == 10 { out.push(i + 1) } }
+    return out
+}
+
+fn line_of(starts: list[int], at: int) -> int {
+    var low = 0
+    var high = len(starts)
+    while low < high {
+        let middle = (low + high) / 2
+        if starts[middle] <= at { low = middle + 1 } else { high = middle }
+    }
+    return low
+}
+
+fn is_param(t: typed.Ty) -> bool {
+    return match t {
+        Param(i, b, n): true
+        else: false
+    }
+}
+
+fn is_boxed(t: typed.Ty) -> bool {
+    return match t {
+        Boxed(of): true
+        else: false
+    }
+}
+
+fn inside_box(t: typed.Ty) -> typed.Ty {
+    return match t {
+        Boxed(of): of
+        else: t
+    }
+}
+
+// Un valor escrito tal cual en el programa.
+fn is_fixed(e: typed.Expr) -> bool {
+    return match e.kind {
+        Int(n): true
+        Float(x): true
+        Bool(b): true
+        Text(s): true
+        Case(c, data): len(data) == 0
+        else: false
+    }
+}
+
+fn is_let(s: typed.Stmt) -> bool {
+    return match s {
+        Let(id, e): true
+        else: false
+    }
+}
+
+fn is_defer(c: Cleanup) -> bool {
+    return match c {
+        Defer(b): true
+        else: false
+    }
+}
+
+fn is_drop_of(c: Cleanup, at: At) -> bool {
+    return match c {
+        Drop(a, t): a == at
+        else: false
+    }
+}
+
+// El valor de una constante: la función que la calcula es un solo `return`.
+fn returned(f: typed.Func) -> typed.Expr {
+    if len(f.body) > 0 {
+        match f.body[0] {
+            Return(e): if let e = e { return e }
+            else: {}
+        }
+    }
+    return typed.Expr(kind: typed.Kind.None, ty: typed.Ty.Bad, span: diag.Span())
+}
+
+// La variable de la que sale un lugar, o -1.
+fn root(e: typed.Expr) -> int {
+    return match e.kind {
+        Local(id): id
+        Field(r, i): root(r)
+        Index(r, i): root(r)
+        else: -1
+    }
+}
+
+// Si `e` es una variable o una parte de ella.
+fn is_place(e: typed.Expr) -> bool { return root(e) >= 0 }
+
+// Si calcular `e` puede cambiar alguna variable de la función actual.
+fn changes(e: typed.Expr) -> bool {
+    return match e.kind {
+        Change(n, p, es): true
+        CallChange(f, ts, p, es): true
+        CallObjectChange(i, p, es): true
+        Block(b, id): true
+        CallObject(i, es): any_changes(es)
+        Interp(es): any_changes(es)
+        List(es): any_changes(es)
+        Case(i, es): any_changes(es)
+        Builtin(n, es): any_changes(es)
+        Call(f, ts, es): any_changes(es)
+        CallValue(f, es): changes(f) or any_changes(es)
+        Dict(pairs): pairs.any((p) => changes(p.key) or changes(p.value))
+        New(fields): fields.any((f) => changes(f.value))
+        Index(a, b): changes(a) or changes(b)
+        Binary(op, a, b): changes(a) or changes(b)
+        Repeat(a, b): changes(a) or changes(b)
+        ErrorWith(a, b): changes(a) or changes(b)
+        Field(v, i): changes(v)
+        Neg(v): changes(v)
+        Not(v): changes(v)
+        Some(v): changes(v)
+        Ok(v): changes(v)
+        Fail(v): changes(v)
+        Try(v): changes(v)
+        Flip(v): changes(v)
+        Object(v): changes(v)
+        Unwrap(v): changes(v)
+        // El contenido de una función guardada no se ejecuta aquí.
+        else: false
+    }
+}
+
+fn any_changes(es: list[typed.Expr]) -> bool { return es.any((e) => changes(e)) }
+
+fn fold_two(op: ast.BinOp, a: typed.Kind, b: typed.Kind, floats: bool) -> typed.Kind? {
+    match a {
+        Int(x): match b {
+            Int(y): if let n = fold_ints(op, x, y) { return typed.Kind.Int(n) }
+            else: {}
+        }
+        Float(x): match b {
+            Float(y): if floats {
+                let n = match op {
+                    Add: x + y
+                    Sub: x - y
+                    Mul: x * y
+                    Div: x / y
+                    else: 1.0 / 0.0
+                }
+                if n - n == 0 { return typed.Kind.Float(n) }
+            }
+            else: {}
+        }
+        Text(x): match b {
+            Text(y): if op == ast.BinOp.Add { return typed.Kind.Text(x + y) }
+            else: {}
+        }
+        else: {}
+    }
+    return none
+}
+
+// El resultado, si cabe en un `int`.
+fn fold_ints(op: ast.BinOp, a: int, b: int) -> int? {
+    let big = float(a)
+    let other = float(b)
+    let fits = (x: float) => x > -9.2e18 and x < 9.2e18
+    return match op {
+        Add: if fits(big + other) { a + b } else { none }
+        Sub: if fits(big - other) { a - b } else { none }
+        Mul: if fits(big * other) { a * b } else { none }
+        Div: if b == 0 or b == -1 and a == SMALLEST { none } else { a / b }
+        Rem: if b == 0 or b == -1 { none } else { a % b }
+        BitAnd: a & b
+        BitOr: a | b
+        BitXor: a ^ b
+        Shl: if b >= 0 and b < 64 { a << b } else { none }
+        Shr: if b >= 0 and b < 64 { a >> b } else { none }
+        else: none
+    }
+}

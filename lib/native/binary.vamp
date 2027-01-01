@@ -1,0 +1,18 @@
+// Los bits de un número con decimales, y al revés.
+
+pub fn bin_from_float(x: float) -> int { return native_bits(x) }
+
+pub fn bin_to_float(n: int) -> float { return native_from_bits(n) }
+
+pub fn bin_from_float32(x: float) -> int {
+    let p = native_cell(190)
+    native_set(p, 0)
+    native_set_single(p, x)
+    return native_get(p)
+}
+
+pub fn bin_to_float32(n: int) -> float {
+    let p = native_cell(190)
+    native_set(p, n)
+    return native_get_single(p)
+}

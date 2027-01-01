@@ -1,0 +1,117 @@
+---
+---
+
+// Instrucciones de una máquina sencilla, con tantas variables como hagan falta.
+// Es lo último que se escribe antes del código del procesador.
+
+pub enum Op {
+    // d = n
+    Int
+    // d = el número con decimales cuyos bits son `n`
+    Float
+    Move
+    // d = a op b. Con `at`, el programa se detiene ahí si no cabe.
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+    And
+    Or
+    Xor
+    Shl
+    Shr
+    // Como `Shr`, pero sin signo.
+    Ushr
+    // El resto de `Div` y `Rem`, sin signo.
+    Urem
+    Neg
+    Not
+    // d = 1 si se cumple `a cc b`, o 0
+    Set
+    FloatSet
+    Label
+    Jump
+    // Salta a `n` si se cumple `a cc b`
+    If
+    FloatIf
+    // d = lo que hay en `a + c * w + n`; sin `a`, en los lugares de la función
+    Load
+    // lo que hay en `a + c * w + n` = b
+    Store
+    // d = a + n; sin `a`, uno de los lugares de la función
+    Address
+    // Copia `w` bytes de `b + at` a `a + n`
+    Copy
+    // Copia `c` bytes de `b` a `a`, de adelante hacia atrás
+    Bytes
+    // d = función `n` con los valores `args[at]`
+    Call
+    // Igual, pero la función está en `a`
+    CallAt
+    // Le pide algo al sistema
+    System
+    // Como `System`, para crear un hilo: el nuevo saca de su pila qué hacer.
+    Spawn
+    // d = dónde está lo propio de este hilo
+    Here
+    // d = lo que había en `a`, donde deja `b` sin que nadie se meta en el medio
+    Swap
+    Ret
+    // Se detiene si la posición `a` no es menor que `b`; `n` dice de qué es: 2 una
+    // lista, 3 un `array`
+    Bounds
+    // d = dónde está la función `n`
+    Func
+    FloatAdd
+    FloatSub
+    FloatMul
+    FloatDiv
+    FloatNeg
+    Sqrt
+    Floor
+    ToFloat
+    ToInt
+    // De 32 a 64 bits y al revés
+    Double
+    Single
+    // Los bits de un número con decimales, y al revés
+    Bits
+    FromBits
+}
+
+// Comparaciones, con los números que usa el procesador.
+pub let EQ = 4
+pub let NE = 5
+pub let LT = 12
+pub let GE = 13
+pub let LE = 14
+pub let GT = 15
+// Sin signo.
+pub let BELOW = 2
+pub let ABOVE = 7
+
+pub struct Ins {
+    op: Op
+    d: int = -1
+    a: int = -1
+    b: int = -1
+    c: int = -1
+    n: int = 0
+    at: int = 0
+    cc: int = 0
+    // Bytes que ocupa en la memoria; 4 es un `float32`.
+    w: int = 8
+}
+
+pub struct Func {
+    name: text = ""
+    code: list[Ins] = []
+    // De cada variable, si es un número con decimales.
+    floats: list[bool] = []
+    params: list[int] = []
+    args: list[list[int]] = []
+    labels: int = 0
+    // Bytes de sus lugares en la memoria.
+    frame: int = 0
+}

@@ -1,0 +1,64 @@
+---
+---
+
+// Arma un programa para Linux: un archivo ELF sin nada más que el código y los
+// datos.
+
+// Dónde quedan el código y los datos en la memoria.
+pub let CODE = 0x400000
+pub let DATA = 0x20000000
+
+let PAGE = 4096
+
+// `start` es dónde empieza a ejecutarse, contado desde el comienzo del código.
+pub fn build(code: list[byte], data: list[byte], empty: int, start: int) -> list[byte] {
+    var f = File()
+    let code_at = PAGE
+    let data_at = code_at + up(len(code))
+    f.bytes([0x7F, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    f.number(2, 2)
+    f.number(62, 2)
+    f.number(1, 4)
+    f.number(CODE + start, 8)
+    f.number(64, 8)
+    f.number(0, 8)
+    f.number(0, 4)
+    f.number(64, 2)
+    f.number(56, 2)
+    f.number(3, 2)
+    f.number(64, 2)
+    f.number(0, 2)
+    f.number(0, 2)
+    f.part(5, code_at, CODE, len(code), len(code))
+    f.part(6, data_at, DATA, len(data), len(data) + empty)
+    // La pila no se puede ejecutar.
+    f.number(0x6474E551, 4)
+    f.number(6, 4)
+    for i in 0..6 { f.number(0, 8) }
+    while len(f.out) < code_at { f.out.push(0) }
+    f.out += code
+    while len(f.out) < data_at { f.out.push(0) }
+    f.out += data
+    return f.out
+}
+
+fn up(n: int) -> int { return (n + PAGE - 1) / PAGE * PAGE }
+
+struct File {
+    out: list[byte] = []
+
+    fn bytes(var self, all: list[int]) { for b in all { self.out.push(byte(b)) } }
+
+    fn number(var self, n: int, size: int) { for i in 0..size { self.out.push(byte(n >> i * 8 & 255)) } }
+
+    fn part(var self, flags: int, at: int, address: int, size: int, room: int) {
+        self.number(1, 4)
+        self.number(flags, 4)
+        self.number(at, 8)
+        self.number(address, 8)
+        self.number(address, 8)
+        self.number(size, 8)
+        self.number(room, 8)
+        self.number(PAGE, 8)
+    }
+}
