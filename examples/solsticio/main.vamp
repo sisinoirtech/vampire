@@ -45,6 +45,8 @@ molly {
     var solo = false
     var entra = 1.0
     var dicho = ""
+    var rotulo = ""
+    var apunta = false
     var hace = 9.0
     var grupos: dict[text, list[int]] = []
 
@@ -84,7 +86,10 @@ molly {
     var mira = geometry.vec2(26, 42)
     var cambia = 0.0
     if solo {
-        mira = interes(j, r)
+        let (m, q, a) = interes(j, r)
+        mira = m
+        rotulo = q
+        apunta = a
         if pantalla == Pantalla.Juego {
             e.foco_meta = mira
             e.foco = mira
@@ -145,14 +150,20 @@ molly {
                     }
                     // La cámara va a lo que importa, sin saltar a cada rato.
                     cambia -= dt
-                    if cambia <= 0 {
-                        mira = interes(j, r)
+                    // Una piedra que llega no espera su turno.
+                    if cambia <= 0 or cambia < 2 and not rotulo.starts_with("Colocación") and j.piedras.any((p) => p.estado == juego.Estado.Subiendo) {
+                        let (m, q, a) = interes(j, r)
+                        mira = m
+                        rotulo = q
+                        apunta = a
                         cambia = 4
                     }
                     e.foco_meta = e.foco_meta.lerp(mira, 1.0 - math.exp(-1.5 * dt))
                     e.lejos_meta = 50
                     let va = if let p = r.clic { e.en_pantalla(p) } else { cursor }
                     cursor = geometry.vec2(math.clamp(va.x, 420, 1700), math.clamp(va.y, 200, 820))
+                    // Si se mira otra cosa, el puntero sale de la pantalla.
+                    if not apunta { cursor = geometry.vec2(escena.W + 200, escena.H + 200) }
                     e.cursor = (e.cursor ?? cursor).lerp(cursor, 1.0 - math.exp(-6 * dt))
                 } else {
                     (e, j) = mandar(e, j, raton, clic)
@@ -181,8 +192,8 @@ molly {
                 try e.pintar(j, j.tiempo / juego.NOCHE)
                 if entra < 1 { e.interfaz(j) }
                 if solo {
-                    if r.dice != dicho {
-                        dicho = r.dice
+                    if rotulo != dicho {
+                        dicho = rotulo
                         hace = 0
                     }
                     hace += dt
@@ -228,12 +239,19 @@ molly {
 }
 
 // Lo más interesante de ver ahora: una pelea, una piedra que rueda, o la aldea.
-fn interes(j: juego.Juego, r: robot.Robot) -> geometry.Vec2 {
-    for p in j.gente { if p.viva() and p.gesto == juego.Gesto.Ataca { return p.lugar } }
-    for p in j.piedras { if p.estado == juego.Estado.Subiendo { return juego.CIRCULO + geometry.vec2(0, 3) } }
-    for p in j.piedras { if p.estado == juego.Estado.EnCamino and p.fuerza > 0 { return p.lugar + p.rumbo * 3 } }
-    if let p = r.clic { return p.lerp(juego.ALDEA + geometry.vec2(6, 4), 0.4) }
-    return juego.ALDEA + geometry.vec2(8, 2)
+// Dice también qué se está viendo, y si conviene mostrar el puntero.
+fn interes(j: juego.Juego, r: robot.Robot) -> (geometry.Vec2, text, bool) {
+    for p in j.gente { if p.viva() and p.gesto == juego.Gesto.Ataca {
+        let que = match p.tarea {
+            Cazar(m): "Caza del mamut"
+            else: "Combate contra el clan rival"
+        }
+        return (p.lugar, que, false)
+    } }
+    for p in j.piedras { if p.estado == juego.Estado.Subiendo { return (juego.CIRCULO + geometry.vec2(0, 3), "Colocación de la piedra {j.puestas} de {juego.META}", false) } }
+    for p in j.piedras { if p.estado == juego.Estado.EnCamino and p.fuerza > 0 { return (p.lugar + p.rumbo * 3, "Transporte de piedras", false) } }
+    if let p = r.clic { return (p.lerp(juego.ALDEA + geometry.vec2(6, 4), 0.4), r.dice, true) }
+    return (juego.ALDEA + geometry.vec2(8, 2), r.dice, false)
 }
 
 fn mover(antes: escena.Escena, j: juego.Juego, dt: float) -> escena.Escena {

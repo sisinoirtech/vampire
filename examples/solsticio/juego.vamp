@@ -150,6 +150,9 @@ pub fn costo_de(t: Tipo) -> (int, int) { return match t {
 pub let TRONCOS = 10
 pub let MINIMO = 3
 
+// Cuánto tarda una piedra en quedar en su lugar, desde que llega.
+pub let SUBE = 8.0
+
 // Dónde va cada parte: tres portales de dos pies y un dintel.
 pub fn sitio(parte: int) -> (geometry.Vec2, float, bool) {
     let p = parte / 3
@@ -406,6 +409,8 @@ pub struct Juego {
         self.obras(dt)
         self.rivales(dt)
         if self.puestas >= META {
+            // Se gana cuando la última termina de subir.
+            if self.piedras.any((p) => p.estado == Estado.Subiendo) { return }
             self.gano = 0
             self.avisos.push(Aviso.Gana)
         } elif self.tiempo > NOCHE { self.perder("Amaneció antes de completar el círculo.") } elif self.edificios[0].vida <= 0 { self.perder("La aldea fue destruida.") } elif self.vivos(0) == 0 { self.perder("No quedan habitantes.") }
@@ -566,7 +571,30 @@ pub struct Juego {
     private fn tirar(var self, i: int, p: int, dt: float) {
         let q = self.piedras[p]
         if q.estado == Estado.Subiendo {
-            self.gente[i].gesto = Gesto.Tira
+            // Un pie se levanta tirando desde adentro; un dintel sube por la rampa con gente a los lados.
+            let (s, g, arriba) = sitio(q.parte)
+            let fuera = geometry.vec2(math.sin(g), math.cos(g))
+            let yo = self.gente[i].lugar
+            if arriba {
+                var k = 0
+                for o in self.tiran(p) {
+                    if o == i { break }
+                    k += 1
+                }
+                let lado = geometry.vec2(-fuera.y, fuera.x) * (if k % 2 == 0 { -2.9 } else { 2.9 })
+                let sube = math.smoothstep(0.36, 0.86, q.t / SUBE)
+                let d = s - fuera * (6.2 - 4.6 * sube + float(k / 2) * 1.2) + lado - yo
+                let paso = min(d.length(), 2.2 * dt)
+                self.gente[i].lugar = yo + d.normalized() * paso
+                let cerca = d.length() < 0.5
+                self.gente[i].gesto = if cerca { Gesto.Tira } else { Gesto.Camina }
+                self.gente[i].mira = if cerca { g } else { math.atan2(d.x, d.y) }
+            } else {
+                let d = (yo - s).normalized()
+                self.gente[i].gesto = Gesto.Tira
+                self.gente[i].mira = math.atan2(d.x, d.y)
+                if q.t > SUBE * 0.36 and q.t < SUBE * 0.88 { self.gente[i].lugar = yo + d * (0.42 * dt) }
+            }
             return
         }
         if q.estado == Estado.Puesta or q.estado == Estado.Robada {
@@ -618,7 +646,7 @@ pub struct Juego {
             let q = self.piedras[p]
             if q.estado == Estado.Subiendo {
                 self.piedras[p].t += dt
-                if self.piedras[p].t > 5 {
+                if self.piedras[p].t > SUBE {
                     self.piedras[p].estado = Estado.Puesta
                     self.trazar()
                     self.avisos.push(Aviso.Puesta(q.lugar, self.puestas))

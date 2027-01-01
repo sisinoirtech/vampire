@@ -416,6 +416,65 @@ pub struct Escena {
         return q
     }
 
+    // Un pie: rueda hasta su hoyo, y las cuerdas lo paran.
+    private fn levantar_pie(self, f: render3d.Frame, j: juego.Juego, i: int, en: geometry.Vec3, giro: float, s: geometry.Vec3, g: float) -> render3d.Frame {
+        var q = f
+        let u = j.piedras[i].t / juego.SUBE
+        let rueda = math.smoothstep(0, 0.36, u)
+        // Arranca pesado, acelera, y al final se asienta con un temblor.
+        let x = math.clamp((u - 0.38) / 0.5, 0, 1)
+        let tiembla = if u > 0.88 { math.sin((u - 0.88) * 90) * 0.02 * (1.0 - u) / 0.12 } else { 0.0 }
+        let caida = (1.0 - x * x * (3.0 - 2.0 * x)) * math.PI / 2 + tiembla
+        // La piedra es casi igual de los dos lados: gira por el camino corto.
+        let reves = math.cos(giro - g) < 0
+        let desde = if reves { giro + math.PI } else { giro }
+        let yaw = math.lerp_angle(desde, g, rueda)
+        let atras = mundo.v3(math.sin(desde), 0, math.cos(desde)) * -2.0
+        let base = (en + atras + mundo.v3(0, 0.84, 0)).lerp(s + mundo.v3(0, 0.62, 0), rueda).lerp(s, math.smoothstep(0.38, 0.8, u))
+        let t = geometry.Transform3D(position: base, rotation: geometry.from_axis(mundo.ARRIBA, yaw) * geometry.from_axis(mundo.v3(1, 0, 0), caida), scale: mundo.v3(1, 1, 1).lerp(mundo.v3(1.1, 1.12, 1.1), rueda))
+        q.draw(self.m.pies[i % 5], t, self.m.roca)
+        let hacia = mundo.v3(math.sin(yaw), 0, math.cos(yaw))
+        if u < 0.42 { q.draw(self.m.troncos, geometry.Transform3D(position: base + hacia * 2 - mundo.v3(0, 0.84 + 0.5 * math.smoothstep(0.36, 0.42, u), 0), rotation: geometry.from_axis(mundo.ARRIBA, yaw)), self.m.madera) }
+        // Las cuerdas, de la punta a las manos.
+        var medio = mundo.v3(0, 0, 0)
+        var n = 0
+        for k in j.tiran(i) {
+            if k < len(self.actores) {
+                medio += self.m.en(self.actores[k].lugar)
+                n += 1
+            }
+        }
+        if n > 0 and u < 0.95 {
+            medio = medio * (1.0 / float(n))
+            let punta = t.point(mundo.v3(0, if reves and u < 0.36 { 0.2 } else { 3.7 }, 0))
+            let d = medio + mundo.v3(0, 1.0, 0) - punta
+            let r = geometry.look_rotation(d * -1, mundo.ARRIBA)
+            q.draw(self.m.cuerdas, geometry.Transform3D(position: punta - r.rotate(mundo.v3(0, 0.95, 0)), rotation: r, scale: mundo.v3(1.2, 1, d.length() + 0.8)), self.m.liso)
+        }
+        return q
+    }
+
+    // Un dintel: rueda hasta la rampa, sube por ella y se apoya en los dos pies.
+    private fn subir_dintel(self, f: render3d.Frame, p: juego.Piedra, en: geometry.Vec3, giro: float, s: geometry.Vec3, g: float) -> render3d.Frame {
+        var q = f
+        let u = p.t / juego.SUBE
+        let fuera = mundo.v3(math.sin(g), 0, math.cos(g))
+        let pie = s - fuera * 6.3
+        let inclina = math.atan2(4.15, 6.05)
+        // La rampa se arma al llegar la piedra y se baja cuando ya no hace falta.
+        let baja = (1.0 - math.smoothstep(0, 0.2, u) + math.smoothstep(0.9, 1, u)) * inclina
+        q.draw(self.m.rampa, geometry.Transform3D(position: pie, rotation: geometry.from_axis(mundo.ARRIBA, g) * geometry.from_axis(mundo.v3(1, 0, 0), baja)), self.m.madera)
+        let rueda = math.smoothstep(0, 0.34, u)
+        let sube = math.smoothstep(0.36, 0.86, u)
+        let apoya = math.smoothstep(0.78, 0.9, u)
+        let cruz = giro + math.PI / 2
+        let yaw = math.lerp_angle(if math.cos(cruz - g) < 0 { cruz + math.PI } else { cruz }, g, rueda)
+        let camino = pie + fuera * (0.3 + 5.5 * sube) + mundo.v3(0, 0.95 + 3.95 * sube, 0)
+        let lugar = (en + mundo.v3(0, 0.84, 0)).lerp(camino, rueda).lerp(s + mundo.v3(0, 4.74, 0), apoya)
+        q.draw(self.m.dinteles[p.parte / 3], geometry.Transform3D(position: lugar, rotation: geometry.from_axis(mundo.ARRIBA, yaw) * geometry.from_axis(mundo.v3(1, 0, 0), -inclina * math.smoothstep(0.24, 0.42, u) * (1.0 - apoya))), self.m.roca)
+        return q
+    }
+
     private fn piedras(self, f: render3d.Frame, j: juego.Juego) -> render3d.Frame {
         var q = f
         for i in 0..juego.META {
@@ -439,13 +498,10 @@ pub struct Escena {
                     if n > 0 { q.draw(self.m.cuerdas, geometry.Transform3D(position: t.point(mundo.v3(0, 0, 2)), rotation: t.rotation, scale: mundo.v3(1.3, 1, 3.4 + float((n - 1) / 2) * 1.35)), self.m.liso) }
                 }
                 else: {
-                    // Se levanta de a poco hasta su lugar.
                     let (donde, g, arriba) = juego.sitio(p.parte)
-                    let k = if p.estado == juego.Estado.Puesta { 1.0 } else { math.smoothstep(0, 4.6, p.t) }
                     let s = self.m.en(donde)
-                    if arriba {
-                        q.draw(self.m.dinteles[p.parte / 3], geometry.Transform3D(position: s + mundo.v3(0, 0.6 + 4.14 * k, (1.0 - k) * 2.4), rotation: geometry.from_axis(mundo.ARRIBA, g)), self.m.roca)
-                    } else { q.draw(pie, geometry.Transform3D(position: s, rotation: geometry.from_axis(mundo.ARRIBA, g) * geometry.from_axis(mundo.v3(1, 0, 0), (1.0 - k) * 1.35), scale: mundo.v3(1.1, 1.12, 1.1)), self.m.roca) }
+                    let final = geometry.Transform3D(position: s + mundo.v3(0, if arriba { 4.74 } else { 0 }, 0), rotation: geometry.from_axis(mundo.ARRIBA, g), scale: if arriba { mundo.v3(1, 1, 1) } else { mundo.v3(1.1, 1.12, 1.1) })
+                    if p.estado == juego.Estado.Puesta { q.draw(if arriba { self.m.dinteles[p.parte / 3] } else { pie }, final, self.m.roca) } else { q = if arriba { self.subir_dintel(q, p, en, giro, s, g) } else { self.levantar_pie(q, j, i, en, giro, s, g) } }
                 }
             }
         }

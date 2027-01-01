@@ -52,6 +52,7 @@ pub struct Mundo {
     dinteles: list[render3d.Model]
     troncos: render3d.Model
     cuerdas: render3d.Model
+    rampa: render3d.Model
     canto: render3d.Model
     lanza: render3d.Model
     hacha: render3d.Model
@@ -203,6 +204,17 @@ pub fn abrir(j: juego.Juego) -> Mundo or Error {
     var cuerdas: list[mesh.Mesh] = []
     for s in [-1.0, 1.0] { cuerdas.push(mesh.tube([v3(s * 0.5, 0.95, 0), v3(s * 0.78, 1.5, 0.3), v3(s * 0.8, 1.62, 1)], 0.04, 5).painted(window.rgb(232, 204, 150))) }
     let leno = window.rgb(190, 150, 104)
+    // La rampa de los dinteles. Nace en su pie y sube hacia adelante.
+    var rampa: list[mesh.Mesh] = []
+    for x in [-1.15, 1.15] {
+        rampa.push(palo(v3(x, 0.1, -0.3), v3(x, 4.25, 5.75), 0.17, leno.shade(0.8), 9))
+        rampa.push(palo(v3(x * 1.15, 0, 3.6), v3(x, 2.55, 3.35), 0.13, leno.shade(0.7), 8))
+        rampa.push(palo(v3(x * 1.15, 0, 5.2), v3(x, 3.75, 5.0), 0.13, leno.shade(0.7), 8))
+    }
+    for i in 0..9 {
+        let k = 0.05 + float(i) / 9
+        rampa.push(palo(v3(-1.55, 0.3 + 4.1 * k, 6.05 * k - 0.3), v3(1.55, 0.3 + 4.1 * k, 6.05 * k - 0.3), 0.12, leno.shade(0.75 + d.float() * 0.4), 8))
+    }
     var atado: list[mesh.Mesh] = []
     for i in 0..8 { atado.push(palo(v3(-0.5, float(i / 4) * 0.13, float(i % 4) * 0.13 - 0.2), v3(0.5, float(i / 4) * 0.13 + 0.02, float(i % 4) * 0.13 - 0.18), 0.065, leno.shade(0.75 + d.float() * 0.4))) }
     var canasto = [mesh.lathe([geometry.vec2(0, 0), geometry.vec2(0.2, 0), geometry.vec2(0.3, 0.26), geometry.vec2(0.26, 0.26), geometry.vec2(0, 0.16)], 14).painted(window.rgb(176, 134, 84))]
@@ -258,6 +270,7 @@ pub fn abrir(j: juego.Juego) -> Mundo or Error {
         dinteles: dinteles,
         troncos: try render3d.upload(mesh.join(troncos)),
         cuerdas: try render3d.upload(mesh.join(cuerdas)),
+        rampa: try render3d.upload(mesh.join(rampa)),
         canto: try render3d.upload(piedra(v3(1, 0.8, 0.9), 40)),
         lanza: try render3d.upload(mesh.join([palo(v3(0, 0, -0.9), v3(0, 0, 1.05), 0.026, leno), mesh.cone(0.06, 0.3, 6).turned(v3(1, 0, 0), math.PI / 2).moved(v3(0, 0, 1.18)).painted(window.rgb(196, 200, 204))])),
         hacha: try render3d.upload(mesh.join([palo(v3(0, 0, -0.15), v3(0, 0, 0.62), 0.028, leno), mesh.box(v3(0.07, 0.34, 0.16)).moved(v3(0, 0.1, 0.56)).painted(window.rgb(168, 172, 176))])),
