@@ -100,7 +100,7 @@ jobs:
           done
           tar -czf listo/vampire-linux-x64.tar.gz -C paquete-linux .
           (cd paquete-windows && zip -qr ../listo/vampire-windows-x64.zip .)
-          ls -la listo paquete-*/bin
+          cd listo && sha256sum * > SHA256SUMS && ls -la . ../paquete-*/bin
       - uses: actions/upload-artifact@v4
         with: { name: vampire-nativos, path: listo }
 
@@ -110,31 +110,34 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04-arm, name: linux-arm64, rust: aarch64-unknown-linux-musl }
-          - { runner: macos-latest, name: macos-arm64, rust: aarch64-apple-darwin }
-          - { runner: macos-latest, name: macos-x64, rust: x86_64-apple-darwin }
-          - { runner: windows-latest, name: windows-arm64, rust: aarch64-pc-windows-msvc }
+          - { runner: ubuntu-24.04-arm, name: linux, all: "linux-arm64:aarch64-unknown-linux-musl" }
+          - { runner: macos-latest, name: macos, all: "macos-arm64:aarch64-apple-darwin macos-x64:x86_64-apple-darwin" }
+          - { runner: windows-latest, name: windows, all: "windows-arm64:aarch64-pc-windows-msvc" }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     env:
       # Sin depender de nada más en el equipo de quien lo instala.
-      RUSTFLAGS: ${{ startsWith(matrix.name, 'windows') && '-C target-feature=+crt-static' || '' }}
+      RUSTFLAGS: ${{ matrix.name == 'windows' && '-C target-feature=+crt-static' || '' }}
     defaults:
       run: { shell: bash }
     steps:
       - uses: actions/checkout@v4
-      - run: rustup target add ${{ matrix.rust }} && cargo build --release --locked --target ${{ matrix.rust }}
       - uses: actions/download-artifact@v4
         with: { pattern: sdl-*, merge-multiple: true, path: paquete/sdl }
       - run: |
           mkdir -p paquete/bin listo
-          cp target/${{ matrix.rust }}/release/vampire paquete/bin/ 2>/dev/null || cp target/${{ matrix.rust }}/release/vampire.exe paquete/bin/
           cp LICENSE paquete/LICENSE.txt
-          if [ "$RUNNER_OS" = Windows ]; then
-            (cd paquete && 7z a -tzip ../listo/vampire-${{ matrix.name }}.zip . > /dev/null)
-          else
-            tar -czf listo/vampire-${{ matrix.name }}.tar.gz -C paquete .
-          fi
+          for one in ${{ matrix.all }}; do
+            name=${one%%:*} rust=${one##*:}
+            rustup target add $rust
+            cargo build --release --locked --target $rust
+            cp target/$rust/release/vampire paquete/bin/ 2>/dev/null || cp target/$rust/release/vampire.exe paquete/bin/
+            if [ "$RUNNER_OS" = Windows ]; then
+              (cd paquete && 7z a -tzip ../listo/vampire-$name.zip . > /dev/null)
+            else
+              tar -czf listo/vampire-$name.tar.gz -C paquete .
+            fi
+          done
           ls -la listo
       - uses: actions/upload-artifact@v4
         with: { name: "vampire-${{ matrix.name }}", path: listo }
@@ -152,13 +155,13 @@ jobs:
           cd editors/vscode
           npm ci
           npx --yes @vscode/vsce package --out ../../todo/vampire-vscode.vsix
-      - run: cd todo && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - run: cd todo && rm -f SHA256SUMS && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - uses: actions/upload-artifact@v4
         with: { name: publicar, path: todo }
 
   # En un Linux recién instalado, sin Rust, sin gcc y sin SDL.
   probar-linux:
-    needs: juntar
+    needs: nativos
     runs-on: ubuntu-latest
     container: debian:12-slim
     timeout-minutes: 15
@@ -166,7 +169,7 @@ jobs:
       - run: apt-get update -q && apt-get install -yq curl ca-certificates
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: publicar, path: todo }
+        with: { name: vampire-nativos, path: todo }
       - run: |
           export HOME=/root
           VAMPIRE_FROM="$PWD/todo" sh install.sh
@@ -188,13 +191,13 @@ jobs:
           sh tests/instalado.sh
 
   probar-windows:
-    needs: juntar
+    needs: nativos
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: publicar, path: todo }
+        with: { name: vampire-nativos, path: todo }
       # Sin gcc ni clang en el PATH, como un Windows cualquiera.
       - shell: powershell
         run: |
