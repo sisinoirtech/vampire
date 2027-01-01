@@ -1,0 +1,84 @@
+---
+use files, args, programs, time
+import process, parallel
+---
+
+// Las pruebas del código nativo, escritas en Vampire. Recibe la herramienta que hay
+// que probar y, si se quiere, qué grupos: `run`, `panics`, `errors` y `window`.
+//
+//   vampire run tests/native.vamp ./vampire run panics errors
+
+struct Mark {
+    line: int
+    message: text
+}
+
+// Lo que dice cada `//!`: en qué línea tiene que aparecer un mensaje.
+fn marks(code: text) -> list[Mark] {
+    var out: list[Mark] = []
+    for i, l in code.split("\n") { if l.contains("//! ") { out.push(Mark(line: i + 1, message: l.after("//! ").trim())) } }
+    return out
+}
+
+fn start_of(t: text) -> text { return t.slice(0, min(len(t), 400)) }
+
+// La primera línea distinta.
+fn difference(got: text, want: text) -> text {
+    let a = got.split("\n")
+    let b = want.split("\n")
+    for i in 0..max(len(a), len(b)) {
+        let x = if i < len(a) { a[i] } else { "(nada)" }
+        let y = if i < len(b) { b[i] } else { "(nada)" }
+        if x != y { return "línea {i + 1}\n    sale   {start_of(x)}\n    espera {start_of(y)}" }
+    }
+    return ""
+}
+
+// Qué salió mal con un programa, o nada.
+fn try_one(tool: text, group: text, name: text) -> text {
+    let path = "tests/{group}/{name}"
+    let code = files.read(path + ".vamp") ?? ""
+    let all = if group == "errors" { ["check", "--json", path + ".vamp"] } else { ["run", path + ".vamp"] }
+    let made = process.run(tool, all)
+    if let e = made.error() { return e.message }
+    let r = made ?? process.Result(code: -1, output: "")
+    if group == "errors" {
+        let found = r.output.lines()
+        for m in marks(code) { if not found.any((f) => f.contains("\"line\":{m.line},") and f.contains(m.message)) { return "falta «{m.message}» en la línea {m.line}" } }
+        return if len(found) == len(marks(code)) { "" } else { "sobran mensajes:\n{r.output}" }
+    }
+    if group == "panics" {
+        let m = marks(code)[0]
+        if r.code != 101 { return "terminó con {r.code}, no con 101:\n{start_of(r.output)}" }
+        if not r.output.contains(m.message) { return "no dice «{m.message}»:\n{start_of(r.output)}" }
+        // Al agotarse la pila no se sabe en qué línea fue.
+        if name != "recursion" and not r.output.contains(":{m.line}: ") { return "no dice la línea {m.line}:\n{start_of(r.output)}" }
+        return if r.output.starts_with("antes\n") { "" } else { "no escribió lo de antes:\n{start_of(r.output)}" }
+    }
+    let want = (files.read(path + ".out") ?? "").replace("\r\n", "\n")
+    if r.code != 0 { return "terminó con {r.code}:\n{start_of(r.output)}" }
+    return difference(r.output, want)
+}
+
+molly {
+    let all = args.list()
+    if len(all) == 0 { panic("falta la herramienta que hay que probar") }
+    let groups = if len(all) > 1 { all.slice(1, len(all)) } else { ["run", "panics", "errors"] }
+    var bad = 0
+    for g in groups {
+        let start = time.now()
+        // Los que no tienen un `.out` solo existen para que otros los importen, y los que
+        // tienen un `.in` necesitan que alguien escriba.
+        let needs = g == "run" or g == "window"
+        let listed = try files.list("tests/{g}")
+        let names = listed.filter((f) => f.ends_with(".vamp")).map((f) => f.before(".vamp")).sorted().filter((n) => not needs or listed.contains(n + ".out") and not listed.contains(n + ".in"))
+        let tool = all[0]
+        let found = parallel.map(names, (n) => try_one(tool, g, n))
+        for i, why in found { if why != "" {
+            bad += 1
+            print("FALLA {g}/{names[i]}: {why}")
+        } }
+        print("{g}: {found.count((w) => w == "")} de {len(names)} bien, en {int(time.now() - start) ?? 0} s")
+    }
+    if bad > 0 { panic("{bad} pruebas fallaron") }
+}

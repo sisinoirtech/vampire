@@ -13,6 +13,9 @@ pub struct Program {
     checked: check.Checked
 }
 
+// Las que están escritas en Vampire solo para Linux.
+let LINUX = ["network", "process", "reader", "secret", "system"]
+
 // Un archivo por leer, y quién lo importa.
 struct Pending {
     path: text
@@ -21,7 +24,7 @@ struct Pending {
 
 fn folder(path: text) -> text {
     var i = path.byte_count()
-    while i > 0 and path.byte_at(i - 1) != 47 { i -= 1 }
+    while i > 0 and path.byte_at(i - 1) != 47 and path.byte_at(i - 1) != 92 { i -= 1 }
     return path.byte_slice(0, i)
 }
 
@@ -49,6 +52,7 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
         let made = parse(code, i, target, bundled and o.lazy)
         if let p = made { m = p } elif let e = made.error() { if let d = diag.Diag.from(e) { diags.push(d) } }
         m.bundled = bundled
+        m.native = path.starts_with("{LIBRARY}/native/")
         for k, import_ in m.imports {
             var to = "{folder(path)}{import_.path.text}.vamp"
             // Un archivo del proyecto tiene prioridad sobre la biblioteca.
@@ -65,8 +69,11 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
         if o.core {
             for name in externals(m) {
                 if not bundled and files.exists("{folder(path)}{name}.c") { continue }
-                let to = "{LIBRARY}/native/{name}.vamp"
-                if name != "" and not known.contains(to) and files.exists("{lib}/native/{name}.vamp") {
+                // Estas le hablan directo a Linux.
+                // Algunas tienen otra para Windows; si no, se usa la que está en C.
+                let here = if target.os == "windows" and LINUX.contains(name) { name + "_windows" } else { name }
+                let to = "{LIBRARY}/native/{here}.vamp"
+                if name != "" and not known.contains(to) and files.exists("{lib}/native/{here}.vamp") {
                     known[to] = len(queue)
                     queue.push(Pending(path: to, from: none))
                 }
@@ -84,6 +91,10 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
         if len(modules) == len(queue) and o.core and not known.contains("{LIBRARY}/native/core.vamp") {
             known["{LIBRARY}/native/core.vamp"] = len(queue)
             queue.push(Pending(path: "{LIBRARY}/native/core.vamp", from: none))
+        }
+        if len(modules) == len(queue) and o.core and target.os == "windows" and not known.contains("{LIBRARY}/native/windows.vamp") {
+            known["{LIBRARY}/native/windows.vamp"] = len(queue)
+            queue.push(Pending(path: "{LIBRARY}/native/windows.vamp", from: none))
         }
     }
     if len(diags) > 0 { return Program(sources: sources, checked: check.Checked(program: none, diags: diags, body: body.Body(d: decls.Decls(modules: [], auto_lists: -1, auto_texts: -1), target: target))) }

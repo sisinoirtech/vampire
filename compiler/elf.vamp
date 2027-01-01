@@ -6,7 +6,7 @@
 
 // Dónde quedan el código y los datos en la memoria.
 pub let CODE = 0x400000
-pub let DATA = 0x20000000
+pub let DATA = 0x4000000
 
 let PAGE = 4096
 
@@ -71,7 +71,7 @@ pub fn build(code: list[byte], given: list[byte], empty: int, start: int, shared
 }
 
 // Dónde va lo que se dice de las bibliotecas.
-let MORE = 0x10000000
+let MORE = 0x2000000
 
 fn up(n: int) -> int { return (n + PAGE - 1) / PAGE * PAGE }
 

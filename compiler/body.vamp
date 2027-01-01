@@ -1792,7 +1792,7 @@ pub struct Body {
     fn call_func(var self, i: int, this: typed.Expr?, types: list[typed.Ty], args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
         if self.d.sigs[i].external != none {
             self.c_calls += 1
-            if not self.f.in_unsafe { self.error("`{self.d.sigs[i].name}` está en C, donde Vampire no puede evitar errores de memoria", span, "si la revisaste, ponla dentro de `unsafe \{ ... \}`") }
+            if not self.f.in_unsafe and not self.d.scopes[self.file].native { self.error("`{self.d.sigs[i].name}` está en C, donde Vampire no puede evitar errores de memoria", span, "si la revisaste, ponla dentro de `unsafe \{ ... \}`") }
         }
         if let c = self.func_args(i, this != none, types, args, expected, span) {
             var all = c.args

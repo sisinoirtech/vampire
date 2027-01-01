@@ -30,6 +30,8 @@ struct Symbol {
 struct Object {
     path: text
     data: list[int]
+    // Es de Windows, que guarda las cosas de otra forma.
+    windows: bool = false
     sections: list[Section] = []
     symbols: list[Symbol] = []
 }
@@ -65,12 +67,17 @@ pub struct Linker {
     private asked: dict[text, int] = []
     private stubs: dict[text, int] = []
     private commons: dict[text, int] = []
+    private spare: dict[text, (int, int)] = []
     private slots: dict[(int, int), int] = []
     // Dónde queda cada parte que empieza en cero.
     private zeros: list[(int, int, int)] = []
 
     // Agrega un archivo `.o`. No se lleva nada hasta que alguien lo use.
     fn add(var self, path: text, data: list[int]) {
+        if len(data) > 20 and data[0] == 0x64 and data[1] == 0x86 {
+            self.add_windows(path, data)
+            return
+        }
         var o = Object(path: path, data: data)
         if len(data) < 64 or data[0] != 127 or data[1] != 69 or word(data, 16, 2) != 1 or word(data, 18, 2) != 62 {
             self.problems.push("`{path}` no es código compilado para este sistema")
@@ -111,6 +118,47 @@ pub struct Linker {
                     if weak { self.known[s.name] = (n, i) } elif s.bind != 2 and s.section != COMMON { self.problems.push("`{s.name}` está en `{self.objects[a].path}` y en `{path}`") }
                 } else { self.known[s.name] = (n, i) }
             }
+        }
+        self.objects.push(o)
+    }
+
+    private fn add_windows(var self, path: text, data: list[int]) {
+        // Las secciones se cuentan desde uno.
+        var o = Object(path: path, data: data, windows: true, sections: [Section(kind: 0, flags: 0, at: 0, size: 0, align: 1)])
+        let count = word(data, 2, 2)
+        let table = word(data, 8, 4)
+        let many = word(data, 12, 4)
+        let strings = table + many * 18
+        for i in 0..count {
+            let p = 20 + word(data, 16, 2) + i * 40
+            let flags = word(data, p + 36, 4)
+            let gone = flags & 0x02000800 != 0
+            var fixes = word(data, p + 24, 4)
+            var n = word(data, p + 32, 2)
+            if flags & 0x01000000 != 0 {
+                // Son tantos que la cuenta está en el primero.
+                n = word(data, fixes, 4) - 1
+                fixes += 10
+            }
+            o.sections.push(Section(kind: if flags & 0x80 != 0 { 8 } else { 1 }, flags: (if gone { 0 } else { 2 }) | if flags & 0x20000020 != 0 { 4 } else { 0 }, at: word(data, p + 20, 4), size: word(data, p + 16, 4), align: 1 << max((flags >> 20 & 15) - 1, 0), fixes: fixes, count: n))
+        }
+        let n = len(self.objects)
+        var i = 0
+        while i < many {
+            let p = table + i * 18
+            let name = if word(data, p, 4) == 0 { string(data, strings + word(data, p + 4, 4)) } else { short_name(data, p) }
+            var section = word(data, p + 12, 2)
+            let value = word(data, p + 8, 4)
+            let class = data[p + 16]
+            if section >= 0xFFFE { section = 0xFFF1 } elif class == 2 and section == 0 and value > 0 { section = COMMON }
+            let bind = if class == 2 { 1 } elif class == 105 { 2 } else { 0 }
+            o.symbols.push(Symbol(name: name, kind: 0, bind: bind, section: section, value: if section == COMMON { 16 } else { value }, size: value))
+            // Uno débil dice cuál usar si no hay otro.
+            if class == 105 and data[p + 17] > 0 { self.spare[name] = (n, word(data, p + 18, 4)) }
+            // Varios archivos traen las mismas piezas de apoyo: vale la primera.
+            if bind == 1 and section != 0 and not self.known.contains(name) { self.known[name] = (n, i) }
+            for k in 0..data[p + 17] { o.symbols.push(Symbol(name: "", kind: 0, bind: 0, section: 0, value: 0, size: 0)) }
+            i += 1 + data[p + 17]
         }
         self.objects.push(o)
     }
@@ -197,6 +245,10 @@ pub struct Linker {
         while let (o, n) = self.queue.pop() {
             let s = self.objects[o].sections[n]
             let in_code = s.flags & 4 != 0
+            if self.objects[o].windows {
+                self.fixes_windows(o, s)
+                continue
+            }
             for i in 0..s.count {
                 let p = s.fixes + i * 24
                 let info = word(self.objects[o].data, p + 8, 8)
@@ -207,10 +259,36 @@ pub struct Linker {
         }
     }
 
+    private fn fixes_windows(var self, o: int, s: Section) {
+        for i in 0..s.count {
+            let p = s.fixes + i * 10
+            let at = word(self.objects[o].data, p, 4)
+            let kind = word(self.objects[o].data, p + 8, 2)
+            // Lo que se suma está en el mismo lugar que hay que escribir.
+            var add = 0
+            var same = 0
+            if kind == 1 {
+                add = word(self.objects[o].data, s.at + at, 8)
+                same = 1
+            } elif kind >= 4 and kind <= 9 {
+                add = word(self.objects[o].data, s.at + at, 4)
+                if add >= 0x80000000 { add -= 0x100000000 }
+                add -= kind
+                same = 2
+            } else {
+                self.problems.push("`{self.objects[o].path}` usa un enlace que no se conoce: {kind}")
+                continue
+            }
+            let spot = Spot(in_code: s.flags & 4 != 0, at: s.place + at, kind: same, add: add, object: o, symbol: word(self.objects[o].data, p + 4, 4))
+            self.visit(spot)
+            self.spots.push(spot)
+        }
+    }
+
     // Un símbolo que no está en su propio archivo se busca por nombre.
     private fn find(self, object: int, symbol: int) -> (int, int) {
         let s = self.objects[object].symbols[symbol]
-        if s.bind != 0 { return self.known[s.name] ?? (-1, -1) }
+        if s.bind != 0 { return self.known[s.name] ?? self.spare[s.name] ?? (-1, -1) }
         return (object, symbol)
     }
 
@@ -229,6 +307,20 @@ pub struct Linker {
             return
         }
         if s.bind == 2 or self.given.contains(s.name) { return }
+        if s.name.starts_with("__imp_") {
+            // En Windows, el lugar donde está la dirección de una función.
+            let name = s.name.byte_slice(6, s.name.byte_count())
+            if let own = self.known[name] {
+                let (a, b) = own
+                self.reach(a, b)
+                if not self.slots.contains(own) {
+                    while len(self.data) % 8 != 0 { self.data.push(0) }
+                    self.slots[own] = elf.DATA + len(self.data)
+                    for i in 0..8 { self.data.push(0) }
+                }
+            } else { let at = self.slot(name) }
+            return
+        }
         let at = self.slot(s.name)
         if got or self.stubs.contains(s.name) { return }
         // Un salto a la dirección que se busque al empezar: jmp [rip + lugar].
@@ -255,7 +347,11 @@ pub struct Linker {
             let (o, n) = self.find(spot.object, spot.symbol)
             let s = self.objects[spot.object].symbols[spot.symbol]
             var to = 0
-            if o >= 0 { to = self.settle(self.reach(o, n)) } elif s.bind != 2 { to = self.given[s.name] ?? self.stubs[s.name] ?? 0 }
+            if o >= 0 { to = self.settle(self.reach(o, n)) } elif s.name.starts_with("__imp_") {
+                let name = s.name.byte_slice(6, s.name.byte_count())
+                to = self.asked[name] ?? 0
+                if let own = self.known[name] { to = self.slots[own] ?? to }
+            } elif s.bind != 2 { to = self.given[s.name] ?? self.stubs[s.name] ?? 0 }
             match spot.kind {
                 1: self.set(spot.in_code, spot.at, 8, to + spot.add)
                 2, 4: self.set(spot.in_code, spot.at, 4, to + spot.add - spot.at)
@@ -291,6 +387,13 @@ pub fn word(data: list[int], at: int, size: int) -> int {
     var n = 0
     for i in size - 1..=0 step -1 { n = n << 8 | data[at + i] }
     return n
+}
+
+// Un nombre de hasta ocho letras, en su lugar.
+fn short_name(data: list[int], at: int) -> text {
+    var n = 0
+    while n < 8 and data[at + n] != 0 { n += 1 }
+    return data.slice(at, at + n).to_text()
 }
 
 pub fn string(data: list[int], at: int) -> text {

@@ -1,0 +1,17 @@
+---
+use files, args
+import check, load, native, parser
+---
+
+// Construye la herramienta la primera vez, cuando todavía no hay una que la
+// construya. Recibe la carpeta de las bibliotecas, el archivo principal y dónde
+// dejar el programa.
+molly {
+    let all = args.list()
+    let p = try load.load(all[1], all[0], parser.Target(os: "linux", release: true), check.Options(lazy: true, core: true))
+    for d in p.checked.diags { print(p.sources[d.span.file()].render(d)) }
+    if let program = p.checked.program {
+        let o = native.generate(p.checked.body, program, p.sources, false)
+        try files.write_bytes(all[2], (try native.join(o, [], [])).map((b) => int(b)))
+    }
+}

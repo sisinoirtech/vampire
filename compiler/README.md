@@ -15,12 +15,13 @@ Hace lo mismo que `src`, con las mismas partes:
 | `promote.vamp` | Lleva los valores chicos a los registros y saca copias que sobran |
 | `x64.vamp` | Reparte los registros y escribe el código del procesador |
 | `link.vamp` | Une al programa las partes en C que usa, ya compiladas |
-| `elf.vamp` | Arma el programa para Linux |
+| `elf.vamp` y `pe.vamp` | Arman el programa para Linux y para Windows |
 | `live.vamp` | Compara dos versiones de un programa y arma el cambio para el que está abierto |
+| `start.vamp` | Construye la herramienta cuando todavía no hay una |
 | `main.vamp` | La herramienta: `run`, `live`, `build`, `check` y `test` |
 | `diag.vamp` | Los mensajes de error |
 
-Se compila a sí mismo, y el resultado es idéntico. Hay dos formas de generar un programa: la nativa, que hoy funciona en Linux, y la que pasa por C, que se usa en los demás sistemas. Lo que un programa nativo usa mientras corre (memoria, textos, listas, archivos, hilos) está en `lib/native/core.vamp`.
+Se compila a sí mismo, y el resultado es idéntico. Hay dos formas de generar un programa: la nativa, que funciona en Linux y Windows, y la que pasa por C, que se usa en los demás sistemas. Con `--target windows` se construye para Windows desde Linux. Lo que un programa nativo usa mientras corre (memoria, textos, listas, archivos, hilos) está en `lib/native/core.vamp`, y lo que cambia en Windows, en `lib/native/windows.vamp`.
 
 Un programa nativo llama directo a C: a las bibliotecas del sistema y a los archivos `.c` que nombra en `extern`. Todo queda en un solo ejecutable. `vampire prepare` deja compiladas las partes en C que vienen con Vampire.
 
@@ -32,4 +33,10 @@ Para construir la herramienta con una que ya funcione:
 
 ```bash
 vampire build compiler/main.vamp -o vampire-nativo
+```
+
+Las pruebas están en `tests/native.vamp`:
+
+```bash
+vampire run tests/native.vamp vampire
 ```

@@ -65,6 +65,8 @@ pub enum Op {
     Drop
     // d = dónde está lo propio de este hilo
     Here
+    // Guarda `a` como lo propio de este hilo, en Windows
+    SetHere
     // d = hasta dónde llega la pila
     Stack
     // d = lo que había en `a`, donde deja `b` sin que nadie se meta en el medio

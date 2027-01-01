@@ -23,6 +23,7 @@ pub struct Scope {
     names: dict[text, Entry] = []
     uses: list[ast.Name] = []
     bundled: bool
+    native: bool = false
 
     fn can(self, permission: text) -> bool {
         for u in self.uses { if u.text == permission { return true } }
@@ -160,7 +161,7 @@ pub struct Decls {
         var next_func = 0
         var next_const = 0
         for m, file in self.modules {
-            self.scopes.push(Scope(bundled: file.bundled))
+            self.scopes.push(Scope(bundled: file.bundled, native: file.native))
             for i in file.imports { self.add(m, i.name, Item.Module(i.file), false) }
             for s in file.structs {
                 self.add(m, s.name, Item.Struct(len(structs)), s.public)

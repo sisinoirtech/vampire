@@ -133,29 +133,30 @@ fn int_of(op: machine.Op) -> int {
         Push: 34
         Drop: 35
         Here: 36
-        Stack: 37
-        Swap: 38
-        Ret: 39
-        Bounds: 40
-        Func: 41
-        Once: 42
-        Alarm: 43
-        Gone: 44
-        FloatMin: 45
-        FloatMax: 46
-        FloatAdd: 47
-        FloatSub: 48
-        FloatMul: 49
-        FloatDiv: 50
-        FloatNeg: 51
-        Sqrt: 52
-        Floor: 53
-        ToFloat: 54
-        ToInt: 55
-        Double: 56
-        Single: 57
-        Bits: 58
-        FromBits: 59
+        SetHere: 37
+        Stack: 38
+        Swap: 39
+        Ret: 40
+        Bounds: 41
+        Func: 42
+        Once: 43
+        Alarm: 44
+        Gone: 45
+        FloatMin: 46
+        FloatMax: 47
+        FloatAdd: 48
+        FloatSub: 49
+        FloatMul: 50
+        FloatDiv: 51
+        FloatNeg: 52
+        Sqrt: 53
+        Floor: 54
+        ToFloat: 55
+        ToInt: 56
+        Double: 57
+        Single: 58
+        Bits: 59
+        FromBits: 60
     }
 }
 

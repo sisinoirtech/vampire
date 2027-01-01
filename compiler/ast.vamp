@@ -35,6 +35,8 @@ pub struct Module {
     shared: bool = false
     // Viene con Vampire, así que puede usar funciones `native_...`.
     bundled: bool = false
+    // Es de los que hablan directo con el sistema.
+    native: bool = false
     // Su texto, si tiene funciones por leer.
     code: text = ""
 }

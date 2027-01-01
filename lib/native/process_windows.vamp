@@ -1,0 +1,258 @@
+---
+import core, windows
+---
+
+// Ejecuta otros programas en Windows y recoge lo que escriben.
+
+extern "kernel32" {
+    fn CreatePipe(read: int, write: int, security: int, size: u32) -> i32
+    fn SetHandleInformation(file: int, mask: u32, flags: u32) -> i32
+    fn CreateProcessW(name: int, line: int, security: int, thread: int, inherit: i32, flags: u32, env: int, folder: int, start: int, out: int) -> i32
+    fn WaitForSingleObject(what: int, ms: u32) -> u32
+    fn GetExitCodeProcess(child: int, code: int) -> i32
+    fn TerminateProcess(child: int, code: u32) -> i32
+    fn SetEnvironmentVariableW(name: int, value: int) -> i32
+    fn GetEnvironmentVariableW(name: int, to: int, room: u32) -> u32
+    fn GetModuleFileNameW(library: int, to: int, room: u32) -> u32
+    fn GetCurrentProcessId() -> u32
+    fn GetTempPathW(room: u32, to: int) -> u32
+    fn CreateJobObjectW(security: int, name: int) -> int
+    fn SetInformationJobObject(job: int, kind: i32, data: int, size: u32) -> i32
+    fn AssignProcessToJobObject(job: int, child: int) -> i32
+    fn CreateFileMappingW(file: int, security: int, protect: u32, high: u32, low: u32, name: int) -> int
+    fn MapViewOfFile(mapping: int, access: u32, high: u32, low: u32, size: int) -> int
+}
+
+// El pedido, ya como una línea; lo que escribió; qué salió mal; y el programa que se
+// guardó para abrirlo.
+let LINE = 1
+let OUTPUT = 2
+let PROBLEM = 3
+let PROGRAM = 7
+let SHARED_AT = 210
+
+pub fn proc_start() { core.set_note(LINE, "") }
+
+// Windows recibe todo en un solo texto: las palabras con espacios van entre comillas,
+// con las reglas que usan los programas para separarlas.
+pub fn proc_word(word: text) {
+    let before = core.note(LINE)
+    var out = word
+    // Lo primero es el programa. Si se acaba de armar uno, es ese.
+    if before == "" and core.note(PROGRAM) != "" { out = core.note(PROGRAM) }
+    if out == "" or out.contains(" ") or out.contains("\t") or out.contains("\"") {
+        var quoted = "\""
+        var bars = 0
+        for c in out.chars() {
+            if c == "\\" {
+                bars += 1
+                continue
+            }
+            quoted += "\\".repeat(if c == "\"" { bars * 2 + 1 } else { bars }) + c
+            bars = 0
+        }
+        out = quoted + "\\".repeat(bars * 2) + "\""
+    }
+    core.set_note(LINE, if before == "" { out } else { before + " " + out })
+}
+
+pub fn proc_output() -> text { return core.note(OUTPUT) }
+
+pub fn proc_problem() -> text { return core.note(PROBLEM) }
+
+fn why() -> text { return if GetLastError_() == 2 { "no existe" } else { "el sistema no pudo abrirlo" } }
+
+fn GetLastError_() -> int { return windows.last_error() }
+
+// Abre el programa pedido. Entrega su número, o 0. Lo que escriba va a `to`, si hay.
+fn launch(to: int, flags: int) -> int {
+    let start = core.take(104)
+    for i in 0..13 { native_set(start + i * 8, 0) }
+    native_set(start, 104)
+    if to != 0 {
+        // 0x100: usa estas tres en vez de las suyas.
+        native_set(start + 56, 0x100 << 32)
+        native_set(start + 80, windows.standard(0))
+        native_set(start + 88, to)
+        native_set(start + 96, to)
+    }
+    let out = core.take(32)
+    let line = windows.wide_text(core.note(LINE))
+    core.flush()
+    let fine = CreateProcessW(0, line, 0, 0, 1, flags, 0, 0, start, out) != 0
+    if not fine { core.set_note(PROBLEM, why()) }
+    windows.give_wide(line)
+    let child = native_get(out)
+    if fine { windows.close(native_get(out + 8)) }
+    core.give(start, 104)
+    core.give(out, 32)
+    return if fine { child } else { 0 }
+}
+
+fn result(child: int) -> int {
+    WaitForSingleObject(child, 0xFFFFFFFF)
+    let room = core.take(16)
+    native_set(room, 0)
+    GetExitCodeProcess(child, room)
+    let code = native_get(room) & 0xFFFFFFFF
+    core.give(room, 16)
+    windows.close(child)
+    return code
+}
+
+pub fn proc_run() -> int {
+    core.set_note(PROBLEM, "")
+    core.set_note(OUTPUT, "")
+    let ends = core.take(40)
+    native_set(ends + 16, 24)
+    native_set(ends + 24, 0)
+    native_set(ends + 32, 1)
+    if CreatePipe(ends, ends + 8, ends + 16, 0) == 0 {
+        core.set_note(PROBLEM, "el sistema no pudo conectarlo")
+        return -1
+    }
+    let out = native_get(ends)
+    let into = native_get(ends + 8)
+    SetHandleInformation(out, 1, 0)
+    let child = launch(into, 0)
+    windows.close(into)
+    if child == 0 {
+        windows.close(out)
+        return -1
+    }
+    var t = core.text_room(256)
+    let room = core.take(4096)
+    while true {
+        let n = native_system(0, out, room, 4096, 0, 0, 0)
+        if n <= 0 { break }
+        t = core.add_bytes(t, room, n)
+    }
+    core.give(room, 4096)
+    windows.close(out)
+    core.set_note(OUTPUT, core.clean(t + 24, native_get(t + 8)).replace("\r\n", "\n"))
+    core.release_text(t)
+    return result(child)
+}
+
+// Lo abre y sigue, sin esperar, sin ventana propia.
+pub fn proc_spawn() -> bool {
+    core.set_note(PROBLEM, "")
+    let child = launch(0, 0x08000000)
+    if child != 0 { windows.close(child) }
+    return child != 0
+}
+
+// ---- Para la herramienta `vampire` ----
+
+fn set_variable(name: text, value: text) {
+    let n = windows.wide_text(name)
+    let v = windows.wide_text(value)
+    SetEnvironmentVariableW(n, v)
+    windows.give_wide(n)
+    windows.give_wide(v)
+}
+
+pub fn proc_home(folder: text) { set_variable("VAMPIRE_DIR", folder) }
+
+// Guarda un programa. Entrega qué salió mal, o nada.
+pub fn proc_save(path: text, data: list[byte]) -> text {
+    let f = core.open(path, 0x80241)
+    if f < 0 { return core.reason(f) }
+    let p = native_hold(data) + 24
+    var done = 0
+    while done < len(data) {
+        let n = native_system(1, f, p + done, len(data) - done, 0, 0, 0)
+        if n <= 0 { break }
+        done += n
+    }
+    core.close(f)
+    return if done < len(data) { "no queda espacio en el disco" } else { "" }
+}
+
+// Windows no abre programas que solo están en la memoria: va a un archivo temporal.
+pub fn proc_hold(data: list[byte]) -> bool {
+    let w = core.take(1024)
+    let n = GetTempPathW(500, w)
+    let path = "{windows.from_wide(w, n)}vampire-{GetCurrentProcessId()}.exe"
+    core.give(w, 1024)
+    core.set_note(PROGRAM, path)
+    return proc_save(path, data) == ""
+}
+
+fn forget() { if core.note(PROGRAM) != "" { let gone = core.files_delete(core.note(PROGRAM)) } }
+
+// Hace el programa pedido con la misma consola, y termina cuando termina.
+pub fn proc_become() {
+    let child = launch(0, 0)
+    if child == 0 {
+        proc_error("error: {proc_problem()}\n")
+        forget()
+        proc_leave(127)
+    }
+    let code = result(child)
+    forget()
+    proc_leave(code)
+}
+
+pub fn proc_error(t: text) {
+    core.flush()
+    core.say_error(t)
+}
+
+pub fn proc_leave(code: int) {
+    core.flush()
+    forget()
+    core.leave(code)
+}
+
+pub fn proc_where() -> text {
+    let w = core.take(8192)
+    let out = windows.from_wide(w, GetModuleFileNameW(0, w, 4000))
+    core.give(w, 8192)
+    return out
+}
+
+pub fn proc_env(name: text) -> text { return core.env(name) }
+
+// Abre un programa y no lo espera. Se cierra con este.
+pub fn proc_launch() -> int {
+    let child = launch(0, 0)
+    if child == 0 { return -1 }
+    let job = CreateJobObjectW(0, 0)
+    let rules = core.take(144)
+    for i in 0..18 { native_set(rules + i * 8, 0) }
+    // 0x2000: al cerrarse este, se cierran los que están en el grupo.
+    native_set(rules + 16, 0x2000)
+    SetInformationJobObject(job, 9, rules, 144)
+    AssignProcessToJobObject(job, child)
+    core.give(rules, 144)
+    return child
+}
+
+pub fn proc_ended(child: int) -> int {
+    if WaitForSingleObject(child, 0) != 0 { return -1 }
+    return result(child)
+}
+
+pub fn proc_kill(child: int) {
+    TerminateProcess(child, 1)
+    let code = result(child)
+}
+
+// Un trozo de memoria que también verá el programa que se abra.
+pub fn proc_share(size: int) -> bool {
+    let name = "vampire-{GetCurrentProcessId()}"
+    let w = windows.wide_text(name)
+    let m = CreateFileMappingW(-1, 0, 4, 0, size, w)
+    windows.give_wide(w)
+    let p = if m == 0 { 0 } else { MapViewOfFile(m, 0xF001F, 0, 0, 0) }
+    core.set_state(SHARED_AT, p)
+    set_variable("VAMPIRE_LIVE", name)
+    return p != 0
+}
+
+pub fn proc_read(at: int) -> int { return native_get(core.state(SHARED_AT) + at) }
+
+pub fn proc_write(at: int, n: int) { native_set(core.state(SHARED_AT) + at, n) }
+
+pub fn proc_send(at: int, data: list[byte]) { core.copy(core.state(SHARED_AT) + at, native_hold(data) + 24, len(data)) }

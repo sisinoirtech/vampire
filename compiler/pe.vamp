@@ -1,0 +1,136 @@
+---
+import elf
+---
+
+// Arma un programa para Windows: un archivo PE.
+
+// Dónde empieza en la memoria. Lo primero ocupa un trozo entero, y justo después va
+// el código.
+let BASE = elf.CODE - 0x10000
+let STEP = 0x10000
+let FILE_STEP = 512
+
+// Las funciones que trae Windows: su biblioteca, su nombre y dónde va su dirección.
+// Después de ese lugar tiene que haber un cero.
+pub struct Import {
+    library: text
+    name: text
+    at: int
+}
+
+// Agrega a los datos la lista de lo que se trae. Entrega los datos, y dónde está.
+pub fn imports(given: list[byte], all: list[Import]) -> (list[byte], int, int) {
+    var d = Bytes(out: given)
+    d.align(16)
+    let start = len(d.out)
+    let table = (len(all) + 1) * 20
+    let names = start + (table + 15) / 16 * 16
+    // Cada una ocupa 16 bytes de índice, y después van los nombres.
+    var texts: list[byte] = []
+    let first = names + len(all) * 16
+    var index: list[int] = []
+    var libraries: dict[text, int] = []
+    for i in all {
+        index.push(first + len(texts))
+        texts += [0, 0]
+        for b in i.name.bytes() + [0] { texts.push(byte(b)) }
+        if len(texts) % 2 == 1 { texts.push(0) }
+        if not libraries.contains(i.library) {
+            libraries[i.library] = first + len(texts)
+            for b in i.library.bytes() + [0] { texts.push(byte(b)) }
+            if len(texts) % 2 == 1 { texts.push(0) }
+        }
+    }
+    let data = elf.DATA - BASE
+    for k, i in all {
+        d.number(data + names + k * 16, 4)
+        d.number(0, 8)
+        d.number(data + (libraries[i.library] ?? 0), 4)
+        d.number(i.at - BASE, 4)
+    }
+    while len(d.out) < names { d.out.push(0) }
+    for k in index {
+        d.number(data + k, 8)
+        d.number(0, 8)
+    }
+    d.out += texts
+    // El mismo índice va en cada lugar: Windows lo cambia por la dirección.
+    for k, i in all { for b in 0..8 { d.out[i.at - elf.DATA + b] = byte(data + index[k] >> b * 8 & 255) } }
+    return (d.out, data + start, table)
+}
+
+// `windowed` si no tiene que abrir una consola.
+pub fn build(code: list[byte], data: list[byte], empty: int, start: int, table: int, table_size: int, windowed: bool) -> list[byte] {
+    var f = Bytes()
+    let code_at = 1024
+    let data_at = code_at + up(len(code), FILE_STEP)
+    f.bytes([77, 90] + [0; 58])
+    f.number(64, 4)
+    f.bytes([80, 69, 0, 0])
+    f.number(0x8664, 2)
+    f.number(2, 2)
+    f.number(0, 12)
+    f.number(240, 2)
+    f.number(0x23, 2)
+    f.number(0x20B, 2)
+    f.number(0, 2)
+    f.number(up(len(code), FILE_STEP), 4)
+    f.number(up(len(data), FILE_STEP), 4)
+    f.number(0, 4)
+    f.number(elf.CODE - BASE + start, 4)
+    f.number(elf.CODE - BASE, 4)
+    f.number(BASE, 8)
+    f.number(STEP, 4)
+    f.number(FILE_STEP, 4)
+    f.number(6, 2)
+    f.number(0, 2)
+    f.number(0, 4)
+    f.number(6, 2)
+    f.number(0, 2)
+    f.number(0, 4)
+    f.number(elf.DATA - BASE + up(len(data) + empty, STEP), 4)
+    f.number(code_at, 4)
+    f.number(0, 4)
+    f.number(if windowed { 2 } else { 3 }, 2)
+    f.number(0x8100, 2)
+    // La pila: entera desde el comienzo, porque una función puede bajar de un salto
+    // más de lo que Windows espera.
+    for n in [0x800000, 0x800000, 0x100000, 0x1000] { f.number(n, 8) }
+    f.number(0, 4)
+    f.number(16, 4)
+    for i in 0..16 {
+        f.number(if i == 1 { table } else { 0 }, 4)
+        f.number(if i == 1 { table_size } else { 0 }, 4)
+    }
+    // El código llega hasta donde empiezan los datos: Windows no deja huecos.
+    f.part(".text", elf.DATA - elf.CODE, elf.CODE - BASE, up(len(code), FILE_STEP), code_at, 0x60000020)
+    f.part(".data", len(data) + empty, elf.DATA - BASE, up(len(data), FILE_STEP), data_at, 0xC0000040)
+    while len(f.out) < code_at { f.out.push(0) }
+    f.out += code
+    while len(f.out) < data_at { f.out.push(0) }
+    f.out += data
+    f.align(FILE_STEP)
+    return f.out
+}
+
+fn up(n: int, step: int) -> int { return (n + step - 1) / step * step }
+
+struct Bytes {
+    out: list[byte] = []
+
+    fn bytes(var self, all: list[int]) { for b in all { self.out.push(byte(b)) } }
+
+    fn align(var self, n: int) { while len(self.out) % n != 0 { self.out.push(0) } }
+
+    fn number(var self, n: int, size: int) { for i in 0..size { self.out.push(if i < 8 { byte(n >> i * 8 & 255) } else { 0 }) } }
+
+    fn part(var self, name: text, size: int, at: int, stored: int, place: int, flags: int) {
+        for i in 0..8 { self.out.push(byte(max(name.byte_at(i), 0))) }
+        self.number(size, 4)
+        self.number(at, 4)
+        self.number(stored, 4)
+        self.number(place, 4)
+        self.number(0, 12)
+        self.number(flags, 4)
+    }
+}

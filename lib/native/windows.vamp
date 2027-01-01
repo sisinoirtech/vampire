@@ -1,0 +1,428 @@
+---
+import core
+---
+
+// Windows. `core` le pide las cosas al sistema con los números de Linux; aquí se
+// hace lo mismo con las funciones de Windows, y los errores vuelven con los mismos
+// números.
+
+extern "kernel32" {
+    fn VirtualAlloc(at: int, size: int, kind: u32, protect: u32) -> int
+    fn VirtualFree(at: int, size: int, kind: u32) -> i32
+    fn VirtualProtect(at: int, size: int, protect: u32, old: int) -> i32
+    fn GetStdHandle(which: u32) -> int
+    fn WriteFile(file: int, data: int, size: u32, done: int, later: int) -> i32
+    fn ReadFile(file: int, data: int, size: u32, done: int, later: int) -> i32
+    fn ReadConsoleW(file: int, data: int, size: u32, done: int, control: int) -> i32
+    fn GetConsoleMode(file: int, mode: int) -> i32
+    fn SetConsoleOutputCP(page: u32) -> i32
+    fn CreateFileW(path: int, access: u32, share: u32, security: int, how: u32, flags: u32, model: int) -> int
+    fn CloseHandle(file: int) -> i32
+    fn GetFileSizeEx(file: int, size: int) -> i32
+    fn SetFilePointerEx(file: int, by: int, now: int, from: u32) -> i32
+    fn GetFileAttributesExW(path: int, level: u32, out: int) -> i32
+    fn DeleteFileW(path: int) -> i32
+    fn RemoveDirectoryW(path: int) -> i32
+    fn CreateDirectoryW(path: int, security: int) -> i32
+    fn MoveFileExW(from: int, to: int, flags: u32) -> i32
+    fn FindFirstFileW(path: int, out: int) -> int
+    fn FindNextFileW(search: int, out: int) -> i32
+    fn FindClose(search: int) -> i32
+    fn GetSystemTimePreciseAsFileTime(out: int)
+    fn Sleep(ms: u32)
+    fn GetActiveProcessorCount(group: u16) -> u32
+    fn ExitProcess(code: u32)
+    fn GetLastError() -> u32
+    fn GetCommandLineW() -> int
+    fn GetEnvironmentStringsW() -> int
+    fn MultiByteToWideChar(page: u32, flags: u32, from: int, size: i32, to: int, room: i32) -> i32
+    fn WideCharToMultiByte(page: u32, flags: u32, from: int, size: i32, to: int, room: i32, other: int, used: int) -> i32
+    fn AddVectoredExceptionHandler(first: u32, f: int) -> int
+    fn SetThreadStackGuarantee(size: int) -> i32
+    fn OpenFileMappingW(access: u32, inherit: i32, name: int) -> int
+    fn MapViewOfFile(mapping: int, access: u32, high: u32, low: u32, size: int) -> int
+    fn CreateThread(security: int, stack: int, f: int, data: int, flags: u32, id: int) -> int
+    fn LoadLibraryA(name: int) -> int
+    fn GetProcAddress(library: int, name: int) -> int
+    // Estas tres están en otra biblioteca.
+    fn WaitOnAddress(at: int, old: int, size: int, ms: u32) -> i32
+    fn WakeByAddressSingle(at: int)
+    fn WakeByAddressAll(at: int)
+}
+
+let UTF8 = 65001
+
+// El número de error de Linux que corresponde al último de Windows.
+fn failed() -> int {
+    return match GetLastError() {
+        2, 3, 53, 67, 123, 161: -2
+        5, 19, 32, 33: -13
+        80, 183: -17
+        145: -39
+        39, 112: -28
+        267: -20
+        206: -36
+        109, 38: 0
+        else: -5
+    }
+}
+
+// Un texto terminado en cero, en las letras de dos bytes que usa Windows. Se suelta
+// con `give_wide`.
+fn wide(p: int) -> int {
+    let size = MultiByteToWideChar(UTF8, 0, p, -1, 0, 0)
+    let w = core.take(size * 2 + 16)
+    native_set(w, size * 2 + 16)
+    MultiByteToWideChar(UTF8, 0, p, -1, w + 8, size)
+    return w + 8
+}
+
+pub fn give_wide(w: int) { core.give(w - 8, native_get(w - 8)) }
+
+pub fn wide_text(t: text) -> int {
+    let c = core.to_c(t, "")
+    let w = wide(c)
+    core.free_c(c, t)
+    return w
+}
+
+pub fn from_wide(w: int, letters: int) -> text { return native_own(narrow(core.text_room(letters), w, letters)) }
+
+pub fn last_error() -> int { return GetLastError() }
+
+// Por dónde entra (0) o sale (1 y 2) lo del programa.
+pub fn standard(n: int) -> int { return handle(n) }
+
+// La memoria que comparte `vampire live`, o -1.
+pub fn shared_memory() -> int {
+    let name = core.env("VAMPIRE_LIVE")
+    if name == "" { return -1 }
+    let w = wide_text(name)
+    let m = OpenFileMappingW(0xF001F, 0, w)
+    give_wide(w)
+    let p = if m == 0 { 0 } else { MapViewOfFile(m, 0xF001F, 0, 0, 0) }
+    return if p == 0 { -1 } else { p }
+}
+
+// Al revés: lo agrega al final de un texto.
+fn narrow(t: int, w: int, letters: int) -> int {
+    if letters == 0 { return t }
+    let size = WideCharToMultiByte(UTF8, 0, w, letters, 0, 0, 0, 0)
+    let p = core.take(size + 8)
+    WideCharToMultiByte(UTF8, 0, w, letters, p, size, 0, 0)
+    let out = core.add_bytes(t, p, size)
+    core.give(p, size + 8)
+    return out
+}
+
+fn letter(w: int, i: int) -> int { return native_get_byte(w + i * 2) | native_get_byte(w + i * 2 + 1) << 8 }
+
+fn letters(w: int) -> int {
+    var n = 0
+    while letter(w, n) != 0 { n += 1 }
+    return n
+}
+
+// ---- Al empezar ----
+
+// Arma los argumentos y las variables del equipo como los entrega Linux: cuántos
+// son, dónde está cada uno, un cero, y lo mismo con las variables.
+pub fn first_stack() -> int {
+    if native_tasks() { native_set_here(core.new_place()) }
+    SetConsoleOutputCP(UTF8)
+    let all = arguments(GetCommandLineW())
+    var vars: list[int] = []
+    var w = GetEnvironmentStringsW()
+    while letter(w, 0) != 0 {
+        let n = letters(w)
+        vars.push(core.add_byte(narrow(core.text_room(64), w, n), 0) + 24)
+        w += (n + 1) * 2
+    }
+    let out = core.take((len(all) + len(vars) + 4) * 8)
+    native_set(out, len(all))
+    var p = out + 8
+    for a in all + [0] + vars + [0] {
+        native_set(p, a)
+        p += 8
+    }
+    return out
+}
+
+// Separa la línea con la que se abrió el programa, con las reglas de Windows: las
+// comillas juntan, y una barra antes de una comilla la hace letra.
+fn arguments(w: int) -> list[int] {
+    var out: list[int] = []
+    var i = 0
+    while true {
+        while letter(w, i) == 32 or letter(w, i) == 9 { i += 1 }
+        if letter(w, i) == 0 { return out }
+        var t = core.text_room(64)
+        var inside = false
+        while letter(w, i) != 0 and (inside or letter(w, i) != 32 and letter(w, i) != 9) {
+            var bars = 0
+            while letter(w, i) == 92 {
+                bars += 1
+                i += 1
+            }
+            if letter(w, i) == 34 {
+                for k in 0..bars / 2 { t = core.add_byte(t, 92) }
+                if bars % 2 == 1 { t = core.add_byte(t, 34) } elif inside and letter(w, i + 1) == 34 {
+                    t = core.add_byte(t, 34)
+                    i += 1
+                } else { inside = not inside }
+                i += 1
+                continue
+            }
+            for k in 0..bars { t = core.add_byte(t, 92) }
+            var n = 0
+            while letter(w, i + n) != 0 and letter(w, i + n) != 92 and letter(w, i + n) != 34 and (inside or letter(w, i + n) != 32 and letter(w, i + n) != 9) { n += 1 }
+            t = narrow(t, w + i * 2, n)
+            i += n
+        }
+        out.push(core.add_byte(t, 0) + 24)
+    }
+    return out
+}
+
+// Windows avisa aquí cuando el programa hace algo que no puede.
+pub fn on_exception(info: int) -> int {
+    let record = native_get(info)
+    let code = native_get(record) & 0xFFFFFFFF
+    if code != 0xC00000FD and code != 0xC0000005 { return 0 }
+    let at = native_get(record + 40)
+    let stack = native_get(native_get(info + 8) + 152)
+    core.broken(code == 0xC00000FD or at > stack - 65536 and at < stack + 65536)
+    return 0
+}
+
+// ---- Archivos ----
+
+fn attributes(path: int, out: int) -> bool {
+    let w = wide(path)
+    let fine = GetFileAttributesExW(w, 0, out) != 0
+    give_wide(w)
+    return fine
+}
+
+fn open(path: int, how: int) -> int {
+    let w = wide(path)
+    if how & 0x10000 != 0 { return open_folder(w) }
+    let writes = how & 3 != 0
+    let adds = how & 0x400 != 0
+    let f = CreateFileW(w, if writes { 0x40000000 } else { 0x80000000 }, 7, 0, if adds { 4 } elif writes { 2 } else { 3 }, 0x80, 0)
+    give_wide(w)
+    if f == -1 {
+        let code = failed()
+        let room = core.take(40)
+        let folder = attributes(path, room) and native_get(room) & 16 != 0
+        core.give(room, 40)
+        return if folder { -21 } else { code }
+    }
+    if adds { SetFilePointerEx(f, 0, 0, 2) }
+    return f
+}
+
+// Una carpeta abierta es una búsqueda: un número impar, para no confundirla con un
+// archivo. Guarda la búsqueda, si ya se leyó lo que encontró, y lo que encontró.
+fn open_folder(w: int) -> int {
+    let n = letters(w)
+    let all = core.take(n * 2 + 16)
+    core.copy(all, w, n * 2)
+    native_set(all + n * 2, 0x002A005C)
+    give_wide(w)
+    let s = core.take(640)
+    native_set(s, FindFirstFileW(all, s + 16))
+    native_set(s + 8, 0)
+    core.give(all, n * 2 + 16)
+    if native_get(s) == -1 {
+        let code = failed()
+        core.give(s, 640)
+        return code
+    }
+    return s | 1
+}
+
+pub fn close(f: int) {
+    if f & 1 == 0 { CloseHandle(f) } else {
+        FindClose(native_get(f & -2))
+        core.give(f & -2, 640)
+    }
+}
+
+// Un nombre de la carpeta por vez, con la forma en que los da Linux.
+fn next_name(f: int, out: int) -> int {
+    let s = f & -2
+    if native_get(s + 8) != 0 and FindNextFileW(native_get(s), s + 16) == 0 { return 0 }
+    native_set(s + 8, 1)
+    let w = s + 16 + 44
+    let t = core.add_byte(narrow(core.text_room(64), w, letters(w)), 0)
+    let size = native_get(t + 8)
+    native_set_byte(out + 16, size + 19 & 255)
+    native_set_byte(out + 17, size + 19 >> 8)
+    core.copy(out + 19, t + 24, size)
+    core.release_text(t)
+    return size + 19
+}
+
+fn handle(f: int) -> int { return if f >= 0 and f < 3 { GetStdHandle(0xFFFFFFF6 - f) } else { f } }
+
+fn read(file: int, to: int, size: int) -> int {
+    let f = handle(file)
+    let done = core.take(16)
+    native_set(done, 0)
+    var n = 0
+    if file == 0 and GetConsoleMode(f, done) != 0 {
+        // Lo que se escribe en la consola llega en letras de dos bytes.
+        let w = core.take(8192)
+        native_set(done, 0)
+        ReadConsoleW(f, w, 4000, done, 0)
+        let t = narrow(core.text_room(64), w, native_get(done) & 0xFFFFFFFF)
+        n = min(native_get(t + 8), size)
+        core.copy(to, t + 24, n)
+        core.release_text(t)
+        core.give(w, 8192)
+    } elif ReadFile(f, to, min(size, 0x40000000), done, 0) != 0 { n = native_get(done) & 0xFFFFFFFF } else { n = failed() }
+    core.give(done, 16)
+    return n
+}
+
+fn write(f: int, from: int, size: int) -> int {
+    let done = core.take(16)
+    native_set(done, 0)
+    let fine = WriteFile(handle(f), from, min(size, 0x40000000), done, 0) != 0
+    let n = native_get(done) & 0xFFFFFFFF
+    core.give(done, 16)
+    return if fine { n } else { min(failed(), -1) }
+}
+
+fn about(path: int, out: int) -> int {
+    let room = core.take(40)
+    let fine = attributes(path, room)
+    let code = if fine { 0 } else { failed() }
+    if fine {
+        let time = (native_get(room + 20) & 0xFFFFFFFF | native_get(room + 24) << 32) - 116444736000000000
+        native_set(out + 24, if native_get(room) & 16 != 0 { 0x4000 } else { 0x8000 })
+        native_set(out + 48, native_get(room + 28) << 32 | native_get(room + 32) & 0xFFFFFFFF)
+        native_set(out + 88, time / 10000000)
+        native_set(out + 96, time % 10000000 * 100)
+    }
+    core.give(room, 40)
+    return code
+}
+
+fn with_path(path: int, f: fn(int) -> int) -> int {
+    let w = wide(path)
+    let fine = f(w) != 0
+    let code = if fine { 0 } else { failed() }
+    give_wide(w)
+    return code
+}
+
+fn move(from: int, to: int) -> int {
+    let a = wide(from)
+    let b = wide(to)
+    let code = if MoveFileExW(a, b, 3) != 0 { 0 } else { failed() }
+    give_wide(a)
+    give_wide(b)
+    return code
+}
+
+// ---- Lo demás ----
+
+fn resize(p: int, old: int, size: int) -> int {
+    let q = VirtualAlloc(0, size, 0x3000, 4)
+    if q == 0 { return -12 }
+    core.copy(q, p, min(old, size))
+    VirtualFree(p, 0, 0x8000)
+    return q
+}
+
+fn clock(out: int) {
+    GetSystemTimePreciseAsFileTime(out)
+    let t = native_get(out) - 116444736000000000
+    native_set(out, t / 10000000)
+    native_set(out + 8, t % 10000000 * 100)
+}
+
+fn wait(at: int, old: int) {
+    let p = core.take(16)
+    native_set(p, old)
+    WaitOnAddress(at, p, 4, 0xFFFFFFFF)
+    core.give(p, 16)
+}
+
+// Un hilo nuevo, que empieza en `f` con `data`.
+pub fn new_thread(f: int, data: int) -> bool {
+    let t = CreateThread(0, 8388608, f, data, 0, 0)
+    if t != 0 { CloseHandle(t) }
+    return t != 0
+}
+
+// Dónde buscar lo que usa el código en C.
+pub fn find_in(name: int) -> int {
+    for library in ["msvcrt.dll", "kernel32.dll", "ws2_32.dll", "user32.dll", "shell32.dll", "advapi32.dll", "ole32.dll", "winmm.dll"] {
+        let c = core.to_c(library, "")
+        let p = GetProcAddress(LoadLibraryA(c), name)
+        core.free_c(c, library)
+        if p != 0 { return p }
+    }
+    return 0
+}
+
+pub fn system_call(what: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    match what {
+        0: return read(a, b, c)
+        1: return write(a, b, c)
+        2: return open(a, b)
+        3: {
+            close(a)
+            return 0
+        }
+        4: return about(a, b)
+        5: return if GetFileSizeEx(a, b + 48) != 0 { 0 } else { failed() }
+        9: {
+            let p = VirtualAlloc(a, b, 0x3000, if c == 7 { 0x40 } else { 4 })
+            return if p == 0 { -12 } else { p }
+        }
+        10: return if VirtualProtect(a, b, 0x40, native_cell(192)) != 0 { 0 } else { -13 }
+        11: return VirtualFree(a, 0, 0x8000)
+        // Cuando algo sale mal; la pila donde se avisa necesita lugar.
+        13: {
+            native_set(native_cell(192), 65536)
+            SetThreadStackGuarantee(native_cell(192))
+            if a == 11 { AddVectoredExceptionHandler(1, native_exception()) }
+            return 0
+        }
+        16: return if GetConsoleMode(handle(a), c) != 0 { 0 } else { -25 }
+        25: return resize(a, b, c)
+        35: {
+            Sleep(native_get(a) * 1000 + native_get(a + 8) / 1000000)
+            return 0
+        }
+        82: return move(a, b)
+        83: return with_path(a, (w) => CreateDirectoryW(w, 0))
+        84: return with_path(a, (w) => RemoveDirectoryW(w))
+        87: return with_path(a, (w) => DeleteFileW(w))
+        158: {
+            native_set_here(b)
+            return 0
+        }
+        202: {
+            if b == 128 { wait(a, c) } elif c == 1 { WakeByAddressSingle(a) } else { WakeByAddressAll(a) }
+            return 0
+        }
+        204: {
+            let n = min(GetActiveProcessorCount(0xFFFF), 63)
+            native_set(c, (1 << n) - 1)
+            return 8
+        }
+        217: return next_name(a, b)
+        228: {
+            clock(b)
+            return 0
+        }
+        231: ExitProcess(a)
+        else: {}
+    }
+    return -38
+}
