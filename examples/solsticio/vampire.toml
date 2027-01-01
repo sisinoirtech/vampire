@@ -1,5 +1,5 @@
 name = "Solsticio"
-version = "0.1"
+version = "1.0"
 id = "com.vampire.solsticio"
-files = ["modelos", "arte", "suelo.glsl"]
+files = ["modelos", "arte", "interfaz", "sonidos", "letras", "suelo.glsl"]
 orientation = "landscape"

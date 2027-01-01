@@ -40,6 +40,10 @@ Sin proyecto que configurar, sin clases que heredar, sin punto y coma. Se lee de
 
 ## También en 3D
 
+<img src="docs/img/solsticio.jpg" alt="El círculo de piedra terminado al amanecer, con la tribu alrededor" width="100%">
+
+**Solsticio.** Estrategia en tiempo real en la Edad de Piedra: economía, construcción, combate y transporte de megalitos. 2.400 líneas. [Mira el código →](examples/solsticio)
+
 <img src="docs/img/cripta.gif" alt="Un caballero pelea contra el Rey de Hueso en una cripta iluminada por antorchas azules" width="100%">
 
 **La última cripta.** Combate con combos, enemigos que piensan, física, luces y sombras. El mismo lenguaje, 1.500 líneas. [Mira el código →](examples/cripta)

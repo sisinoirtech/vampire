@@ -1,0 +1,850 @@
+---
+import geometry, grid, math, random
+---
+
+// Las reglas de «Solsticio», sin nada de dibujo.
+//
+// Tu tribu tiene que levantar tres portales de piedra antes de que salga el sol. Cada
+// piedra pesa tanto que la arrastran varios a la vez, y otra tribu las quiere para ella.
+// El mapa se mide en metros: `x` a la derecha e `y` hacia quien mira.
+
+pub let ANCHO = 104
+pub let ALTO = 70
+pub let META = 9
+// Segundos hasta el amanecer.
+pub let NOCHE = 540.0
+
+pub let ALDEA = geometry.vec2(18, 44)
+pub let CIRCULO = geometry.vec2(46, 27)
+pub let CANTERA = geometry.vec2(80, 17)
+pub let RIVALES = geometry.vec2(93, 56)
+
+pub enum Tipo {
+    Obrero
+    Guerrera
+}
+pub enum Clase {
+    Casa
+    Choza
+    Campamento
+}
+pub enum Tarea {
+    Nada
+    Ir
+    Juntar(recurso: int)
+    Construir(edificio: int)
+    Tirar(piedra: int)
+    Pelear(persona: int)
+    Cazar(mamut: int)
+}
+pub enum Gesto {
+    Quieto
+    Camina
+    Corre
+    Carga
+    Tira
+    Golpea
+    Ataca
+    Cae
+    Festeja
+}
+pub enum Estado {
+    EnCantera
+    EnCamino
+    Subiendo
+    Puesta
+    Robada
+}
+
+pub struct Persona {
+    bando: int
+    tipo: Tipo
+    lugar: geometry.Vec2
+    vida: float
+    // Hacia dónde mira, en radianes: 0 es hacia quien mira la pantalla.
+    mira: float = 0
+    tarea: Tarea = Tarea.Nada
+    gesto: Gesto = Gesto.Quieto
+    // 1 es comida y 2 es madera.
+    lleva: int = 0
+    cuanto: float = 0
+    // Segundos desde que cayó.
+    muerta: float = -1
+    private meta: geometry.Vec2 = geometry.Vec2()
+    private ruta: list[geometry.Vec2] = []
+    private golpe: float = 0
+    private trabada: float = 0
+
+    fn viva(self) -> bool { return self.muerta < 0 }
+}
+pub struct Recurso {
+    lugar: geometry.Vec2
+    tipo: int
+    queda: float
+    total: float
+    variedad: int = 0
+}
+pub struct Edificio {
+    clase: Clase
+    bando: int
+    lugar: geometry.Vec2
+    vida: float
+    // De 0 a 1: cuánto está construido.
+    hecho: float = 1
+    cola: list[Tipo] = []
+    avance: float = 0
+}
+pub struct Piedra {
+    lugar: geometry.Vec2
+    rumbo: geometry.Vec2 = geometry.vec2(0, 1)
+    estado: Estado = Estado.EnCantera
+    bando: int = 0
+    // Qué parte del monumento es, cuando llega.
+    parte: int = -1
+    t: float = 0
+    fuerza: int = 0
+    ruta: list[geometry.Vec2] = []
+}
+pub struct Mamut {
+    lugar: geometry.Vec2
+    vida: float
+    mira: float = 0
+    enojo: int = -1
+    camina: bool = false
+    embiste: float = 0
+    muerto: float = -1
+    private meta: geometry.Vec2 = geometry.Vec2()
+    private pausa: float = 0
+}
+
+pub enum Aviso {
+    Entrega(lugar: geometry.Vec2, tipo: int, cuanto: int)
+    Golpe(lugar: geometry.Vec2)
+    Corta(lugar: geometry.Vec2)
+    Cae(lugar: geometry.Vec2, bando: int)
+    Nace(lugar: geometry.Vec2)
+    Construido(lugar: geometry.Vec2)
+    Sale(lugar: geometry.Vec2)
+    Puesta(lugar: geometry.Vec2, cuantas: int)
+    Robo(lugar: geometry.Vec2)
+    Ataque(lugar: geometry.Vec2)
+    Gana
+    Pierde
+}
+
+pub fn radio(c: Clase) -> float { return match c {
+    Casa: 6.2
+    Choza: 3.3
+    Campamento: 3.6
+} }
+pub fn costo(c: Clase) -> int { return match c {
+    Casa: 200
+    Choza: 40
+    Campamento: 50
+} }
+pub fn costo_de(t: Tipo) -> (int, int) { return match t {
+    Obrero: (30, 0)
+    Guerrera: (35, 15)
+} }
+// Mover una piedra gasta los troncos sobre los que rueda.
+pub let TRONCOS = 10
+pub let MINIMO = 3
+
+// Dónde va cada parte: tres portales de dos pies y un dintel.
+pub fn sitio(parte: int) -> (geometry.Vec2, float, bool) {
+    let p = parte / 3
+    let a = [-math.PI / 2, -math.PI / 2 - 1.15, -math.PI / 2 + 1.15][p]
+    let centro = CIRCULO + geometry.vec2(math.cos(a), math.sin(a)) * 4.4
+    let lado = geometry.vec2(-math.sin(a), math.cos(a))
+    let giro = -a + math.PI / 2
+    return match parte % 3 {
+        0: (centro - lado * 1.5, giro, false)
+        1: (centro + lado * 1.5, giro, false)
+        else: (centro, giro, true)
+    }
+}
+
+pub struct Juego {
+    gente: list[Persona]
+    recursos: list[Recurso]
+    edificios: list[Edificio]
+    piedras: list[Piedra]
+    mamuts: list[Mamut]
+    comida: float = 60
+    madera: float = 50
+    tiempo: float = 0
+    puestas: int = 0
+    robadas: int = 0
+    gano: float = -1
+    perdio: float = -1
+    por_que: text = ""
+    oleada: int = 0
+    avisos: list[Aviso] = []
+    private siguiente: float = 100
+    private dado: random.Random
+    private mapa: grid.Grid[bool]
+
+    fn terminado(self) -> bool { return self.gano >= 0 or self.perdio >= 0 }
+    fn vivos(self, bando: int) -> int { return len(self.gente.filter((p) => p.bando == bando and p.viva())) }
+    fn cuantos(self, bando: int, t: Tipo) -> int { return len(self.gente.filter((p) => p.bando == bando and p.viva() and p.tipo == t)) }
+    fn cupo(self) -> int {
+        var n = 8
+        for e in self.edificios { if e.bando == 0 and e.hecho >= 1 and e.clase == Clase.Choza { n += 6 } }
+        return n
+    }
+    fn en_cola(self) -> int {
+        var n = 0
+        for e in self.edificios { n += len(e.cola) }
+        return n
+    }
+    fn edificio(self, c: Clase, hecho: bool = true) -> int? {
+        for i, e in self.edificios { if e.bando == 0 and e.clase == c and (e.hecho >= 1 or not hecho) { return i } }
+        return none
+    }
+
+    // ---- Lo que manda el jugador ----
+
+    // Qué hay en ese lugar: la tarea que corresponde a hacer clic ahí.
+    fn que_hay(self, p: geometry.Vec2, bando: int = 0) -> Tarea {
+        var cerca = 1.6
+        var t = Tarea.Nada
+        for i, q in self.gente {
+            let d = q.lugar.distance(p)
+            if q.viva() and q.bando != bando and d < cerca {
+                cerca = d
+                t = Tarea.Pelear(i)
+            }
+        }
+        if t != Tarea.Nada { return t }
+        for i, m in self.mamuts { if m.muerto < 0 and m.lugar.distance(p) < 3 { return Tarea.Cazar(i) } }
+        for i, q in self.piedras { if (q.estado == Estado.EnCantera or q.estado == Estado.EnCamino) and q.lugar.distance(p) < 2.6 { return Tarea.Tirar(i) } }
+        for i, e in self.edificios { if e.bando == bando and e.hecho < 1 and e.lugar.distance(p) < radio(e.clase) + 0.6 { return Tarea.Construir(i) } }
+        cerca = 2
+        for i, r in self.recursos {
+            let d = r.lugar.distance(p)
+            if r.queda > 0 and d < cerca {
+                cerca = d
+                t = Tarea.Juntar(i)
+            }
+        }
+        return t
+    }
+
+    fn mandar(var self, quienes: list[int], p: geometry.Vec2) -> Tarea {
+        let t = self.que_hay(p)
+        var k = 0
+        for i in quienes {
+            if not self.gente[i].viva() { continue }
+            // A pelear van todos; a trabajar, solo los obreros.
+            let trabaja = match t {
+                Juntar(r): true
+                Construir(e): true
+                Tirar(q): true
+                else: false
+            }
+            if t == Tarea.Nada or trabaja and self.gente[i].tipo == Tipo.Guerrera {
+                // En filas, para no quedar todos en el mismo punto.
+                let fila = math.ceil(math.sqrt(float(len(quienes))))
+                let q = p + geometry.vec2(float(k % fila) - float(fila - 1) / 2, float(k / fila) - float(fila - 1) / 2) * 1.3
+                self.ir(i, q)
+            } else { self.dar(i, t) }
+            k += 1
+        }
+        return t
+    }
+    fn ir(var self, i: int, p: geometry.Vec2) {
+        self.gente[i].tarea = Tarea.Ir
+        self.gente[i].meta = self.libre_cerca(p)
+        self.gente[i].ruta = self.camino(self.gente[i].lugar, self.gente[i].meta)
+    }
+    fn dar(var self, i: int, t: Tarea) {
+        self.gente[i].tarea = t
+        self.gente[i].ruta = []
+        self.gente[i].meta = geometry.vec2(-99, 0)
+    }
+
+    fn crear(var self, t: Tipo) -> text {
+        let (c, m) = costo_de(t)
+        if self.vivos(0) + self.en_cola() >= self.cupo() { return "Población máxima alcanzada" }
+        if self.comida < float(c) { return "Comida insuficiente" }
+        if self.madera < float(m) { return "Madera insuficiente" }
+        let e = self.edificio(if t == Tipo.Obrero { Clase.Casa } else { Clase.Campamento })
+        if e == none { return "Requiere un campamento" }
+        self.comida -= float(c)
+        self.madera -= float(m)
+        self.edificios[e ?? 0].cola.push(t)
+        return ""
+    }
+    fn cabe(self, c: Clase, p: geometry.Vec2) -> bool {
+        let r = radio(c)
+        if p.x < r + 1 or p.y < r + 1 or p.x > float(ANCHO) - r - 1 or p.y > float(ALTO) - r - 1 { return false }
+        if p.distance(CIRCULO) < 13 + r or p.distance(CANTERA) < 9 + r or p.distance(RIVALES) < 16 { return false }
+        if self.edificios.any((e) => e.lugar.distance(p) < radio(e.clase) + r + 1.2) { return false }
+        return not self.recursos.any((q) => q.queda > 0 and q.lugar.distance(p) < r + 0.8)
+    }
+    fn construir(var self, c: Clase, p: geometry.Vec2, quienes: list[int]) -> text {
+        if self.madera < float(costo(c)) { return "Madera insuficiente" }
+        if not self.cabe(c, p) { return "Terreno no disponible" }
+        self.madera -= float(costo(c))
+        self.edificios.push(Edificio(clase: c, bando: 0, lugar: p, vida: 200, hecho: 0))
+        self.trazar()
+        for i in quienes { if self.gente[i].viva() and self.gente[i].tipo == Tipo.Obrero { self.dar(i, Tarea.Construir(len(self.edificios) - 1)) } }
+        return ""
+    }
+
+    // ---- Caminos ----
+
+    // Marca las casillas por donde no se pasa.
+    private fn trazar(var self) {
+        var m = grid.filled(ANCHO, ALTO, true)
+        let tapa = (g: grid.Grid[bool], p: geometry.Vec2, r: float) => {
+            var q = g
+            for y in math.floor(p.y - r)..math.ceil(p.y + r) + 1 {
+                for x in math.floor(p.x - r)..math.ceil(p.x + r) + 1 { if geometry.vec2(float(x) + 0.5, float(y) + 0.5).distance(p) < r { q.set(grid.Cell(x: x, y: y), false) } }
+            }
+            return q
+        }
+        for e in self.edificios { m = tapa(m, e.lugar, radio(e.clase)) }
+        for r in self.recursos { if r.tipo == 2 and r.queda > 0 { m = tapa(m, r.lugar, 0.75) } }
+        for p in viejas() { m = tapa(m, p, 1) }
+        for i in 0..self.puestas {
+            let (p, _, arriba) = sitio(i)
+            if not arriba { m = tapa(m, p, 1) }
+        }
+        m = tapa(m, RIVALES, 4)
+        self.mapa = m
+    }
+    private fn pasa(self, p: geometry.Vec2) -> bool { return self.mapa.get(grid.Cell(x: math.floor(p.x), y: math.floor(p.y))) ?? false }
+    private fn libre_cerca(self, p: geometry.Vec2) -> geometry.Vec2 {
+        let q = geometry.vec2(math.clamp(p.x, 1, float(ANCHO) - 1), math.clamp(p.y, 1, float(ALTO) - 1))
+        if self.pasa(q) { return q }
+        for r in 1..12 {
+            for k in 0..16 {
+                let o = q + geometry.from_angle(float(k) * math.TAU / 16) * (float(r) * 0.8)
+                if self.pasa(o) { return o }
+            }
+        }
+        return q
+    }
+    private fn recto(self, a: geometry.Vec2, b: geometry.Vec2) -> bool {
+        let n = math.ceil(a.distance(b) / 0.45)
+        for i in 1..n { if not self.pasa(a.lerp(b, float(i) / float(n))) { return false } }
+        return true
+    }
+    private fn camino(self, a: geometry.Vec2, b: geometry.Vec2) -> list[geometry.Vec2] {
+        if self.recto(a, b) { return [b] }
+        let desde = self.libre_cerca(a)
+        let hasta = self.libre_cerca(b)
+        let celda = (p: geometry.Vec2) => grid.Cell(x: math.floor(p.x), y: math.floor(p.y))
+        let pasos = self.mapa.cheapest(celda(desde), celda(hasta), (v) => if v { 1.0 } else { -1.0 }, true) ?? []
+        // Se queda solo con las esquinas que hacen falta.
+        var out: list[geometry.Vec2] = []
+        var aqui = a
+        var ultimo = a
+        for c in pasos {
+            let p = geometry.vec2(float(c.x) + 0.5, float(c.y) + 0.5)
+            if not self.recto(aqui, p) {
+                if ultimo.distance(aqui) > 0.1 { out.push(ultimo) }
+                aqui = ultimo
+            }
+            ultimo = p
+        }
+        out.push(ultimo)
+        out.push(hasta)
+        return out
+    }
+
+    // Camina hacia un lugar que puede moverse. Dice si ya está a esa distancia.
+    private fn acercar(var self, i: int, p: geometry.Vec2, cerca: float, dt: float, corre: bool = false) -> bool {
+        let aqui = self.gente[i].lugar
+        if aqui.distance(p) <= cerca { return true }
+        if self.gente[i].meta.distance(p) > 1.2 or len(self.gente[i].ruta) == 0 {
+            self.gente[i].meta = p
+            self.gente[i].ruta = self.camino(aqui, p)
+        }
+        self.andar(i, dt, corre)
+        return false
+    }
+    private fn andar(var self, i: int, dt: float, corre: bool) {
+        if len(self.gente[i].ruta) == 0 { return }
+        let p = self.gente[i].ruta[0]
+        let aqui = self.gente[i].lugar
+        let d = p - aqui
+        if d.length() < 0.35 {
+            self.gente[i].ruta.remove(0)
+            return
+        }
+        let q = self.gente[i]
+        let rapido = (if q.tipo == Tipo.Guerrera { 4.0 } else { 3.5 }) * (if q.cuanto > 5 { 0.85 } else { 1.0 }) * (if q.bando == 1 { 0.86 } else { 1.0 }) * (if corre { 1.3 } else { 1.0 })
+        self.gente[i].lugar = aqui + d.normalized() * min(rapido * dt, d.length())
+        self.gente[i].mira = math.lerp_angle(q.mira, math.atan2(d.x, d.y), min(dt * 11, 1))
+        self.gente[i].gesto = if q.cuanto > 5 { Gesto.Carga } elif corre { Gesto.Corre } else { Gesto.Camina }
+    }
+    private fn mirar(var self, i: int, p: geometry.Vec2) {
+        let d = p - self.gente[i].lugar
+        self.gente[i].mira = math.lerp_angle(self.gente[i].mira, math.atan2(d.x, d.y), 0.25)
+    }
+
+    // ---- El tiempo ----
+
+    fn avanzar(var self, dt: float) {
+        self.avisos = []
+        if self.gano >= 0 {
+            self.gano += dt
+            for i in 0..len(self.gente) { if self.gente[i].bando == 0 and self.gente[i].viva() { self.gente[i].gesto = Gesto.Festeja } }
+            return
+        }
+        if self.perdio >= 0 {
+            self.perdio += dt
+            return
+        }
+        self.tiempo += dt
+        for i in 0..len(self.gente) { self.vivir(i, dt) }
+        self.separar(dt)
+        self.mover_piedras(dt)
+        self.mover_mamuts(dt)
+        self.obras(dt)
+        self.rivales(dt)
+        if self.puestas >= META {
+            self.gano = 0
+            self.avisos.push(Aviso.Gana)
+        } elif self.tiempo > NOCHE { self.perder("Amaneció antes de completar el círculo.") } elif self.edificios[0].vida <= 0 { self.perder("La aldea fue destruida.") } elif self.vivos(0) == 0 { self.perder("No quedan habitantes.") }
+    }
+    private fn perder(var self, por_que: text) {
+        self.perdio = 0
+        self.por_que = por_que
+        self.avisos.push(Aviso.Pierde)
+    }
+
+    private fn vivir(var self, i: int, dt: float) {
+        if not self.gente[i].viva() {
+            self.gente[i].muerta += dt
+            return
+        }
+        self.gente[i].golpe -= dt
+        self.gente[i].gesto = Gesto.Quieto
+        match self.gente[i].tarea {
+            Nada: self.atenta(i)
+            Ir: {
+                self.andar(i, dt, false)
+                if len(self.gente[i].ruta) == 0 { self.gente[i].tarea = Tarea.Nada }
+            }
+            Juntar(r): self.juntar(i, r, dt)
+            Construir(e): {
+                if self.edificios[e].hecho >= 1 {
+                    self.dar(i, Tarea.Nada)
+                } elif self.acercar(i, self.edificios[e].lugar, radio(self.edificios[e].clase) + 1, dt) {
+                    self.mirar(i, self.edificios[e].lugar)
+                    self.gente[i].gesto = Gesto.Golpea
+                    self.edificios[e].hecho = min(self.edificios[e].hecho + dt / 22, 1.0)
+                    if self.edificios[e].hecho >= 1 { self.avisos.push(Aviso.Construido(self.edificios[e].lugar)) }
+                }
+            }
+            Tirar(p): self.tirar(i, p, dt)
+            Pelear(q): {
+                if not self.gente[q].viva() {
+                    self.dar(i, Tarea.Nada)
+                } elif self.acercar(i, self.gente[q].lugar, 1.5, dt, true) {
+                    self.mirar(i, self.gente[q].lugar)
+                    self.gente[i].gesto = Gesto.Ataca
+                    if self.gente[i].golpe <= 0 {
+                        self.gente[i].golpe = 0.93
+                        self.pegar(q, fuerza(self.gente[i]), i)
+                    }
+                }
+            }
+            Cazar(m): {
+                if self.mamuts[m].muerto >= 0 {
+                    // Lo que queda del mamut es mucha comida.
+                    self.dar(i, if self.gente[i].tipo == Tipo.Obrero { self.mas_cerca(self.mamuts[m].lugar, 1) } else { Tarea.Nada })
+                } elif self.acercar(i, self.mamuts[m].lugar, 2.7, dt, true) {
+                    self.mirar(i, self.mamuts[m].lugar)
+                    self.gente[i].gesto = Gesto.Ataca
+                    if self.gente[i].golpe <= 0 {
+                        self.gente[i].golpe = 0.93
+                        self.mamuts[m].vida -= fuerza(self.gente[i])
+                        self.mamuts[m].enojo = i
+                        self.avisos.push(Aviso.Golpe(self.mamuts[m].lugar))
+                        if self.mamuts[m].vida <= 0 {
+                            self.mamuts[m].muerto = 0
+                            self.recursos.push(Recurso(lugar: self.mamuts[m].lugar, tipo: 1, queda: 200, total: 200, variedad: 9))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Quien pelea y está sin hacer nada defiende lo que tiene cerca.
+    private fn atenta(var self, i: int) {
+        let p = self.gente[i]
+        if p.tipo != Tipo.Guerrera { return }
+        var cerca = if p.bando == 0 { 15.0 } else { 9.0 }
+        for k, q in self.gente {
+            let d = q.lugar.distance(p.lugar)
+            if q.viva() and q.bando != p.bando and d < cerca {
+                cerca = d
+                self.dar(i, Tarea.Pelear(k))
+            }
+        }
+    }
+    private fn pegar(var self, q: int, cuanto: float, quien: int) {
+        self.gente[q].vida -= cuanto
+        self.avisos.push(Aviso.Golpe(self.gente[q].lugar))
+        if self.gente[q].vida <= 0 {
+            self.gente[q].muerta = 0
+            self.gente[q].gesto = Gesto.Cae
+            self.avisos.push(Aviso.Cae(self.gente[q].lugar, self.gente[q].bando))
+            return
+        }
+        // Las guerreras responden siempre; los obreros, si no están en algo.
+        let responde = match self.gente[q].tarea {
+            Nada: true
+            Pelear(o): false
+            else: self.gente[q].tipo == Tipo.Guerrera
+        }
+        if responde { self.dar(q, Tarea.Pelear(quien)) }
+    }
+
+    fn mas_cerca(self, p: geometry.Vec2, tipo: int) -> Tarea {
+        var cerca = 40.0
+        var t = Tarea.Nada
+        for i, r in self.recursos {
+            let d = r.lugar.distance(p)
+            if r.tipo == tipo and r.queda > 0 and d < cerca {
+                cerca = d
+                t = Tarea.Juntar(i)
+            }
+        }
+        return t
+    }
+
+    private fn juntar(var self, i: int, r: int, dt: float) {
+        let lleno = 10.0
+        let tipo = self.recursos[r].tipo
+        if self.gente[i].lleva != tipo {
+            self.gente[i].lleva = tipo
+            self.gente[i].cuanto = 0
+        }
+        if self.gente[i].cuanto >= lleno or self.recursos[r].queda <= 0 and self.gente[i].cuanto > 0 {
+            // A la casa, y de vuelta.
+            if self.acercar(i, self.edificios[0].lugar, radio(Clase.Casa) + 1, dt) {
+                let n = math.round(self.gente[i].cuanto)
+                if tipo == 1 { self.comida += float(n) } else { self.madera += float(n) }
+                self.avisos.push(Aviso.Entrega(self.gente[i].lugar, tipo, n))
+                self.gente[i].cuanto = 0
+                self.gente[i].meta = geometry.vec2(-99, 0)
+                if self.recursos[r].queda <= 0 { self.dar(i, self.mas_cerca(self.recursos[r].lugar, tipo)) }
+            }
+        } elif self.recursos[r].queda <= 0 { self.dar(i, self.mas_cerca(self.recursos[r].lugar, tipo)) } elif self.acercar(i, self.recursos[r].lugar, if tipo == 2 { 1.35 } else { 1.5 }, dt) {
+            self.mirar(i, self.recursos[r].lugar)
+            self.gente[i].gesto = Gesto.Golpea
+            let n = min(dt * 1.7, self.recursos[r].queda)
+            self.gente[i].cuanto += n
+            self.recursos[r].queda -= n
+            if self.gente[i].golpe <= 0 {
+                self.gente[i].golpe = 1.07
+                if tipo == 2 { self.avisos.push(Aviso.Corta(self.recursos[r].lugar)) }
+            }
+            if self.recursos[r].queda <= 0 and tipo == 2 { self.trazar() }
+        }
+    }
+
+    // ---- Las piedras ----
+
+    fn tiran(self, p: int) -> list[int] {
+        var out: list[int] = []
+        for i, q in self.gente { if q.viva() and q.tarea == Tarea.Tirar(p) { out.push(i) } }
+        return out
+    }
+    // El lugar de cada uno junto a las cuerdas.
+    fn puesto(self, p: int, k: int) -> geometry.Vec2 {
+        let q = self.piedras[p]
+        let lado = geometry.vec2(-q.rumbo.y, q.rumbo.x)
+        return q.lugar + q.rumbo * (4.4 + float(k / 2) * 1.35) + lado * (if k % 2 == 0 { -1.05 } else { 1.05 })
+    }
+    private fn tirar(var self, i: int, p: int, dt: float) {
+        let q = self.piedras[p]
+        if q.estado == Estado.Subiendo {
+            self.gente[i].gesto = Gesto.Tira
+            return
+        }
+        if q.estado == Estado.Puesta or q.estado == Estado.Robada {
+            // Siguen con otra, sin que haya que decirles.
+            let otra = self.otra_piedra(i)
+            self.dar(i, if otra >= 0 and self.puestas + self.en_camino() < META { Tarea.Tirar(otra) } else { Tarea.Nada })
+            return
+        }
+        // Una piedra que tiene la otra tribu se recupera peleando.
+        if q.estado == Estado.EnCamino and q.bando != self.gente[i].bando and q.fuerza > 0 {
+            for k, o in self.gente {
+                if o.viva() and o.tarea == Tarea.Tirar(p) and o.bando != self.gente[i].bando {
+                    self.dar(i, Tarea.Pelear(k))
+                    return
+                }
+            }
+        }
+        let k = len(self.tiran(p).filter((o) => o < i and self.gente[o].bando == self.gente[i].bando))
+        let en = self.puesto(p, k)
+        let d = self.gente[i].lugar.distance(en)
+        if d < 1.0 and q.fuerza >= MINIMO and q.estado == Estado.EnCamino {
+            self.gente[i].lugar = self.gente[i].lugar.lerp(en, min(dt * 6, 1))
+            self.gente[i].mira = math.lerp_angle(self.gente[i].mira, math.atan2(q.rumbo.x, q.rumbo.y), min(dt * 8, 1))
+            self.gente[i].gesto = Gesto.Tira
+        } elif self.acercar(i, en, 0.55, dt) {
+            self.gente[i].mira = math.lerp_angle(self.gente[i].mira, math.atan2(q.rumbo.x, q.rumbo.y), min(dt * 8, 1))
+            // Espera a los demás.
+            self.gente[i].gesto = Gesto.Quieto
+        }
+    }
+    fn en_camino(self) -> int { return len(self.piedras.filter((q) => q.bando == 0 and (q.estado == Estado.EnCamino or q.estado == Estado.Subiendo))) }
+    private fn otra_piedra(self, i: int) -> int {
+        var mejor = -1
+        var cerca = 1.0e9
+        for k, q in self.piedras {
+            if q.estado != Estado.EnCantera and not (q.estado == Estado.EnCamino and q.fuerza == 0) { continue }
+            // Primero donde ya hay gente esperando.
+            let d = q.lugar.distance(self.gente[i].lugar) - float(len(self.tiran(k))) * 12
+            if d < cerca {
+                cerca = d
+                mejor = k
+            }
+        }
+        return mejor
+    }
+
+    private fn mover_piedras(var self, dt: float) {
+        for p in 0..len(self.piedras) {
+            let q = self.piedras[p]
+            if q.estado == Estado.Subiendo {
+                self.piedras[p].t += dt
+                if self.piedras[p].t > 5 {
+                    self.piedras[p].estado = Estado.Puesta
+                    self.trazar()
+                    self.avisos.push(Aviso.Puesta(q.lugar, self.puestas))
+                }
+                continue
+            }
+            if q.estado != Estado.EnCantera and q.estado != Estado.EnCamino { continue }
+            // Cuántos de cada tribu están en su puesto.
+            var listos = [0, 0]
+            var k = [0, 0]
+            for i in self.tiran(p) {
+                let b = self.gente[i].bando
+                if self.gente[i].lugar.distance(self.puesto(p, k[b])) < 1.5 { listos[b] += 1 }
+                k[b] += 1
+            }
+            let b = if listos[1] > listos[0] { 1 } else { 0 }
+            self.piedras[p].fuerza = if listos[b] >= MINIMO { listos[b] } else { 0 }
+            if listos[b] < MINIMO { continue }
+            if q.estado == Estado.EnCantera or q.bando != b {
+                if b == 0 and q.estado == Estado.EnCantera {
+                    if self.madera < float(TRONCOS) { continue }
+                    self.madera -= float(TRONCOS)
+                }
+                self.piedras[p].estado = Estado.EnCamino
+                self.piedras[p].bando = b
+                self.piedras[p].ruta = self.camino(q.lugar, if b == 0 { CIRCULO + geometry.vec2(3.5, 1.5) } else { RIVALES + geometry.vec2(-6, -3) })
+                self.avisos.push(if b == 0 { Aviso.Sale(q.lugar) } else { Aviso.Robo(q.lugar) })
+                continue
+            }
+            if len(q.ruta) == 0 {
+                if b == 1 {
+                    self.piedras[p].estado = Estado.Robada
+                    self.robadas += 1
+                } else {
+                    self.piedras[p].estado = Estado.Subiendo
+                    self.piedras[p].parte = self.puestas
+                    self.piedras[p].t = 0
+                    self.puestas += 1
+                }
+                continue
+            }
+            let d = q.ruta[0] - q.lugar
+            if d.length() < 0.5 {
+                self.piedras[p].ruta.remove(0)
+                continue
+            }
+            let a = math.lerp_angle(math.atan2(q.rumbo.x, q.rumbo.y), math.atan2(d.x, d.y), min(dt * 1.6, 1))
+            let rapido = min(0.42 * math.pow(float(listos[b]), 0.78), 2.8)
+            self.piedras[p].rumbo = geometry.vec2(math.sin(a), math.cos(a))
+            self.piedras[p].lugar = q.lugar + d.normalized() * min(rapido * dt, d.length())
+        }
+    }
+
+    // ---- Mamuts ----
+
+    private fn mover_mamuts(var self, dt: float) {
+        for m in 0..len(self.mamuts) {
+            let q = self.mamuts[m]
+            self.mamuts[m].camina = false
+            self.mamuts[m].embiste = max(q.embiste - dt, 0.0)
+            if q.muerto >= 0 {
+                self.mamuts[m].muerto += dt
+                continue
+            }
+            if q.enojo >= 0 and not self.gente[q.enojo].viva() {
+                self.mamuts[m].enojo = -1
+                continue
+            }
+            let va = if q.enojo >= 0 { self.gente[q.enojo].lugar } else { q.meta }
+            let d = va - q.lugar
+            if q.enojo >= 0 and d.length() < 2.9 {
+                if q.embiste <= 0 {
+                    self.mamuts[m].embiste = 1.6
+                    self.pegar(q.enojo, 24, q.enojo)
+                    if self.gente[q.enojo].viva() { self.dar(q.enojo, Tarea.Cazar(m)) }
+                }
+                continue
+            }
+            if q.enojo < 0 {
+                self.mamuts[m].pausa -= dt
+                if d.length() < 1 {
+                    if q.pausa < 0 {
+                        self.mamuts[m].pausa = 5.0 + self.dado.float() * 8
+                        self.mamuts[m].meta = geometry.vec2(44.0 + self.dado.float() * 26, 48.0 + self.dado.float() * 14)
+                    }
+                    continue
+                }
+                if q.pausa > 0 { continue }
+            }
+            self.mamuts[m].lugar = q.lugar + d.normalized() * (dt * (if q.enojo >= 0 { 3.4 } else { 1.1 }))
+            self.mamuts[m].mira = math.lerp_angle(q.mira, math.atan2(d.x, d.y), min(dt * 2.5, 1))
+            self.mamuts[m].camina = true
+        }
+    }
+
+    // Nadie queda encima de otro.
+    private fn separar(var self, dt: float) {
+        let n = len(self.gente)
+        for i in 0..n {
+            if not self.gente[i].viva() or self.gente[i].gesto == Gesto.Tira { continue }
+            var empuje = geometry.Vec2()
+            let p = self.gente[i].lugar
+            for k in 0..n {
+                if k == i or not self.gente[k].viva() { continue }
+                let d = p - self.gente[k].lugar
+                let l = d.length()
+                if l < 0.95 and l > 0.001 { empuje += d * ((0.95 - l) / l) }
+            }
+            if empuje.length() > 0.001 {
+                let q = p + empuje.limit(1) * (dt * 3.2)
+                if self.pasa(q) { self.gente[i].lugar = q }
+            }
+        }
+    }
+
+    // ---- Casas ----
+
+    private fn obras(var self, dt: float) {
+        for e in 0..len(self.edificios) {
+            if len(self.edificios[e].cola) == 0 { continue }
+            self.edificios[e].avance += dt / 8
+            if self.edificios[e].avance < 1 { continue }
+            self.edificios[e].avance = 0
+            let t = self.edificios[e].cola[0]
+            self.edificios[e].cola.remove(0)
+            let sale = self.libre_cerca(self.edificios[e].lugar + geometry.vec2(1.5 + self.dado.float() * 2, radio(self.edificios[e].clase) + 1.4))
+            self.gente.push(nueva(0, t, sale))
+            self.avisos.push(Aviso.Nace(sale))
+        }
+    }
+
+    // ---- La otra tribu ----
+
+    private fn rivales(var self, dt: float) {
+        if self.tiempo > self.siguiente {
+            self.oleada += 1
+            self.siguiente = self.tiempo + 75
+            let n = min(2 + self.oleada, 8)
+            for i in 0..n { self.gente.push(nueva(1, Tipo.Guerrera, RIVALES + geometry.vec2(-6.0 - float(i % 3) * 1.4, float(i / 3) * 1.4 - 1))) }
+            self.avisos.push(Aviso.Ataque(RIVALES))
+        }
+        for i in 0..len(self.gente) {
+            let p = self.gente[i]
+            if p.bando != 1 or not p.viva() or p.tarea != Tarea.Nada { continue }
+            // Lo que más quieren es una piedra que ya venga rodando; después, la gente.
+            var cual = -1
+            var cerca = 1.0e9
+            for k, q in self.piedras {
+                if q.estado != Estado.EnCamino and q.estado != Estado.EnCantera { continue }
+                let d = q.lugar.distance(p.lugar) + (if q.estado == Estado.EnCantera { 30.0 } else { 0.0 }) + (if q.bando == 1 and q.estado == Estado.EnCamino { -60.0 } else { 0.0 })
+                if d < cerca {
+                    cerca = d
+                    cual = k
+                }
+            }
+            if cual < 0 { continue }
+            // Si alguien la cuida o la tira, primero pelea.
+            var rival = -1
+            var lejos = 9.0
+            for k, q in self.gente {
+                if not q.viva() or q.bando == 1 { continue }
+                let d = min(q.lugar.distance(self.piedras[cual].lugar), q.lugar.distance(p.lugar))
+                if d < lejos {
+                    lejos = d
+                    rival = k
+                }
+            }
+            self.dar(i, if rival >= 0 { Tarea.Pelear(rival) } else { Tarea.Tirar(cual) })
+        }
+    }
+}
+
+fn fuerza(p: Persona) -> float { return if p.bando == 1 { 9 } elif p.tipo == Tipo.Guerrera { 15 } else { 5 } }
+
+fn nueva(bando: int, t: Tipo, p: geometry.Vec2) -> Persona { return Persona(bando: bando, tipo: t, lugar: p, vida: vida_de(bando, t)) }
+pub fn vida_de(bando: int, t: Tipo) -> float { return if bando == 1 { 70 } elif t == Tipo.Guerrera { 120 } else { 50 } }
+
+// El círculo de afuera lo dejaron los abuelos, con un lado abierto hacia la cantera.
+pub fn viejas() -> list[geometry.Vec2] {
+    var out: list[geometry.Vec2] = []
+    for i in 0..20 {
+        let a = float(i) / 20 * math.TAU
+        if i < 4 or i == 9 or i == 14 or i > 18 { continue }
+        out.push(CIRCULO + geometry.vec2(math.cos(a), math.sin(a)) * 9.6)
+    }
+    return out
+}
+
+pub fn crear(semilla: int = 3) -> Juego {
+    var d = random.from_seed(semilla)
+    var recursos: list[Recurso] = []
+    let libre = (p: geometry.Vec2) => p.distance(ALDEA) > 12 and p.distance(CIRCULO) > 14.5 and p.distance(CANTERA) > 10 and p.distance(RIVALES) > 11 and not (p.y > 10 and p.y < 33 and p.x > 52 and p.x < 74)
+    // Bosques: uno junto a la aldea, y otros en los bordes.
+    for (c, r, n) in [(geometry.vec2(9, 24), 8.5, 34), (geometry.vec2(28, 9), 9.0, 30), (geometry.vec2(33, 62), 6.5, 20), (geometry.vec2(66, 5), 6.0, 14), (geometry.vec2(98, 33), 6.5, 18), (geometry.vec2(70, 65), 7.0, 18), (geometry.vec2(4, 60), 6.0, 14)] {
+        var k = 0
+        for _ in 0..n * 12 {
+            if k >= n { break }
+            let p = c + geometry.from_angle(d.float() * math.TAU) * (r * math.sqrt(d.float()))
+            if p.x < 1 or p.y < 1 or p.x > float(ANCHO) - 1 or p.y > float(ALTO) - 1 or not libre(p) or recursos.any((q) => q.lugar.distance(p) < 2.1) { continue }
+            recursos.push(Recurso(lugar: p, tipo: 2, queda: 40, total: 40, variedad: d.int(0, 4)))
+            k += 1
+        }
+    }
+    // Arbustos con frutas.
+    for c in [geometry.vec2(30, 51), geometry.vec2(20, 59), geometry.vec2(31, 40), geometry.vec2(56, 44)] {
+        for i in 0..5 {
+            let a = float(i) * 1.257 + 0.4
+            recursos.push(Recurso(lugar: c + geometry.vec2(math.cos(a), math.sin(a)) * (1.9 + d.float() * 0.5), tipo: 1, queda: 60, total: 60, variedad: i))
+        }
+    }
+    var piedras: list[Piedra] = []
+    for i in 0..13 {
+        let p = CANTERA + geometry.vec2(float(i % 5) * 4.2 - 8.4 + float(i / 5) * 1.3, float(i / 5) * 5.0 - 5.0)
+        piedras.push(Piedra(lugar: p, rumbo: geometry.vec2(-1, 0.25).normalized()))
+    }
+    var gente: list[Persona] = []
+    for i in 0..5 { gente.push(nueva(0, Tipo.Obrero, ALDEA + geometry.vec2(3.0 + float(i) * 1.5, 8.0 + float(i % 2) * 1.2))) }
+    var j = Juego(
+        gente: gente,
+        recursos: recursos,
+        edificios: [Edificio(clase: Clase.Casa, bando: 0, lugar: ALDEA, vida: 600)],
+        piedras: piedras,
+        mamuts: [Mamut(lugar: geometry.vec2(54, 54), vida: 260, meta: geometry.vec2(54, 54)), Mamut(lugar: geometry.vec2(60, 57), vida: 260, mira: 2, meta: geometry.vec2(60, 57))],
+        dado: d,
+        mapa: grid.filled(ANCHO, ALTO, true),
+    )
+    j.trazar()
+    return j
+}

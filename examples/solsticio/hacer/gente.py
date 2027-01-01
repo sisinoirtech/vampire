@@ -10,17 +10,17 @@ X=lambda x:(x-CX)/PX
 Z=lambda y:(PISO-y)/PX
 V=[];U=[];F=[];W=[]   # puntos, dibujo, caras, pesos
 def mezcla(v,a,b): t=max(0,min(1,(v-a)/(b-a))); return t*t*(3-2*t)
-def tubo(filas,paso,prof,pesos,eje='y',lados=16,empuje=None,tapa=(1,1),encoge=.985):
-    f=np.array([r for r in filas if r[2]>r[1]],float); f[:,1]=suave(f[:,1],5,mode='nearest'); f[:,2]=suave(f[:,2],5,mode='nearest')
+def tubo(filas,paso,prof,pesos,eje='y',lados=16,empuje=None,tapa=(1,1),encoge=.985,liso=7):
+    f=np.array([r for r in filas if r[2]>r[1]],float); f[:,1]=suave(f[:,1],liso,mode='nearest'); f[:,2]=suave(f[:,2],liso,mode='nearest')
     k=np.unique(np.concatenate([np.arange(0,len(f),paso),[len(f)-1]])); f=f[k]; base=len(V); m=lados+2
     for r in f:
         s,a,b=r; c=(a+b)/2; w=(b-a)/2; d=prof(s,w)
         for lado in (0,1):     # frente y espalda por separado, para que cada uno lleve su dibujo
             for i in range(lados//2+1):
-                t=math.pi*i/(lados//2); co=-math.cos(t); se=math.sin(t); p=c+co*w*encoge; h=se*d*(1 if lado==0 else -1)
+                t=math.pi*i/(lados//2); co=-math.cos(t); se=math.sin(t); p=c+co*w*encoge; pu=c+w*.94*(.42*co+.58*(2*i/(lados//2)-1)); h=se*d*(1 if lado==0 else -1)
                 h0=empuje(s,se,lado) if empuje else 0
-                if eje=='y': V.append((X(p),-(h/PX)-h0,Z(s))); u,v=p,s
-                else: V.append((X(s),-(h/PX)-h0,Z(p))); u,v=s,p
+                if eje=='y': V.append((X(p),-(h/PX)-h0,Z(s))); u,v=pu,s
+                else: V.append((X(s),-(h/PX)-h0,Z(p))); u,v=s,pu
                 U.append((u/3000+(.5 if lado else 0),1-v/2000)); W.append(pesos(s,X(p) if eje=='y' else X(s)))
     q=lados//2+1
     for i in range(len(f)-1):
@@ -53,14 +53,36 @@ for y in range(452,600):   # del cuello a la axila
     t=(y-452)/148; e=math.sin(min(t*1.25,1)*math.pi/2)**.8; c=(ini[1]+ini[2])/2; w=70+(((ini[2]-ini[1])/2)-70)*e; hombro.append((y,c-w,c+w))
 ancho_cab=[r for r in J['cabeza']]
 def prof_torso(y,w):
-    k=.60+.16*mezcla(y,560,660)+(.02)*mezcla(y,760,880)+.06*mezcla(y,900,1100); return w*k
-tubo([r for r in hombro+T if r[0]<=1258],13,prof_torso,p_falda if True else p_tronco,tapa=(1,1))
+    return 62+46*mezcla(y,470,600)-10*mezcla(y,680,820)+34*mezcla(y,860,1100)
+tubo([r for r in hombro+T if r[0]<=1258],13,prof_torso,p_falda,tapa=(1,1),liso=26)
 LIM=128 if n=='rival' else 112; y0=ancho_cab[0][0]; RT=95 if n=='rival' else 70; cb=[]
 for y,a,b_ in ancho_cab:
     if b_<=a: continue
     c=CX; w=max(CX-max(a,CX-LIM),min(b_,CX+LIM)-CX); u=max(0,(y0+RT-y)/RT); w=min(w,(LIM if n=='rival' else 98)*math.sqrt(max(.02,1-u*u))) if u>0 else w
     w=w*(1-.42*mezcla(y,395,474)); cb.append((y,c-w,c+w))
-tubo(cb,8,lambda y,w:w*(1.08 if n!='rival' else .98),p_cabeza,empuje=lambda y,se,l:(.014*mezcla(y,300,400)*se if l==0 else .012))
+def cabeza(filas,arco,cara,pelo):
+    # La cara ocupa el frente; el pelo, un poco más afuera, da la vuelta por detrás.
+    f=np.array([r for r in filas if r[2]>r[1]],float); f[:,1]=suave(f[:,1],6,mode='nearest'); f[:,2]=suave(f[:,2],6,mode='nearest'); f=f[np.unique(np.r_[np.arange(0,len(f),8),len(f)-1])]
+    for zona,(a0,a1,n,rad) in enumerate(((-arco,arco,10,1.0),(arco-.10,2*math.pi-arco+.10,18,1.075))):
+        o=len(V); q=n+1
+        for s,a,b in f:
+            c=(a+b)/2; w=(b-a)/2
+            for i in range(q):
+                an=a0+(a1-a0)*i/n; borde=min(1,min(i,n-i)/2.0) if zona else 1; rr=1+(rad-1)*(.25+.75*borde); x=math.sin(an)*w*rr*(.95 if zona==0 else 1); d=math.cos(an)*w*rr*pelo
+                if zona==0:
+                    k=math.exp(-(an/.16)**2); nariz=.020*k*math.exp(-((s-NARIZ)/17)**2); ceja=.007*math.exp(-(an/.55)**2)*math.exp(-((s-NARIZ+42)/12)**2); barba=.016*math.exp(-(an/.7)**2)*mezcla(s,NARIZ+28,NARIZ+70); ojo=-.006*math.exp(-((abs(an)-.42)/.2)**2)*math.exp(-((s-NARIZ+26)/11)**2); d+=(nariz+ceja+barba+ojo)*PX
+                    u=c+w*cara*(an/arco); U.append((u/3000,1-s/2000))
+                else:
+                    t_=(an-a0)/(a1-a0)*2-1; u=c-w*.93*t_*-1; U.append((u/3000+.5,1-s/2000))
+                V.append((X(c)+x/PX,-(d/PX)+.012,Z(s))); W.append(p_cabeza(s,0))
+        for i in range(len(f)-1):
+            for j in range(n): A=o+i*q+j; F.append((A,A+1,A+q+1,A+q))
+    o=len(V); s,a,b=f[0]; V.append((X((a+b)/2),.01,Z(s)+.012)); U.append(((a+b)/2/3000+.5,1-(s+14)/2000)); W.append(p_cabeza(s,0))
+    base=o-(18+1)*len(f)
+    for j in range(18): F.append((base+j+1,base+j,o))
+NARIZ=dict(obrero=352,guerrera=345,rival=362)[n]
+if n=='rival': cabeza(cb,1.02,.70,1.02)
+else: cabeza(cb,1.12,.86,1.10)
 for s in 'id':
     r=[(y,a,b) for y,a,b in J['pierna_'+s] if b>a]; r=[q for q in r if q[0]>=1215]
     def pie(y,se,l): t=mezcla(y,1735,1835); return (.125*se*t if l==0 else .0) + .012*t
@@ -124,25 +146,30 @@ def une(*d):
     o={}
     for x in d:o.update(x)
     return o
-def quieto(t): return une(tronco(2+S(t),0,0,S(t,.2)*1.5),brazo('i',2+S(t),9,14),brazo('d',2+S(t),9,14),pierna('i',3,4,3),pierna('d',-3,4,3)),0
-def camina(t): return une(tronco(5,-7*S(t,.1)),brazo('i',26*S(t,.55),8,24),brazo('d',26*S(t,.05),8,24),pierna('i',ciclo(MU,t+.5),ciclo(RO,t+.5)),pierna('d',ciclo(MU,t),ciclo(RO,t))),-.012+.012*S(2*t,.1)
-def corre(t): return une(tronco(17,-12*S(t,.1)),brazo('i',48*S(t,.55)+8,12,82),brazo('d',48*S(t,.05)+8,12,82),pierna('i',ciclo(MC,t+.5),ciclo(RC,t+.5)),pierna('d',ciclo(MC,t),ciclo(RC,t))),-.02+.03*S(2*t,.1)
-def tira(t): # arrastra con la cuerda al hombro
-    e=S(2*t,.1); return une(tronco(40+4*e,0,0,10),brazo('i',58+4*e,-6,96,-20),brazo('d',50+4*e,-10,104,-20),pierna('i',ciclo([a*.9+12 for a in MU],t+.5),ciclo([a*.8+16 for a in RO],t+.5)),pierna('d',ciclo([a*.9+12 for a in MU],t),ciclo([a*.8+16 for a in RO],t))),-.07+.01*e
-def carga(t): a,z=camina(t); a=dict(a); a.update(brazo('i',118,6,92)); a.update(brazo('d',118,6,92)); a.update(tronco(12,-3*S(t,.1),0,8)); return a,z-.02
-def golpe(t): # de arriba abajo: hacha, piedra y garrote
-    k=ciclo([0,.35,.8,1,1,.15,-.25,-.15],t); k=max(-.3,min(1.05,k)); return une(tronco(24-34*k,-16*k),brazo('d',52+112*k,10,24+72*max(k,0)),brazo('i',44+92*k,-6,40+60*max(k,0)),pierna('i',22-10*k,26-14*k,4),pierna('d',-16+8*k,16-6*k,4)),-.05+.03*k
-def lanza(t): k=ciclo([0,-.5,-1,-.7,1,1.1,.6,.2],t); return une(tronco(12+12*k,-26*k),brazo('d',52+30*max(k,0),14,92-74*max(k,0)+12*min(k,0)),brazo('i',46-22*k,10,54),pierna('i',26+8*k,30,5),pierna('d',-22-8*k,18,5)),-.06-.02*k
-def cae(t):
-    e=min(1,t*1.35)**2.2; r=dict(tronco(-10*math.sin(min(1,t*3)*math.pi),0,8*e,-20*e)); r.update(brazo('i',-20*e+30*math.sin(t*3.1),40*e+10,20+20*e)); r.update(brazo('d',70*e,50*e+10,30)); r.update(pierna('i',28*e,46*e,8*e)); r.update(pierna('d',-6*e,18*e,10*e)); r['cadera']=Quaternion((1,0,0),R(-88*e)); return r,-.80*e
-def vitorea(t): k=.5+.5*S(t); return une(tronco(-6+4*k),brazo('i',160+10*k,10,20+40*k),brazo('d',160+10*k,10,20+40*(1-k)),pierna('i',4+6*k,8+14*k,5),pierna('d',4+6*k,8+14*k,5)),-.02+.03*k
-AN={'quieto':(quieto,60,1),'camina':(camina,30,1),'corre':(corre,20,1),'tira':(tira,40,1),'carga':(carga,32,1),'golpea':(golpe,32,1),'lanza':(lanza,28,1),'cae':(cae,32,0),'vitorea':(vitorea,26,1)}
+def quieto(t): # respira, cambia el peso de un pie al otro y mira alrededor
+    p=S(t*.5); return une(tronco(2+1.2*S(t),3*S(t*.5,.1),1.6*p,1.5*S(t,.2)),{'cabeza':Quaternion((0,0,1),R(16*S(t*.5,.3)))},brazo('i',3+2*S(t),9,16+3*S(t)),brazo('d',4+2*S(t,.1),9,22+3*S(t)),pierna('i',5+2*p,7+3*max(0,p),4),pierna('d',-4+2*p,7+3*max(0,-p),4)),-.012-.006*S(t)
+def camina(t): # el talón adelante, el cuerpo sube al pasar y los brazos van al revés
+    return une(tronco(6+1.5*S(2*t),-11*S(t,.06),2.5*S(t,.0),-1),brazo('i',30*S(t,.53)+4,9,26+14*S(t,.58)),brazo('d',30*S(t,.03)+4,9,26+14*S(t,.08)),pierna('i',ciclo([27,17,2,-14,-23,-10,17,31],t+.5),ciclo([5,15,10,7,30,60,54,16],t+.5)),pierna('d',ciclo([27,17,2,-14,-23,-10,17,31],t),ciclo([5,15,10,7,30,60,54,16],t))),-.028+.022*S(2*t,.55)
+def corre(t): return une(tronco(20+2*S(2*t),-16*S(t,.06),2*S(t),-2),brazo('i',54*S(t,.53)+6,10,88+14*S(t,.53)),brazo('d',54*S(t,.03)+6,10,88+14*S(t,.03)),pierna('i',ciclo(MC,t+.5),ciclo(RC,t+.5)),pierna('d',ciclo(MC,t),ciclo(RC,t))),-.03+.045*S(2*t,.62)
+TM=[44,34,18,0,-20,-34,-8,30]; TR=[34,40,32,20,10,16,62,58]
+def tira(t): # la cuerda al hombro: una mano en el pecho, la otra estirada atrás, y empuja con las piernas
+    e=S(2*t,.1); g=10*S(t,.06); return une(tronco(36+5*e,g,0,16),brazo('d',44+5*e,4,128,0),brazo('i',20+6*e-g*.5,5,112,0),pierna('i',ciclo(TM,t+.5),ciclo(TR,t+.5)),pierna('d',ciclo(TM,t),ciclo(TR,t))),-.115+.022*e
+def carga(t): a,z=camina(t); a=dict(a); a.update(brazo('i',150+3*S(2*t),16,62)); a.update(brazo('d',150+3*S(2*t),16,62)); a.update(tronco(5+1.5*S(2*t),-4*S(t,.06),2*S(t),2)); return a,z-.012
+def golpe(t): # toma vuelo lento por sobre el hombro, cae rápido, y el golpe lo frena
+    k=ciclo([.05,.3,.62,.9,1.0,.98,.25,-.28,-.3,-.2,-.1,-.02],t); return une(tronco(26-38*k,26*k-8,-5*k,-6),brazo('d',46+118*k,8+6*max(k,0),20+82*max(k,0)),brazo('i',52+86*max(k,-.1),-14,46+50*max(k,0)),pierna('i',26-13*k,32-20*k,5),pierna('d',-20+9*k,24-12*k,6)),-.085+.065*k
+def lanza(t): # recoge, entra con el pie y estoca
+    k=ciclo([-.1,-.5,-.9,-1,-.6,1.0,1.15,.9,.45,.15],t); m=max(k,0); return une(tronco(14+15*m,-34*k,0,-4),brazo('d',30+52*m-24*max(-k,0),16,104-92*m),brazo('i',58+14*m,4,62-34*m),pierna('i',20+26*m,26+20*m,5),pierna('d',-16-20*m,22-10*m,6)),-.05-.085*m
+def cae(t): # se dobla, las rodillas ceden y cae de espaldas
+    a=min(1,t*2.4); e=max(0,min(1,(t-.16)*1.75)); e=e*e*(3-2*e); rebote=.02*math.sin(max(0,min(1,(t-.73)*4))*math.pi)
+    r=dict(tronco(22*math.sin(a*math.pi*.9)*(1-e),0,10*e,-24*e+20*a*(1-e))); r.update(brazo('i',40*a*(1-e)-10*e,14+52*e,60*(1-e)+12)); r.update(brazo('d',54*a*(1-e)+34*e,14+44*e,70*(1-e)+34*e)); r.update(pierna('i',42*a*(1-e)+34*e,70*a*(1-e)+58*e,4+8*e)); r.update(pierna('d',24*a*(1-e)-4*e,52*a*(1-e)+14*e,4+10*e)); r['cadera']=Quaternion((1,0,0),R(-86*e)); return r,-.16*a*(1-e)-.80*e+rebote
+def vitorea(t): k=.5+.5*S(t); return une(tronco(-7+5*k,8*S(t*.5)),brazo('i',158+14*k,14,16+46*k),brazo('d',158+14*(1-k),14,16+46*(1-k)),pierna('i',6+8*k,12+18*k,6),pierna('d',4+8*k,12+18*k,6)),-.05+.07*(1-k)
+AN={'quieto':(quieto,120,2),'camina':(camina,32,1),'corre':(corre,22,1),'tira':(tira,44,1),'carga':(carga,32,1),'golpea':(golpe,34,1),'lanza':(lanza,28,1),'cae':(cae,38,0),'vitorea':(vitorea,52,2)}
 for b_ in ro.pose.bones: b_.rotation_mode='QUATERNION'
 bpy.context.scene.render.fps=30; ro.animation_data_create()
 for a,(f,c,vuelve) in AN.items():
     ac=bpy.data.actions.new(a); ac.use_fake_user=True; ro.animation_data.action=ac; prev={}
     for k in range(0,c+1,2):
-        P,z=f((k/c)%1 if vuelve else k/c)
+        P,z=f((k/c)*vuelve if vuelve else k/c)
         for h in H:
             w=local(P.get(h,Quaternion()));
             if h in prev and prev[h].dot(w)<0: w=-w

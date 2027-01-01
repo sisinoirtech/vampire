@@ -1,0 +1,149 @@
+---
+import geometry, juego
+---
+
+// Alguien que sabe jugar «Solsticio». Usa las mismas órdenes que una persona: elegir
+// gente y hacer clic. Cuenta en voz alta lo que hace, para que la demostración se entienda.
+
+pub struct Robot {
+    private espera: float = 0
+    dice: text = ""
+    // Lo último que mandó: a quiénes y dónde, para mostrarlo.
+    elegidos: list[int] = []
+    clic: geometry.Vec2? = none
+    private probar: int = 0
+
+    fn jugar(var self, juego_: juego.Juego, dt: float) -> juego.Juego {
+        var j = juego_
+        self.espera -= dt
+        self.clic = none
+        if self.espera > 0 or j.terminado() { return j }
+        self.espera = 1.1
+
+        var obreros: list[int] = []
+        var libres: list[int] = []
+        var comida = 0
+        var madera = 0
+        var tiran = 0
+        for i, p in j.gente {
+            if p.bando != 0 or not p.viva() or p.tipo != juego.Tipo.Obrero { continue }
+            obreros.push(i)
+            match p.tarea {
+                Nada: libres.push(i)
+                Juntar(r): if j.recursos[r].tipo == 1 { comida += 1 } else { madera += 1 }
+                Tirar(q): tiran += 1
+                else: {}
+            }
+        }
+        let n = len(obreros)
+        let falta = j.cupo() - j.vivos(0) - j.en_cola()
+
+        // Espacio para más gente, y un campamento.
+        let obra = j.edificios.any((e) => e.hecho < 1)
+        if not obra and falta < 2 and j.cupo() < 26 and j.madera >= 40 and len(libres + obreros) > 3 {
+            if let q = self.levantar(j, juego.Clase.Choza, obreros, "Construcción de una choza") { return q }
+        }
+        if not obra and n >= 7 and j.edificio(juego.Clase.Campamento, false) == none and j.madera >= 50 {
+            if let q = self.levantar(j, juego.Clase.Campamento, obreros, "Construcción del campamento") { return q }
+        }
+        // Los que no hacen nada van a lo que más falta.
+        if len(libres) > 0 {
+            let i = libres[0]
+            if comida < 3 or comida < n / 3 and j.comida < 120 {
+                return self.orden(j, [i], j.mas_cerca(juego.ALDEA, 1), "Recolección de comida")
+            }
+            if madera < 2 {
+                return self.orden(j, [i], j.mas_cerca(juego.ALDEA, 2), "Tala de madera")
+            }
+        }
+        // El resto, a las piedras.
+        let quedan = j.puestas + j.en_camino() < juego.META
+        if n >= 8 and quedan and tiran < n - 5 {
+            var van = libres
+            for i in obreros {
+                if len(van) >= 6 { break }
+                match j.gente[i].tarea {
+                    Juntar(r): if (if j.recursos[r].tipo == 1 { comida } else { madera }) > 2 and not van.contains(i) {
+                        van.push(i)
+                        if j.recursos[r].tipo == 1 { comida -= 1 } else { madera -= 1 }
+                    }
+                    else: {}
+                }
+            }
+            if len(van) >= juego.MINIMO {
+                var cual = -1
+                var cerca = 1.0e9
+                for k, p in j.piedras {
+                    if p.estado != juego.Estado.EnCantera or len(j.tiran(k)) > 0 { continue }
+                    let d = p.lugar.distance(juego.CIRCULO)
+                    if d < cerca {
+                        cerca = d
+                        cual = k
+                    }
+                }
+                if cual >= 0 {
+                    return self.orden(j, van, juego.Tarea.Tirar(cual), "Transporte de piedras")
+                }
+            }
+        }
+        // Gente nueva.
+        let guerreras = j.cuantos(0, juego.Tipo.Guerrera)
+        if j.edificio(juego.Clase.Campamento) != none and guerreras < 3 + j.oleada and guerreras < 9 and j.crear(juego.Tipo.Guerrera) == "" {
+            self.dice = "Entrenamiento de guerreras"
+            return j
+        }
+        if n + j.en_cola() < 16 and j.crear(juego.Tipo.Obrero) == "" {
+            self.dice = "Entrenamiento de obreros"
+            return j
+        }
+        // Las guerreras cuidan el camino.
+        var ociosas: list[int] = []
+        for i, p in j.gente { if p.bando == 0 and p.viva() and p.tipo == juego.Tipo.Guerrera and p.tarea == juego.Tarea.Nada and p.lugar.distance(geometry.vec2(68, 26)) > 9 { ociosas.push(i) } }
+        if len(ociosas) > 1 {
+            self.elegidos = ociosas
+            self.clic = geometry.vec2(68, 26)
+            j.mandar(ociosas, geometry.vec2(68, 26))
+            self.dice = "Defensa de la ruta"
+        }
+        return j
+    }
+
+    private fn orden(var self, antes: juego.Juego, quienes: list[int], t: juego.Tarea, que: text) -> juego.Juego {
+        var j = antes
+        let p = match t {
+            Juntar(r): j.recursos[r].lugar
+            Tirar(q): j.piedras[q].lugar
+            else: geometry.Vec2()
+        }
+        self.elegidos = quienes
+        self.clic = p
+        self.dice = que
+        j.mandar(quienes, p)
+        return j
+    }
+    private fn levantar(var self, antes: juego.Juego, c: juego.Clase, obreros: list[int], que: text) -> juego.Juego? {
+        var j = antes
+        for p in [geometry.vec2(28, 33), geometry.vec2(7, 38), geometry.vec2(9, 52), geometry.vec2(22, 31), geometry.vec2(38, 47), geometry.vec2(36, 55)] {
+            if not j.cabe(c, p) { continue }
+            let van = obreros.slice(0, min(3, len(obreros)))
+            if j.construir(c, p, van) != "" { return none }
+            self.elegidos = van
+            self.clic = p
+            self.dice = que
+            return j
+        }
+        return none
+    }
+}
+
+pub fn partida(segundos: float, semilla: int = 3) -> juego.Juego {
+    var j = juego.crear(semilla)
+    var r = Robot()
+    var t = 0.0
+    while t < segundos and not j.terminado() {
+        j = r.jugar(j, 1.0 / 30)
+        j.avanzar(1.0 / 30)
+        t += 1.0 / 30
+    }
+    return j
+}

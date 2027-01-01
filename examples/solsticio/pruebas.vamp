@@ -1,0 +1,160 @@
+---
+import geometry, math
+import juego, robot
+---
+
+// Las reglas de «Solsticio», una por una, y partidas enteras jugadas por un robot.
+//
+//   vampire test pruebas.vamp
+
+let DT = 1.0 / 30
+
+fn pasar(antes: juego.Juego, segundos: float) -> juego.Juego {
+    var j = antes
+    for _ in 0..math.round(segundos * 30) { j.avanzar(DT) }
+    return j
+}
+// Con esa cantidad de obreros junto a la cantera.
+fn en_cantera(n: int) -> juego.Juego {
+    var j = juego.crear()
+    j.gente = j.gente.slice(0, min(n, len(j.gente)))
+    while len(j.gente) < n { j.gente.push(j.gente[0]) }
+    for i in 0..n { j.gente[i].lugar = juego.CANTERA + geometry.vec2(-16.0 - float(i % 3) * 1.2, float(i / 3) * 1.2) }
+    return j
+}
+fn todos(j: juego.Juego) -> list[int] {
+    var out: list[int] = []
+    for i, p in j.gente { if p.bando == 0 { out.push(i) } }
+    return out
+}
+
+test "un obrero corta madera, la lleva a la casa y vuelve solo" {
+    var j = juego.crear()
+    let t = j.mas_cerca(juego.ALDEA, 2)
+    let r = match t {
+        Juntar(r): r
+        else: -1
+    }
+    assert r >= 0
+    let habia = j.madera
+    j.mandar([0], j.recursos[r].lugar)
+    j = pasar(j, 45)
+    assert j.madera >= habia + 10
+    assert j.recursos[r].queda < 40
+    assert j.gente[0].tarea != juego.Tarea.Nada
+}
+
+test "las frutas dan comida, y con comida sale otro obrero" {
+    var j = juego.crear()
+    assert j.crear(juego.Tipo.Obrero) == ""
+    assert math.round(j.comida) == 30
+    j = pasar(j, 9)
+    assert j.vivos(0) == 6
+    j.comida = 0
+    assert j.crear(juego.Tipo.Obrero) == "Comida insuficiente"
+}
+
+test "sin espacio no nace nadie, hasta terminar una choza" {
+    var j = juego.crear()
+    j.comida = 900
+    j.madera = 100
+    for _ in 0..3 { assert j.crear(juego.Tipo.Obrero) == "" }
+    assert j.crear(juego.Tipo.Obrero) != ""
+    let p = geometry.vec2(28, 33)
+    assert j.cabe(juego.Clase.Choza, p)
+    assert j.construir(juego.Clase.Choza, p, [0, 1, 2]) == ""
+    assert math.round(j.madera) == 60
+    j = pasar(j, 20)
+    assert j.edificios[1].hecho >= 1 and j.cupo() == 14
+    assert j.crear(juego.Tipo.Obrero) == ""
+}
+
+test "no se construye encima de otra cosa" {
+    let j = juego.crear()
+    assert not j.cabe(juego.Clase.Choza, juego.ALDEA)
+    assert not j.cabe(juego.Clase.Campamento, juego.CIRCULO)
+    assert not j.cabe(juego.Clase.Choza, geometry.vec2(1, 1))
+}
+
+test "dos obreros no mueven una piedra; tres sí, y seis más rápido" {
+    let anda = (n: int) => {
+        var j = en_cantera(n)
+        let p = j.piedras[0].lugar
+        j.mandar(todos(j), p)
+        j = pasar(j, 16)
+        return j.piedras[0].lugar.distance(p)
+    }
+    assert anda(2) == 0
+    let tres = anda(3)
+    let seis = anda(6)
+    assert tres > 1
+    assert seis > tres * 1.3
+}
+
+test "la piedra llega al círculo, se levanta y queda en su lugar" {
+    var j = en_cantera(8)
+    let madera = j.madera
+    j.mandar(todos(j), j.piedras[0].lugar)
+    j = pasar(j, 60)
+    assert j.puestas >= 1
+    assert j.piedras[0].estado == juego.Estado.Puesta
+    assert j.madera < madera
+    // Y siguen con la próxima sin que se lo pidan.
+    assert j.en_camino() + len(j.tiran(1)) + len(j.tiran(5)) > 0
+}
+
+test "las guerreras defienden solas, y necesitan un campamento" {
+    var j = juego.crear()
+    j.comida = 500
+    j.madera = 500
+    assert j.crear(juego.Tipo.Guerrera) != ""
+    j.edificios.push(juego.Edificio(clase: juego.Clase.Campamento, bando: 0, lugar: geometry.vec2(28, 33), vida: 200))
+    assert j.crear(juego.Tipo.Guerrera) == "" and j.crear(juego.Tipo.Guerrera) == ""
+    j = pasar(j, 18)
+    assert j.cuantos(0, juego.Tipo.Guerrera) == 2
+    var malo = j.gente[len(j.gente) - 1]
+    malo.bando = 1
+    malo.vida = 70
+    malo.lugar += geometry.vec2(6, 0)
+    j.gente.push(malo)
+    j = pasar(j, 9)
+    assert j.vivos(1) == 0
+}
+
+test "el mamut se defiende, y al caer deja mucha comida" {
+    var j = juego.crear()
+    for i in 0..5 {
+        j.gente[i].tipo = juego.Tipo.Guerrera
+        j.gente[i].vida = 120
+        j.gente[i].lugar = j.mamuts[0].lugar + geometry.vec2(-8, float(i))
+    }
+    let habia = len(j.recursos)
+    j.mandar([0, 1, 2, 3, 4], j.mamuts[0].lugar)
+    j = pasar(j, 14)
+    assert j.mamuts[0].muerto >= 0
+    assert len(j.recursos) == habia + 1
+    assert j.gente.any((p) => p.vida < 120)
+}
+
+test "si nadie hace nada, amanece y se pierde" {
+    var j = juego.crear()
+    j.tiempo = juego.NOCHE - 1
+    j = pasar(j, 2)
+    assert j.perdio >= 0 and j.por_que != ""
+}
+
+test "la otra tribu roba las piedras que nadie cuida" {
+    var j = juego.crear()
+    for i in 0..5 { j.gente[i].lugar = geometry.vec2(6, 50) }
+    j.tiempo = 99
+    j = pasar(j, 75)
+    assert j.robadas > 0 or j.piedras.any((p) => p.bando == 1)
+}
+
+test "un robot completa el círculo antes del alba, en tres mapas distintos" {
+    for semilla in [3, 4, 5] {
+        let j = robot.partida(540, semilla)
+        assert j.gano >= 0
+        assert j.tiempo > 180
+    }
+}

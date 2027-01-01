@@ -40,6 +40,10 @@ No project to configure, no classes to inherit, no semicolons. It reads top to b
 
 ## In 3D too
 
+<img src="docs/img/solsticio.jpg" alt="The finished stone circle at dawn, with the tribe around it" width="100%">
+
+**Solstice.** Real-time strategy set in the Stone Age: economy, building, combat and megalith hauling. 2,400 lines. [Read the code →](examples/solsticio)
+
 <img src="docs/img/cripta.gif" alt="A knight fights the Bone King in a crypt lit by blue torches" width="100%">
 
 **The Last Crypt.** Combo combat, enemies that think, physics, lights and shadows. The same language, 1,500 lines. [Read the code →](examples/cripta)

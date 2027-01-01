@@ -37,7 +37,7 @@ def hace(n):
         parche(470,900,585,915,*ropa); falda=dict(obrero=(1000,700,120,130),guerrera=(1010,705,110,125),rival=(1010,712,120,125))[n]; parche(900,1200,540,960,*falda); mechones(*cab,pelo)
     a=np.concatenate([f,e],1); im=Image.fromarray((a*255).clip(0,255).astype(np.uint8)).resize((2048,1365),Image.LANCZOS)
     # El dibujo ya trae sombras: se aclaran para que mande la luz del juego.
-    x=np.asarray(im).astype(np.float32)/255; l=x.mean(2); s=nd.gaussian_filter(l,40); x=x*(1+.35*((.36/np.maximum(s,.12)).clip(.7,1.5)-1))[...,None]; x=x.clip(0,1)**.60; x=x.mean(2,keepdims=True)+(x-x.mean(2,keepdims=True))*1.35; im=Image.fromarray((x*255).clip(0,255).astype(np.uint8)); im.save(D+f'sal/{n}.jpg',quality=92)
+    x=np.asarray(im).astype(np.float32)/255; l=x.mean(2); s=nd.gaussian_filter(l,40); x=x*(1+.35*((.36/np.maximum(s,.12)).clip(.7,1.5)-1))[...,None]; x=x.clip(0,1)**.80; x=x.mean(2,keepdims=True)+(x-x.mean(2,keepdims=True))*1.25; im=Image.fromarray((x*255).clip(0,255).astype(np.uint8)); im.save(D+f'sal/{n}.jpg',quality=92)
     g=nd.gaussian_filter(l,1.0); gy,gx=np.gradient(g); k=5; N=np.dstack([-gx*k,gy*k,np.ones_like(g)]); N/=np.linalg.norm(N,axis=2,keepdims=True); Image.fromarray(((N*.5+.5)*255).astype(np.uint8)).save(D+f'sal/{n}_relieve.jpg',quality=88)
     cx=750
     def filas(y0,y1,x0,x1): return [(y,)+(corridas(m,'f',y,x0,x1) or (0,0)) for y in range(y0,y1)]

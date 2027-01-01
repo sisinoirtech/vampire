@@ -1,0 +1,964 @@
+---
+use files
+import audio, camera3d, color, drawing, font, geometry, image, input, math, mesh, model3d, particles3d, post, random, render3d, window
+import juego, mundo
+---
+
+// Lo que se ve y se oye, y lo que se toca: la cámara, la luz de cada hora, los efectos y
+// toda la interfaz. Las reglas están en `juego.vamp`.
+
+pub let W = 1920.0
+pub let H = 1080.0
+let CREMA = window.Color(r: 244, g: 232, b: 208)
+let TENUE = window.Color(r: 196, g: 180, b: 152)
+let ORO = window.Color(r: 246, g: 196, b: 98)
+let ROJO = window.Color(r: 224, g: 78, b: 58)
+let VERDE = window.Color(r: 134, g: 190, b: 84)
+
+// Lo que pidió el jugador en este cuadro.
+pub enum Pedido {
+    Nada
+    Crear(t: juego.Tipo)
+    Poner(c: juego.Clase)
+    Mirar(p: geometry.Vec2)
+}
+
+// Cómo se ve alguien entre un paso del juego y otro: se mueve suave, gira de a poco, y
+// una animación se funde con la siguiente.
+struct Actor {
+    anima: model3d.Animator
+    lugar: geometry.Vec2
+    mira: float
+    gesto: juego.Gesto = juego.Gesto.Quieto
+    nuevo: bool = true
+}
+
+struct Cartel {
+    lugar: geometry.Vec2
+    que: text
+    icono: text
+    color: window.Color
+    vida: float
+}
+struct Boton {
+    nombre: text
+    tecla: text
+    icono: text
+    comida: int
+    madera: int
+    ayuda: text
+    pedido: Pedido
+}
+
+fn tinte(r: int, g: int, b: int, a: int) -> window.Color { return window.Color(r: r, g: g, b: b, a: a) }
+
+pub struct Escena {
+    w: window.Window
+    m: mundo.Mundo
+    cine: post.Chain
+    vista: render3d.Camera
+    // Dónde mira la cámara, qué tan lejos está y cuánto baja la vista.
+    foco: geometry.Vec2 = geometry.vec2(26, 42)
+    foco_meta: geometry.Vec2 = geometry.vec2(26, 42)
+    lejos: float = 60
+    lejos_meta: float = 60
+    baja: float = 0.80
+    giro: float = 0
+    // A qué altura del suelo apunta.
+    apunta: float = 0.6
+    private sacude: camera3d.Shake = camera3d.Shake()
+    private base: render3d.Frame
+    private quedaban: int = -1
+    dibujos: dict[text, window.Image]
+    letra: font.Font
+    sonidos: dict[text, audio.Sound]
+    private humo: particles3d.Emitter
+    private fuego: particles3d.Emitter
+    private polvo: particles3d.Emitter
+    private chispas: particles3d.Emitter
+    private punto: render3d.Model
+    private dia: render3d.Material
+    private luz: render3d.Material
+    private carteles: list[Cartel] = []
+    private actores: list[Actor] = []
+    private bestias: list[Actor] = []
+    private rocas: list[(geometry.Vec2, float)] = []
+    elegidos: list[int] = []
+    // El rectángulo que se arrastra para elegir.
+    desde: geometry.Vec2? = none
+    // Qué edificio se está por poner.
+    pone: juego.Clase? = none
+    tiempo: float = 0
+    private marca: (geometry.Vec2, float, window.Color) = (geometry.Vec2(), 9, window.WHITE)
+    private aviso: (text, float, window.Color) = ("", 9, window.WHITE)
+    private alarma: (geometry.Vec2, float) = (geometry.Vec2(), 99)
+    private rueda: audio.Voice? = none
+    private dado: random.Random = random.from_seed(3)
+    private hizo: dict[text, bool] = []
+    // Calidad de la imagen: baja sola si el equipo no alcanza. 2 es todo.
+    fina: int = 2
+    private lento: float = 0
+    // Para la demostración: dónde está el cursor de mentira.
+    cursor: geometry.Vec2? = none
+    letra_chica: text = ""
+
+    fn oir(var self, cual: text, fuerza: float = 0.5, donde: geometry.Vec2? = none) {
+        var k = fuerza
+        var lado = 0.0
+        if let p = donde {
+            let d = p.distance(self.foco)
+            k *= 1.0 - math.smoothstep(14, 46, d)
+            lado = math.clamp((p.x - self.foco.x) / 30, -0.8, 0.8)
+        }
+        if k > 0.02 { if let s = self.sonidos[cual] { s.play_with(audio.Playback(volume: k, pitch: 0.94 + self.dado.float() * 0.12, pan: lado)) } }
+    }
+    fn avisar(var self, que: text, c: window.Color = CREMA) { self.aviso = (que, 0, c) }
+    fn marcar(var self, p: geometry.Vec2, c: window.Color) { self.marca = (p, 0, c) }
+    fn aprendio(var self, que: text) { self.hizo[que] = true }
+    fn sabe(self, que: text) -> bool { return self.hizo[que] ?? false }
+
+    fn empezar(var self, j: juego.Juego) {
+        self.base = self.m.quieto(j)
+        self.quedaban = -1
+        self.elegidos = []
+        self.carteles = []
+        self.actores = []
+        self.bestias = []
+        self.rocas = []
+        self.pone = none
+        self.desde = none
+    }
+
+    private fn animar(var self, j: juego.Juego, dt: float) {
+        while len(self.actores) < len(j.gente) {
+            let p = j.gente[len(self.actores)]
+            let t = self.m.tropas[if p.bando == 1 { 2 } elif p.tipo == juego.Tipo.Guerrera { 1 } else { 0 }]
+            self.actores.push(Actor(anima: model3d.Animator(model: t.modelo), lugar: p.lugar, mira: p.mira))
+        }
+        for i, p in j.gente {
+            let antes = self.actores[i].lugar
+            self.actores[i].lugar = if antes.distance(p.lugar) > 4 { p.lugar } else { antes.lerp(p.lugar, 1.0 - math.exp(-14 * dt)) }
+            self.actores[i].mira = math.lerp_angle(self.actores[i].mira, p.mira, 1.0 - math.exp(-9 * dt))
+            let va = self.actores[i].lugar.distance(antes) / max(dt, 0.001)
+            // Quien camina muy rápido, trota.
+            var g = p.gesto
+            if g == juego.Gesto.Camina and va > 3.9 { g = juego.Gesto.Corre }
+            if g != self.actores[i].gesto or self.actores[i].nuevo {
+                let (clip, funde) = match g {
+                    Quieto: ("quieto", 0.3)
+                    Camina: ("camina", 0.22)
+                    Corre: ("corre", 0.18)
+                    Carga: ("carga", 0.25)
+                    Tira: ("tira", 0.35)
+                    Golpea: ("golpea", 0.2)
+                    Ataca: (if p.tipo == juego.Tipo.Guerrera { "lanza" } else { "golpea" }, 0.14)
+                    Cae: ("cae", 0.1)
+                    Festeja: ("vitorea", 0.3)
+                }
+                if g == juego.Gesto.Cae { self.actores[i].anima.play_once(clip, funde) } else { self.actores[i].anima.play(clip, if self.actores[i].nuevo { 0 } else { funde }) }
+                // Cada uno a su ritmo: nadie marcha igual que el de al lado.
+                if self.actores[i].nuevo or g == juego.Gesto.Quieto or g == juego.Gesto.Festeja or g == juego.Gesto.Tira { self.actores[i].anima.time = math.wrap(float(i) * 0.731, 0, 1) }
+                self.actores[i].gesto = g
+                self.actores[i].nuevo = false
+            }
+            // Los pies avanzan con la distancia: metros que cubre un ciclo de cada paso.
+            self.actores[i].anima.speed = match g {
+                Camina: math.clamp(va / 2.15, 0.3, 2)
+                Carga: math.clamp(va / 2.15, 0.3, 2)
+                Corre: math.clamp(va / 4.6, 0.5, 1.6)
+                Tira: if va < 0.1 { 0.16 } else { math.clamp(va / 1.35, 0.35, 1.9) }
+                else: 0.94 + 0.12 * math.wrap(float(i) * 0.37, 0, 1)
+            }
+            self.actores[i].anima.update(dt)
+        }
+        for i, p in j.piedras {
+            let gira = math.atan2(p.rumbo.x, p.rumbo.y)
+            if i >= len(self.rocas) { self.rocas.push((p.lugar, gira)) } else {
+                let (l, g) = self.rocas[i]
+                self.rocas[i] = (l.lerp(p.lugar, 1.0 - math.exp(-14 * dt)), math.lerp_angle(g, gira, 1.0 - math.exp(-9 * dt)))
+            }
+        }
+        while len(self.bestias) < len(j.mamuts) { self.bestias.push(Actor(anima: model3d.Animator(model: self.m.mamut.modelo), lugar: j.mamuts[len(self.bestias)].lugar, mira: j.mamuts[len(self.bestias)].mira)) }
+        for i, m in j.mamuts {
+            let antes = self.bestias[i].lugar
+            self.bestias[i].lugar = antes.lerp(m.lugar, 1.0 - math.exp(-8 * dt))
+            self.bestias[i].mira = math.lerp_angle(self.bestias[i].mira, m.mira, 1.0 - math.exp(-4 * dt))
+            let va = self.bestias[i].lugar.distance(antes) / max(dt, 0.001)
+            let g = if m.muerto >= 0 { juego.Gesto.Cae } elif m.embiste > 0.35 { juego.Gesto.Ataca } elif m.camina { juego.Gesto.Camina } else { juego.Gesto.Quieto }
+            if g != self.bestias[i].gesto or self.bestias[i].nuevo {
+                match g {
+                    Cae: self.bestias[i].anima.play_once("cae", 0.2)
+                    Ataca: self.bestias[i].anima.play("embiste", 0.18)
+                    Camina: self.bestias[i].anima.play("camina", 0.5)
+                    else: self.bestias[i].anima.play("quieto", 0.6)
+                }
+                self.bestias[i].gesto = g
+                self.bestias[i].nuevo = false
+            }
+            self.bestias[i].anima.speed = if g == juego.Gesto.Camina { math.clamp(va / 1.7, 0.35, 2.4) } else { 1 }
+            self.bestias[i].anima.update(dt)
+        }
+    }
+
+    // ---- Lugares ----
+
+    fn en_pantalla(self, p: geometry.Vec2, alto: float = 0) -> geometry.Vec2 { return self.vista.to_screen(self.m.en(p) + mundo.v3(0, alto, 0), geometry.vec2(W, H)) ?? geometry.vec2(-999, -999) }
+    fn en_mapa(self, p: geometry.Vec2) -> geometry.Vec2 {
+        let r = self.vista.ray(p, geometry.vec2(W, H))
+        let t = if abs(r.direction.y) > 0.001 { -r.origin.y / r.direction.y } else { 0.0 }
+        return geometry.vec2(r.origin.x + r.direction.x * t, r.origin.z + r.direction.z * t)
+    }
+
+    fn mover_camara(var self, dt: float) {
+        self.foco_meta = geometry.vec2(math.clamp(self.foco_meta.x, 8, float(juego.ANCHO) - 8), math.clamp(self.foco_meta.y, 8, float(juego.ALTO) - 4))
+        self.foco = self.foco.lerp(self.foco_meta, 1.0 - math.exp(-9 * dt))
+        self.lejos = math.damp(self.lejos, self.lejos_meta, 8, dt)
+        // De cerca la vista baja un poco: se ven las caras y el horizonte.
+        self.colocar(0.68 + math.smoothstep(30, 70, self.lejos) * 0.16, 0, dt)
+    }
+    fn colocar(var self, baja: float, giro: float, dt: float) {
+        self.baja = baja
+        self.giro = giro
+        let c = render3d.Camera(target: mundo.v3(self.foco.x, self.apunta, self.foco.y), angle: 0.5, near: if giro != 0 { 13 } else { 1 }, far: 420).orbit(giro, baja, self.lejos * 0.78)
+        let q = self.sacude.apply(camera3d.View(eye: c.at, target: c.target, up: c.up, angle: c.angle), dt)
+        self.vista = c
+        self.vista.at = q.eye
+        self.vista.target = q.target
+    }
+
+    // ---- Lo que pasa ----
+
+    fn contar(var self, j: juego.Juego) {
+        for a in j.avisos {
+            match a {
+                Entrega(p, t, n): {
+                    self.carteles.push(Cartel(lugar: p, que: "+{n}", icono: if t == 1 { "comida" } else { "madera" }, color: CREMA, vida: 1.3))
+                    self.oir("entrega", 0.22, p)
+                }
+                Golpe(p): {
+                    self.oir("golpe{1 + self.dado.int(0, 1)}", 0.4, p)
+                    self.chispas.at = self.m.en(p) + mundo.v3(0, 1.3, 0)
+                    self.chispas.burst(7)
+                }
+                Corta(p): {
+                    self.oir("hacha{1 + self.dado.int(0, 2)}", 0.3, p)
+                    self.polvo.at = self.m.en(p) + mundo.v3(0, 0.8, 0)
+                    self.polvo.burst(2)
+                }
+                Cae(p, b): {
+                    self.oir("cae", 0.5, p)
+                    self.polvo.at = self.m.en(p)
+                    self.polvo.burst(10)
+                    if b == 0 { self.alarma = (p, 0) }
+                }
+                Nace(p): {
+                    self.oir("nace", 0.35, p)
+                    self.marca = (p, 0, VERDE)
+                }
+                Construido(p): {
+                    self.oir("construido", 0.6)
+                    self.polvo.at = self.m.en(p)
+                    self.polvo.burst(40)
+                    self.avisar("Edificio terminado", VERDE)
+                }
+                Sale(p): {
+                    self.oir("orden", 0.5, p)
+                    self.avisar("Piedra en camino", ORO)
+                    self.aprendio("piedra")
+                }
+                Puesta(p, n): {
+                    self.oir("puesta", 0.9)
+                    self.sacude.hit(0.5)
+                    self.polvo.at = self.m.en(juego.CIRCULO)
+                    self.polvo.burst(60)
+                    self.avisar(if n == juego.META { "Círculo completo" } elif n % 3 == 0 { "Trilito {n / 3} completo" } else { "Piedra {n} de {juego.META}" }, ORO)
+                }
+                Robo(p): {
+                    self.oir("ataque", 0.5)
+                    self.alarma = (p, 0)
+                    self.avisar("Piedra robada", ROJO)
+                }
+                Ataque(p): {
+                    self.oir("ataque", 0.7)
+                    self.alarma = (p, 0)
+                    self.avisar("Ataque del clan rival", ROJO)
+                }
+                Gana: self.oir("gana", 0.9)
+                Pierde: self.oir("pierde", 0.9)
+            }
+        }
+    }
+
+    // Si va a menos de 40 cuadros por un rato, deja los efectos más caros.
+    fn cuidar(var self, dt: float) {
+        self.lento = if dt > 1.0 / 40 { self.lento + dt } else { max(self.lento - dt * 2, 0.0) }
+        if self.lento > 2.5 and self.fina > 0 {
+            self.fina -= 1
+            self.lento = 0
+        }
+    }
+
+    fn actualizar(var self, j: juego.Juego, dt: float) {
+        self.tiempo += dt
+        self.elegidos = self.elegidos.filter((i) => j.gente[i].viva())
+        self.animar(j, dt)
+        var q = 0
+        for r in j.recursos { if r.queda > 0 { q += 1 } }
+        if q != self.quedaban {
+            self.quedaban = q
+            self.base = self.m.quieto(j)
+        }
+        // Polvo donde ruedan las piedras.
+        var va = 0.0
+        for p in j.piedras {
+            if p.estado == juego.Estado.EnCamino and p.fuerza > 0 {
+                let cerca = 1.0 - math.smoothstep(12, 40, p.lugar.distance(self.foco))
+                va = max(va, cerca)
+                if self.dado.float() < dt * 30 {
+                    self.polvo.at = self.m.en(p.lugar) + mundo.v3(self.dado.float() * 2 - 1, 0.1, self.dado.float() * 3 - 1.5)
+                    self.polvo.burst(1)
+                }
+            }
+        }
+        if let v = self.rueda { v.set_volume(va * 0.5) } elif va > 0 { if let s = self.sonidos["rueda"] { self.rueda = s.loop(va * 0.5) } }
+        for p in fogatas(j) {
+            if p.distance(self.foco) > 60 { continue }
+            if self.dado.float() < dt * 7 {
+                self.humo.at = self.m.en(p) + mundo.v3(0, 1.4, 0)
+                self.humo.burst(1)
+            }
+            if self.dado.float() < dt * 80 {
+                self.fuego.at = self.m.en(p) + mundo.v3(0, 0.45, 0)
+                self.fuego.burst(1)
+            }
+        }
+        // El humo sale también por el techo de la casa.
+        if self.dado.float() < dt * 5 {
+            self.humo.at = self.m.en(juego.ALDEA) + mundo.v3(0, 7, 0)
+            self.humo.burst(1)
+        }
+        self.humo.update(dt)
+        self.fuego.update(dt)
+        self.polvo.update(dt)
+        self.chispas.update(dt)
+        for i in 0..len(self.carteles) { self.carteles[i].vida -= dt }
+        self.carteles = self.carteles.filter((c) => c.vida > 0)
+        let (mp, mt, mc) = self.marca
+        self.marca = (mp, mt + dt, mc)
+        let (aq, at, ac) = self.aviso
+        self.aviso = (aq, at + dt, ac)
+        let (lp, lt) = self.alarma
+        self.alarma = (lp, lt + dt)
+    }
+
+    // ---- La luz ----
+
+    // De la tarde a la noche, y de la noche al alba.
+    fn cielo(self, hora: float) -> render3d.World {
+        let claves = [
+            //  hora  sol x    y      z     color               fuerza ambiente           suelo
+            (0.0, mundo.v3(0.62, -0.62, -0.34), mundo.v3(255, 228, 190), 1.75, mundo.v3(122, 138, 166), mundo.v3(104, 92, 70), 0.0016),
+            (0.3, mundo.v3(0.74, -0.44, -0.3), mundo.v3(255, 210, 156), 1.7, mundo.v3(116, 122, 152), mundo.v3(106, 86, 64), 0.002),
+            (0.46, mundo.v3(0.88, -0.25, -0.22), mundo.v3(255, 172, 112), 1.45, mundo.v3(122, 110, 146), mundo.v3(92, 72, 64), 0.002),
+            (0.6, mundo.v3(-0.3, -0.72, -0.5), mundo.v3(128, 158, 232), 0.85, mundo.v3(86, 100, 148), mundo.v3(52, 56, 74), 0.003),
+            (0.84, mundo.v3(-0.5, -0.62, -0.5), mundo.v3(128, 158, 232), 0.85, mundo.v3(88, 100, 148), mundo.v3(54, 56, 74), 0.0035),
+            (0.93, mundo.v3(-0.8, -0.3, 0.12), mundo.v3(255, 150, 104), 0.95, mundo.v3(112, 100, 140), mundo.v3(78, 62, 62), 0.0045),
+            (1.0, mundo.v3(-0.86, -0.24, 0.3), mundo.v3(255, 186, 112), 1.9, mundo.v3(138, 122, 146), mundo.v3(104, 82, 64), 0.0045),
+        ]
+        var i = 0
+        while i < len(claves) - 2 and claves[i + 1].0 < hora { i += 1 }
+        let (h0, s0, c0, p0, a0, g0, n0) = claves[i]
+        let (h1, s1, c1, p1, a1, g1, n1) = claves[i + 1]
+        let t = math.smoothstep(h0, h1, hora)
+        // Entre el sol y la luna la luz se apaga un momento, para que no salte la sombra.
+        let cruza = h0 == 0.46
+        let sol = if cruza { if t < 0.5 { s0 } else { s1 } } else { s0.lerp(s1, t) }
+        let fuerza = if cruza { (if t < 0.5 { p0 } else { p1 }) * abs(t * 2 - 1) } else { p0 + (p1 - p0) * t }
+        let c = (v: geometry.Vec3) => window.rgb(math.round(v.x), math.round(v.y), math.round(v.z))
+        let tono = if cruza { if t < 0.5 { c0 } else { c1 } } else { c0.lerp(c1, t) }
+        let amb = a0.lerp(a1, t)
+        return render3d.World(sun: sol.normalized(), sun_color: c(tono), sun_power: fuerza, ambient: c(amb), ground: c(g0.lerp(g1, t)), sky: false, fog: c(amb * 0.95 + tono * 0.12), fog_density: n0 + (n1 - n0) * t, shadow_distance: 130, shadow_softness: 1.3)
+    }
+    private fn noche(self, hora: float) -> float { return math.smoothstep(0.4, 0.58, hora) * (1.0 - math.smoothstep(0.92, 1, hora)) }
+
+    // ---- El mundo ----
+
+    private fn persona(self, f: render3d.Frame, j: juego.Juego, i: int) -> render3d.Frame {
+        var q = f
+        let p = j.gente[i]
+        let t = self.m.tropas[if p.bando == 1 { 2 } elif p.tipo == juego.Tipo.Guerrera { 1 } else { 0 }]
+        if p.muerta > 12 or i >= len(self.actores) { return q }
+        let a = self.actores[i]
+        var lugar = self.m.pone(a.lugar, a.mira, 1.3)
+        lugar.position.y -= math.smoothstep(8, 12, p.muerta) * 0.8
+        let pose = a.anima.pose()
+        for d in t.modelo.drawings(lugar, pose) {
+            var mat = d.material
+            mat.normal_map = t.relieve
+            mat.bump = 0.45
+            q.draw_posed(d.model, d.at, mat, d.pose)
+        }
+        // Lo que lleva en las manos.
+        let sitios = t.modelo.places(lugar, pose)
+        let de = (n: text) => if let k = t.modelo.node(n) { sitios[k].point(geometry.Vec3()) } else { lugar.position }
+        let frente = mundo.v3(math.sin(a.mira), 0, math.cos(a.mira))
+        let armar = (lugar: geometry.Vec3, hacia: geometry.Vec3) => geometry.Transform3D(position: lugar, rotation: geometry.look_rotation(hacia, mundo.ARRIBA), scale: mundo.v3(1.25, 1.25, 1.25))
+        let mano = de("mano_d")
+        if p.tipo == juego.Tipo.Guerrera and p.gesto != juego.Gesto.Cae {
+            let apunta = if p.gesto == juego.Gesto.Ataca { frente + mundo.v3(0, -0.08, 0) } else { mundo.ARRIBA + frente * 0.25 }
+            q.draw(self.m.lanza, armar(mano, apunta), self.m.liso)
+        } elif p.gesto == juego.Gesto.Golpea or p.gesto == juego.Gesto.Ataca { q.draw(self.m.hacha, armar(mano, (mano - de("ante_d")).normalized() + frente * 0.3), self.m.liso) }
+        let junta = match p.tarea {
+            Juntar(r): true
+            else: false
+        }
+        if junta and p.cuanto > 2 and p.gesto != juego.Gesto.Golpea and p.lleva > 0 { q.draw(if p.lleva == 2 { self.m.atado } else { self.m.canasto }, geometry.Transform3D(position: de("cabeza") + mundo.v3(0, 0.34, 0), rotation: geometry.from_axis(mundo.ARRIBA, a.mira), scale: mundo.v3(1.5, 1.5, 1.5)), self.m.liso) }
+        return q
+    }
+
+    private fn piedras(self, f: render3d.Frame, j: juego.Juego) -> render3d.Frame {
+        var q = f
+        for i in 0..juego.META {
+            let (p, g, arriba) = juego.sitio(i)
+            if not arriba { q.draw(self.m.hoyo, geometry.Transform3D(position: self.m.en(p), rotation: geometry.from_axis(mundo.ARRIBA, g)), self.m.cavada) }
+        }
+        for i, p in j.piedras {
+            if i >= len(self.rocas) { continue }
+            let (lugar, giro) = self.rocas[i]
+            let pie = self.m.pies[i % 5]
+            let en = self.m.en(lugar)
+            let echada = (alto: float) => geometry.Transform3D(position: en + mundo.v3(0, alto, 0), rotation: geometry.from_axis(mundo.ARRIBA, giro) * geometry.from_axis(mundo.v3(1, 0, 0), math.PI / 2)) * geometry.Transform3D(position: mundo.v3(0, -2, 0))
+            match p.estado {
+                EnCantera: q.draw(pie, echada(0.5), self.m.roca)
+                Robada: q.draw(pie, echada(0.5), self.m.roca)
+                EnCamino: {
+                    q.draw(pie, echada(0.84), self.m.roca)
+                    let t = geometry.Transform3D(position: en, rotation: geometry.from_axis(mundo.ARRIBA, giro))
+                    q.draw(self.m.troncos, t, self.m.madera)
+                    let n = len(j.tiran(i))
+                    if n > 0 { q.draw(self.m.cuerdas, geometry.Transform3D(position: t.point(mundo.v3(0, 0, 2)), rotation: t.rotation, scale: mundo.v3(1.3, 1, 3.4 + float((n - 1) / 2) * 1.35)), self.m.liso) }
+                }
+                else: {
+                    // Se levanta de a poco hasta su lugar.
+                    let (donde, g, arriba) = juego.sitio(p.parte)
+                    let k = if p.estado == juego.Estado.Puesta { 1.0 } else { math.smoothstep(0, 4.6, p.t) }
+                    let s = self.m.en(donde)
+                    if arriba {
+                        q.draw(self.m.dinteles[p.parte / 3], geometry.Transform3D(position: s + mundo.v3(0, 0.6 + 4.14 * k, (1.0 - k) * 2.4), rotation: geometry.from_axis(mundo.ARRIBA, g)), self.m.roca)
+                    } else { q.draw(pie, geometry.Transform3D(position: s, rotation: geometry.from_axis(mundo.ARRIBA, g) * geometry.from_axis(mundo.v3(1, 0, 0), (1.0 - k) * 1.35), scale: mundo.v3(1.1, 1.12, 1.1)), self.m.roca) }
+                }
+            }
+        }
+        return q
+    }
+
+    private fn edificio(self, f: render3d.Frame, e: juego.Edificio, fantasma: float = 0) -> render3d.Frame {
+        var q = f
+        let k = if e.hecho >= 1 { 1.0 } else { 0.12 + 0.88 * e.hecho }
+        let escala = match e.clase {
+            Casa: 1.0
+            Choza: 0.5
+            Campamento: 1.15
+        }
+        var t = self.m.pone(e.lugar, 0, escala)
+        t.scale.y = escala * k
+        let modelo = if e.clase == juego.Clase.Campamento { self.m.campamento } else { self.m.casa }
+        for d in modelo.drawings(t, modelo.rest()) {
+            let grande = modelo.pieces.any((p) => p.model.id == d.model.id and len(p.mesh.points) > 1000)
+            if not grande and e.clase == juego.Clase.Choza { continue }
+            var mat = if e.clase == juego.Clase.Campamento { self.m.cuero } elif grande { self.m.casa_entera } else { self.m.casa_recorte }
+            if fantasma != 0 {
+                mat.color = if fantasma > 0 { tinte(150, 255, 150, 150) } else { tinte(255, 110, 90, 150) }
+                mat.transparent = true
+                mat.casts_shadow = false
+            }
+            q.draw_posed(d.model, d.at, mat, d.pose)
+        }
+        return q
+    }
+
+    private fn aro(self, f: render3d.Frame, p: geometry.Vec2, r: float, c: window.Color, fuerza: float = 1) -> render3d.Frame {
+        var q = f
+        q.draw(self.m.aro, geometry.Transform3D(position: self.m.en(p) + mundo.v3(0, 0.12, 0), scale: mundo.v3(r, 0.5, r)), render3d.Material(color: c, unlit: true, additive: fuerza, casts_shadow: false))
+        return q
+    }
+
+    fn pintar(var self, j: juego.Juego, hora: float, limpio: bool = false) -> none or Error {
+        var f = self.base
+        f.camera = self.vista
+        f.world = self.cielo(hora)
+        f.time = self.tiempo
+        let noche = self.noche(hora)
+
+        for e in j.edificios { f = self.edificio(f, e) }
+        f = self.piedras(f, j)
+        for i in 0..len(j.gente) { f = self.persona(f, j, i) }
+        for i, k in j.mamuts {
+            if k.muerto > 3 or i >= len(self.bestias) { continue }
+            let a = self.bestias[i]
+            for d in self.m.mamut.modelo.drawings(self.m.pone(a.lugar, a.mira, 1.15), a.anima.pose()) {
+                var mat = d.material
+                mat.normal_map = self.m.mamut.relieve
+                f.draw_posed(d.model, d.at, mat, d.pose)
+            }
+        }
+        // Fuego: alumbra más cuando cae la noche.
+        for i, p in fogatas(j) {
+            f.draw(self.m.fogata, self.m.pone(p, float(i), 1.1), self.m.liso)
+            let tiembla = 1.0 + 0.12 * math.sin(self.tiempo * 13 + float(i) * 2) + 0.07 * math.sin(self.tiempo * 23)
+            f.light(render3d.Light(at: self.m.en(p) + mundo.v3(0, 1.5, 0), color: window.rgb(255, 150, 70), power: (3.0 + noche * 11) * tiembla, radius: 10 + noche * 7, shadows: i < 2 and noche > 0.3))
+        }
+        if let c = self.pone { if let m = self.puntero() {
+            let p = self.en_mapa(m)
+            f = self.edificio(f, juego.Edificio(clase: c, bando: 0, lugar: p, vida: 1), if j.cabe(c, p) { 1 } else { -1 })
+        } }
+        if not limpio {
+            for i in self.elegidos { if i < len(self.actores) { f = self.aro(f, self.actores[i].lugar, 0.72, tinte(255, 226, 150, 255), 1.1) } }
+            for i, p in j.gente { if p.bando == 1 and p.viva() and i < len(self.actores) { f = self.aro(f, self.actores[i].lugar, 0.66, tinte(230, 50, 36, 255), 0.9) } }
+            let (p, t, c) = self.marca
+            if t < 0.7 { f = self.aro(f, p, 0.4 + t * 2.2, c, 1.6 * (1.0 - t / 0.7)) }
+            // Las piedras que se pueden mover laten.
+            if not self.sabe("piedra") and j.vivos(0) > 0 { for q in j.piedras { if q.estado == juego.Estado.EnCantera { f = self.aro(f, q.lugar, 2.5 + 0.2 * math.sin(self.tiempo * 4), tinte(255, 210, 110, 255), 0.35 + 0.3 * math.sin(self.tiempo * 4)) } } }
+        }
+        f.draw_many(self.punto, self.polvo.copies(self.vista), self.dia)
+        f.draw_many(self.punto, self.humo.copies(self.vista), self.dia)
+        f.draw_many(self.punto, self.fuego.copies(self.vista), self.luz)
+        f.draw_many(self.punto, self.chispas.copies(self.vista), self.luz)
+
+        // El revelado: cada hora tiene su color.
+        let calor = math.smoothstep(0.25, 0.46, hora) * (1.0 - math.smoothstep(0.46, 0.56, hora)) + math.smoothstep(0.9, 1, hora)
+        self.cine.steps = [
+            post.Step.Occlusion(0.9, 1.25),
+            post.Step.LightShafts(0.0009 + calor * (if limpio { 0.0022 } else { 0.0006 }), 130),
+            post.Step.Bloom(0.4 + calor * 0.35 + noche * 0.3, 1.0, 46),
+            post.Step.Tonemap(post.Curve.Film, 1.02 + noche * 0.34),
+            post.Step.Grade(0.01, 1.07, 1.02 - noche * 0.08, if noche > 0.5 { window.rgb(236, 242, 255) } else { window.rgb(255, 251 - math.round(calor * 6), 243 - math.round(calor * 16)) }),
+            post.Step.Smooth,
+            post.Step.Sharpen(0.3),
+            post.Step.Vignette(0.38),
+            post.Step.Grain(0.025),
+        ]
+        if limpio { self.cine.steps.insert(1, post.Step.Focus(self.lejos * 0.78, self.lejos * 0.45, 3.2)) }
+        if self.fina < 2 { self.cine.steps = self.cine.steps.filter((s) => match s {
+            LightShafts(a, b): false
+            Focus(a, b, c): false
+            Occlusion(a, b): self.fina > 0
+            else: true
+        }) }
+        try self.cine.show(self.w, f)
+    }
+
+    // ---- La interfaz ----
+
+    fn puntero(self) -> geometry.Vec2? { return self.cursor ?? self.w.mouse() }
+
+    fn escribir(self, que: text, x: float, y: float, alto: float, c: window.Color = CREMA, lugar: float = 0) {
+        let q = x - self.letra.sized(alto).width(que) * lugar
+        self.letra.draw_sized(self.w, geometry.vec2(q + 1.5, y + 2), que, alto, tinte(0, 0, 0, c.a * 3 / 4))
+        self.letra.draw_sized(self.w, geometry.vec2(q, y), que, alto, c)
+    }
+    // Una sombra que se deshace hacia los lados: se lee sin tapar lo que hay detrás.
+    private fn velo(self, x: float, y: float, ancho: float, alto: float, a: int = 190) {
+        let c = tinte(16, 11, 8, a)
+        let n = tinte(16, 11, 8, 0)
+        let e = (px: float, py: float, q: window.Color) => window.Corner(at: geometry.vec2(px, py), uv: geometry.Vec2(), color: q)
+        let b = min(alto * 1.5, ancho * 0.3)
+        self.w.mesh(none, [e(x, y, n), e(x + b, y, c), e(x + ancho - b, y, c), e(x + ancho, y, n), e(x, y + alto, n), e(x + b, y + alto, c), e(x + ancho - b, y + alto, c), e(x + ancho, y + alto, n)], [0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6])
+    }
+    private fn panel(self, r: geometry.Rect, a: int = 255) { if let d = self.dibujos["panel"] { self.w.nine_patch(d, r, 26, 1, window.WHITE.fade(a)) } }
+    private fn dibujo(self, cual: text, r: geometry.Rect, c: window.Color = window.WHITE) {
+        if let d = self.dibujos[cual] {
+            let k = min(r.width / float(d.width), r.height / float(d.height))
+            self.w.image_part(d, window.Part(x: 0, y: 0, width: float(d.width), height: float(d.height)), r.center(), window.Look(scale: k, color: c, pivot: geometry.vec2(0.5, 0.5)))
+        }
+    }
+    private fn barra(self, r: geometry.Rect, k: float, c: window.Color) {
+        self.w.rect(r.x - 2, r.y - 2, r.width + 4, r.height + 4, tinte(14, 10, 8, 220))
+        self.w.rect(r.x, r.y, r.width * math.clamp(k, 0, 1), r.height, c)
+        self.w.rect(r.x, r.y, r.width * math.clamp(k, 0, 1), max(r.height * 0.35, 1), window.WHITE.fade(50))
+    }
+
+    private fn botones(self) -> list[Boton] {
+        return [
+            Boton(nombre: "Obrero", tecla: "1", icono: "retrato_obrero", comida: 30, madera: 0, ayuda: "Reúne recursos, construye y transporta piedras.", pedido: Pedido.Crear(juego.Tipo.Obrero)),
+            Boton(nombre: "Guerrera", tecla: "2", icono: "retrato_guerrera", comida: 35, madera: 15, ayuda: "Unidad de combate. Requiere un campamento.", pedido: Pedido.Crear(juego.Tipo.Guerrera)),
+            Boton(nombre: "Choza", tecla: "3", icono: "retrato_casa", comida: 0, madera: 40, ayuda: "Aumenta la población máxima en 6.", pedido: Pedido.Poner(juego.Clase.Choza)),
+            Boton(nombre: "Campamento", tecla: "4", icono: "campamento", comida: 0, madera: 50, ayuda: "Permite entrenar guerreras.", pedido: Pedido.Poner(juego.Clase.Campamento)),
+        ]
+    }
+    private fn lugar_boton(self, i: int) -> geometry.Rect { return geometry.Rect(x: W - 634 + float(i) * 153, y: H - 206, width: 144, height: 182) }
+    fn mapa(self) -> geometry.Rect { return geometry.Rect(x: 24, y: 818, width: 352, height: 237) }
+
+    // Si el ratón está sobre la interfaz, el clic no llega al mundo.
+    fn sobre_interfaz(self, p: geometry.Vec2) -> bool {
+        if self.mapa().grown(18).contains(p) or p.y < 84 and p.x < 760 or p.y < 84 and p.x > W - 820 { return true }
+        for i in 0..4 { if self.lugar_boton(i).grown(8).contains(p) { return true } }
+        return len(self.elegidos) > 0 and geometry.Rect(x: 400, y: H - 214, width: 860, height: 214).contains(p)
+    }
+
+    fn tocar_interfaz(var self, clic: bool) -> Pedido {
+        for b in self.botones() { if self.w.was_pressed(b.tecla) { return b.pedido } }
+        let p = self.puntero() ?? geometry.Vec2()
+        if clic { for i, b in self.botones() { if self.lugar_boton(i).contains(p) { return b.pedido } } }
+        if self.cursor == none and self.w.mouse_down("left") and self.desde == none and self.mapa().contains(p) { return Pedido.Mirar(geometry.vec2((p.x - self.mapa().x) / self.mapa().width * float(juego.ANCHO), (p.y - self.mapa().y) / self.mapa().height * float(juego.ALTO))) }
+        return Pedido.Nada
+    }
+
+    // El paso siguiente: qué pasa, y qué se aprieta.
+    private fn guia(self, j: juego.Juego) -> (text, text) {
+        for p in j.piedras { if p.bando == 1 and p.estado == juego.Estado.EnCamino and p.fuerza > 0 { return ("Recupera la piedra robada", "Ataca a quienes la transportan") } }
+        if j.vivos(1) > 0 and j.cuantos(0, juego.Tipo.Guerrera) == 0 and j.edificio(juego.Clase.Campamento) != none { return ("Entrena una guerrera", "Tecla 2") }
+        if len(self.elegidos) == 0 and not self.sabe("elige") { return ("Selecciona a los obreros", "Arrastra con el botón izquierdo") }
+        if not self.sabe("junta") { return ("Reúne comida", "Clic derecho sobre un arbusto") }
+        if not self.sabe("crea") { return ("Entrena un obrero", "Tecla 1") }
+        if j.cupo() < 10 { return ("Construye una choza", "Tecla 3") }
+        if not self.sabe("piedra") { return ("Transporta una piedra", "Clic derecho en la cantera, con 3 obreros") }
+        if j.edificio(juego.Clase.Campamento, false) == none { return ("Construye un campamento", "Tecla 4") }
+        let quedan = juego.META - j.puestas
+        return ("Completa el círculo", if quedan == 1 { "Falta 1 piedra" } else { "Faltan {quedan} piedras" })
+    }
+
+    fn interfaz(var self, j: juego.Juego) {
+        let w = self.w
+        let raton = self.puntero() ?? geometry.Vec2()
+        self.sobre_el_mundo(j, raton)
+
+        // Arriba a la izquierda: lo que tienes.
+        self.panel(geometry.Rect(x: 16, y: 10, width: 520, height: 70))
+        let dato = (icono: text, x: float, que: text, c: window.Color) => {
+            self.dibujo(icono, geometry.Rect(x: x, y: 17, width: 56, height: 56))
+            self.escribir(que, x + 64, 24, 36, c)
+        }
+        dato("comida", 34, "{math.floor(j.comida)}", CREMA)
+        dato("madera", 196, "{math.floor(j.madera)}", CREMA)
+        let gente = j.vivos(0)
+        dato("gente", 360, "{gente}/{j.cupo()}", if gente + j.en_cola() >= j.cupo() { ORO } else { CREMA })
+
+        // Al medio: el monumento, pieza por pieza.
+        self.panel(geometry.Rect(x: W / 2 - 236, y: 10, width: 472, height: 122))
+        for p in 0..3 {
+            let x = W / 2 - 138 + float(p) * 112
+            for k in 0..3 {
+                let n = p * 3 + k
+                let puesta = n < j.puestas
+                let viene = not puesta and n < j.puestas + j.en_camino()
+                let c = if puesta { window.WHITE } elif viene { tinte(255, 214, 130, 110 + math.round(math.sin(self.tiempo * 5) * 50)) } else { tinte(226, 216, 196, 52) }
+                let r = [geometry.Rect(x: x - 32, y: 42, width: 22, height: 60), geometry.Rect(x: x + 10, y: 42, width: 22, height: 60), geometry.Rect(x: x - 42, y: 22, width: 84, height: 24)][k]
+                self.dibujo(if k == 2 { "dintel" } else { "pie" }, r, c)
+            }
+        }
+        self.escribir("{min(j.puestas, juego.META)}/{juego.META}", W / 2 + 168, 48, 40, ORO, 0.5)
+
+        // A la derecha: cuánto falta para que amanezca.
+        let quedan = max(juego.NOCHE - j.tiempo, 0)
+        let apura = quedan < 90
+        self.panel(geometry.Rect(x: W - 500, y: 10, width: 484, height: 70))
+        let h = j.tiempo / juego.NOCHE
+        let desde = geometry.vec2(W - 462, 62)
+        for i in 0..40 {
+            let a = float(i) / 40
+            let b = float(i + 1) / 40
+            let arco = (t: float) => desde + geometry.vec2(t * 250, -math.sin(t * math.PI) * 30)
+            w.line(arco(a), arco(b), if a < h { ORO } else { tinte(120, 104, 84, 200) })
+        }
+        let sol = desde + geometry.vec2(h * 250, -math.sin(h * math.PI) * 30)
+        self.dibujo("sol", geometry.Rect(x: sol.x - 21, y: sol.y - 21, width: 42, height: 42))
+        let s = math.floor(quedan)
+        self.escribir("{s / 60}:{if s % 60 < 10 { "0" } else { "" }}{s % 60}", W - 116, 24, 40, if apura and math.sin(self.tiempo * 8) > 0 { ROJO } else { CREMA }, 0.5)
+
+        // En la demostración habla el relato, no la guía.
+        if self.cursor == none { self.pintar_guia(j) }
+        self.pintar_mapa(j)
+        if len(self.elegidos) > 0 { self.pintar_elegidos(j) }
+        self.pintar_botones(j, raton)
+
+        // Avisos grandes al medio.
+        let (que, t, c) = self.aviso
+        if t < 2.8 {
+            let a = math.smoothstep(0, 0.2, t) * (1.0 - math.smoothstep(2.1, 2.8, t))
+            let alto = 50.0
+            let ancho = self.letra.sized(alto).width(que)
+            w.gradient(geometry.Rect(x: W / 2 - ancho / 2 - 90, y: 168, width: ancho + 180, height: 40), tinte(0, 0, 0, 0), tinte(10, 7, 5, math.round(a * 150)))
+            w.gradient(geometry.Rect(x: W / 2 - ancho / 2 - 90, y: 208, width: ancho + 180, height: 40), tinte(10, 7, 5, math.round(a * 150)), tinte(0, 0, 0, 0))
+            self.escribir(que, W / 2, 180 - 8 * (1.0 - a), alto, c.fade(math.round(a * 255)), 0.5)
+        }
+        // El rectángulo para elegir.
+        if let d = self.desde {
+            let r = geometry.rect_from_points([d, raton])
+            if r.width > 6 or r.height > 6 {
+                w.rect(r.x, r.y, r.width, r.height, tinte(255, 222, 140, 34))
+                w.polyline([d, geometry.vec2(raton.x, d.y), raton, geometry.vec2(d.x, raton.y)], 2, tinte(255, 226, 150, 230), loop: true)
+            }
+        }
+        if let p = self.cursor {
+            w.shape([p, p + geometry.vec2(0, 30), p + geometry.vec2(8, 23), p + geometry.vec2(14, 36), p + geometry.vec2(19, 33), p + geometry.vec2(13, 21), p + geometry.vec2(23, 21)].map((q) => q + geometry.vec2(2, 3)), tinte(0, 0, 0, 130))
+            w.shape([p, p + geometry.vec2(0, 30), p + geometry.vec2(8, 23), p + geometry.vec2(14, 36), p + geometry.vec2(19, 33), p + geometry.vec2(13, 21), p + geometry.vec2(23, 21)], CREMA)
+        }
+    }
+
+    private fn pintar_guia(self, j: juego.Juego) {
+        let (titulo, detalle) = self.guia(j)
+        let ancho = 440.0
+        let filas = self.letra.sized(23).wrap(detalle, ancho - 52)
+        let alto = 76.0 + float(len(filas)) * 27
+        self.panel(geometry.Rect(x: 16, y: 96, width: ancho, height: alto), 236)
+        self.escribir(titulo, 42, 112, 32)
+        for i, q in filas { self.escribir(q, 42, 151 + float(i) * 27, 23, ORO) }
+    }
+
+    private fn pintar_mapa(self, j: juego.Juego) {
+        let r = self.mapa()
+        let w = self.w
+        self.panel(r.grown(13))
+        w.rect(r.x, r.y, r.width, r.height, window.rgb(74, 92, 48))
+        let en = (p: geometry.Vec2) => geometry.vec2(r.x + p.x / float(juego.ANCHO) * r.width, r.y + p.y / float(juego.ALTO) * r.height)
+        for q in j.recursos { if q.queda > 0 {
+            let p = en(q.lugar)
+            w.circle(p, if q.tipo == 2 { 4 } else { 2.6 }, if q.tipo == 2 { window.rgb(42, 62, 30) } else { window.rgb(206, 60, 52) })
+        } }
+        w.ring(en(juego.CIRCULO), 32, 4, window.rgb(196, 192, 180))
+        for i in 0..min(j.puestas, juego.META) {
+            let (p, _, arriba) = juego.sitio(i)
+            if not arriba { w.circle(en(p), 4, ORO) }
+        }
+        for e in j.edificios { w.circle(en(e.lugar), if e.clase == juego.Clase.Casa { 11 } else { 7 }, if e.hecho >= 1 { window.rgb(222, 184, 118) } else { window.rgb(150, 126, 88) }) }
+        w.circle(en(juego.RIVALES), 11, window.rgb(128, 40, 34))
+        for p in j.piedras {
+            if p.estado != juego.Estado.EnCantera and p.estado != juego.Estado.EnCamino { continue }
+            let q = en(p.lugar)
+            w.rect(q.x - 4, q.y - 3, 8, 6, if p.estado == juego.Estado.EnCamino { ORO } else { window.rgb(190, 190, 184) })
+        }
+        for m in j.mamuts { if m.muerto < 0 { w.circle(en(m.lugar), 5.5, window.rgb(112, 74, 48)) } }
+        for p in j.gente { if p.viva() { w.circle(en(p.lugar), 3.4, if p.bando == 1 { ROJO } elif p.tipo == juego.Tipo.Guerrera { window.rgb(255, 208, 110) } else { window.WHITE }) } }
+        // Lo que se ve ahora.
+        var borde: list[geometry.Vec2] = []
+        for p in [geometry.Vec2(), geometry.vec2(W, 0), geometry.vec2(W, H), geometry.vec2(0, H)] {
+            let q = en(self.en_mapa(p))
+            borde.push(geometry.vec2(math.clamp(q.x, r.x, r.x + r.width), math.clamp(q.y, r.y, r.y + r.height)))
+        }
+        w.polyline(borde, 2, tinte(255, 255, 255, 190), loop: true)
+        let (p, t) = self.alarma
+        if t < 6 { w.ring(en(p), 8 + math.wrap(t * 1.6, 0, 1) * 22, 4, ROJO.fade(math.round((1.0 - math.wrap(t * 1.6, 0, 1)) * 255))) }
+    }
+
+    private fn pintar_elegidos(self, j: juego.Juego) {
+        let n = len(self.elegidos)
+        let r = geometry.Rect(x: 404, y: H - 206, width: 852, height: 192)
+        self.panel(r)
+        let p = j.gente[self.elegidos[0]]
+        let cara = (q: juego.Persona) => if q.tipo == juego.Tipo.Guerrera { "retrato_guerrera" } else { "retrato_obrero" }
+        if n == 1 {
+            self.dibujo(cara(p), geometry.Rect(x: r.x + 22, y: r.y + 20, width: 152, height: 152))
+            self.escribir(if p.tipo == juego.Tipo.Guerrera { "Guerrera" } else { "Obrero" }, r.x + 196, r.y + 22, 38)
+            let total = juego.vida_de(0, p.tipo)
+            self.barra(geometry.Rect(x: r.x + 198, y: r.y + 72, width: 300, height: 16), p.vida / total, if p.vida > total * 0.4 { VERDE } else { ROJO })
+            self.escribir("{math.ceil(p.vida)}/{math.round(total)}", r.x + 510, r.y + 66, 21, TENUE)
+            self.escribir(haciendo(j, p), r.x + 196, r.y + 104, 26, ORO)
+            if p.cuanto >= 1 {
+                self.dibujo(if p.lleva == 1 { "comida" } else { "madera" }, geometry.Rect(x: r.x + 192, y: r.y + 134, width: 44, height: 44))
+                self.escribir("{math.floor(p.cuanto)}/10", r.x + 244, r.y + 142, 23, TENUE)
+            }
+            return
+        }
+        var obreros = 0
+        for i in self.elegidos { if j.gente[i].tipo == juego.Tipo.Obrero { obreros += 1 } }
+        self.escribir("{n}", r.x + 26, r.y + 12, 30, ORO)
+        self.escribir("{if obreros > 0 { "{obreros} obreros" } else { "" }}{if obreros > 0 and obreros < n { ", " } else { "" }}{if obreros < n { "{n - obreros} guerreras" } else { "" }}", r.x + 76, r.y + 17, 23, TENUE)
+        for k, i in self.elegidos {
+            if k > 21 { break }
+            let q = j.gente[i]
+            let c = geometry.Rect(x: r.x + 24 + float(k % 11) * 73, y: r.y + 48 + float(k / 11) * 68, width: 56, height: 56)
+            self.dibujo(cara(q), c)
+            self.barra(geometry.Rect(x: c.x, y: c.y + 54, width: 56, height: 5), q.vida / juego.vida_de(0, q.tipo), if q.vida > juego.vida_de(0, q.tipo) * 0.4 { VERDE } else { ROJO })
+        }
+    }
+
+    private fn pintar_botones(self, j: juego.Juego, raton: geometry.Vec2) {
+        for i, b in self.botones() {
+            let r = self.lugar_boton(i)
+            let encima = r.contains(raton)
+            let alcanza = j.comida >= float(b.comida) and j.madera >= float(b.madera) and not (i == 1 and j.edificio(juego.Clase.Campamento) == none)
+            self.panel(if encima and alcanza { r.grown(4) } else { r })
+            let c = if alcanza { window.WHITE } else { tinte(120, 112, 104, 255) }
+            self.dibujo(b.icono, geometry.Rect(x: r.x + 20, y: r.y + 16, width: 104, height: 92), c)
+            self.w.rect(r.x + 14, r.y + 14, 28, 28, tinte(20, 14, 10, 220))
+            self.escribir(b.tecla, r.x + 28, r.y + 14, 22, ORO, 0.5)
+            self.escribir(b.nombre, r.x + 72, r.y + 110, if len(b.nombre) > 8 { 21 } else { 24 }, if alcanza { CREMA } else { TENUE }, 0.5)
+            var x = r.x + (if b.comida > 0 and b.madera > 0 { 14.0 } else { 40.0 })
+            for (n, icono, tengo) in [(b.comida, "comida", j.comida), (b.madera, "madera", j.madera)] {
+                if n == 0 { continue }
+                self.dibujo(icono, geometry.Rect(x: x, y: r.y + 138, width: 30, height: 30))
+                self.escribir("{n}", x + 32, r.y + 139, 23, if tengo >= float(n) { CREMA } else { ROJO })
+                x += 60
+            }
+            // Lo que se está haciendo.
+            for e in j.edificios {
+                let suyo = i == 0 and e.clase == juego.Clase.Casa or i == 1 and e.clase == juego.Clase.Campamento
+                if e.bando == 0 and suyo and len(e.cola) > 0 {
+                    self.barra(geometry.Rect(x: r.x + 14, y: r.y + 172, width: 116, height: 6), e.avance, ORO)
+                    self.w.circle(geometry.vec2(r.x + 124, r.y + 26), 16, ROJO)
+                    self.escribir("{len(e.cola)}", r.x + 124, r.y + 13, 22, window.WHITE, 0.5)
+                }
+            }
+            if encima {
+                let filas = self.letra.sized(22).wrap(b.ayuda, 380)
+                let q = geometry.Rect(x: min(r.x - 120, W - 440), y: r.y - 64 - float(len(filas)) * 26, width: 420, height: 48 + float(len(filas)) * 26)
+                self.panel(q)
+                for k, t in filas { self.escribir(t, q.x + 24, q.y + 21 + float(k) * 26, 22) }
+            }
+        }
+    }
+
+    // Barras de vida, carteles y qué pasaría al hacer clic.
+    private fn sobre_el_mundo(self, j: juego.Juego, raton: geometry.Vec2) {
+        let w = self.w
+        for i, p in j.gente {
+            if not p.viva() { continue }
+            let total = juego.vida_de(p.bando, p.tipo)
+            if p.vida >= total and not self.elegidos.contains(i) { continue }
+            let q = self.en_pantalla(p.lugar, 2.9)
+            self.barra(geometry.Rect(x: q.x - 22, y: q.y, width: 44, height: 5), p.vida / total, if p.bando == 1 { ROJO } elif p.vida > total * 0.4 { VERDE } else { ORO })
+        }
+        for m in j.mamuts { if m.muerto < 0 and m.vida < 260 {
+            let q = self.en_pantalla(m.lugar, 5)
+            self.barra(geometry.Rect(x: q.x - 45, y: q.y, width: 90, height: 8), m.vida / 260, ORO)
+        } }
+        for e in j.edificios { if e.hecho < 1 {
+            let q = self.en_pantalla(e.lugar, 4)
+            self.barra(geometry.Rect(x: q.x - 55, y: q.y, width: 110, height: 10), e.hecho, ORO)
+        } }
+        // Cuántos tiran de cada piedra.
+        for i, p in j.piedras {
+            let n = len(j.tiran(i))
+            if n == 0 or p.estado != juego.Estado.EnCantera and p.estado != juego.Estado.EnCamino { continue }
+            let q = self.en_pantalla(p.lugar, 2.4)
+            let falta = n < juego.MINIMO
+            let que = if falta { "{n}/{juego.MINIMO}" } elif p.fuerza == 0 and j.madera < float(juego.TRONCOS) and p.estado == juego.Estado.EnCantera { "Falta madera" } else { "{n}" }
+            let ancho = self.letra.sized(23).width(que) + 62
+            self.velo(q.x - ancho / 2 - 30, q.y - 34, ancho + 60, 34, 170)
+            self.dibujo("piedra", geometry.Rect(x: q.x - ancho / 2 + 4, y: q.y - 34, width: 34, height: 34))
+            self.escribir(que, q.x - ancho / 2 + 44, q.y - 31, 23, if p.bando == 1 { ROJO } elif falta { ORO } else { CREMA })
+        }
+        for c in self.carteles {
+            let q = self.en_pantalla(c.lugar, 3.2 + (1.3 - c.vida) * 1.6)
+            let a = math.round(math.smoothstep(0, 0.4, c.vida) * 255)
+            self.dibujo(c.icono, geometry.Rect(x: q.x - 36, y: q.y - 18, width: 36, height: 36), window.WHITE.fade(a))
+            self.escribir(c.que, q.x + 4, q.y - 18, 28, c.color.fade(a))
+        }
+        // Junto al ratón: qué hace el clic derecho ahí.
+        if len(self.elegidos) > 0 and self.pone == none and self.desde == none and not self.sobre_interfaz(raton) {
+            let obreros = self.elegidos.any((i) => j.gente[i].tipo == juego.Tipo.Obrero)
+            let que = match j.que_hay(self.en_mapa(raton)) {
+                Pelear(q): "Atacar"
+                Cazar(m): "Cazar"
+                Juntar(r): if not obreros { "" } elif j.recursos[r].tipo == 1 { "Recolectar" } else { "Talar" }
+                Construir(e): if obreros { "Construir" } else { "" }
+                Tirar(p): if not obreros { "" } elif len(self.elegidos) < juego.MINIMO { "Requiere {juego.MINIMO} obreros" } else { "Transportar" }
+                else: ""
+            }
+            if que != "" {
+                self.velo(raton.x - 4, raton.y + 18, self.letra.sized(23).width(que) + 90, 34, 200)
+                self.escribir(que, raton.x + 36, raton.y + 21, 23, ORO)
+            }
+        } elif self.pone != none { if not j.cabe(self.pone ?? juego.Clase.Choza, self.en_mapa(raton)) { self.escribir("Terreno no disponible", raton.x + 26, raton.y + 20, 24, ROJO) } }
+    }
+
+    // ---- Portada y final ----
+
+    fn franjas(self, k: float) {
+        // Como en el cine: dos franjas negras que entran y salen.
+        self.w.rect(0, 0, W, 118 * k, window.BLACK)
+        self.w.rect(0, H - 118 * k, W, 118 * k + 1, window.BLACK)
+    }
+    fn titulo(self, t: float) {
+        let a = math.smoothstep(0.6, 2.2, t)
+        self.w.gradient(geometry.Rect(x: 0, y: 560, width: W, height: 420), tinte(6, 4, 3, 0), tinte(6, 4, 3, math.round(a * 200)))
+        let c = CREMA.fade(math.round(a * 255))
+        self.escribir("SOLSTICIO", W / 2, 620 + 14 * (1.0 - a), 170, c, 0.5)
+        self.escribir("Estrategia en la Edad de Piedra", W / 2, 806, 44, tinte(222, 204, 170, math.round(math.smoothstep(1.4, 2.8, t) * 255)), 0.5)
+        if t > 2.6 { self.escribir("Nueva partida", W / 2, 876, 32, ORO.fade(150 + math.round(math.sin(t * 3.2) * 100)), 0.5) }
+    }
+    fn final(self, j: juego.Juego, t: float) {
+        let gano = j.gano >= 0
+        let a = math.smoothstep(3.2, 4.8, t)
+        self.w.gradient(geometry.Rect(x: 0, y: 560, width: W, height: 420), tinte(6, 4, 3, 0), tinte(6, 4, 3, math.round(a * 210)))
+        self.escribir(if gano { "Victoria" } else { "Derrota" }, W / 2, 660, 112, (if gano { ORO } else { CREMA }).fade(math.round(a * 255)), 0.5)
+        let s = math.floor(j.tiempo)
+        if gano {
+            let caidos = len(j.gente.filter((p) => p.bando == 0 and not p.viva()))
+            let datos = [("Tiempo", "{s / 60}:{if s % 60 < 10 { "0" } else { "" }}{s % 60}"), ("Población", "{j.vivos(0)}"), ("Bajas", "{caidos}"), ("Piedras perdidas", "{j.robadas}")]
+            for i, (nombre, valor) in datos {
+                let x = W / 2 + (float(i) - 1.5) * 250
+                self.escribir(nombre, x, 790, 24, TENUE.fade(math.round(a * 255)), 0.5)
+                self.escribir(valor, x, 818, 44, CREMA.fade(math.round(a * 255)), 0.5)
+            }
+        } else { self.escribir(j.por_que, W / 2, 800, 36, CREMA.fade(math.round(a * 255)), 0.5) }
+        if t > 5.5 { self.escribir("Volver a jugar", W / 2, 868, 30, TENUE.fade(150 + math.round(math.sin(t * 3.2) * 100)), 0.5) }
+    }
+    // Una línea al pie, como un subtítulo, que aparece y se va.
+    fn relato(self, que: text, t: float) {
+        let a = math.smoothstep(0, 0.35, t) * (1.0 - math.smoothstep(3.2, 4, t))
+        if que == "" or a <= 0 { return }
+        self.escribir(que, W / 2, H - 286, 42, CREMA.fade(math.round(a * 255)), 0.5)
+    }
+    // Dónde, cuándo y qué hay que hacer.
+    fn cuento(self, t: float) {
+        for i, que in ["Llanura de Salisbury, 2500 a. C.", "El círculo debe estar completo al amanecer del solsticio."] {
+            let u = t - 0.6 - float(i) * 3.6
+            let a = math.smoothstep(0, 0.6, u) * (1.0 - math.smoothstep(3, 3.6, u))
+            if a > 0 { self.escribir(que, W / 2, H - 90, 38, CREMA.fade(math.round(a * 255)), 0.5) }
+        }
+    }
+}
+
+fn haciendo(j: juego.Juego, p: juego.Persona) -> text {
+    return match p.tarea {
+        Nada: "Inactivo"
+        Ir: "En movimiento"
+        Juntar(r): if j.recursos[r].tipo == 1 { "Recolectando" } else { "Talando" }
+        Construir(e): "Construyendo"
+        Tirar(q): "Transportando"
+        Pelear(q): "Combatiendo"
+        Cazar(m): "Cazando"
+    }
+}
+
+fn fogatas(j: juego.Juego) -> list[geometry.Vec2] {
+    return [juego.ALDEA + geometry.vec2(-3.5, 10), juego.CIRCULO + geometry.vec2(-2, 12.6), juego.RIVALES + geometry.vec2(-5.6, -1.4), juego.CANTERA + geometry.vec2(-11, 5)]
+}
+
+pub fn abrir(j: juego.Juego) -> Escena or Error {
+    var w = try render3d.open("Solsticio", 1920, 1080)
+    w.set_view(1920, 1080)
+    let m = try mundo.abrir(j)
+    var dibujos: dict[text, window.Image] = []
+    for n in ["panel", "comida", "madera", "piedra", "gente", "pie", "dintel", "sol", "campamento"] { dibujos[n] = try image.load("interfaz/{n}.png") }
+    for n in ["retrato_obrero", "retrato_guerrera", "retrato_rival", "retrato_mamut", "retrato_casa"] { dibujos[n] = try image.load("interfaz/{n}.jpg") }
+    for n in dibujos.keys() { if let d = dibujos[n] { d.set_smooth(true) } }
+    var sonidos: dict[text, audio.Sound] = []
+    for n in ["clic", "orden", "hacha1", "hacha2", "hacha3", "golpe1", "golpe2", "entrega", "cae", "nace", "construido", "rueda", "puesta", "ataque", "gana", "pierde", "mamut"] { sonidos[n] = try audio.load("sonidos/{n}.ogg") }
+    let blando = try image.build(64, 64, (x, y) => {
+        let d = geometry.vec2(float(x) - 31.5, float(y) - 31.5).length() / 31.5
+        let a = max(1.0 - d, 0.0)
+        return window.Color(r: 255, g: 255, b: 255, a: math.round(a * a * (3.0 - 2.0 * a) * 255))
+    }).to_image()
+    let dia = particles3d.material(blando, 0)
+    let luz = particles3d.material(blando, 2.2)
+    return Escena(
+        w: w,
+        m: m,
+        cine: try post.chain(1920, 1080),
+        vista: render3d.Camera(),
+        base: m.quieto(j),
+        dibujos: dibujos,
+        letra: try font.load("letras/AlegreyaSans-Bold.ttf", 64),
+        sonidos: sonidos,
+        punto: try render3d.quad(),
+        dia: dia,
+        luz: luz,
+        humo: particles3d.Emitter(life: 5, speed: 1.1, spread: 0.3, gravity: mundo.v3(0.45, 0.35, 0), size: 0.9, end_size: 4.2, colors: color.Gradient(colors: [tinte(150, 146, 142, 0), tinte(150, 146, 142, 90), tinte(170, 168, 166, 40), tinte(180, 178, 176, 0)])),
+        fuego: particles3d.Emitter(life: 0.7, speed: 1.6, spread: 0.35, size: 0.62, end_size: 0.12, colors: color.Gradient(colors: [tinte(255, 214, 120, 220), tinte(255, 130, 40, 200), tinte(190, 40, 14, 0)])),
+        polvo: particles3d.Emitter(life: 1.5, speed: 1.2, spread: 1.4, gravity: mundo.v3(0.2, 0.15, 0), size: 0.6, end_size: 2.3, colors: color.Gradient(colors: [tinte(176, 148, 112, 120), tinte(176, 150, 118, 60), tinte(180, 156, 126, 0)])),
+        chispas: particles3d.Emitter(life: 0.35, speed: 4.5, spread: 1.6, gravity: mundo.v3(0, -9, 0), size: 0.2, end_size: 0.04, colors: color.Gradient(colors: [tinte(255, 236, 190, 255), tinte(255, 170, 90, 0)])),
+    )
+}
