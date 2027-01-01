@@ -290,6 +290,40 @@ fn on_signal(sig: int, info: int) {
     broken(state(IN_TASK) != 0 or end == 0 or at > end - 1048576 and at < end + 1048576)
 }
 
+// ---- Medir en una Mac ----
+//
+// El sistema no deja mirar otro programa, así que el que se mide se saca las fotos solo:
+// mil veces por segundo de procesador anota dónde está y lo que tiene en la pila.
+
+fn take_photos(room: int) {
+    let f = open(env("VAMPIRE_PHOTOS"), 0x80241)
+    if f < 0 { return }
+    set_shared(PHOTOS, f)
+    native_set(room, native_watcher())
+    native_system(13, 27, room, 0, 8, 0, 0)
+    for i in 0..2 {
+        native_set(room + i * 16, 0)
+        native_set(room + i * 16 + 8, 1000)
+    }
+    native_system(38, 2, room, 0, 0, 0, 0)
+}
+
+fn on_tick(sig: int, info: int, about: int) {
+    let all = native_get(about + 48)
+    let top = native_get(all + 264)
+    let end = shared(ARGS_TOO)
+    // En otra pila no se sabe qué hay.
+    if top >= end or end - top > 8388608 { return }
+    let size = min((end - top) & -8, 16384)
+    let head = native_cell(192)
+    native_set(head, size / 8 + 2)
+    native_set(head + 8, shared(MOVED))
+    native_set(head + 16, native_get(all + 272))
+    native_set(head + 24, top)
+    native_system(1, shared(PHOTOS), head, 32, 0, 0, 0)
+    native_system(1, shared(PHOTOS), top, size, 0, 0, 0)
+}
+
 // El programa hizo algo que no puede: se le acabó la pila, o tocó lo que no es suyo.
 pub fn broken(stack: bool) {
     flush()
@@ -339,6 +373,7 @@ pub fn begin(stack: int) {
     native_system(13, 11, room, 0, 8, 0, 0)
     native_system(13, 7, room, 0, 8, 0, 0)
     if native_debug() { debug_start() }
+    if native_mac() and env("VAMPIRE_PHOTOS") != "" { take_photos(room) }
 }
 
 pub fn finish() {
@@ -3070,6 +3105,7 @@ let STACK_TOP = 19
 // En ARM, con qué se encuentra lo propio de un hilo. El código que recibe lo que C
 // nos llama usa los mismos números.
 let MOVED = 28
+let PHOTOS = 29
 let PLACE_ASK = 24
 let PLACE_KEY = 25
 let PLACE_GIVE = 26
@@ -3522,7 +3558,7 @@ pub fn unpacked(p: int, size: int) -> list[int] {
 // ---- C ----
 
 // Busca por su nombre una función de las bibliotecas del sistema.
-fn find_one(name: text) -> int {
+pub fn find_one(name: text) -> int {
     let c = to_c(name, "")
     let p = look_for(c)
     free_c(c, name)

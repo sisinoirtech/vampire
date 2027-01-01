@@ -73,6 +73,7 @@ struct Camera {
         for again in 0..2 {
             for (a, b, name) in self.maps { if at >= a and at < b { return name } }
             self.maps = []
+            if self.child == 0 { break }
             if let all = files.read("/proc/{self.child}/maps") {
                 for l in all.lines() {
                     let w = l.split(" ")
@@ -132,7 +133,51 @@ fn from_hex(t: text) -> int {
     return n
 }
 
+// En una Mac, el programa se saca las fotos solo y las deja en un archivo.
+fn profile_mac(p: Program, home: text, arguments: list[text]) -> int or Error {
+    var camera = Camera(target: p.target, own: spots(p.funcs), outside: spots(p.outside), frames: p.frames, starts: p.frames.map((f) => f.at), size: len(p.code), code: p.code, child: 0)
+    let folder = try tool.temporary()
+    defer tool.forget(folder)
+    let out = folder + "/fotos"
+    tool.set_variable("VAMPIRE_PHOTOS", tool.whole(out))
+    let start = time.now()
+    let child = try tool.launch(p.made, home, arguments, false)
+    var code = tool.ended(child)
+    while code < 0 {
+        time.wait(0.002)
+        code = tool.ended(child)
+    }
+    let spent = time.now() - start
+    let told = (try files.read_bytes(out)).map((b) => byte(b))
+    var shots: list[list[text]] = []
+    var at = 0
+    while at + 32 <= len(told) {
+        let count = word(told, at)
+        if at + 16 + count * 8 > len(told) { break }
+        // Las direcciones, como si el programa no se hubiera corrido de lugar.
+        let by = word(told, at + 8)
+        var seen: list[int] = []
+        for i in 0..count {
+            let n = word(told, at + 16 + i * 8)
+            seen.push(if i != 1 and n - by >= p.target.code() and n - by < p.target.code() + 0x8000000 { n - by } else { n })
+        }
+        let shot = camera.shot(seen)
+        if len(shot) > 0 { shots.push(shot) }
+        at += 16 + count * 8
+    }
+    print("")
+    show_time(shots, spent, float(len(shots)) / 1000)
+    return code
+}
+
+fn word(data: list[byte], at: int) -> int {
+    var n = 0
+    for i in 7..=0 step -1 { n = n << 8 | int(data[at + i]) }
+    return n
+}
+
 pub fn profile(p: Program, home: text, arguments: list[text]) -> int or Error {
+    if p.target.os == "macos" { return profile_mac(p, home, arguments) }
     var camera = Camera(target: p.target, own: spots(p.funcs), outside: spots(p.outside), frames: p.frames, starts: p.frames.map((f) => f.at), size: len(p.code), code: p.code, child: 0)
     let start = time.now()
     camera.child = try tool.launch(p.made, home, arguments, false)

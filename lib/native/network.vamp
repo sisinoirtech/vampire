@@ -61,6 +61,15 @@ fn lookup(host: text) -> int? {
             if len(words) > 1 and words.slice(1, len(words)).contains(host) { if let a = four(words[0]) { return a } }
         }
     }
+    if native_mac() {
+        // Ahí el sistema sabe más que sus archivos.
+        let name = core.to_c(host, "")
+        let h = native_c(core.find_one("gethostbyname"), name, 0, 0, 0)
+        core.free_c(name, host)
+        if h == 0 { return none }
+        let first = native_get(native_get(h + 24))
+        return if first == 0 { none } else { host_of(first - 4) }
+    }
     var servers: list[int] = []
     if let t = core.files_read("/etc/resolv.conf") {
         for l in t.split("\n") {

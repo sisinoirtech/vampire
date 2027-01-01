@@ -23,12 +23,23 @@ extern "System" {
     fn memcpy(to: int, from: int, size: int) -> int
     fn sigaction(signal: i32, to: int, old: int) -> i32
     fn sigaltstack(to: int, old: int) -> i32
+    fn setitimer(what: i32, every: int, old: int) -> i32
     fn isatty(f: i32) -> i32
     fn pread(f: i32, to: int, size: int, from: int) -> int
     fn dup2(f: i32, to: i32) -> i32
     fn nanosleep(time: int, left: int) -> i32
     fn getpid() -> i32
     fn fork() -> i32
+    fn socket(family: i32, kind: i32, which: i32) -> i32
+    fn connect(s: i32, to: int, size: u32) -> i32
+    fn accept(s: i32, from: int, size: int) -> i32
+    fn sendto(s: i32, from: int, size: int, flags: i32, to: int, room: u32) -> int
+    fn recvfrom(s: i32, to: int, size: int, flags: i32, from: int, room: int) -> int
+    fn bind(s: i32, at: int, size: u32) -> i32
+    fn listen(s: i32, count: i32) -> i32
+    fn getsockname(s: i32, out: int, size: int) -> i32
+    fn setsockopt(s: i32, level: i32, name: i32, from: int, size: u32) -> i32
+    fn getsockopt(s: i32, level: i32, name: i32, to: int, size: int) -> i32
     fn execve(path: int, words: int, given: int) -> i32
     fn wait4(child: i32, status: int, options: i32, usage: int) -> i32
     fn kill(child: i32, signal: i32) -> i32
@@ -55,20 +66,72 @@ extern "System" {
 
 // Lo que respondió el sistema. -1 quiere decir que falló.
 fn told(n: int) -> int {
-    if n != -1 { return n }
-    let e = native_get(__error()) & 0xFFFFFFFF
+    return if n != -1 { n } else { -number(native_get(__error()) & 0xFFFFFFFF) }
+}
+
+// El número que tiene en Linux un error de aquí.
+fn number(e: int) -> int {
     return match e {
-        11: -35
-        35: -11
-        48: -98
-        60: -110
-        61: -111
-        62: -40
-        63: -36
-        66: -39
-        78: -38
-        else: -e
+        11: 35
+        35: 11
+        36: 115
+        37: 114
+        48: 98
+        51: 101
+        54: 104
+        56: 106
+        57: 107
+        60: 110
+        61: 111
+        62: 40
+        63: 36
+        65: 113
+        66: 39
+        78: 38
+        else: e
     }
+}
+
+// ---- La red ----
+
+// Aquí una dirección empieza con su tamaño.
+fn place(p: int) -> int {
+    if p != 0 {
+        native_set_byte(p, 16)
+        native_set_byte(p + 1, 2)
+    }
+    return p
+}
+
+// Una conexión que no espera, no pasa a los programas que se abran, y que al cortarse no
+// cierra el programa.
+fn ready(s: int) -> int {
+    if s < 0 { return told(s) }
+    fcntl(s, 2, 0, 0, 0, 0, 0, 0, 1)
+    fcntl(s, 4, 0, 0, 0, 0, 0, 0, 4)
+    let p = core.take(16)
+    native_set(p, 1)
+    setsockopt(s, 0xFFFF, 0x1022, p, 4)
+    core.give(p, 16)
+    return s
+}
+
+fn level(n: int) -> int { return if n == 1 { 0xFFFF } else { n } }
+
+fn setting(level: int, name: int) -> int {
+    if level != 1 { return name }
+    return match name {
+        2: 4
+        4: 0x1007
+        6: 0x20
+        else: name
+    }
+}
+
+fn asked(s: int, from: int, name: int, to: int, size: int) -> int {
+    let n = told(getsockopt(s, level(from), setting(from, name), to, size))
+    if from == 1 and name == 4 and n == 0 { native_set(to, number(native_get(to) & 0xFFFFFFFF)) }
+    return n
 }
 
 // Cómo abrir un archivo.
@@ -126,7 +189,7 @@ fn on(signal: int, given: int) -> int {
     let room = core.take(16)
     native_set(room, native_get(given))
     // En la pila aparte, y con lo que pasó.
-    native_set(room + 8, 0x41 << 32)
+    native_set(room + 8, (if signal == 27 { 0x43 } else { 0x41 }) << 32)
     let n = told(sigaction(if signal == 7 { 10 } else { signal }, room, 0))
     core.give(room, 16)
     return n
@@ -207,7 +270,17 @@ pub fn system_call(what: int, a: int, b: int, c: int, d: int, e: int, f: int) ->
         25: grow(a, b, c)
         33: told(dup2(a, b))
         35: told(nanosleep(a, b))
+        38: told(setitimer(a, b, c))
         39: getpid()
+        41: ready(socket(a, b & 15, c))
+        42: told(connect(a, place(b), c))
+        44: told(sendto(a, b, c, 0, place(e), f))
+        45: told(recvfrom(a, b, c, 0, e, f))
+        49: told(bind(a, place(b), c))
+        50: told(listen(a, b))
+        51: told(getsockname(a, b, c))
+        54: told(setsockopt(a, level(b), setting(b, c), d, e))
+        55: asked(a, b, c, d, e)
         57: told(fork())
         59: told(execve(a, b, c))
         61: told(wait4(a, b, c & 3, d))
@@ -237,6 +310,7 @@ pub fn system_call(what: int, a: int, b: int, c: int, d: int, e: int, f: int) ->
             _exit(a)
             0
         }
+        288: ready(accept(a, b, c))
         293: both(a, b)
         318: {
             arc4random_buf(a, b)
