@@ -138,6 +138,6 @@ vampire live
 
 **What game are you going to make?**
 
-Free and open, [MIT](LICENSE) licensed · Version 0.11, beta · Compiler messages are in Spanish for now · [Credits](THIRD_PARTY.md)
+Free and open, [MIT](LICENSE) licensed · Version 0.12, beta · Compiler messages are in Spanish for now · [Credits](THIRD_PARTY.md)
 
 </div>

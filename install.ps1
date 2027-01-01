@@ -27,8 +27,8 @@
         Remove-Item -Recurse -Force $work
     }
     $bin = "$home_\bin"
-    # Si no hay un compilador de C, trae uno.
-    if (-not (Get-Command gcc, clang -ErrorAction SilentlyContinue)) {
+    # En los equipos ARM hace falta un compilador de C: si no hay, trae uno.
+    if ($cpu -eq 'arm64' -and -not (Get-Command gcc, clang -ErrorAction SilentlyContinue)) {
         & "$bin\vampire.exe" setup
         if ($LASTEXITCODE) { throw 'no se pudo traer el compilador de C' }
     }

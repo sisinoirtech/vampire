@@ -1,0 +1,60 @@
+---
+import core, hash, zip
+---
+
+// Un archivo entero en la memoria, sin pasarlo a una lista: para lo que pesa mucho.
+
+let DATA = 217
+let SIZE = 218
+
+pub fn archive_open(path: text) -> int {
+    archive_close()
+    let size = core.files_size(path) ?? -1
+    let f = core.open(path, 0x80000)
+    if f < 0 or size < 0 { return -1 }
+    let to = core.take(size + 8)
+    var done = 0
+    while done < size {
+        let n = native_system(0, f, to + done, min(size - done, 1 << 24), 0, 0, 0)
+        if n == -4 { continue }
+        if n <= 0 { break }
+        done += n
+    }
+    core.close(f)
+    core.set_state(DATA, to)
+    core.set_state(SIZE, size + 8)
+    return if done < size { -1 } else { size }
+}
+
+pub fn archive_close() {
+    if core.state(DATA) != 0 { core.give(core.state(DATA), core.state(SIZE)) }
+    core.set_state(DATA, 0)
+    core.set_state(SIZE, 0)
+}
+
+pub fn archive_byte(at: int) -> int { return if at < 0 or at >= core.state(SIZE) - 8 { 0 } else { native_get_byte(core.state(DATA) + at) } }
+
+pub fn archive_print() -> text { return hash.digest_at(0, core.state(DATA), core.state(SIZE) - 8) }
+
+// Guarda en `to` un tramo, descomprimido si hace falta.
+pub fn archive_save(at: int, packed: int, size: int, plain: bool, to: text) -> bool {
+    if at < 0 or packed < 0 or size < 0 or at + packed > core.state(SIZE) - 8 { return false }
+    let f = core.open(to, 0x80241)
+    if f < 0 { return false }
+    var from = core.state(DATA) + at
+    let room = if plain { 0 } else { core.take(size + 8) }
+    var fine = not plain or packed == size
+    if not plain {
+        fine = zip.inflate(from, packed, room, size)
+        from = room
+    }
+    var done = 0
+    while fine and done < size {
+        let n = native_system(1, f, from + done, min(size - done, 1 << 24), 0, 0, 0)
+        if n == -4 { continue }
+        if n <= 0 { fine = false } else { done += n }
+    }
+    if not plain { core.give(room, size + 8) }
+    core.close(f)
+    return fine
+}

@@ -1,6 +1,6 @@
 ---
 use files, time, c
-import hashing, pack, tool
+import pack, tool
 ---
 
 // SDL, la biblioteca con que los juegos abren ventanas: dónde está, y cómo traerla.
@@ -12,7 +12,7 @@ pub fn home() -> text {
     return if tool.HOST == "windows" { tool.variable("LOCALAPPDATA") + "/vampire" } else { tool.variable("HOME") + "/.vampire" }
 }
 
-pub fn file(os: text) -> text { return if os == "windows" { "SDL3.dll" } else { "libSDL3.so.0" } }
+pub fn file(os: text) -> text { return if os == "windows" { "SDL3.dll" } elif os == "macos" { "libSDL3.0.dylib" } else { "libSDL3.so.0" } }
 
 // La que vino con Vampire o trajo `vampire setup`, si está.
 pub fn brought(os: text, target: text) -> text? {
@@ -24,7 +24,7 @@ pub fn brought(os: text, target: text) -> text? {
 
 pub fn find(os: text, target: text) -> text or Error {
     if let p = brought(os, target) { return p }
-    if os == tool.HOST and os == "linux" {
+    if os == tool.HOST and target == "linux-x64" {
         // La que ya usa este equipo.
         for place in tool.variable("LD_LIBRARY_PATH").split(":") + ["/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] { if place != "" and files.exists("{place}/{file(os)}") { return "{place}/{file(os)}" } }
     }
@@ -37,7 +37,8 @@ fn bring(target: text) -> text or Error {
     let work = try tool.temporary()
     defer tool.forget(work)
     let zip = work + "/sdl.zip"
-    try download("https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-3.4.0-win32-x64.zip", "fdb00563e2a17e7125681da0e8b06afcc7e0ef7ab73b7edcd8f2f7bd0ae73d3e", zip)
+    let (cpu, hash) = if target == "windows-arm64" { ("arm64", "1e0af6b516cf6b09a6684305cbb6e643816ec25f1029c8ea5ee6d59c97804892") } else { ("x64", "fdb00563e2a17e7125681da0e8b06afcc7e0ef7ab73b7edcd8f2f7bd0ae73d3e") }
+    try download("https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-3.4.0-win32-{cpu}.zip", hash, zip)
     let folder = "{home()}/sdl/{target}"
     let n = try pack.extract(zip, folder, (name) => if name == "SDL3.dll" { name } else { "" })
     return "{folder}/SDL3.dll"
@@ -49,7 +50,7 @@ pub fn download(url: text, hash: text, to: text) -> none or Error {
         let (code, told) = tool.open(program, options + [to, url])
         if code > 0 { return Error("`{program}` no pudo bajar {url}: {told.trim()}") }
         if code == 0 {
-            if hashing.sha256(try files.read_bytes(to)) != hash { return Error("lo que llegó no es lo esperado; prueba otra vez") }
+            if try pack.print_of(to) != hash { return Error("lo que llegó no es lo esperado; prueba otra vez") }
             return
         }
     }

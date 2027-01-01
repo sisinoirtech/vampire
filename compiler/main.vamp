@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import builtins, check, debug, diag, doc, export, format, ide, link, live, load, measure, names, native, pack, packages, parser, phones, project, sdl, serve, server, tool, web
+import builtins, check, debug, diag, doc, export, format, ide, link, live, load, measure, names, native, others, pack, packages, parser, phones, project, sdl, serve, server, tool, web
 ---
 
 // La herramienta `vampire`.
@@ -55,8 +55,8 @@ let HELP = """
       vampire install                 baja las que faltan; también hay update y remove
       vampire doc [archivo] [-o x]    crea páginas con la documentación del código
       vampire lsp                     conversa con tu editor: sugerencias, tipos y errores
-      vampire setup [web|android]     trae SDL, que hace falta para repartir juegos, o lo de
-                                      navegadores y teléfonos
+      vampire setup [web|android]     trae lo que hace falta para crear juegos de Mac y ARM,
+                                      o de navegadores y teléfonos
       vampire serve [carpeta]         muestra una página en tu navegador
       vampire guide [en]              muestra la guía del lenguaje, en español o en inglés
       vampire libs                    muestra las bibliotecas incluidas
@@ -158,10 +158,23 @@ fn compiled(path: text, bundled: bool, os: text) -> text or Error {
     var flags = ["-std=gnu11", "-w", "-O2", "-fno-strict-aliasing", "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-U_FORTIFY_SOURCE", "-mpopcnt"]
     // Los de Windows llevan también las piezas de apoyo de su compilador.
     if os == "windows" { flags += ["-U_UCRT", "-D__MSVCRT_VERSION__=0x600", "-r", "-nostdlib", path, "{tool.library()}/windows_extra.c", "-o", fresh, "-lmingwex", "-lgcc", "-lgcc_eh"] } else { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", fresh] }
-    let (code, why) = tool.open(if os == tool.HOST { if os == "windows" { "gcc" } else { "cc" } } else { "x86_64-w64-mingw32-gcc" }, flags)
-    if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C, como `gcc`") }
+    var program = compiler_for(os)
+    // Sin un compilador en el equipo, sirve el que trajo `vampire setup`.
+    if program == "cc" and tool.in_path("cc") == none { if let z = others.zig() {
+        program = z
+        flags = ["cc", "-fno-sanitize=undefined"] + flags
+    } }
+    let (code, why) = tool.open(program, flags)
+    if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C: {if os == "windows" { "instala `gcc`, por ejemplo con MSYS2" } else { "instala `gcc`, o usa `vampire setup`" }}") }
     if code > 0 { return Error("{why}\n`{path}` no compila") }
     return if files.move(fresh, out).error() == none { out } else { fresh }
+}
+
+// El compilador de C del equipo.
+fn compiler_for(os: text) -> text {
+    if os != tool.HOST { return "x86_64-w64-mingw32-gcc" }
+    let own = tool.variable("CC")
+    return if own != "" { own } elif os == "windows" { "gcc" } else { "cc" }
 }
 
 // Deja listas las partes en C que vienen con Vampire, para entregarlas ya compiladas:
@@ -230,10 +243,10 @@ fn build(all: list[text]) -> none or Error {
     print("Listo: {out}")
 }
 
-// El nombre completo de un sistema. Por ahora, solo para procesadores x64.
+// El nombre completo de un sistema, de los que tienen código propio.
 fn target_of(name: text) -> (text, text) {
     for os in ["linux", "windows"] { if name == os or name == "{os}-x64" { return (os, "{os}-x64") } }
-    tool.fail("no se puede exportar para `{name}` todavía; están `linux`, `windows`, `web` y `android`")
+    tool.fail("no se puede exportar para `{name}` todavía; están linux-x64, linux-arm64, windows-x64, windows-arm64, macos-arm64, macos-x64, web y android")
     return ("", "")
 }
 
@@ -256,11 +269,18 @@ fn ship(given: list[text]) -> none or Error {
             try phones.android(game, name)
             continue
         }
+        if let (target, os) = others.known(name) {
+            try others.make(game, target, os)
+            continue
+        }
         let (os, target) = target_of(name)
         // Solo Windows necesita saber antes si abre una ventana: la consola se decide al armarlo.
         var made = try make(game.main, false, true, os)
         if os == "windows" { made = try make(game.main, false, true, os, Look(windowed: export.uses_window(made.links), icons: export.icons(game))) }
-        try export.desktop(game, os, target, export.Made(program: made.program, links: made.links))
+        let work = try tool.temporary()
+        try tool.save(work + "/programa", made.program)
+        try export.desktop(game, os, target, work + "/programa", made.links)
+        tool.forget(work)
     }
 }
 
@@ -274,11 +294,10 @@ fn setup(all: list[text]) -> none or Error {
         }
         return
     }
-    for os in ["windows", tool.HOST] {
-        let target = "{os}-x64"
+    try others.setup()
+    for (os, target) in [("windows", "windows-x64"), ("windows", "windows-arm64"), ("linux", "linux-x64")] {
         let found = sdl.find(os, target)
         print("SDL para {target}: {if let e = found.error() { e.message } else { "listo" }}.")
-        if tool.HOST == "windows" { break }
     }
 }
 

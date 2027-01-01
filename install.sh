@@ -38,8 +38,10 @@ main() {
     tar -xzf "$work/$file" -C "$home"
     PATH="$home/bin:$PATH"
 
-    # Si no hay un compilador de C, trae uno.
-    if ! command -v cc >/dev/null && ! command -v gcc >/dev/null && ! command -v clang >/dev/null; then
+    # En los demás equipos hace falta un compilador de C: si no hay, trae uno.
+    if [ "$os-$cpu" = linux-x64 ]; then
+        :
+    elif ! command -v cc >/dev/null && ! command -v gcc >/dev/null && ! command -v clang >/dev/null; then
         "$home/bin/vampire" setup
     elif [ "$os" = macos ]; then
         # En una Mac nueva `cc` existe, pero solo sirve para ofrecer instalarlo.

@@ -2,7 +2,7 @@
   "name": "vampire",
   "displayName": "Vampire",
   "description": "Colores, errores, sugerencias y botones para ejecutar programas Vampire (.vamp)",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "publisher": "sisinoirtech",
   "license": "MIT",
   "icon": "icon.png",

@@ -26,6 +26,12 @@ El programa queda en `target/release/vampire`. Mientras trabajas en las bibliote
 cargo test
 ```
 
+Y con la herramienta escrita en Vampire:
+
+```bash
+vampire run tests/native.vamp vampire
+```
+
 Las pruebas compilan programas reales y, si el compilador de C lo permite, buscan errores de memoria mientras corren. También se revisan los ejemplos de la documentación.
 
 | Carpeta | Qué hay |
@@ -50,7 +56,9 @@ cd editors/vscode && npm install && npm test
 
 ## Cómo está organizado
 
-Un programa pasa por estos pasos: texto → piezas → árbol → árbol revisado → C → ejecutable.
+En Linux y Windows con procesador x64, la herramienta está escrita en Vampire y vive en `compiler/`: pasa de texto a código del procesador sin usar C. Cómo está hecha y cómo construirla se cuenta en [compiler/README.md](compiler/README.md). En Mac y en procesadores ARM se usa la de `src/`, que pasa por C.
+
+Ahí un programa pasa por estos pasos: texto → piezas → árbol → árbol revisado → C → ejecutable.
 
 | Archivo | Qué hace |
 |---|---|
@@ -67,7 +75,7 @@ Un programa pasa por estos pasos: texto → piezas → árbol → árbol revisad
 | `lib/` | Las bibliotecas, escritas en Vampire; algunas se apoyan en un `.c` |
 | `editors/vscode/` | La extensión de VS Code |
 
-Una palabra nueva del lenguaje va también en `editors/vscode/syntaxes`, y una biblioteca nueva, en `src/names.rs`, `docs/en/libraries.md` y `docs/es/bibliotecas.md`. Una prueba avisa si falta alguna.
+Una palabra nueva del lenguaje va también en `editors/vscode/syntaxes`, y una biblioteca nueva, en `compiler/names.vamp`, `src/names.rs`, `docs/en/libraries.md` y `docs/es/bibliotecas.md`. Una prueba avisa si falta alguna.
 
 ## Criterios
 
@@ -88,6 +96,6 @@ target/release/vampire check grande.vamp
 
 ## Publicar una versión
 
-Cambia el número en `Cargo.toml` y en `editors/vscode/package.json`, y sube una etiqueta como `v0.11.0`. GitHub arma todo, lo instala en equipos limpios, y lo publica solo si funciona en todos.
+Cambia el número en `compiler/main.vamp`, en `Cargo.toml` y en `editors/vscode/package.json`, y sube una etiqueta como `v0.12.0`. GitHub arma todo, lo instala en equipos limpios, y lo publica solo si funciona en todos.
 
 El código de otras personas va en `lib/third_party`, sin cambios, con su licencia, y se anota en [THIRD_PARTY.md](THIRD_PARTY.md).

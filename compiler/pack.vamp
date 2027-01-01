@@ -1,6 +1,6 @@
 ---
 use files, time, c
-import compression, tool
+import tool
 ---
 
 // Lo que acompaña a un juego terminado: sus archivos dentro del ejecutable, y el ZIP.
@@ -71,38 +71,67 @@ pub fn copy_folder(from: text, to: text) -> none or Error {
     }
 }
 
+extern "archive.c" {
+    fn archive_open(path: text) -> int
+    fn archive_close()
+    fn archive_byte(at: int) -> int
+    fn archive_print() -> text
+    fn archive_save(at: int, packed: int, size: int, plain: bool, to: text) -> bool
+}
+
+// La huella SHA-256 de un archivo.
+pub fn print_of(path: text) -> text or Error {
+    unsafe {
+        if archive_open(path) < 0 { return Error("no se pudo leer `{path}`") }
+        let out = archive_print()
+        archive_close()
+        return out
+    }
+}
+
 // Saca de un ZIP los archivos que acepta `keep`, que dice cómo se llaman aquí, o nada.
 pub fn extract(path: text, to: text, keep: fn(text) -> text) -> int or Error {
-    let b = try files.read_bytes(path)
+    var size = 0
+    unsafe { size = archive_open(path) }
+    if size < 0 { return Error("no se pudo leer `{path}`") }
+    let out = unpack(size, to, keep)
+    unsafe { archive_close() }
+    return out
+}
+
+fn unpack(total: int, to: text, keep: fn(text) -> text) -> int or Error {
     let bad = Error("el ZIP está dañado")
-    var end = len(b) - 22
-    while end >= 0 and not (b[end] == 80 and b[end + 1] == 75 and b[end + 2] == 5 and b[end + 3] == 6) { end -= 1 }
+    var end = total - 22
+    while end >= 0 and word(end, 4) != 0x06054B50 { end -= 1 }
     if end < 0 { return bad }
-    var at = word(b, end + 16, 4)
+    var at = word(end + 16, 4)
     var done = 0
-    for i in 0..word(b, end + 10, 2) {
-        if at + 46 > len(b) { return bad }
-        let size = word(b, at + 28, 2)
-        let name = b.slice(at + 46, min(at + 46 + size, len(b))).to_text()
+    for i in 0..word(end + 10, 2) {
+        if word(at, 4) != 0x02014B50 { return bad }
+        let length = word(at + 28, 2)
+        var letters: list[int] = []
+        for k in 0..length { letters.push(word(at + 46 + k, 1)) }
+        let name = letters.to_text()
         let wanted = if name.ends_with("/") { "" } else { keep(name) }
         if wanted != "" {
             if wanted.split("/").contains("..") or tool.is_absolute(wanted) { return bad }
-            let head = word(b, at + 42, 4)
-            let start = head + 30 + word(b, head + 26, 2) + word(b, head + 28, 2)
-            let packed = b.slice(start, start + word(b, at + 20, 4))
-            let data = if word(b, at + 10, 2) == 0 { packed } else { try compression.inflate(packed, word(b, at + 24, 4)) }
+            let head = word(at + 42, 4)
+            let method = word(at + 10, 2)
+            if method != 0 and method != 8 { return Error("`{name}` está comprimido de una forma que no se conoce") }
             try files.make_folder(tool.folder("{to}/{wanted}"))
-            try files.write_bytes("{to}/{wanted}", data)
+            var fine = false
+            unsafe { fine = archive_save(head + 30 + word(head + 26, 2) + word(head + 28, 2), word(at + 20, 4), word(at + 24, 4), method == 0, "{to}/{wanted}") }
+            if not fine { return Error("no se pudo sacar `{name}` del ZIP") }
             done += 1
         }
-        at += 46 + size + word(b, at + 30, 2) + word(b, at + 32, 2)
+        at += 46 + length + word(at + 30, 2) + word(at + 32, 2)
     }
     return done
 }
 
-fn word(b: list[int], at: int, size: int) -> int {
+fn word(at: int, size: int) -> int {
     var n = 0
-    for i in 0..size { if at + i < len(b) { n = n | b[at + i] << i * 8 } }
+    unsafe { for i in 0..size { n = n | archive_byte(at + i) << i * 8 } }
     return n
 }
 

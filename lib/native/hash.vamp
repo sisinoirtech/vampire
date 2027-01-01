@@ -169,6 +169,13 @@ fn hex(data: list[int]) -> text {
 
 pub fn hash_hex(kind: int, data: list[int]) -> text { return hex(digest(kind, data)) }
 
+// Lo mismo, de unos bytes que están en la memoria.
+pub fn digest_at(kind: int, at: int, size: int) -> text {
+    var s = start(kind)
+    for i in 0..size { s.add(native_get_byte(at + i)) }
+    return hex(s.finish(if kind == 0 { 32 } elif kind == 1 { 20 } else { 16 }))
+}
+
 pub fn hash_crc32(data: list[int]) -> int {
     var c = M
     for b in data {

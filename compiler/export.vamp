@@ -19,12 +19,6 @@ pub struct Game {
     main: text
 }
 
-// Un programa ya construido, y los archivos en C que usa.
-pub struct Made {
-    program: list[byte]
-    links: list[text]
-}
-
 fn is_letter(c: text) -> bool {
     let b = c.byte_at(0)
     return b >= 48 and b <= 57 or b >= 65 and b <= 90 or b >= 97 and b <= 122 or b >= 128
@@ -78,16 +72,18 @@ pub fn uses_window(links: list[text]) -> bool { return links.any((l) => code_of(
 // Los tamaños de ícono que pide Windows.
 pub fn icons(game: Game) -> list[(int, list[byte])] { return [256, 48, 32, 16].map((n) => (n, game.icon.resized(n).png())) }
 
-// `os` es el sistema, y `target` su nombre completo, como `linux-x64`.
-pub fn desktop(game: Game, os: text, target: text, made: Made) -> none or Error {
+// `os` es el sistema, y `target` su nombre completo, como `linux-x64`. `program` es el
+// archivo ya construido, y `links` los archivos en C que usa.
+pub fn desktop(game: Game, os: text, target: text, program: text, links: list[text]) -> none or Error {
     let title = file_name(game.name)
     let to = try tool.temporary() + "/juego"
     defer tool.forget(tool.folder(to).byte_slice(0, tool.folder(to).byte_count() - 1))
     try files.make_folder(to)
-    let window = uses_window(made.links)
+    let window = uses_window(links)
     let run = if os == "windows" { "{title}.exe" } else { title }
     var runnable = [run]
-    try tool.save("{to}/{run}", made.program)
+    try tool.copy(program, "{to}/{run}")
+    tool.runnable("{to}/{run}")
     try pack.append("{to}/{run}", game.files)
     if window {
         let found = sdl.find(os, target)
@@ -103,7 +99,7 @@ pub fn desktop(game: Game, os: text, target: text, made: Made) -> none or Error 
         try files.write("{to}/{entry}", "[Desktop Entry]\nType=Application\nName={clean}\nExec=sh -c 'exec \"$(dirname \"$1\")/{title}\"' sh %k\nIcon={title}\nCategories=Game;\nTerminal={not window}\n")
         runnable.push(entry)
     }
-    try files.write("{to}/LICENCIAS.txt", try licenses(made.links))
+    try files.write("{to}/LICENCIAS.txt", try licenses(links))
     try deliver(game, target, to, runnable)
 }
 

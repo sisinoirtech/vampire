@@ -1,0 +1,105 @@
+---
+use files, time, c
+import export, pack, pe, sdl, through_c, tool
+---
+
+// Los sistemas para los que todavía no hay código propio: Mac, y los procesadores ARM.
+// Van por C, con un compilador que sabe hacer programas para todos y que se baja una vez.
+
+// Cómo llama cada uno el compilador. En Linux se pide una versión vieja del sistema,
+// para que el juego corra también en equipos de hace años.
+let TARGETS = [
+    ("windows-arm64", "windows", "aarch64-windows-gnu"),
+    ("linux-arm64", "linux", "aarch64-linux-gnu.2.28"),
+    ("macos-arm64", "macos", "aarch64-macos.11.0"),
+    ("macos-x64", "macos", "x86_64-macos.11.0"),
+]
+
+// Viene de PyPI, que publica el mismo compilador para todos.
+let PLACE = "https://files.pythonhosted.org/packages/"
+let PACKAGES = [
+    ("linux", "59/e3/2a34676370a11c36b7cd04ffb2439c1089c0530cf4b01408c77cf7f8d9c3/ziglang-0.17.1-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl", "ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b54"),
+    ("windows", "c8/6c/2013114fa780f0cf490cdc98bdd5bf7dce706a5dbd86e50ec4132cf7d4b1/ziglang-0.17.1-py3-none-win_amd64.whl", "69c3dfc3aff6a297ec4017aa904782c0e450eb988982d7f675d83edce27526fb"),
+]
+
+// El nombre completo y el sistema, si es uno de estos.
+pub fn known(name: text) -> (text, text)? {
+    for (full, os, other) in TARGETS { if name == full or name == os and os == "macos" { return (full, os) } }
+    return none
+}
+
+// El compilador que trajo `vampire setup`, si está.
+pub fn zig() -> text? {
+    let name = if tool.HOST == "windows" { "zig.exe" } else { "zig" }
+    for place in [tool.folder(tool.me()) + "zig", sdl.home() + "/zig"] { if files.exists("{place}/{name}") { return "{place}/{name}" } }
+    return tool.in_path(name)
+}
+
+pub fn setup() -> none or Error {
+    if zig() != none {
+        print("El compilador de C ya estaba.")
+        return
+    }
+    print("Bajando el compilador de C, que pesa unos 100 MB...")
+    tool.flush()
+    let work = try tool.temporary()
+    defer tool.forget(work)
+    for (os, path, hash) in PACKAGES {
+        if os != tool.HOST { continue }
+        try sdl.download(PLACE + path, hash, work + "/zig.zip")
+        // Se arma aparte: si se corta, no queda uno a medias.
+        let n = try pack.extract(work + "/zig.zip", work + "/zig", (n) => if n.starts_with("ziglang/") { n.byte_slice(8, n.byte_count()) } else { "" })
+        let place = sdl.home() + "/zig"
+        try pack.copy_folder(work + "/zig", place)
+        tool.runnable(place + "/zig")
+        print("Listo: {place}")
+    }
+}
+
+pub fn make(game: export.Game, target: text, os: text) -> none or Error {
+    let found = zig() ?? ""
+    if found == "" { return Error("para crear programas de {target} trae antes las herramientas con `vampire setup`") }
+    let triple = (TARGETS.find((t) => t.0 == target) ?? ("", "", "native")).2
+    // Zig agrega sus propias revisiones; las de Vampire ya bastan.
+    let cc = through_c.Compiler(program: found, lead: ["cc", "-fno-sanitize=undefined", "-target", triple])
+    let (o, sources) = try through_c.write(game.main, os)
+    let links = o.links.map((l) => l.0)
+    let window = export.uses_window(links)
+    let work = try tool.temporary()
+    defer tool.forget(work)
+    let program = work + "/programa{if os == "windows" { ".exe" } else { "" }}"
+    var extra: list[text] = []
+    if os == "windows" {
+        try tool.save(work + "/icono.o", pe.resource_object(export.icons(game), 0xAA64))
+        extra = ["-static", work + "/icono.o"]
+        if window { extra.push("-Wl,--subsystem,windows") }
+    } elif os == "linux" { extra = ["-s", "-Wl,--gc-sections"] }
+    try through_c.compile(o, sources, cc, target, os, program, extra)
+    if os == "macos" { try mac(game, target, program, links) } else { try export.desktop(game, os, target, program, links) }
+}
+
+fn escape(t: text) -> text { return t.replace("&", "&amp;").replace("<", "&lt;") }
+
+// Una aplicación de Mac es una carpeta con una forma fija.
+fn mac(game: export.Game, target: text, program: text, links: list[text]) -> none or Error {
+    let title = export.file_name(game.name)
+    let to = try tool.temporary() + "/juego"
+    let inside = "{to}/{title}.app/Contents"
+    for f in ["MacOS", "Resources", "Frameworks"] { try files.make_folder("{inside}/{f}") }
+    try tool.copy(program, "{inside}/MacOS/{title}")
+    try tool.save(inside + "/Resources/icon.icns", game.icon.icns())
+    var entries = ""
+    for (name, value) in [("CFBundleName", game.name), ("CFBundleExecutable", title), ("CFBundleIdentifier", game.id), ("CFBundleVersion", game.version), ("CFBundleShortVersionString", game.version), ("CFBundleIconFile", "icon.icns"), ("CFBundlePackageType", "APPL"), ("LSMinimumSystemVersion", "11.0"), ("NSHumanReadableCopyright", game.author), ("NSMicrophoneUsageDescription", "El juego usa el micrófono."), ("NSCameraUsageDescription", "El juego usa la cámara.")] { entries += "  <key>{name}</key><string>{escape(value)}</string>\n" }
+    try files.write(inside + "/Info.plist", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n{entries}  <key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n")
+    var runnable = ["{title}.app/Contents/MacOS/{title}"]
+    if export.uses_window(links) {
+        try tool.copy(try sdl.find("macos", target), inside + "/Frameworks/libSDL3.0.dylib")
+        runnable.push("{title}.app/Contents/Frameworks/libSDL3.0.dylib")
+    } else { try files.delete(inside + "/Frameworks") }
+    for (name, path) in game.files {
+        try files.make_folder(tool.folder("{inside}/MacOS/{name}"))
+        try tool.copy(path, "{inside}/MacOS/{name}")
+    }
+    try files.write(to + "/LICENCIAS.txt", try export.licenses(links))
+    try export.deliver(game, target, to, runnable)
+}

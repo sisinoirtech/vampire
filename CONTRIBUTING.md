@@ -26,6 +26,12 @@ The program is left in `target/release/vampire`. While you work on the libraries
 cargo test
 ```
 
+And with the tool written in Vampire:
+
+```bash
+vampire run tests/native.vamp vampire
+```
+
 The tests compile real programs and, if the C compiler allows it, look for memory errors while they run. The examples in the documentation are checked too.
 
 | Folder | What it holds |
@@ -50,7 +56,9 @@ cd editors/vscode && npm install && npm test
 
 ## How it is organized
 
-A program goes through these steps: text → tokens → tree → checked tree → C → executable.
+On Linux and Windows with an x64 processor, the tool is written in Vampire and lives in `compiler/`: it goes from text to processor code without using C. [compiler/README.md](compiler/README.md), in Spanish, tells how it is made and how to build it. Macs and ARM processors use the one in `src/`, which goes through C.
+
+There, a program goes through these steps: text → tokens → tree → checked tree → C → executable.
 
 | File | What it does |
 |---|---|
@@ -67,7 +75,7 @@ A program goes through these steps: text → tokens → tree → checked tree �
 | `lib/` | The libraries, written in Vampire; some rely on a `.c` file |
 | `editors/vscode/` | The VS Code extension |
 
-A new word in the language also goes in `editors/vscode/syntaxes`, and a new library in `src/names.rs`, `docs/en/libraries.md` and `docs/es/bibliotecas.md`. A test tells you if one is missing.
+A new word in the language also goes in `editors/vscode/syntaxes`, and a new library in `compiler/names.vamp`, `src/names.rs`, `docs/en/libraries.md` and `docs/es/bibliotecas.md`. A test tells you if one is missing.
 
 ## Principles
 
@@ -88,6 +96,6 @@ target/release/vampire check big.vamp
 
 ## Publishing a version
 
-Change the number in `Cargo.toml` and in `editors/vscode/package.json`, and push a tag like `v0.11.0`. GitHub builds everything, installs it on clean machines, and publishes it only if it works on all of them.
+Change the number in `compiler/main.vamp`, in `Cargo.toml` and in `editors/vscode/package.json`, and push a tag like `v0.12.0`. GitHub builds everything, installs it on clean machines, and publishes it only if it works on all of them.
 
 Code by other people goes in `lib/third_party`, unchanged, with its license, and is listed in [THIRD_PARTY.md](THIRD_PARTY.md).

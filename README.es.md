@@ -147,6 +147,6 @@ vampire live
 
 **¿Qué juego vas a hacer?**
 
-Libre y gratis, con licencia [MIT](LICENSE) · Versión 0.11, beta · [Créditos](THIRD_PARTY.md)
+Libre y gratis, con licencia [MIT](LICENSE) · Versión 0.12, beta · [Créditos](THIRD_PARTY.md)
 
 </div>

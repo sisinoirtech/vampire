@@ -7,7 +7,7 @@ on:
   push:
     tags: ["v*"]
     branches: [main]
-    paths: [install.sh, install.ps1, .github/workflows/publicar.yml]
+    paths: [install.sh, install.ps1, tests/instalado.sh, .github/workflows/publicar.yml]
 
 permissions:
   contents: read
@@ -59,17 +59,49 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: sdl-macos, path: sdl }
 
+  # Los que llevan la herramienta escrita en Vampire. Los dos se arman en Linux.
+  nativos:
+    needs: [sdl-linux, sdl-mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-win32
+      - uses: actions/download-artifact@v4
+        with: { pattern: sdl-*, merge-multiple: true, path: sdl }
+      - run: |
+          cargo build --release --locked
+          target/release/vampire build compiler/start.vamp -o start
+          export VAMPIRE_LIB=$PWD/lib
+          ./start lib compiler/main.vamp first && chmod +x first
+          ./first prepare linux
+          ./first prepare windows
+          mkdir -p listo
+          for os in linux windows; do
+            d=paquete-$os
+            mkdir -p $d/bin $d/docs/es $d/docs/en
+            ./first build compiler/main.vamp --target $os -o $d/bin/vampire
+            cp -r lib runtime sdl $d/
+            cp docs/es/lenguaje.md $d/docs/es/
+            cp docs/en/language.md $d/docs/en/
+            cp LICENSE $d/LICENSE.txt
+            cp THIRD_PARTY.md $d/
+          done
+          tar -czf listo/vampire-linux-x64.tar.gz -C paquete-linux .
+          (cd paquete-windows && zip -qr ../listo/vampire-windows-x64.zip .)
+          ls -la listo paquete-*/bin
+      - uses: actions/upload-artifact@v4
+        with: { name: vampire-nativos, path: listo }
+
   armar:
     needs: [sdl-linux, sdl-mac]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-latest, name: linux-x64, rust: x86_64-unknown-linux-musl }
           - { runner: ubuntu-24.04-arm, name: linux-arm64, rust: aarch64-unknown-linux-musl }
           - { runner: macos-latest, name: macos-arm64, rust: aarch64-apple-darwin }
           - { runner: macos-latest, name: macos-x64, rust: x86_64-apple-darwin }
-          - { runner: windows-latest, name: windows-x64, rust: x86_64-pc-windows-msvc }
           - { runner: windows-latest, name: windows-arm64, rust: aarch64-pc-windows-msvc }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -97,7 +129,7 @@ jobs:
         with: { name: "vampire-${{ matrix.name }}", path: listo }
 
   juntar:
-    needs: armar
+    needs: [armar, nativos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

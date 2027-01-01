@@ -23,6 +23,9 @@ Hace lo mismo que `src`, con las mismas partes:
 | `project.vamp`, `packages.vamp` y `pack.vamp` | El archivo del proyecto, las bibliotecas de otras personas y lo que va dentro del ejecutable |
 | `ide.vamp` y `server.vamp` | Lo que usan los editores |
 | `debug.vamp` y `measure.vamp` | `vampire debug`, `profile` y `memory` |
+| `export.vamp`, `icon.vamp` y `sdl.vamp` | `vampire export` |
+| `through_c.vamp`, `others.vamp`, `web.vamp` y `phones.vamp` | Los sistemas que todavía pasan por C |
+| `serve.vamp` | `vampire serve` |
 | `names.vamp` | La lista de bibliotecas incluidas |
 | `diag.vamp` | Los mensajes de error |
 
@@ -34,7 +37,17 @@ De las bibliotecas solo lee y revisa las funciones que el programa usa.
 
 Las bibliotecas con partes en C tienen la misma parte en Vampire dentro de `lib/native`, con el mismo nombre de archivo. El código nativo usa esa.
 
-Para construir la herramienta con una que ya funcione:
+Para construirla desde cero, con la de `src`:
+
+```bash
+target/release/vampire build compiler/start.vamp -o start
+```
+
+```bash
+./start lib compiler/main.vamp vampire && chmod +x vampire
+```
+
+Busca sus bibliotecas en la carpeta `lib` que esté a su lado, o en la que diga `VAMPIRE_LIB`. Para construirla con una que ya funcione:
 
 ```bash
 vampire build compiler/main.vamp -o vampire-nativo

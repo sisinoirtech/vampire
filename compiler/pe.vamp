@@ -118,6 +118,43 @@ pub fn build(code: list[byte], data: list[byte], empty: int, start: int, table: 
     return f.out
 }
 
+// Lo mismo en un archivo objeto, para unirlo con otro compilador. Las direcciones quedan
+// por arreglar.
+pub fn resource_object(icons: list[(int, list[byte])], machine: int) -> list[byte] {
+    let data = resources(icons, 0)
+    let n = len(icons) + 1
+    let about = 16 + 2 * 8 + 16 + (n - 1) * 8 + 16 + 8 + n * 24
+    var f = Bytes()
+    f.number(machine, 2)
+    f.number(1, 2)
+    f.number(0, 4)
+    f.number(60 + len(data) + n * 10, 4)
+    f.number(1, 4)
+    f.number(0, 4)
+    f.bytes([46, 114, 115, 114, 99, 0, 0, 0])
+    f.number(0, 8)
+    f.number(len(data), 4)
+    f.number(60, 4)
+    f.number(60 + len(data), 4)
+    f.number(0, 4)
+    f.number(n, 2)
+    f.number(0, 2)
+    f.number(0x40300040, 4)
+    f.out += data
+    for i in 0..n {
+        f.pair(about + i * 16, 0)
+        // La dirección sin la base del programa.
+        f.number(if machine == 0xAA64 { 2 } else { 3 }, 2)
+    }
+    f.bytes([46, 114, 115, 114, 99, 0, 0, 0])
+    f.number(0, 4)
+    f.number(1, 2)
+    f.number(0, 2)
+    f.bytes([3, 0])
+    f.number(4, 4)
+    return f.out
+}
+
 // El ícono del programa, en varios tamaños, cada uno un PNG. Es un árbol de tres pisos:
 // tipo, número e idioma. 3 es un dibujo, y 14 el grupo que los junta. `base` es dónde
 // va a quedar.
