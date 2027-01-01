@@ -1,9 +1,13 @@
 name: Publicar
 
-# Arma los instaladores y los prueba en equipos limpios. Con una etiqueta `v1.2.3`,
-# además los publica.
+# Arma los instaladores y los prueba en equipos limpios. Con una etiqueta `v1.2.3`, o
+# escribiendo la versión en «Run workflow», además los publica.
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión que se publica, como 0.12.0. Vacío: solo prueba"
+        required: false
   push:
     tags: ["v*"]
     branches: [main]
@@ -210,7 +214,7 @@ jobs:
 
   publicar:
     needs: [probar-linux, probar-mac, probar-windows]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -219,9 +223,13 @@ jobs:
         with: { name: publicar, path: todo }
       # Si la versión se creó desde la página de GitHub, ya existe: solo le faltan los archivos.
       - run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" todo/* --repo "$GITHUB_REPOSITORY" --clobber
+          tag=$GITHUB_REF_NAME
+          if [ -n "$VERSION" ]; then tag=v${VERSION#v}; fi
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" todo/* --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" todo/* --repo "$GITHUB_REPOSITORY" --title "Vampire ${GITHUB_REF_NAME#v}" --generate-notes
+            gh release create "$tag" todo/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Vampire ${tag#v}" --generate-notes
           fi
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          VERSION: "${{ inputs.version }}"

@@ -96,6 +96,6 @@ target/release/vampire check grande.vamp
 
 ## Publicar una versión
 
-Cambia el número en `compiler/main.vamp`, en `Cargo.toml` y en `editors/vscode/package.json`, y sube una etiqueta como `v0.12.0`. GitHub arma todo, lo instala en equipos limpios, y lo publica solo si funciona en todos.
+Cambia el número en `compiler/main.vamp`, en `Cargo.toml` y en `editors/vscode/package.json`, y sube el cambio. En la página de GitHub, en Actions, abre «Publicar», aprieta «Run workflow» y escribe la versión. GitHub arma todo, lo instala en equipos limpios, y lo publica solo si funciona en todos.
 
 El código de otras personas va en `lib/third_party`, sin cambios, con su licencia, y se anota en [THIRD_PARTY.md](THIRD_PARTY.md).

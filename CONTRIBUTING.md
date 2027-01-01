@@ -96,6 +96,6 @@ target/release/vampire check big.vamp
 
 ## Publishing a version
 
-Change the number in `compiler/main.vamp`, in `Cargo.toml` and in `editors/vscode/package.json`, and push a tag like `v0.12.0`. GitHub builds everything, installs it on clean machines, and publishes it only if it works on all of them.
+Change the number in `compiler/main.vamp`, in `Cargo.toml` and in `editors/vscode/package.json`, and push the change. On the GitHub page, under Actions, open “Publicar”, press “Run workflow” and type the version. GitHub builds everything, installs it on clean machines, and publishes it only if it works on all of them.
 
 Code by other people goes in `lib/third_party`, unchanged, with its license, and is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
