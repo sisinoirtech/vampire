@@ -81,6 +81,12 @@ jobs:
           ./start lib compiler/main.vamp first && chmod +x first
           ./first prepare linux
           ./first prepare windows
+          # La SDL de Windows, de su página oficial. Va en los dos: así cualquiera exporta a Windows.
+          for cpu in x64:fdb00563e2a17e7125681da0e8b06afcc7e0ef7ab73b7edcd8f2f7bd0ae73d3e arm64:1e0af6b516cf6b09a6684305cbb6e643816ec25f1029c8ea5ee6d59c97804892; do
+            curl -fsSL -o sdl.zip "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-$SDL-win32-${cpu%%:*}.zip"
+            echo "${cpu##*:}  sdl.zip" | sha256sum -c
+            unzip -q sdl.zip SDL3.dll -d "sdl/windows-${cpu%%:*}"
+          done
           mkdir -p listo
           for os in linux windows; do
             d=paquete-$os
