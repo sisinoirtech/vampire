@@ -307,10 +307,13 @@ struct Session {
     // Si cambió algún archivo. Espera a que terminen de escribirlo.
     fn changed(var self) -> bool {
         var any = false
+        var waits = 0
         while true {
             var now = false
             for i, w in self.watched {
                 let new = look_at(w.path)
+                // Muchos editores vacían el archivo antes de escribirlo: se los espera.
+                if any and new.size == 0 and waits < 50 { now = true }
                 if new != w {
                     self.watched[i] = new
                     now = true
@@ -318,6 +321,7 @@ struct Session {
             }
             if not now { return any }
             any = true
+            waits += 1
             time.wait(0.002)
         }
         return any
@@ -346,6 +350,8 @@ struct Session {
     // de antes.
     fn translate(self, memory: live.Memory) -> (native.Output, list[diag.Source])? {
         let read = read(self.file, true, false, false)
+        // Se leyó a medio guardar: se revisará otra vez enseguida, así que no se avisa.
+        if self.watched.any((w) => look_at(w.path) != w) { return none }
         if let e = read.error() {
             complain("error: {e.message}\n")
             return none
