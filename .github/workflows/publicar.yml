@@ -15,7 +15,7 @@ on:
 
 # Un cambio nuevo reemplaza la revisión del anterior.
 concurrency:
-  group: publicar-${{ github.ref }}
+  group: publicar-${{ github.ref }}-${{ inputs.version }}
   cancel-in-progress: true
 
 permissions:
