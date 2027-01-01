@@ -172,7 +172,7 @@ fn compiled(path: text, bundled: bool, to: machine.Target) -> text or Error {
     } }
     if mac and program == "cc" { flags = ["-target", "arm64-apple-macos11.0"] + flags }
     let (code, why) = tool.open(program, flags)
-    if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C: {if windows { "instala `gcc`, por ejemplo con MSYS2" } else { "instala `gcc`, o usa `vampire setup`" }}") }
+    if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C: {if windows { "instala `gcc`, por ejemplo con MSYS2" } elif to.os == tool.HOST and not mac { "instala `gcc`, o usa `vampire setup`" } else { "tráelo con `vampire setup`" }}") }
     if code > 0 { return Error("{why}\n`{path}` no compila") }
     return if files.move(fresh, out).error() == none { out } else { fresh }
 }
@@ -269,13 +269,6 @@ fn build(all: list[text]) -> none or Error {
     print("Listo: {out}")
 }
 
-// El nombre completo de un sistema, de los que tienen código propio.
-fn target_of(name: text) -> (text, text) {
-    for os in ["linux", "windows"] { if name == os or name == "{os}-x64" { return (os, "{os}-x64") } }
-    tool.fail("no se puede exportar para `{name}` todavía; están linux-x64, linux-arm64, windows-x64, windows-arm64, macos-arm64, macos-x64, web y android")
-    return ("", "")
-}
-
 fn ship(given: list[text]) -> none or Error {
     var all = given
     var wanted: list[text] = []
@@ -284,7 +277,7 @@ fn ship(given: list[text]) -> none or Error {
         all = rest
         wanted += (one ?? "").split(",")
     }
-    if len(wanted) == 0 { wanted = [tool.HOST] }
+    if len(wanted) == 0 { wanted = [tool.here()] }
     let game = try export.read(tool.only_file(all))
     for name in wanted {
         if name == "web" {
@@ -295,17 +288,18 @@ fn ship(given: list[text]) -> none or Error {
             try phones.android(game, name)
             continue
         }
-        if let (target, os) = others.known(name) {
-            try others.make(game, target, os)
+        let found = machine.target(name) ?? machine.Target(os: "")
+        if found.os == "" {
+            if let (target, os) = others.known(name) { try others.make(game, target, os) } else { tool.fail("no se puede exportar para `{name}` todavía; están linux-x64, linux-arm64, windows-x64, windows-arm64, macos-arm64, macos-x64, web y android") }
             continue
         }
-        let (os, target) = target_of(name)
+        let target = found.name()
         // Solo Windows necesita saber antes si abre una ventana: la consola se decide al armarlo.
-        var made = try make(game.main, false, true, os)
-        if os == "windows" { made = try make(game.main, false, true, os, Look(windowed: export.uses_window(made.links), icons: export.icons(game))) }
+        var made = try make(game.main, false, true, target)
+        if found.os == "windows" { made = try make(game.main, false, true, target, Look(windowed: export.uses_window(made.links), icons: export.icons(game))) }
         let work = try tool.temporary()
         try tool.save(work + "/programa", made.program)
-        try export.desktop(game, os, target, work + "/programa", made.links)
+        if found.os == "macos" { try others.mac(game, target, work + "/programa", made.links) } else { try export.desktop(game, found.os, target, work + "/programa", made.links) }
         tool.forget(work)
     }
 }

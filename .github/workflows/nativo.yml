@@ -5,7 +5,7 @@ name: Nativo
 on:
   push:
     branches: [main]
-    paths: [compiler/**, lib/**, tests/**, .github/workflows/nativo.yml]
+    paths: [compiler/**, lib/**, src/**, tests/**, .github/workflows/nativo.yml]
   workflow_dispatch:
 
 # Un cambio nuevo reemplaza la revisión del anterior.
@@ -92,6 +92,10 @@ jobs:
       - run: mac/vampire debug tests/tools/pasos.vamp < tests/tools/pasos.in | diff - tests/tools/pasos.out
       - run: mac/vampire run tests/run/entrada.vamp < tests/run/entrada.in | diff - tests/run/entrada.out
       - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do mac/vampire test $f | tail -1; done
+      - name: Ventana, sin pantalla
+        run: |
+          brew install -q sdl3
+          SDL_VIDEO_DRIVER=dummy SDL_RENDER_DRIVER=software SDL_AUDIO_DRIVER=dummy mac/vampire run tests/native.vamp mac/vampire window
 
   linux-arm:
     needs: linux

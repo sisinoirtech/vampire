@@ -3,15 +3,14 @@ use files, time, c
 import export, pack, pe, sdl, through_c, tool
 ---
 
-// Los sistemas para los que todavía no hay código propio: Mac, y los procesadores ARM.
+// Los sistemas para los que todavía no hay código propio: las Mac con Intel, y Windows con
+// procesador ARM.
 // Van por C, con un compilador que sabe hacer programas para todos y que se baja una vez.
 
 // Cómo llama cada uno el compilador. En Linux se pide una versión vieja del sistema,
 // para que el juego corra también en equipos de hace años.
 let TARGETS = [
     ("windows-arm64", "windows", "aarch64-windows-gnu"),
-    ("linux-arm64", "linux", "aarch64-linux-gnu.2.28"),
-    ("macos-arm64", "macos", "aarch64-macos.11.0"),
     ("macos-x64", "macos", "x86_64-macos.11.0"),
 ]
 
@@ -24,7 +23,7 @@ let PACKAGES = [
 
 // El nombre completo y el sistema, si es uno de estos.
 pub fn known(name: text) -> (text, text)? {
-    for (full, os, other) in TARGETS { if name == full or name == os and os == "macos" { return (full, os) } }
+    for (full, os, other) in TARGETS { if name == full { return (full, os) } }
     return none
 }
 
@@ -73,7 +72,7 @@ pub fn make(game: export.Game, target: text, os: text) -> none or Error {
         try tool.save(work + "/icono.o", pe.resource_object(export.icons(game), 0xAA64))
         extra = ["-static", work + "/icono.o"]
         if window { extra.push("-Wl,--subsystem,windows") }
-    } elif os == "linux" { extra = ["-s", "-Wl,--gc-sections"] }
+    }
     try through_c.compile(o, sources, cc, target, os, program, extra)
     if os == "macos" { try mac(game, target, program, links) } else { try export.desktop(game, os, target, program, links) }
 }
@@ -81,7 +80,7 @@ pub fn make(game: export.Game, target: text, os: text) -> none or Error {
 fn escape(t: text) -> text { return t.replace("&", "&amp;").replace("<", "&lt;") }
 
 // Una aplicación de Mac es una carpeta con una forma fija.
-fn mac(game: export.Game, target: text, program: text, links: list[text]) -> none or Error {
+pub fn mac(game: export.Game, target: text, program: text, links: list[text]) -> none or Error {
     let title = export.file_name(game.name)
     let to = try tool.temporary() + "/juego"
     let inside = "{to}/{title}.app/Contents"
