@@ -1,0 +1,94 @@
+---
+use files
+import ast, check, diag, lexer, parser
+---
+
+// Lee el archivo principal y todo lo que importa.
+
+// La carpeta que aparece en los mensajes sobre lo que viene con Vampire.
+pub let LIBRARY = "<vampire>"
+
+pub struct Program {
+    sources: list[diag.Source]
+    checked: check.Checked
+}
+
+// Un archivo por leer, y quién lo importa.
+struct Pending {
+    path: text
+    from: diag.Span?
+}
+
+fn folder(path: text) -> text {
+    var i = path.byte_count()
+    while i > 0 and path.byte_at(i - 1) != 47 { i -= 1 }
+    return path.byte_slice(0, i)
+}
+
+// `lib` es la carpeta de las bibliotecas.
+pub fn load(main: text, lib: text, target: parser.Target, options: check.Options) -> Program or Error {
+    var sources: list[diag.Source] = []
+    var modules: list[ast.Module] = []
+    var diags: list[diag.Diag] = []
+    var queue = [Pending(path: main, from: none)]
+    // Archivos ya vistos, para no leer ninguno dos veces.
+    var known: dict[text, int] = [main: 0]
+    var o = options
+    while len(modules) < len(queue) {
+        let i = len(modules)
+        let path = queue[i].path
+        let bundled = path.starts_with(LIBRARY)
+        let real = if bundled { lib + path.byte_slice(LIBRARY.byte_count(), path.byte_count()) } else { path }
+        var m = ast.Module()
+        var code = ""
+        let read = files.read(real)
+        if let c = read { code = c } elif let e = read.error() {
+            if let span = queue[i].from { diags.push(diag.Diag(msg: e.message, span: span)) } else { return Error(e.message) }
+        }
+        sources.push(diag.Source(name: path, code: code))
+        let made = parse(code, i, target)
+        if let p = made { m = p } elif let e = made.error() { if let d = diag.Diag.from(e) { diags.push(d) } }
+        m.bundled = bundled
+        for k, import_ in m.imports {
+            var to = "{folder(path)}{import_.path.text}.vamp"
+            // Un archivo del proyecto tiene prioridad sobre la biblioteca.
+            if not files.exists(to) and files.exists("{lib}/{import_.path.text}.vamp") { to = "{LIBRARY}/{import_.path.text}.vamp" }
+            if bundled { to = "{LIBRARY}/{import_.path.text}.vamp" }
+            if not known.contains(to) {
+                known[to] = len(queue)
+                queue.push(Pending(path: to, from: import_.path.span))
+            }
+            m.imports[k].file = known[to] ?? 0
+        }
+        modules.push(m)
+        if len(modules) == len(queue) and o.auto_lists < 0 and modules.any((m) => m.needs_lists) {
+            o.auto_lists = len(queue)
+            queue.push(Pending(path: "{LIBRARY}/lists.vamp", from: none))
+        }
+        if len(modules) == len(queue) and o.auto_texts < 0 and modules.any((m) => m.needs_texts) {
+            o.auto_texts = len(queue)
+            queue.push(Pending(path: "{LIBRARY}/texts.vamp", from: none))
+        }
+    }
+    if len(diags) > 0 { return Program(sources: sources, checked: check.Checked(program: none, diags: diags)) }
+    // Un `module` dentro de un archivo es como otro archivo, con sus permisos y
+    // lo que importa.
+    var at: list[int] = []
+    for m in 0..len(modules) { at.push(m) }
+    for m in 0..len(modules) {
+        for i in modules[m].inner {
+            var inner = i.module_
+            inner.bundled = modules[m].bundled
+            inner.uses = modules[m].uses
+            inner.imports = modules[m].imports
+            inner.shared = true
+            modules[m].imports.push(ast.Import(name: i.name, path: i.name, file: len(modules)))
+            modules.push(inner)
+            at.push(m)
+        }
+        modules[m].inner = []
+    }
+    return Program(sources: sources, checked: check.check(modules, at, o))
+}
+
+fn parse(code: text, file: int, target: parser.Target) -> ast.Module or Error { return try parser.parse(try lexer.lex(code, file), target) }

@@ -1,0 +1,2586 @@
+---
+import ast, builtins, decls, diag, parser, typed
+---
+
+// Revisa el contenido de cada función, constante, prueba y bloque `molly`.
+
+type Ty = typed.Ty
+
+struct Var {
+    name: text
+    id: int
+    mutable: bool
+    // Se creó con `let`, así que se arregla cambiándolo por `var`.
+    by_let: bool = false
+    // Es la copia que guarda una función de una variable de afuera.
+    captured: bool = false
+}
+
+// Una función en revisión. Las que se escriben dentro de otra, como
+// `(x) => x * 2`, tienen la suya.
+struct Frame {
+    locals: list[typed.Local] = []
+    // Las variables a la vista, y dónde empieza cada bloque.
+    vars: list[Var] = []
+    blocks: list[int] = []
+    ret: typed.Ty = typed.Ty.Unit
+    top: bool = false
+    // Los ciclos que rodean esta instrucción, con su nombre si lo tienen.
+    loops: list[text] = []
+    // Lo que entrega cada `yield`.
+    yields: typed.Ty? = none
+    // Está dentro de un `defer`, de donde no se puede salir.
+    in_defer: bool = false
+    // Está dentro de un bloque `unsafe`.
+    in_unsafe: bool = false
+    captures: list[(int, int)] = []
+}
+
+// La variable donde dejan su valor las ramas de un `if` o `match`.
+struct Slot {
+    id: int
+    // Se decide con la primera rama que entrega algo.
+    ty: typed.Ty?
+}
+
+// Un valor y el tipo del parámetro al que va.
+struct Given {
+    ty: typed.Ty
+    value: ast.Expr
+}
+
+struct Chosen {
+    types: list[typed.Ty]
+    args: list[typed.Expr]
+}
+
+struct FieldOf {
+    i: int
+    ty: typed.Ty
+}
+
+// Nombres de variables internas que guardan las posiciones de `g[x, y] += 1`.
+let INDEX_NAMES = ["?0", "?1", "?2", "?3", "?4", "?5"]
+
+pub struct Body {
+    d: decls.Decls
+    file: int = 0
+    // Los tipos por elegir de esta función.
+    generics: list[typed.Ty] = []
+    // Constantes que se están revisando, para detectar las que dependen de sí mismas.
+    visiting: list[int] = []
+    used: list[text] = []
+    // Llamadas a funciones de C, para avisar si un `unsafe` sobra.
+    c_calls: int = 0
+    f: Frame = Frame()
+    // Las funciones que rodean a `f`, de afuera hacia adentro.
+    outer: list[Frame] = []
+    // Las instrucciones del bloque que se está revisando.
+    out: list[typed.Stmt] = []
+    // Dónde dejan su valor los `if` y `match` que se están revisando.
+    slots: list[Slot] = []
+
+    // Revisa la función `index`.
+    fn check(var self, index: int) -> decls.Out {
+        // Una constante se revisa en medio de otra función, que después sigue.
+        let file = self.file
+        let generics = self.generics
+        let used = self.used
+        let c_calls = self.c_calls
+        let f = self.f
+        let outer = self.outer
+        let before = self.out
+        let diags = self.d.diags
+        let part = self.d.code[index]
+        let sig = self.d.sigs[index]
+        self.file = part.file
+        self.generics = sig.generics
+        self.used = []
+        self.c_calls = 0
+        self.f = Frame(ret: sig.ret)
+        self.outer = []
+        self.out = []
+        self.d.diags = []
+        self.open()
+        var body: list[typed.Stmt] = []
+        match part.code {
+            Func(f): if f.external {
+                // Lo que está en C no se puede revisar.
+                self.f.locals = sig.params
+            } else { body = self.function(f, sig) }
+            Default(e): body = [typed.Stmt.Return(self.want(e, sig.ret))]
+            Const(i): {
+                self.f.top = true
+                if let t = self.d.consts[i].ty {
+                    self.f.ret = t
+                    body = [typed.Stmt.Return(self.want(self.d.consts[i].value, t))]
+                } else {
+                    let v = self.value(self.d.consts[i].value, none)
+                    self.f.ret = v.ty
+                    body = [typed.Stmt.Return(v)]
+                }
+            }
+            Top(b): {
+                self.f.top = true
+                body = self.block(b).0
+            }
+        }
+        let func = typed.Func(name: sig.name, file: part.file, params: len(sig.params), changes_self: sig.this == ast.SelfKind.Change, locals: self.f.locals, ret: if self.f.yields != none { sig.ret } else { self.f.ret }, body: body, external: sig.external, yields: self.f.yields)
+        let out = decls.Out(func: func, diags: self.d.diags, used: self.used)
+        self.file = file
+        self.generics = generics
+        self.used = used
+        self.c_calls = c_calls
+        self.f = f
+        self.outer = outer
+        self.out = before
+        self.d.diags = diags
+        return out
+    }
+
+    fn function(var self, f: ast.Func, sig: decls.Sig) -> list[typed.Stmt] {
+        let skip = if sig.this == ast.SelfKind.None { 0 } else { 1 }
+        for i, p in sig.params {
+            let span = if i < skip { f.name.span } else { f.params[i - skip].name.span }
+            self.add_var(ast.Name(text: p.name, span: span), p.ty, i < skip and sig.this == ast.SelfKind.Change, false)
+        }
+        if f.yields {
+            self.f.yields = decls.yielded(sig.ret) ?? typed.Ty.Bad
+            self.f.ret = typed.Ty.Unit
+        }
+        let (body, ends) = self.block(f.body)
+        self.must_end(ends, "`{f.name.text}`", f.name.span)
+        return body
+    }
+
+    // El tipo de una constante. `none` si para saberlo hace falta la misma
+    // constante, que se está revisando.
+    fn const_type(var self, i: int) -> typed.Ty? {
+        if let t = self.d.consts[i].ty { if len(self.visiting) > 0 or self.d.consts[i].out != none { return t } }
+        if self.visiting.contains(i) { return none }
+        self.visiting.push(i)
+        let out = self.check(self.d.consts[i].func)
+        self.visiting.pop()
+        let ty = self.d.consts[i].ty ?? out.func.ret
+        self.d.consts[i].ty = ty
+        self.d.consts[i].out = out
+        return ty
+    }
+
+    // Una función que entrega algo no puede llegar al final sin entregarlo.
+    fn must_end(var self, ends: bool, name: text, span: diag.Span) {
+        let ret = self.f.ret
+        if not ends and needs_value(ret) { self.error("{name} debe entregar {self.show(ret)} en todos los caminos", span, "falta un `return`") }
+    }
+
+    fn error(var self, msg: text, span: diag.Span, help: text = "") { self.d.diags.push(diag.Diag(msg: msg, span: span, help: help)) }
+
+    fn show(self, t: typed.Ty) -> text { return "`{self.d.show(t)}`" }
+
+    // Le dice al editor qué se puede nombrar aquí: las variables a la vista y lo
+    // del archivo.
+    fn name_hints(var self) {
+        var out: list[decls.Hint] = []
+        for f in (self.outer + [self.f]).reversed() {
+            for v in f.vars.reversed() {
+                if v.name == "" or out.any((h) => h.name == v.name) { continue }
+                out.push(decls.Hint(name: v.name, kind: "variable", detail: "{if v.mutable { "var" } else { "let" }} {v.name}: {self.d.show(f.locals[v.id].ty)}"))
+            }
+        }
+        self.d.hints += out + self.d.name_hints(self.file)
+    }
+
+    // Informa un tipo que no sirve, con la ayuda que corresponda si es
+    // opcional o puede fallar.
+    fn wrong_type(var self, msg: text, ty: typed.Ty, span: diag.Span) {
+        self.error(msg, span, match ty {
+            Opt(t): builtins.MAYBE_NONE
+            Result(t): builtins.MAYBE_ERROR
+            else: ""
+        })
+    }
+
+    // ---- Variables ----
+
+    fn open(var self) { self.f.blocks.push(len(self.f.vars)) }
+
+    fn close(var self) {
+        let start = self.f.blocks.pop() ?? 0
+        while len(self.f.vars) > start { self.f.vars.pop() }
+    }
+
+    fn add_var(var self, name: ast.Name, ty: typed.Ty, mutable: bool, by_let: bool) -> int {
+        let id = len(self.f.locals)
+        if name.text != "_" {
+            for i in self.f.blocks[len(self.f.blocks) - 1]..len(self.f.vars) {
+                if self.f.vars[i].name == name.text {
+                    self.error("`{name.text}` ya existe en este bloque", name.span)
+                    break
+                }
+            }
+        }
+        self.f.locals.push(typed.Local(name: name.text, ty: ty))
+        self.f.vars.push(Var(name: name.text, id: id, mutable: mutable, by_let: by_let))
+        return id
+    }
+
+    // Una variable interna, que el código no puede nombrar.
+    fn hidden(var self, ty: typed.Ty) -> int {
+        self.f.locals.push(typed.Local(name: "tmp", ty: ty))
+        return len(self.f.locals) - 1
+    }
+
+    fn local(self, id: int, span: diag.Span) -> typed.Expr { return typed.Expr(kind: typed.Kind.Local(id), ty: self.f.locals[id].ty, span: span) }
+
+    // Busca una variable y entrega su posición en `vars`, o -1. Si es de una
+    // función de afuera, guarda una copia en cada función que hay entre medio.
+    fn find(var self, name: text) -> int {
+        for i in len(self.f.vars) - 1..=0 step -1 { if self.f.vars[i].name == name { return if name == "_" { -1 } else { i } } }
+        if len(self.outer) == 0 or name == "_" { return -1 }
+        // El nivel más cercano que la tiene.
+        for level in len(self.outer) - 1..=0 step -1 {
+            for i in len(self.outer[level].vars) - 1..=0 step -1 {
+                if self.outer[level].vars[i].name == name { return self.capture(level, i) }
+            }
+        }
+        return -1
+    }
+
+    // Copia la variable `i` de la función `level` en todas las que están adentro.
+    fn capture(var self, level: int, i: int) -> int {
+        var v = self.outer[level].vars[i]
+        let local = self.outer[level].locals[v.id]
+        for k in level + 1..len(self.outer) {
+            let id = len(self.outer[k].locals)
+            self.outer[k].locals.push(local)
+            self.outer[k].captures.push((v.id, id))
+            v = Var(name: v.name, id: id, mutable: false, captured: true)
+            self.outer[k].vars.insert(0, v)
+            for b in 1..len(self.outer[k].blocks) { self.outer[k].blocks[b] += 1 }
+        }
+        let id = len(self.f.locals)
+        self.f.locals.push(local)
+        self.f.captures.push((v.id, id))
+        self.f.vars.insert(0, Var(name: v.name, id: id, mutable: false, captured: true))
+        for b in 1..len(self.f.blocks) { self.f.blocks[b] += 1 }
+        return 0
+    }
+
+    // El tipo escrito en una variable o parámetro.
+    fn written_type(var self, t: ast.Type) -> typed.Ty {
+        self.d.check_type(self.file, t, self.generics)
+        return self.d.ty(self.file, t, self.generics)
+    }
+
+    // ---- Instrucciones ----
+
+    // El segundo valor dice si la ejecución nunca pasa de este bloque.
+    fn block(var self, b: list[ast.Stmt]) -> (list[typed.Stmt], bool) {
+        let outside = self.out
+        self.out = []
+        self.open()
+        var ends = false
+        for s in b { if self.stmt(s) { ends = true } }
+        self.close()
+        let made = self.out
+        self.out = outside
+        return (made, ends)
+    }
+
+    fn looped(var self, body: list[ast.Stmt], label: ast.Name?) -> list[typed.Stmt] {
+        var name = ""
+        if let l = label { name = l.text }
+        self.f.loops.push(name)
+        let (made, ends) = self.block(body)
+        self.f.loops.pop()
+        return made
+    }
+
+    // ---- `if` y `match` como valor ----
+
+    // Si ya se sabe qué tipo entrega.
+    fn decided(self, slot: int) -> bool { return slot >= 0 and self.slots[slot].ty != none }
+
+    // Si todavía no se sabe qué tipo entrega un `if` o `match` usado como valor.
+    fn undecided(self, slot: int) -> bool { return slot >= 0 and self.slots[slot].ty == none }
+
+    // Un bloque que termina en un valor, si hay dónde dejarlo.
+    fn value_block(var self, b: list[ast.Stmt], slot: int, span: diag.Span) -> (list[typed.Stmt], bool) {
+        if slot < 0 { return self.block(b) }
+        let outside = self.out
+        self.out = []
+        self.open()
+        var ends = false
+        for i, s in b {
+            if i + 1 < len(b) {
+                if self.stmt(s) { ends = true }
+                continue
+            }
+            match s.kind {
+                Expr(e): if self.leave_value(e, slot) { ends = true }
+                If(cond, then, other): if let other = other {
+                    if self.if_value(cond, then, other, slot, s.span) { ends = true }
+                } elif self.last_stmt(s, slot, ends) { ends = true }
+                Match(value, arms, other): if self.match_stmt(value, arms, other, s.span, slot) { ends = true }
+                Block(b): {
+                    let (made, e) = self.value_block(b, slot, s.span)
+                    self.out.push(typed.Stmt.Block(made))
+                    if e { ends = true }
+                }
+                else: if self.last_stmt(s, slot, ends) { ends = true }
+            }
+        }
+        if len(b) == 0 and self.decided(slot) { self.error("esta rama no entrega ningún valor", span) }
+        self.close()
+        let made = self.out
+        self.out = outside
+        return (made, ends)
+    }
+
+    // La última instrucción de una rama que no entrega un valor.
+    fn last_stmt(var self, s: ast.Stmt, slot: int, ended: bool) -> bool {
+        let ends = self.stmt(s)
+        if not ends and not ended and self.decided(slot) { self.error("esta rama no entrega ningún valor", s.span) }
+        return ends
+    }
+
+    fn leave_value(var self, e: ast.Expr, slot: int) -> bool {
+        let wanted = self.slots[slot].ty
+        var v = self.expr(e, wanted)
+        if is_panic(v) {
+            self.out.push(typed.Stmt.Expr(v))
+            return true
+        }
+        if let t = wanted { v = self.fit(v, t) }
+        if v.ty == typed.Ty.Unit {
+            self.out.push(typed.Stmt.Expr(v))
+            return false
+        }
+        if wanted == none { self.slots[slot].ty = v.ty }
+        self.out.push(typed.Stmt.Set(self.slots[slot].id, v))
+        return false
+    }
+
+    fn if_value(var self, cond: ast.Cond, then: list[ast.Stmt], other: list[ast.Stmt], slot: int, span: diag.Span) -> bool {
+        // Si la primera rama es `0` o `none`, la otra sabe mejor de qué tipo son.
+        let first = self.undecided(slot) and weak(then) and not weak(other)
+        var before: list[typed.Stmt] = []
+        var b = false
+        if first { (before, b) = self.value_block(other, slot, span) }
+        self.open()
+        let cond = self.cond(cond)
+        let (then, a) = self.value_block(then, slot, span)
+        self.close()
+        if not first { (before, b) = self.value_block(other, slot, span) }
+        self.out.push(typed.Stmt.If(cond, then, before))
+        return a and b
+    }
+
+    // Junta las instrucciones escritas desde `outside`, que dejan su valor en el
+    // último lugar reservado.
+    fn block_value(var self, outside: list[typed.Stmt], span: diag.Span) -> typed.Expr {
+        let made = self.out
+        self.out = outside
+        let slot = self.slots[len(self.slots) - 1]
+        self.slots.pop()
+        let ty = slot.ty ?? typed.Ty.Unit
+        self.f.locals[slot.id].ty = ty
+        return typed.Expr(kind: typed.Kind.Block(made, if ty == typed.Ty.Unit { none } else { slot.id }), ty: ty, span: span)
+    }
+
+    // Reserva un lugar para un valor y entrega su posición en `slots`.
+    fn reserve(var self, expected: typed.Ty?) -> int {
+        var ty: typed.Ty? = none
+        if let t = expected { if not decls.has_hole(t) and t != typed.Ty.Unit { ty = t } }
+        self.slots.push(Slot(id: self.hidden(ty ?? typed.Ty.Unit), ty: ty))
+        return len(self.slots) - 1
+    }
+
+    // `valor?.campo`: si no hay valor, el resultado es `none`.
+    fn chain(var self, object: ast.Expr, rest: ast.Expr, span: diag.Span) -> typed.Expr {
+        let r = self.value(object, none)
+        var inner = typed.Ty.Bad
+        if let t = r.ty.inside_opt() { inner = t } else {
+            if not r.ty.has_bad() { self.error("esto es {self.show(r.ty)}, que siempre tiene un valor", object.span, "usa `.` en vez de `?.`") }
+            return bad(span)
+        }
+        self.open()
+        let id = self.add_var(ast.Name(text: "?", span: object.span), inner, false, false)
+        let v = self.expr(rest, none)
+        self.close()
+        let slot = self.reserve(none)
+        let outside = self.out
+        self.out = []
+        if v.ty == typed.Ty.Unit {
+            self.out.push(typed.Stmt.If(typed.Cond.Let(id, r), [typed.Stmt.Expr(v)], []))
+            return self.block_value(outside, span)
+        }
+        if v.ty.has_bad() {
+            self.out = outside
+            self.slots.pop()
+            return bad(span)
+        }
+        let ty = if v.ty.inside_opt() != none { v.ty } else { typed.Ty.Opt(v.ty) }
+        self.slots[slot].ty = ty
+        let to = self.slots[slot].id
+        let empty = typed.Expr(kind: typed.Kind.None, ty: ty, span: span)
+        self.out.push(typed.Stmt.If(typed.Cond.Let(id, r), [typed.Stmt.Set(to, self.fit(v, ty))], [typed.Stmt.Set(to, empty)]))
+        return self.block_value(outside, span)
+    }
+
+    fn cond(var self, c: ast.Cond) -> typed.Cond {
+        match c {
+            Expr(e): return typed.Cond.Bool(self.want(e, typed.Ty.Bool))
+            Let(name, e): {
+                let v = self.expr(e, none)
+                var ty = typed.Ty.Bad
+                match v.ty {
+                    Opt(t): ty = t
+                    Result(t): if t != typed.Ty.Unit { ty = t } else { self.error("esto no entrega ningún valor que guardar", e.span, "para saber si falló usa `if let e = valor.error() \{ ... \}`") }
+                    Bad: {}
+                    else: self.error("esto siempre es {self.show(v.ty)}, no hay nada que revisar", e.span, "`let` en una condición es para valores opcionales, como `int?`")
+                }
+                return typed.Cond.Let(self.add_var(name, ty, false, false), v)
+            }
+        }
+    }
+
+    // ---- Cada instrucción ----
+
+    // La agrega a `out`. Entrega si la ejecución nunca pasa de ella.
+    fn stmt(var self, s: ast.Stmt) -> bool {
+        match s.kind {
+            Let(name, mutable, ty, value): {
+                if let t = ty {
+                    // Si el valor tiene un error, el tipo escrito sigue valiendo.
+                    let t = self.written_type(t)
+                    let v = self.want(value, t)
+                    self.out.push(typed.Stmt.Let(self.add_var(name, t, mutable, not mutable), v))
+                } else {
+                    let v = self.value(value, none)
+                    self.out.push(typed.Stmt.Let(self.add_var(name, v.ty, mutable, not mutable), v))
+                }
+                return false
+            }
+            Unpack(names, by_field, mutable, value): {
+                let v = self.value(value, none)
+                let id = self.hidden(v.ty)
+                self.out.push(typed.Stmt.Let(id, v))
+                self.unpack(names, by_field, mutable, id, value.span)
+                return false
+            }
+            Assign(target, op, value): return self.assign(target, op, value, s.span)
+            If(cond, then, other): {
+                self.open()
+                let cond = self.cond(cond)
+                let (then, a) = self.block(then)
+                self.close()
+                var made: list[typed.Stmt] = []
+                var b = false
+                if let other = other { (made, b) = self.block(other) }
+                self.out.push(typed.Stmt.If(cond, then, made))
+                return a and b
+            }
+            While(cond, body, label): {
+                self.open()
+                let cond = self.cond(cond)
+                let made = self.looped(body, label)
+                self.close()
+                self.out.push(typed.Stmt.While(cond, made))
+                return is_true(cond) and not has_break(made, 0)
+            }
+            For(loop): {
+                self.for_loop(loop)
+                return false
+            }
+            Block(b): {
+                let (made, ends) = self.block(b)
+                self.out.push(typed.Stmt.Block(made))
+                return ends
+            }
+            Defer(b): {
+                let loops = self.f.loops
+                let outside = self.f.in_defer
+                self.f.loops = []
+                self.f.in_defer = true
+                let (made, ends) = self.block(b)
+                self.f.in_defer = outside
+                self.f.loops = loops
+                self.out.push(typed.Stmt.Defer(made))
+                return false
+            }
+            Yield(e): {
+                if self.f.in_defer { self.error("`yield` no puede ir dentro de un `defer`", s.span) }
+                self.out.push(typed.Stmt.Yield(self.want(e, self.f.yields ?? typed.Ty.Bad)))
+                return false
+            }
+            Unsafe(body): {
+                let calls = self.c_calls
+                let outside = self.f.in_unsafe
+                self.f.in_unsafe = true
+                let (made, ends) = self.block(body)
+                self.f.in_unsafe = outside
+                if self.c_calls == calls or outside { self.d.diags.push(diag.Diag(warning: true, msg: "este `unsafe` sobra", span: s.span, help: "solo hace falta para llamar funciones de `extern`")) }
+                self.out.push(typed.Stmt.Block(made))
+                return ends
+            }
+            Match(value, arms, other): return self.match_stmt(value, arms, other, s.span, -1)
+            Return(value): {
+                self.out.push(typed.Stmt.Return(self.ret_value(value, s.span)))
+                return true
+            }
+            Break(label): {
+                self.out.push(typed.Stmt.Break(self.loop_level("break", label, s.span)))
+                return true
+            }
+            Continue(label): {
+                self.out.push(typed.Stmt.Continue(self.loop_level("continue", label, s.span)))
+                return true
+            }
+            Assert(e): {
+                self.out.push(typed.Stmt.Assert(self.want(e, typed.Ty.Bool), s.span))
+                return false
+            }
+            Expr(e): {
+                let v = self.discarded(e)
+                self.out.push(typed.Stmt.Expr(v))
+                return is_panic(v)
+            }
+        }
+    }
+
+    // Cuántos ciclos más afuera está el que termina.
+    fn loop_level(var self, word: text, label: ast.Name?, span: diag.Span) -> int {
+        if len(self.f.loops) == 0 { self.error("`{word}` solo funciona dentro de un ciclo", span) } elif let l = label {
+            for i in 0..len(self.f.loops) { if self.f.loops[len(self.f.loops) - 1 - i] == l.text { return i } }
+            self.error("ningún ciclo de los que rodean esto se llama `{l.text}`", l.span, "ponle el nombre antes: `{l.text}: for ...`")
+        }
+        return 0
+    }
+
+    fn assign(var self, target: ast.Expr, op: ast.BinOp?, value: ast.Expr, span: diag.Span) -> bool {
+        match target.kind {
+            Tuple(targets): if op == none {
+                self.assign_parts(targets, value, span)
+                return false
+            }
+            Index(object, at): if op != ast.BinOp.Default {
+                if let t = self.place_type(object) { if is_object(t) { return self.set_index(object, t, at, op, value, span) } }
+            }
+            else: {}
+        }
+        if op == ast.BinOp.Default {
+            // Solo cambia si no había valor.
+            let empty = ast.Expr(kind: ast.ExprKind.None, span: target.span)
+            let cond = ast.Cond.Expr(ast.Expr(kind: ast.ExprKind.Binary(ast.BinOp.Eq, target, empty), span: target.span))
+            let then = ast.Stmt(kind: ast.StmtKind.Assign(target, none, value), span: span)
+            return self.stmt(ast.Stmt(kind: ast.StmtKind.If(cond, [then], none), span: span))
+        }
+        if let place = self.place(target) {
+            if let o = op {
+                if is_object(place.ty) {
+                    self.assign_call(place, o, value, span)
+                    return false
+                }
+            }
+            let v = self.want(value, place.ty)
+            if let o = op {
+                if not v.ty.has_bad() and not supports(o, place.ty) { self.wrong_type("`{o.symbol()}=` no funciona con {self.show(place.ty)}", place.ty, span) }
+            }
+            self.out.push(typed.Stmt.Assign(place, op, v, span))
+            return false
+        }
+        let v = self.expr(value, none)
+        return false
+    }
+
+    // `(a, b) = (b, a)`
+    fn assign_parts(var self, targets: list[ast.Expr], value: ast.Expr, span: diag.Span) {
+        let v = self.value(value, none)
+        let types = self.tuple_parts(v.ty)
+        if len(types) != len(targets) {
+            if not v.ty.has_bad() { self.error("hay {decls.count(len(targets), "lugar")} para {self.show(v.ty)}", span) }
+            return
+        }
+        let id = self.hidden(v.ty)
+        var made = [typed.Stmt.Let(id, v)]
+        for i, t in targets {
+            match t.kind {
+                Var(n): if n == "_" { continue }
+                else: {}
+            }
+            if let place = self.place(t) {
+                let part = typed.Expr(kind: typed.Kind.Field(self.local(id, value.span), i), ty: types[i], span: t.span)
+                made.push(typed.Stmt.Assign(place, none, self.fit(part, place.ty), span))
+            }
+        }
+        self.out.push(typed.Stmt.Block(made))
+    }
+
+    // Los tipos de una tupla, o nada si no lo es.
+    fn tuple_parts(self, t: typed.Ty) -> list[typed.Ty] {
+        return match t {
+            Struct(i, ts): if self.d.structs[i].tuple { ts } else { [] }
+            else: []
+        }
+    }
+
+    // Crea una variable por cada parte de la variable interna `id`.
+    fn unpack(var self, names: list[ast.Name], by_field: bool, mutable: bool, id: int, span: diag.Span) {
+        let ty = self.f.locals[id].ty
+        let tuple = self.tuple_parts(ty)
+        var parts: list[FieldOf?] = []
+        if by_field and is_struct(ty) { for n in names { parts.push(self.field(ty, n)) } } elif len(tuple) > 0 {
+            if len(tuple) == len(names) { for i, t in tuple { parts.push(FieldOf(i: i, ty: t)) } } else {
+                self.error("esto tiene {decls.count(len(tuple), "valor")}, pero hay {decls.count(len(names), "nombre")}", span, "usa `_` para los que no necesites")
+            }
+        } elif not ty.has_bad() {
+            self.error("{self.show(ty)} no se puede separar en partes", span, if is_struct(ty) { "con un `struct` se usan los nombres de sus campos: `let \{x, y\} = punto`" } else { "sirve una tupla, `let (a, b) = ...`, o un `struct`, `let \{x, y\} = ...`" })
+        }
+        for i, n in names {
+            if n.text == "_" { continue }
+            var v = bad(n.span)
+            if i < len(parts) { if let p = parts[i] { v = typed.Expr(kind: typed.Kind.Field(self.local(id, n.span), p.i), ty: p.ty, span: n.span) } }
+            self.out.push(typed.Stmt.Let(self.add_var(n, v.ty, mutable, not mutable), v))
+        }
+    }
+
+    // `mapa[x, y] = valor` cuando `mapa` es un `struct` que define `set`.
+    fn set_index(var self, object: ast.Expr, ty: typed.Ty, at: list[ast.Expr], op: ast.BinOp?, value: ast.Expr, span: diag.Span) -> bool {
+        if self.d.method(ty, "set") == none {
+            self.error("{self.show(ty)} no permite cambiar algo con `[ ]`", object.span, "define `fn set(var self, posición, valor)` en él")
+            return false
+        }
+        let call = (name: text, args: list[ast.Expr]) => ast.Expr(kind: ast.ExprKind.Method(object, ast.Name(text: name, span: object.span), args.map((a) => ast.Arg(name: none, value: a))), span: span)
+        if let o = op {
+            // Las posiciones se calculan una sola vez.
+            var block: list[ast.Stmt] = []
+            var vars: list[ast.Expr] = []
+            for i, e in at {
+                if i == len(INDEX_NAMES) { break }
+                block.push(ast.Stmt(kind: ast.StmtKind.Let(ast.Name(text: INDEX_NAMES[i], span: e.span), false, none, e), span: e.span))
+                vars.push(ast.Expr(kind: ast.ExprKind.Var(INDEX_NAMES[i]), span: e.span))
+            }
+            let new = ast.Expr(kind: ast.ExprKind.Binary(o, call("get", vars), value), span: span)
+            block.push(ast.Stmt(kind: ast.StmtKind.Expr(call("set", vars + [new])), span: span))
+            return self.stmt(ast.Stmt(kind: ast.StmtKind.Block(block), span: span))
+        }
+        return self.stmt(ast.Stmt(kind: ast.StmtKind.Expr(call("set", at + [value])), span: span))
+    }
+
+    fn for_loop(var self, loop: ast.For) {
+        match loop.over {
+            Range(from, to, step, inclusive): {
+                let from = self.want(from, typed.Ty.Int)
+                let to = self.want(to, typed.Ty.Int)
+                var by: typed.Expr? = none
+                if let e = step {
+                    let v = self.want(e, typed.Ty.Int)
+                    by = v
+                }
+                let span = from.span.to(to.span)
+                if let v = by {
+                    match v.kind {
+                        Int(n): if n == 0 { self.error("con `step 0` este ciclo no avanzaría nunca", v.span) }
+                        else: {}
+                    }
+                }
+                if loop.second != none or loop.unpack != none { self.error("un rango entrega un solo valor: usa un solo nombre", span) }
+                self.open()
+                let id = self.add_var(loop.name, typed.Ty.Int, false, false)
+                let body = self.looped(loop.body, loop.label)
+                self.close()
+                self.out.push(typed.Stmt.Range(typed.Range(id: id, from: from, to: to, step: by, inclusive: inclusive, body: body, span: span)))
+            }
+            Each(e): self.for_each(loop, e)
+        }
+    }
+
+    // `for x in valores`, y con dos nombres la clave o la posición primero.
+    fn for_each(var self, loop: ast.For, e: ast.Expr) {
+        let items = self.value(e, none)
+        var key = typed.Ty.Int
+        var is_dict = false
+        var item = typed.Ty.Bad
+        match items.ty {
+            List(t): item = t
+            Array(t, n): item = t
+            Bad: {}
+            Dict(k, v): if loop.second != none {
+                key = k
+                item = v
+                is_dict = true
+            } else { self.error("`for` no puede recorrer {self.show(items.ty)}", e.span, "usa dos nombres: `for clave, valor in diccionario`") }
+            else: if let t = decls.yielded(items.ty) { item = t } else {
+                let msg = "`for` no puede recorrer {self.show(items.ty)}"
+                match items.ty {
+                    Text: self.error(msg, e.span, "usa `.chars()` para recorrer sus letras")
+                    Int: self.error(msg, e.span, "para contar usa un rango: `0..10`")
+                    else: self.wrong_type(msg, items.ty, e.span)
+                }
+            }
+        }
+        self.open()
+        var first = -1
+        if loop.second != none { first = self.add_var(loop.name, key, false, false) }
+        let id = self.add_var(loop.second ?? loop.name, item, false, false)
+        let outside = self.out
+        self.out = []
+        if let names = loop.unpack { self.unpack(names, false, false, if first >= 0 { first } else { id }, e.span) }
+        if let names = loop.unpack_second { self.unpack(names, false, false, id, e.span) }
+        let before = self.out
+        self.out = outside
+        let made = self.looped(loop.body, loop.label)
+        self.close()
+        let body = if len(before) > 0 { before + made } else { made }
+        self.out.push(if is_dict { typed.Stmt.Pairs(first, id, items, body) } else { typed.Stmt.Each(if first >= 0 { first } else { none }, id, items, body) })
+    }
+
+    // `a += b` cuando `a` es un `struct` que define la suma.
+    fn assign_call(var self, place: typed.Place, op: ast.BinOp, value: ast.Expr, span: diag.Span) {
+        let func = self.operator(op, place.ty)
+        if func < 0 {
+            self.error("`{op.symbol()}=` no funciona con {self.show(place.ty)}", span, operator_help(op))
+            let v = self.expr(value, none)
+            return
+        }
+        let sig = self.d.sigs[func]
+        let (types, v) = self.infer([Given(ty: sig.params[1].ty, value: value)], holes(place.ty.args(), len(sig.generics)), sig.ret, none)
+        if not self.fit_for(types, sig.generics, span) { return }
+        let ret = sig.ret.with(types)
+        if ret != place.ty and not ret.has_bad() { self.error("esta operación entrega {self.show(ret)}, pero la variable es {self.show(place.ty)}", span) }
+        self.out.push(typed.Stmt.AssignCall(place, func, types, v[0]))
+    }
+
+    // Una expresión cuyo valor no se usa. Un error, en cambio, no se ignora.
+    fn discarded(var self, e: ast.Expr) -> typed.Expr {
+        let v = self.expr(e, none)
+        if v.ty.inside_result() != none { self.error("esto puede fallar y nadie revisa el error", e.span, "escribe `try` delante, o revísalo con `if let e = valor.error() \{ ... \}`") }
+        return v
+    }
+
+    fn ret_value(var self, value: ast.Expr?, span: diag.Span) -> typed.Expr? {
+        if self.f.in_defer { self.error("de un `defer` no se puede salir con `return`", span) }
+        if let e = value {
+            if self.f.yields != none {
+                self.error("una función con `yield` termina con un `return` solo", e.span, "para entregar otro valor usa `yield`")
+                return none
+            }
+        }
+        let ret = self.f.ret
+        if decls.has_hole(ret) {
+            // El primer `return` decide qué entrega una función como `(x) => { ... }`.
+            if let e = value {
+                let v = self.value(e, none)
+                self.f.ret = v.ty
+                return v
+            }
+            self.f.ret = typed.Ty.Unit
+            return none
+        }
+        if let e = value {
+            if ret != typed.Ty.Unit { return self.want(e, ret) }
+            let v = self.expr(e, none)
+            if self.f.top { self.error("este bloque no entrega ningún valor", e.span) } else { self.error("esta función no entrega ningún valor", e.span, "agrega `-> tipo` antes de la `\{` de la función") }
+            return none
+        }
+        if needs_value(ret) { self.error("este `return` necesita un valor de tipo {self.show(ret)}", span) }
+        return none
+    }
+
+    // ---- match ----
+
+    // Agrega la instrucción a `out`, y entrega si todos los casos terminan.
+    fn match_stmt(var self, value: ast.Expr, arms: list[ast.Arm], other: ast.Other?, span: diag.Span, slot: int) -> bool {
+        let v = self.value(value, none)
+        let ty = v.ty
+        match ty {
+            Enum(i, ts): {}
+            Int, Byte, Text, Bool, Bad: {}
+            else: self.wrong_type("`match` no funciona con {self.show(ty)}", ty, value.span)
+        }
+        var made: list[typed.Arm?] = [none; len(arms)]
+        var seen: dict[text, bool] = []
+        var all_end = true
+        // Los casos que terminan en `0` o `none` van después, cuando ya se sabe el tipo.
+        let guess = self.undecided(slot)
+        var late: list[typed.Stmt] = []
+        var late_ends = false
+        var is_late = false
+        if let o = other {
+            if guess and not weak(o.body) and arms.all((a) => weak(a.body)) {
+                is_late = true
+                (late, late_ends) = self.value_block(o.body, slot, o.span)
+            }
+        }
+        for weaker in [false, true] {
+            for i, arm in arms {
+                if (guess and weak(arm.body)) != weaker { continue }
+                self.open()
+                var patterns: list[typed.Pattern] = []
+                let several = len(arm.patterns) > 1
+                for p in arm.patterns {
+                    let (key, pattern) = self.pattern(p, arm, ty)
+                    // Un caso con `if` puede volver a aparecer.
+                    if seen.contains(key) { self.error("el caso `{key}` está repetido", arm.span) } elif arm.guard == none { seen[key] = true }
+                    if let p = pattern { patterns.push(if several { without_data(p) } else { p }) }
+                }
+                if several and arm.patterns.any((p) => has_names(p)) { self.error("con varios casos juntos no se pueden guardar sus datos", arm.span, "sepáralos, o escribe `_` en vez de cada dato") }
+                var guard: typed.Expr? = none
+                if let g = arm.guard {
+                    let g = self.want(g, typed.Ty.Bool)
+                    guard = g
+                }
+                let (body, ends) = self.value_block(arm.body, slot, arm.span)
+                self.close()
+                if not ends { all_end = false }
+                if len(patterns) > 0 { made[i] = typed.Arm(patterns: patterns, guard: guard, body: body) }
+            }
+        }
+        var missing: list[text] = []
+        match ty {
+            Enum(i, ts): for c in self.d.enums[i].cases { if not seen.contains(c.name) { missing.push("`{c.name}`") } }
+            Bool: for b in ["true", "false"] { if not seen.contains(b) { missing.push("`{b}`") } }
+            Bad: {}
+            else: missing.push("`else`")
+        }
+        if let o = other {
+            if len(missing) == 0 and ty != typed.Ty.Bad { self.error("este `else` sobra: ya están todos los casos", o.span) }
+            if not is_late { (late, late_ends) = self.value_block(o.body, slot, o.span) }
+            if not late_ends { all_end = false }
+        } elif len(missing) > 0 {
+            self.error("a este `match` le falta {missing.join(", ")}", diag.span(span.file(), span.start(), value.span.end()), "agrega lo que falta o un `else: ...` para el resto")
+        }
+        var out: list[typed.Arm] = []
+        for a in made { if let a = a { out.push(a) } }
+        self.out.push(typed.Stmt.Match(v, out, late))
+        return all_end
+    }
+
+    // El caso, y cómo se escribe para saber si se repite.
+    fn pattern(var self, p: ast.Pattern, arm: ast.Arm, ty: typed.Ty) -> (text, typed.Pattern?) {
+        match p {
+            Case(name, data): return (name.text, self.case_pattern(name, data, arm, ty))
+            Int(n): return self.fixed_pattern("{n}", typed.Pattern.Int(n), typed.Ty.Int, arm, ty)
+            Range(a, b): return self.fixed_pattern("{a}..={b}", typed.Pattern.Range(a, b), typed.Ty.Int, arm, ty)
+            Text(s): return self.fixed_pattern(decls.quoted(s), typed.Pattern.Text(s), typed.Ty.Text, arm, ty)
+            Bool(b): return self.fixed_pattern("{b}", typed.Pattern.Bool(b), typed.Ty.Bool, arm, ty)
+        }
+    }
+
+    fn fixed_pattern(var self, key: text, p: typed.Pattern, found: typed.Ty, arm: ast.Arm, ty: typed.Ty) -> (text, typed.Pattern?) {
+        let same = ty == found or ty == typed.Ty.Byte and found == typed.Ty.Int
+        if ty != typed.Ty.Bad and not same { self.error("se esperaba un caso de {self.show(ty)}, pero hay {self.show(found)}", arm.span) }
+        return (key, p)
+    }
+
+    fn case_pattern(var self, name: ast.Name, data: list[ast.Name], arm: ast.Arm, ty: typed.Ty) -> typed.Pattern? {
+        match ty {
+            Enum(i, args): {
+                let c = self.d.enums[i].case(name.text) ?? -1
+                let types = if c < 0 { [] } else { self.d.enums[i].cases[c].data.map((d) => d.1.with(args)) }
+                if c < 0 { self.error("`{self.d.enums[i].name}` no tiene el caso `{name.text}`", name.span) } elif len(types) != len(data) and not (len(data) == 0 and len(arm.patterns) > 1) {
+                    self.error("`{name.text}` tiene {decls.count(len(types), "dato")}, pero aquí hay {len(data)}", arm.span, "usa `_` para los que no necesites")
+                }
+                var locals: list[int] = []
+                for j, n in data { locals.push(self.add_var(n, if j < len(types) { types[j] } else { typed.Ty.Bad }, false, false)) }
+                return if c < 0 { none } else { typed.Pattern.Case(c, locals) }
+            }
+            else: {
+                for n in data { let id = self.add_var(n, typed.Ty.Bad, false, false) }
+                if ty != typed.Ty.Bad { self.error("`{name.text}` no es un caso de {self.show(ty)}", name.span) }
+                return none
+            }
+        }
+    }
+
+    // ---- Lugares que se pueden cambiar ----
+
+    // Resuelve algo que se va a cambiar.
+    fn place(var self, e: ast.Expr) -> typed.Place? {
+        match e.kind {
+            Var(name): {
+                let at = self.find(name)
+                if at < 0 {
+                    let before = len(self.d.diags)
+                    let v = self.expr(e, none)
+                    if len(self.d.diags) == before { self.error("`{name}` no puede cambiar", e.span, "lo que se define fuera de las funciones es fijo") }
+                    return none
+                }
+                let v = self.f.vars[at]
+                if v.mutable { return typed.Place(id: v.id, steps: [], ty: self.f.locals[v.id].ty) }
+                if name == "?" {
+                    self.error("`?.` solo sirve para leer", e.span, "para cambiarlo usa `if let`")
+                    return none
+                }
+                self.error("`{name}` no puede cambiar", e.span, if name == "self" { "declara la función con `var self`" } elif v.captured { "una función guarda su propia copia de `{name}`; entrega el valor nuevo con `return`" } elif v.by_let { "créalo con `var {name}` en vez de `let {name}`" } else { "haz una copia que pueda cambiar: `var copia = {name}`" })
+                return none
+            }
+            Field(object, name): {
+                if let p = self.place(object) {
+                    if let f = self.field(p.ty, name) { return typed.Place(id: p.id, steps: p.steps + [typed.Step.Field(f.i)], ty: f.ty) }
+                }
+                return none
+            }
+            Index(object, at): {
+                if let p = self.place(object) { return self.place_index(p, object, at, e.span) }
+                return none
+            }
+            else: {
+                self.error("esto no se puede cambiar; solo se puede cambiar una variable", e.span)
+                return none
+            }
+        }
+    }
+
+    fn place_index(var self, p: typed.Place, object: ast.Expr, at: list[ast.Expr], span: diag.Span) -> typed.Place? {
+        if self.d.method(p.ty, "get") != none {
+            self.error("esto entrega una copia, así que cambiarla no tendría efecto", span, "guárdala en una variable, cámbiala y vuelve a ponerla con `[ ] =`")
+            return none
+        }
+        if len(at) != 1 {
+            self.one_index(p.ty, span)
+            return none
+        }
+        match p.ty {
+            Dict(k, v): return typed.Place(id: p.id, steps: p.steps + [typed.Step.Key(self.want(at[0], k), span)], ty: v)
+            else: {}
+        }
+        let i = self.want(at[0], typed.Ty.Int)
+        if let t = self.element(p.ty, object.span) { return typed.Place(id: p.id, steps: p.steps + [typed.Step.Index(i, span)], ty: t) }
+        return none
+    }
+
+    // El tipo de una variable o de una parte de ella, sin informar errores.
+    fn place_type(var self, e: ast.Expr) -> typed.Ty? {
+        match e.kind {
+            Var(name): {
+                let at = self.find(name)
+                return if at < 0 { none } else { self.f.locals[self.f.vars[at].id].ty }
+            }
+            Field(object, name): {
+                if let t = self.place_type(object) {
+                    match t {
+                        Struct(s, args): if let i = self.d.structs[s].field(name.text) { return self.d.structs[s].fields[i].ty.with(args) }
+                        else: {}
+                    }
+                }
+                return none
+            }
+            Index(object, at): {
+                if let t = self.place_type(object) {
+                    return match t {
+                        List(t): t
+                        Array(t, n): t
+                        Dict(k, v): v
+                        else: none
+                    }
+                }
+                return none
+            }
+            else: return none
+        }
+    }
+
+    fn one_index(var self, ty: typed.Ty, span: diag.Span) { if not ty.has_bad() { self.error("{self.show(ty)} se lee con una sola posición", span, "para una lista dentro de otra escribe `xs[i][j]`") } }
+
+    // Avisa si algo privado se usa desde otro archivo.
+    fn hidden_from(var self, private: bool, file: int, name: ast.Name) { if private and file != self.file { self.error("`{name.text}` es privado de su archivo", name.span, "está marcado con `private`: solo lo usa el archivo que lo define") } }
+
+    fn field(var self, ty: typed.Ty, name: ast.Name) -> FieldOf? {
+        var is_method = false
+        match ty {
+            Struct(s, args): if let i = self.d.structs[s].field(name.text) {
+                self.hidden_from(self.d.structs[s].fields[i].private, self.d.structs[s].file, name)
+                return FieldOf(i: i, ty: self.d.structs[s].fields[i].ty.with(args))
+            }
+            Interface(i): is_method = self.d.interfaces[i].methods.any((m) => m.name == name.text)
+            else: {}
+        }
+        if decls.is_asked(name.text) {
+            self.d.hints += self.d.member_hints(ty, self.file)
+            return none
+        }
+        if ty.has_bad() { return none }
+        let msg = "{self.show(ty)} no tiene el campo `{name.text}`"
+        if is_method or builtins.method(ty, name.text) != none or self.d.method(ty, name.text) != none { self.error(msg, name.span, "es una función: `.{name.text}(...)`") } else { self.wrong_type(msg, ty, name.span) }
+        return none
+    }
+
+    fn element(var self, ty: typed.Ty, span: diag.Span) -> typed.Ty? {
+        match ty {
+            List(t): return t
+            Array(t, n): return t
+            Bad: {}
+            Text: self.error("un `text` no se lee con `[ ]`", span, "usa `.chars()` para obtener la lista de sus letras")
+            else: self.wrong_type("{self.show(ty)} no se lee con `[ ]`; solo las listas y los diccionarios", ty, span)
+        }
+        return none
+    }
+
+    // ---- Que un valor sirva ----
+
+    // Una expresión que debe ser justo del tipo `ty`.
+    fn want(var self, e: ast.Expr, ty: typed.Ty) -> typed.Expr {
+        let v = self.expr(e, ty)
+        return self.fit(v, ty)
+    }
+
+    // Por qué un tipo no sirve como esa `interface`, o `none` si sirve.
+    fn lacks(self, ty: typed.Ty, i: int) -> text? {
+        if not is_object(ty) { return "" }
+        let args = ty.args()
+        for m in self.d.interfaces[i].methods {
+            let found = self.d.method(ty, m.name) ?? -1
+            if found < 0 { return "le falta la función `{m.name}`" }
+            let sig = self.d.sigs[found]
+            var same = if m.changes { sig.this != ast.SelfKind.None } else { sig.this == ast.SelfKind.Read }
+            same = same and len(sig.generics) == len(args) and len(sig.params) == len(m.params) + 1 and sig.ret.with(args) == m.ret
+            if same { for j, p in m.params { if sig.params[j + 1].ty.with(args) != p.1 { same = false } } }
+            if not same {
+                let params = m.params.map((p) => ", {p.0}: {self.d.show(p.1)}").join("")
+                let ret = if m.ret == typed.Ty.Unit { "" } else { " -> {self.d.show(m.ret)}" }
+                return "su función debe ser `fn {m.name}({if m.changes { "var self" } else { "self" }}{params}){ret}`"
+            }
+        }
+        return none
+    }
+
+    // Si `v` sirve donde se pide `ty`, y cómo queda.
+    fn fits(self, v: typed.Expr, ty: typed.Ty) -> (bool, typed.Expr) {
+        if v.ty == ty or v.ty.has_bad() or ty.has_bad() { return (true, v) }
+        match ty {
+            Float: match v.kind {
+                // Un número entero escrito directamente sirve como `float`.
+                Int(n): if n >= -9007199254740992 and n <= 9007199254740992 { return (true, typed.Expr(kind: typed.Kind.Float(float(n)), ty: ty, span: v.span)) }
+                else: {}
+            }
+            Float32: match v.kind {
+                Int(n): if n >= -16777216 and n <= 16777216 { return (true, typed.Expr(kind: typed.Kind.Float(float(n)), ty: ty, span: v.span)) }
+                Float(x): return (true, typed.Expr(kind: v.kind, ty: ty, span: v.span))
+                else: {}
+            }
+            Byte: match v.kind {
+                Int(n): if n >= 0 and n <= 255 { return (true, typed.Expr(kind: v.kind, ty: ty, span: v.span)) }
+                else: {}
+            }
+            // En una función para cualquier número, `0` y los demás escritos sirven.
+            Param(i, b, name): if b == typed.Bound.Number {
+                match v.kind {
+                    Int(n): if n >= -16777216 and n <= 16777216 { return (true, typed.Expr(kind: v.kind, ty: ty, span: v.span)) }
+                    else: {}
+                }
+            }
+            Interface(i): if self.lacks(v.ty, i) == none { return (true, typed.Expr(kind: typed.Kind.Object(v), ty: ty, span: v.span)) }
+            Opt(t): {
+                let (ok, w) = self.fits(v, t)
+                if ok { return (true, typed.Expr(kind: typed.Kind.Some(w), ty: ty, span: v.span)) }
+            }
+            Result(t): {
+                if v.ty == typed.Ty.Error { return (true, typed.Expr(kind: typed.Kind.Fail(v), ty: ty, span: v.span)) }
+                let (ok, w) = self.fits(v, t)
+                if ok { return (true, typed.Expr(kind: typed.Kind.Ok(w), ty: ty, span: v.span)) }
+            }
+            else: {}
+        }
+        return (false, v)
+    }
+
+    fn fit(var self, v: typed.Expr, ty: typed.Ty) -> typed.Expr {
+        if v.ty == ty { return v }
+        let (ok, w) = self.fits(v, ty)
+        if ok { return w }
+        if is_func(v.ty) and is_func(ty) {
+            self.error("se esperaba {self.show(ty)}, pero esta función es {self.show(v.ty)}", v.span)
+            return bad(v.span)
+        }
+        let msg = if v.ty == typed.Ty.Unit { "se esperaba {self.show(ty)}, pero esto no entrega ningún valor" } else { "se esperaba {self.show(ty)}, pero esto es {self.show(v.ty)}" }
+        match ty.inside_opt() ?? ty.inside_result() ?? ty {
+            Interface(i): if is_object(v.ty) {
+                self.error(msg, v.span, self.lacks(v.ty, i) ?? "")
+                return bad(v.span)
+            }
+            else: {}
+        }
+        let help = match ty {
+            Byte: if v.ty == typed.Ty.Int { "conviértelo con `byte(...)`" } else { "" }
+            Float32: if v.ty == typed.Ty.Int or v.ty == typed.Ty.Float { "conviértelo con `float32(...)`" } else { "" }
+            Float: if v.ty == typed.Ty.Int or v.ty == typed.Ty.Float32 { "conviértelo con `float(...)`" } else { "" }
+            Int: if v.ty == typed.Ty.Byte { "conviértelo con `int(...)`" } elif v.ty == typed.Ty.Float or v.ty == typed.Ty.Text { "conviértelo con `int(...)`, que entrega `int?`" } else { "" }
+            Text: if v.ty == typed.Ty.Int or v.ty == typed.Ty.Float or v.ty == typed.Ty.Bool { "ponlo dentro de un texto: \"\{valor\}\"" } else { "" }
+            else: ""
+        }
+        if help != "" { self.error(msg, v.span, help) } else { self.wrong_type(msg, v.ty, v.span) }
+        return bad(v.span)
+    }
+
+    // ---- Expresiones ----
+
+    // Una expresión que debe entregar algún valor.
+    fn value(var self, e: ast.Expr, expected: typed.Ty?) -> typed.Expr {
+        let v = self.expr(e, expected)
+        if v.ty == typed.Ty.Unit {
+            self.error("esto no entrega ningún valor", e.span)
+            return bad(e.span)
+        }
+        return v
+    }
+
+    // `expected` solo orienta a los valores sin tipo propio, como `none` y
+    // `[]`; quien llama revisa el resultado.
+    fn expr(var self, e: ast.Expr, wanted: typed.Ty?) -> typed.Expr {
+        let span = e.span
+        var expected = wanted
+        if let t = wanted {
+            if let of = t.inside_result() {
+                match e.kind {
+                    // En `return if ... { f() } else { g() }` cada rama puede fallar.
+                    If(c, a, b): {}
+                    Match(s): {}
+                    else: expected = of
+                }
+            }
+        }
+        match e.kind {
+            Int(n): return typed.Expr(kind: typed.Kind.Int(n), ty: typed.Ty.Int, span: span)
+            Float(x): return typed.Expr(kind: typed.Kind.Float(x), ty: typed.Ty.Float, span: span)
+            Bool(b): return typed.Expr(kind: typed.Kind.Bool(b), ty: typed.Ty.Bool, span: span)
+            None: return self.empty(expected, span)
+            Str(parts): return self.string(parts, span)
+            Var(name): return self.variable(name, expected, span)
+            List(items): return self.list_literal(items, expected, span)
+            Dict(pairs): return self.dict_literal(pairs, expected, span)
+            Call(name, args): return self.call(name, args, expected, span)
+            CallValue(f, args): return self.call_value(self.value(f, none), "esta función", args, span)
+            Closure(params, body): return self.closure(params, body, expected, span)
+            Method(object, name, args): return self.method_call(object, name, args, expected, span)
+            Tuple(items): return self.tuple(items, expected, span)
+            If(cond, then, other): {
+                let slot = self.reserve(expected)
+                let outside = self.out
+                self.out = []
+                let ends = self.if_value(cond, then, other, slot, span)
+                return self.block_value(outside, span)
+            }
+            Match(s): {
+                let slot = self.reserve(expected)
+                let outside = self.out
+                self.out = []
+                match s.kind {
+                    Match(value, arms, other): { let ends = self.match_stmt(value, arms, other, span, slot) }
+                    else: {}
+                }
+                return self.block_value(outside, span)
+            }
+            Chain(object, rest): return self.chain(object, rest, span)
+            Repeat(value, count): return self.repeat(value, count, expected, span)
+            Flip(e): return typed.Expr(kind: typed.Kind.Flip(self.want(e, typed.Ty.Int)), ty: typed.Ty.Int, span: span)
+            Field(object, name): {
+                if let v = self.qualified(object, name, none, expected, span) { return v }
+                let r = self.value(object, none)
+                if let v = self.method_value(r, name, span) { return v }
+                if r.ty == typed.Ty.Error and name.text == "message" { return typed.Expr(kind: typed.Kind.Builtin("Error.message", [r]), ty: typed.Ty.Text, span: span) }
+                if let f = self.field(r.ty, name) { return typed.Expr(kind: typed.Kind.Field(r, f.i), ty: f.ty, span: span) }
+                return bad(span)
+            }
+            Index(object, at): return self.index(object, at, expected, span)
+            Neg(e): return self.negate(e, span)
+            Not(e): return typed.Expr(kind: typed.Kind.Not(self.want(e, typed.Ty.Bool)), ty: typed.Ty.Bool, span: span)
+            Try(e): return self.try_expr(e, expected, span)
+            Binary(op, left, right): return self.binary(op, left, right, expected, span)
+        }
+    }
+
+    fn empty(var self, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        if let t = expected {
+            match t {
+                Opt(of): return typed.Expr(kind: typed.Kind.None, ty: t, span: span)
+                Bad: {}
+                Unit: self.error("aquí no se puede usar `none`", span)
+                else: self.error("se esperaba {self.show(t)}, que nunca es `none`", span, "para permitirlo usa el tipo `{self.d.show(t)}?`")
+            }
+        } else { self.error("no se sabe de qué tipo es este `none`", span, "escribe el tipo, por ejemplo `let x: int? = none`") }
+        return bad(span)
+    }
+
+    fn string(var self, parts: list[ast.StrPart], span: diag.Span) -> typed.Expr {
+        if len(parts) == 0 { return typed.Expr(kind: typed.Kind.Text(""), ty: typed.Ty.Text, span: span) }
+        var out: list[typed.Expr] = []
+        for p in parts {
+            match p {
+                Lit(s): out.push(typed.Expr(kind: typed.Kind.Text(s), ty: typed.Ty.Text, span: span))
+                Code(e): out.push(self.value(e, none))
+            }
+        }
+        if len(parts) == 1 {
+            match parts[0] {
+                Lit(s): return out[0]
+                else: {}
+            }
+        }
+        return typed.Expr(kind: typed.Kind.Interp(out), ty: typed.Ty.Text, span: span)
+    }
+
+    fn tuple(var self, items: list[ast.Expr], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        var types: list[typed.Ty] = []
+        if let t = not_opt(expected) { types = self.tuple_parts(t) }
+        var fields: list[typed.Given] = []
+        var made: list[typed.Ty] = []
+        var wrong = false
+        for i, e in items {
+            var v = bad(span)
+            if len(types) != len(items) { v = self.value(e, none) } elif decls.has_hole(types[i]) { v = self.value(e, types[i]) } else { v = self.want(e, types[i]) }
+            if v.ty.has_bad() { wrong = true }
+            made.push(v.ty)
+            fields.push(typed.Given(field: i, value: v))
+        }
+        if wrong { return bad(span) }
+        return typed.Expr(kind: typed.Kind.New(fields), ty: self.d.tuple(made), span: span)
+    }
+
+    fn repeat(var self, value: ast.Expr, count: ast.Expr, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        var elem: typed.Ty? = none
+        var size = -1
+        if let t = not_opt(expected) {
+            match t {
+                List(of): if not decls.has_hole(of) { elem = of }
+                Array(of, n): {
+                    if not decls.has_hole(of) { elem = of }
+                    size = n
+                }
+                else: {}
+            }
+        }
+        var v = bad(span)
+        if let t = elem { v = self.want(value, t) } else { v = self.value(value, none) }
+        let n = self.want(count, typed.Ty.Int)
+        let item = elem ?? v.ty
+        if size >= 0 {
+            let same = match n.kind {
+                Int(k): k == size
+                else: false
+            }
+            if not same and not n.ty.has_bad() { self.error("aquí la cantidad es {size}, la del `array`", n.span) }
+        }
+        return typed.Expr(kind: typed.Kind.Repeat(v, n), ty: if size >= 0 { typed.Ty.Array(item, size) } else { typed.Ty.List(item) }, span: span)
+    }
+
+    fn index(var self, object: ast.Expr, at: list[ast.Expr], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        let r = self.value(object, none)
+        if let i = self.d.method(r.ty, "get") {
+            if self.d.sigs[i].this == ast.SelfKind.Read { return self.call_func(i, r, r.ty.args(), at.map((e) => ast.Arg(name: none, value: e)), expected, span) }
+        }
+        if len(at) != 1 {
+            self.one_index(r.ty, span)
+            return bad(span)
+        }
+        match r.ty {
+            Dict(k, v): {
+                let key = self.want(at[0], k)
+                return typed.Expr(kind: typed.Kind.Builtin("dict.get", [r, key]), ty: typed.Ty.Opt(v), span: span)
+            }
+            else: {}
+        }
+        let i = self.want(at[0], typed.Ty.Int)
+        if let t = self.element(r.ty, object.span) { return typed.Expr(kind: typed.Kind.Index(r, i), ty: t, span: span) }
+        return bad(span)
+    }
+
+    fn negate(var self, e: ast.Expr, span: diag.Span) -> typed.Expr {
+        let v = self.value(e, none)
+        match v.kind {
+            Float(x): return typed.Expr(kind: typed.Kind.Float(-x), ty: typed.Ty.Float, span: span)
+            else: {}
+        }
+        if let i = self.d.method(v.ty, "neg") {
+            let sig = self.d.sigs[i]
+            if sig.this == ast.SelfKind.Read and len(sig.params) == 1 { return typed.Expr(kind: typed.Kind.Call(i, v.ty.args(), [v]), ty: sig.ret.with(v.ty.args()), span: span) }
+        }
+        match v.ty {
+            Int, Float, Float32: return typed.Expr(kind: typed.Kind.Neg(v), ty: v.ty, span: span)
+            Bad: return v
+            else: {
+                self.wrong_type("`-` no funciona con {self.show(v.ty)}", v.ty, span)
+                return bad(span)
+            }
+        }
+    }
+
+    // `jugador.saltar` sin paréntesis: una función que ya sabe de qué objeto es.
+    fn method_value(var self, r: typed.Expr, name: ast.Name, span: diag.Span) -> typed.Expr? {
+        match r.ty {
+            Struct(s, ts): if self.d.structs[s].field(name.text) != none { return none }
+            else: {}
+        }
+        let i = self.d.method(r.ty, name.text) ?? -1
+        if i < 0 { return none }
+        let sig = self.d.sigs[i]
+        let args = r.ty.args()
+        if sig.this != ast.SelfKind.Read or len(sig.generics) != len(args) { return none }
+        self.hidden_from(sig.private, sig.file, name)
+        let ret = sig.ret.with(args)
+        var locals: list[typed.Local] = []
+        for p in sig.params.skip(1) { locals.push(typed.Local(name: p.name, ty: p.ty.with(args))) }
+        let params = locals.map((l) => l.ty)
+        let own = len(locals)
+        locals.push(typed.Local(name: "self", ty: r.ty))
+        var values = [typed.Expr(kind: typed.Kind.Local(own), ty: r.ty, span: span)]
+        for j, t in params { values.push(typed.Expr(kind: typed.Kind.Local(j), ty: t, span: span)) }
+        let call = typed.Expr(kind: typed.Kind.Call(i, args, values), ty: ret, span: span)
+        let object = self.hidden(r.ty)
+        let func = typed.Func(name: "fn", file: self.file, params: own, locals: locals, captures: [(object, own)], ret: ret, body: [if ret == typed.Ty.Unit { typed.Stmt.Expr(call) } else { typed.Stmt.Return(call) }])
+        let ty = typed.Ty.Fn(params, ret)
+        let slot = self.hidden(ty)
+        let made = typed.Expr(kind: typed.Kind.Closure(func), ty: ty, span: span)
+        return typed.Expr(kind: typed.Kind.Block([typed.Stmt.Let(object, r), typed.Stmt.Set(slot, made)], slot), ty: ty, span: span)
+    }
+
+    fn variable(var self, name: text, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        let at = self.find(name)
+        if at >= 0 {
+            let id = self.f.vars[at].id
+            return typed.Expr(kind: typed.Kind.Local(id), ty: self.f.locals[id].ty, span: span)
+        }
+        let msg = "no existe `{name}`"
+        if name == "self" { self.error("`self` solo existe en las funciones de un `struct`", span) } elif name == "_" { self.error("`_` descarta un dato; no se puede leer", span) } elif let e = self.d.scopes[self.file].names[name] {
+            match e.item {
+                Const(i): return self.named_value(e.item, name, expected, span)
+                Func(i): return self.named_value(e.item, name, expected, span)
+                Struct(i): self.error(msg, span, "es un `struct`; créalo con `{name}(...)`")
+                Enum(i): self.error(msg, span, "es un `enum`; elige un caso con `{name}.caso`")
+                Interface(i): self.error(msg, span, "es un tipo, no un valor")
+                Alias(i): self.error(msg, span, "es un tipo, no un valor")
+                Module(i): self.error(msg, span, "es un archivo; usa algo suyo con `{name}.nombre`")
+            }
+        } elif builtins.is_function(name) { self.error(msg, span, "es una función; llámala con `{name}(...)`, o usa `(x) => {name}(x)`") } elif decls.is_asked(name) { self.name_hints() } else {
+            let lower = name.lower()
+            self.error(msg, span, match lower {
+                "true", "false", "none": "se escribe `{lower}`, con minúscula"
+                "null", "nil": "un valor ausente es `none`"
+                else: ""
+            })
+        }
+        return bad(span)
+    }
+
+    // Una constante, o una función usada como valor.
+    fn named_value(var self, item: decls.Item, name: text, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        match item {
+            Const(i): {
+                var ty = self.d.consts[i].ty
+                if ty == none { ty = self.const_type(i) }
+                if let t = ty { return typed.Expr(kind: typed.Kind.Const(i), ty: t, span: span) }
+                self.error("`{name}` se calcula a partir de sí misma", span)
+                return bad(span)
+            }
+            Func(i): {
+                let sig = self.d.sigs[i]
+                if sig.external != none {
+                    self.error("`{name}` está en C y no se puede usar como valor", span, "escribe una función de Vampire que la llame")
+                    return bad(span)
+                }
+                self.hidden_from(sig.private, sig.file, ast.Name(text: sig.name, span: span))
+                let ty = typed.Ty.Fn(sig.params.map((p) => p.ty), sig.ret)
+                if len(sig.generics) == 0 { return typed.Expr(kind: typed.Kind.Func(i, []), ty: ty, span: span) }
+                var types = holes([], len(sig.generics))
+                if let t = expected { types = unify(ty, t, types) }
+                if types.any((t) => decls.is_hole(t)) {
+                    var args: list[text] = []
+                    for k in 0..len(sig.params) { args.push(["a", "b", "c", "d"][min(k, 3)]) }
+                    let all = args.join(", ")
+                    self.error("no se sabe con qué tipos se usa `{name}` aquí", span, "escribe `({all}) => {name}({all})`, con el tipo de cada parámetro")
+                    return bad(span)
+                }
+                return typed.Expr(kind: typed.Kind.Func(i, types), ty: ty.with(types), span: span)
+            }
+            else: return bad(span)
+        }
+    }
+
+    // `(a, b) => ...`
+    fn closure(var self, params: list[ast.ClosureParam], body: ast.ClosureBody, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        var known = holes([], len(params))
+        var ret = decls.HOLE
+        if let t = not_opt(expected) {
+            match t {
+                Fn(ps, r): {
+                    if len(ps) != len(params) {
+                        self.error("esta función recibe {decls.count(len(params), "valor")}, pero se esperaba una que reciba {len(ps)}", span)
+                        return bad(span)
+                    }
+                    known = ps
+                    if not decls.has_hole(r) { ret = r }
+                }
+                else: {}
+            }
+        }
+        var types: list[typed.Ty] = []
+        for i, p in params {
+            if let t = p.ty { types.push(self.written_type(t)) } elif decls.has_hole(known[i]) {
+                self.error("no se sabe de qué tipo es `{p.name.text}`", p.name.span, "por ejemplo `({p.name.text}: int) => ...`")
+                types.push(typed.Ty.Bad)
+            } else { types.push(known[i]) }
+        }
+        let in_unsafe = self.f.in_unsafe
+        self.outer.push(self.f)
+        self.f = Frame(ret: ret, in_unsafe: in_unsafe)
+        self.open()
+        for i, p in params { let id = self.add_var(p.name, types[i], false, false) }
+        var made: list[typed.Stmt] = []
+        match body {
+            Block(b): {
+                let (stmts, ends) = self.block(b)
+                made = stmts
+                if decls.is_hole(self.f.ret) { self.f.ret = typed.Ty.Unit }
+                self.must_end(ends, "esta función", span)
+            }
+            Expr(e): if ret == typed.Ty.Unit { made.push(typed.Stmt.Expr(self.discarded(e))) } elif not decls.is_hole(ret) { made.push(typed.Stmt.Return(self.want(e, ret))) } else {
+                let v = self.expr(e, none)
+                self.f.ret = v.ty
+                made.push(if v.ty == typed.Ty.Unit { typed.Stmt.Expr(v) } else { typed.Stmt.Return(v) })
+            }
+        }
+        let f = self.f
+        if let outer = self.outer.pop() { self.f = outer }
+        let func = typed.Func(name: "fn", file: self.file, params: len(params), locals: f.locals, captures: f.captures, ret: f.ret, body: made)
+        return typed.Expr(kind: typed.Kind.Closure(func), ty: typed.Ty.Fn(types, f.ret), span: span)
+    }
+
+    fn list_literal(var self, items: list[ast.Expr], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        var elem: typed.Ty? = none
+        var is_bad = false
+        if let t = not_opt(expected) {
+            match t {
+                Dict(k, v): if len(items) == 0 { return typed.Expr(kind: typed.Kind.Dict([]), ty: t, span: span) }
+                Array(of, n): {
+                    var out: list[typed.Expr] = []
+                    for i in items { out.push(self.want(i, of)) }
+                    if len(out) != n {
+                        self.error("este `array` lleva {decls.count(n, "valor")}, pero aquí hay {len(out)}", span, "para repetir uno escribe `[0; {n}]`")
+                        return bad(span)
+                    }
+                    return typed.Expr(kind: typed.Kind.List(out), ty: t, span: span)
+                }
+                List(of): elem = of
+                Bad: is_bad = true
+                else: {}
+            }
+        }
+        var out: list[typed.Expr] = []
+        for i in items {
+            if let t = elem { out.push(self.want(i, t)) } else {
+                let v = self.value(i, none)
+                elem = v.ty
+                out.push(v)
+            }
+        }
+        if let t = elem { return typed.Expr(kind: typed.Kind.List(out), ty: typed.Ty.List(t), span: span) }
+        if not is_bad { self.error("no se sabe qué contiene esta lista vacía", span, "escribe el tipo, por ejemplo `var xs: list[int] = []` o `var d: dict[text, int] = []`") }
+        return bad(span)
+    }
+
+    fn dict_literal(var self, pairs: list[ast.Pair], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        var key = typed.Ty.Bad
+        var value = typed.Ty.Bad
+        var known = false
+        if let t = not_opt(expected) {
+            match t {
+                Dict(k, v): {
+                    key = k
+                    value = v
+                    known = true
+                }
+                else: {}
+            }
+        }
+        let given = known
+        var out: list[typed.Pair] = []
+        var seen: dict[text, bool] = []
+        for p in pairs {
+            var k = bad(span)
+            var v = bad(span)
+            if known {
+                k = self.want(p.key, key)
+                v = self.want(p.value, value)
+            } else {
+                k = self.value(p.key, none)
+                v = self.value(p.value, none)
+                if let d = self.d.unmet(typed.Bound.Key, k.ty, k.span) { self.d.diags.push(d) }
+                if v.ty.inside_opt() != none { self.d.diags.push(decls.optional_value(v.span)) }
+                key = k.ty
+                value = v.ty
+                known = true
+            }
+            let word = match k.kind {
+                Int(n): "{n}"
+                Text(s): decls.quoted(s)
+                else: ""
+            }
+            if word != "" {
+                if seen.contains(word) { self.error("la clave {word} está repetida", k.span) }
+                seen[word] = true
+            }
+            out.push(typed.Pair(key: k, value: v))
+        }
+        // Un tipo que no sirve como clave ya se informó; no se sigue con él.
+        if not given and self.d.unmet(typed.Bound.Key, key, span) != none { return bad(span) }
+        return typed.Expr(kind: typed.Kind.Dict(out), ty: typed.Ty.Dict(key, value), span: span)
+    }
+
+    fn try_expr(var self, e: ast.Expr, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        let v = self.expr(e, asked(e, expected))
+        if let ty = v.ty.inside_result() {
+            if self.f.in_defer { self.error("de un `defer` no se puede salir con `try`", span) }
+            if not self.f.top and self.f.ret.inside_result() == none and self.f.ret != typed.Ty.Bad {
+                self.error("`try` pasa el error a quien llamó, y esta función no puede fallar", span, if self.f.ret == typed.Ty.Unit { "agrega `-> none or Error` a la función" } else { "cambia lo que entrega la función a `{self.d.show(self.f.ret)} or Error`" })
+            }
+            return typed.Expr(kind: typed.Kind.Try(v), ty: ty, span: span)
+        }
+        if v.ty != typed.Ty.Bad { self.error("`try` sobra: esto no puede fallar", span) }
+        return v
+    }
+
+    fn binary(var self, op: ast.BinOp, left: ast.Expr, right: ast.Expr, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        match op {
+            And, Or: {
+                let l = self.want(left, typed.Ty.Bool)
+                return typed.Expr(kind: typed.Kind.Binary(op, l, self.want(right, typed.Ty.Bool)), ty: typed.Ty.Bool, span: span)
+            }
+            Default: return self.otherwise(left, right, expected, span)
+            Eq, Ne: {
+                // `none` y `[]` toman el tipo del otro lado.
+                var l = bad(span)
+                var r = bad(span)
+                if is_blank(left) {
+                    r = self.value(right, none)
+                    l = self.value(left, r.ty)
+                } else {
+                    l = self.value(left, none)
+                    r = self.value(right, l.ty)
+                }
+                (l, r) = self.same(l, r)
+                if is_func(l.ty) { self.error("dos funciones no se pueden comparar", span) }
+                return typed.Expr(kind: typed.Kind.Binary(op, l, r), ty: typed.Ty.Bool, span: span)
+            }
+            else: return self.arithmetic(op, left, right, expected, span)
+        }
+    }
+
+    // `a ?? b`
+    fn otherwise(var self, left: ast.Expr, right: ast.Expr, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        let l = self.value(left, asked(left, expected))
+        let ty = l.ty.inside_opt() ?? l.ty.inside_result() ?? typed.Ty.Unit
+        if ty == typed.Ty.Unit {
+            if l.ty != typed.Ty.Bad { self.error("esto es {self.show(l.ty)}, que siempre tiene un valor", left.span, "`??` es para valores que pueden faltar") }
+            let r = self.expr(right, expected)
+            return bad(span)
+        }
+        // `?? panic("...")`: si falta, el programa se detiene ahí.
+        let stops = match right.kind {
+            Call(f, args): f.text == "panic"
+            else: false
+        }
+        var r = bad(span)
+        if stops {
+            r = self.expr(right, none)
+            if not is_panic(r) { r = self.fit(r, ty) }
+        } else { r = self.want(right, ty) }
+        return typed.Expr(kind: typed.Kind.Binary(ast.BinOp.Default, l, r), ty: ty, span: span)
+    }
+
+    fn arithmetic(var self, op: ast.BinOp, left: ast.Expr, right: ast.Expr, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        var l = self.value(left, if op == ast.BinOp.Add { expected } else { none })
+        let func = self.operator(op, l.ty)
+        if func >= 0 {
+            let sig = self.d.sigs[func]
+            let (types, args) = self.infer([Given(ty: sig.params[1].ty, value: right)], holes(l.ty.args(), len(sig.generics)), sig.ret, none)
+            if not self.fit_for(types, sig.generics, span) { return bad(span) }
+            return typed.Expr(kind: typed.Kind.Call(func, types, [l] + args), ty: sig.ret.with(types), span: span)
+        }
+        var r = self.value(right, l.ty)
+        if l.ty.has_bad() or r.ty.has_bad() { return bad(span) }
+        if not supports(op, l.ty) {
+            self.no_operator(op, l, left.span)
+            return bad(span)
+        }
+        if not supports(op, r.ty) {
+            self.no_operator(op, r, right.span)
+            return bad(span)
+        }
+        if op == ast.BinOp.Add and (l.ty == typed.Ty.Text) != (r.ty == typed.Ty.Text) {
+            self.error("no se puede sumar {self.show(l.ty)} con {self.show(r.ty)}", span, "arma el texto con llaves: \"total: \{valor\}\"")
+            return bad(span)
+        }
+        (l, r) = self.same(l, r)
+        if l.ty.has_bad() or r.ty.has_bad() { return bad(span) }
+        let compares = op == ast.BinOp.Lt or op == ast.BinOp.Le or op == ast.BinOp.Gt or op == ast.BinOp.Ge
+        return typed.Expr(kind: typed.Kind.Binary(op, l, r), ty: if compares { typed.Ty.Bool } else { l.ty }, span: span)
+    }
+
+    fn no_operator(var self, op: ast.BinOp, v: typed.Expr, span: diag.Span) {
+        let msg = "`{op.symbol()}` no funciona con {self.show(v.ty)}"
+        if v.ty == typed.Ty.Bool and op == ast.BinOp.BitAnd { self.error(msg, span, "para unir condiciones usa `and`") } elif v.ty == typed.Ty.Bool and op == ast.BinOp.BitOr { self.error(msg, span, "para unir condiciones usa `or`") } elif is_struct(v.ty) {
+            self.error(msg, span, if self.operator(op, v.ty) >= 0 { "aquí el `struct` va a la izquierda: `v * 2.0`" } else { operator_help(op) })
+        } else { self.wrong_type(msg, v.ty, span) }
+    }
+
+    // Lleva dos valores al mismo tipo.
+    fn same(var self, l: typed.Expr, r: typed.Expr) -> (typed.Expr, typed.Expr) {
+        if l.ty == r.ty { return (l, r) }
+        let (ok, w) = self.fits(l, r.ty)
+        if ok { return (w, r) }
+        return (l, self.fit(r, l.ty))
+    }
+
+    // La función de un `struct` que define `+`, `-`, `*` o `/`, o -1.
+    fn operator(self, op: ast.BinOp, ty: typed.Ty) -> int {
+        if not is_object(ty) { return -1 }
+        let name = operator_name(op)
+        if name == "" { return -1 }
+        let i = self.d.method(ty, name) ?? -1
+        if i < 0 { return -1 }
+        let right = self.d.sigs[i].this == ast.SelfKind.Read and len(self.d.sigs[i].params) == 2 and self.d.sigs[i].ret != typed.Ty.Unit
+        return if right { i } else { -1 }
+    }
+
+    // ---- Tipos por elegir ----
+
+    // Revisa valores contra los tipos que pide una función, y de paso averigua
+    // los que faltan elegir.
+    fn infer(var self, items: list[Given], known: list[typed.Ty], ret: typed.Ty, expected: typed.Ty?) -> (list[typed.Ty], list[typed.Expr]) {
+        var out: list[typed.Expr] = []
+        if len(known) == 0 {
+            // Lo más común: una función sin tipos por elegir.
+            if items.all((g) => not needs_hint(g.value)) {
+                for g in items { out.push(self.want(g.value, g.ty)) }
+                return (known, out)
+            }
+        }
+        var types = known
+        for g in items { out.push(bad(g.value.span)) }
+        // Primero los valores que tienen tipo propio; `none`, `[]` y las
+        // funciones sin tipos escritos se entienden con lo que aprendan los demás.
+        for later in [false, true] {
+            if later { if let t = expected { types = unify(ret, t, types) } }
+            for i, g in items {
+                if needs_hint(g.value) != later { continue }
+                let want = g.ty.with(types)
+                if not decls.has_hole(want) {
+                    out[i] = self.want(g.value, want)
+                    continue
+                }
+                var hint: typed.Ty? = none
+                match g.value.kind {
+                    Closure(ps, b): hint = want
+                    Var(n): hint = want
+                    else: {}
+                }
+                let v = self.value(g.value, hint)
+                types = unify(g.ty, v.ty, types)
+                let now = g.ty.with(types)
+                out[i] = if decls.has_hole(now) { v } else { self.fit(v, now) }
+            }
+        }
+        return (types, out)
+    }
+
+    // Si se pudieron averiguar todos los tipos y cumplen lo que se pide.
+    fn fit_for(var self, types: list[typed.Ty], generics: list[typed.Ty], span: diag.Span) -> bool {
+        for i, t in types {
+            if i >= len(generics) { break }
+            if decls.has_hole(t) {
+                if self.d.diags.all((d) => d.warning or d.span.start() < span.start() or d.span.end() > span.end()) { self.error("no se sabe qué tipo es {self.show(generics[i])} aquí", span, "escribe el tipo de la variable, por ejemplo `let x: list[int] = ...`") }
+                return false
+            }
+            if let d = self.d.unmet(decls.bound(generics[i]), t, span) {
+                self.d.diags.push(d)
+                return false
+            }
+        }
+        return true
+    }
+
+    // ---- Llamadas ----
+
+    // Argumentos por posición.
+    fn args(var self, name: text, args: list[ast.Arg], params: list[typed.Ty], span: diag.Span) -> list[typed.Expr] {
+        self.arg_count(name, args, len(params), span)
+        var out: list[typed.Expr] = []
+        for i, a in args { out.push(if i < len(params) { self.want(a.value, params[i]) } else { self.value(a.value, none) }) }
+        return out
+    }
+
+    // Como `args`, con `n` valores de cualquier tipo.
+    fn any_args(var self, name: text, args: list[ast.Arg], n: int, span: diag.Span) -> list[typed.Expr] {
+        self.arg_count(name, args, n, span)
+        var out: list[typed.Expr] = []
+        for a in args { out.push(self.value(a.value, none)) }
+        return out
+    }
+
+    fn arg_count(var self, name: text, args: list[ast.Arg], n: int, span: diag.Span) {
+        if len(args) != n { self.error("`{name}` recibe {decls.count(n, "valor")}, pero aquí hay {len(args)}", span) }
+        for a in args { if let n = a.name { self.error("aquí los valores no llevan nombre", n.span, "escribe solo el valor; importa su posición") } }
+    }
+
+    // Revisa los argumentos de una llamada que ya tiene un error.
+    fn check_args(var self, args: list[ast.Arg]) { for a in args { if not needs_hint(a.value) { let v = self.expr(a.value, none) } } }
+
+    // Qué argumento va en cada parámetro, o -1. Primero van los que no llevan
+    // nombre, en orden; los demás dicen a cuál corresponden. `none` si hay un error.
+    fn arrange(var self, name: text, args: list[ast.Arg], params: list[text], optional: list[bool], span: diag.Span) -> list[int]? {
+        var out = [-1; len(params)]
+        let least = optional.count((o) => not o)
+        if len(args) > len(params) or len(args) < least and args.all((a) => a.name == none) {
+            let wants = if least == len(params) { decls.count(len(params), "valor") } else { "entre {least} y {decls.count(len(params), "valor")}" }
+            self.error("`{name}` recibe {wants}, pero aquí hay {len(args)}", span)
+            return none
+        }
+        var ok = true
+        var after = false
+        for i, a in args {
+            var at = i
+            if let n = a.name {
+                after = true
+                at = params.index_of(n.text) ?? -1
+                if at < 0 {
+                    self.error("`{name}` no tiene el parámetro `{n.text}`", n.span, "sus nombres son {params.map((p) => "`{p}`").join(", ")}")
+                    ok = false
+                    continue
+                }
+                if out[at] >= 0 {
+                    self.error("el parámetro `{n.text}` está repetido", n.span)
+                    ok = false
+                }
+            } elif after {
+                self.error("los valores sin nombre van antes que los demás", a.value.span)
+                ok = false
+                continue
+            }
+            out[at] = i
+        }
+        if not ok { return none }
+        var missing: list[text] = []
+        for i, p in params { if out[i] < 0 and not optional[i] { missing.push("`{p}`") } }
+        if len(missing) > 0 {
+            self.error("a `{name}` le falta {missing.join(", ")}", span)
+            return none
+        }
+        return out
+    }
+
+    // Llama a una función definida en Vampire. `this` es el objeto, si lo hay,
+    // y `types` los tipos que ya se conocen por él.
+    fn call_func(var self, i: int, this: typed.Expr?, types: list[typed.Ty], args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        if self.d.sigs[i].external != none {
+            self.c_calls += 1
+            if not self.f.in_unsafe { self.error("`{self.d.sigs[i].name}` está en C, donde Vampire no puede evitar errores de memoria", span, "si la revisaste, ponla dentro de `unsafe \{ ... \}`") }
+        }
+        if let c = self.func_args(i, this != none, types, args, expected, span) {
+            var all = c.args
+            if let t = this { all = [t] + c.args }
+            return typed.Expr(kind: typed.Kind.Call(i, c.types, all), ty: self.d.sigs[i].ret.with(c.types), span: span)
+        }
+        return bad(span)
+    }
+
+    fn func_args(var self, i: int, method: bool, known: list[typed.Ty], args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> Chosen? {
+        let sig = self.d.sigs[i]
+        let first = if method { 1 } else { 0 }
+        let n = len(sig.params) - first
+        let start = if len(known) == len(sig.generics) { known } else { holes(known, len(sig.generics)) }
+        var items: list[Given] = []
+        if len(args) == n and args.all((a) => a.name == none) {
+            for j, a in args { items.push(Given(ty: sig.params[first + j].ty, value: a.value)) }
+            let (types, out) = self.infer(items, start, sig.ret, expected)
+            if not self.fit_for(types, sig.generics, span) { return none }
+            return Chosen(types: types, args: out)
+        }
+        let names = sig.params.skip(first).map((p) => p.name)
+        if let places = self.arrange(sig.name, args, names, sig.defaults.skip(first).map((d) => d >= 0), span) {
+            for j, at in places { if at >= 0 { items.push(Given(ty: sig.params[first + j].ty, value: args[at].value)) } }
+            let (types, values) = self.infer(items, start, sig.ret, expected)
+            // Un tipo que solo aparece en lo que se omitió no se puede averiguar.
+            if not self.fit_for(types, sig.generics, span) { return none }
+            var out: list[typed.Expr] = []
+            var next = 0
+            for j, at in places {
+                if at >= 0 {
+                    out.push(values[next])
+                    next += 1
+                } else { out.push(typed.Expr(kind: typed.Kind.Call(sig.defaults[first + j], types, []), ty: sig.params[first + j].ty.with(types), span: span)) }
+            }
+            return Chosen(types: types, args: out)
+        }
+        self.check_args(args)
+        return none
+    }
+
+    fn call_value(var self, f: typed.Expr, name: text, args: list[ast.Arg], span: diag.Span) -> typed.Expr {
+        match f.ty {
+            Fn(ps, r): return typed.Expr(kind: typed.Kind.CallValue(f, self.args(name, args, ps, span)), ty: r, span: span)
+            else: {
+                if not f.ty.has_bad() { self.wrong_type("{self.show(f.ty)} no es una función, así que no se puede llamar", f.ty, f.span) }
+                return bad(span)
+            }
+        }
+    }
+
+    fn call(var self, name: ast.Name, args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        let word = name.text
+        let at = self.find(word)
+        if at >= 0 {
+            let id = self.f.vars[at].id
+            if is_func(self.f.locals[id].ty) { return self.call_value(self.local(id, name.span), word, args, span) }
+        }
+        if let e = self.d.scopes[self.file].names[word] {
+            match e.item {
+                Enum(i): {
+                    self.error("`{word}` es un `enum`", name.span, "elige un caso con `{word}.caso`")
+                    return bad(span)
+                }
+                Interface(i): {
+                    self.error("`{word}` es una `interface`; no se puede crear", name.span, "crea un `struct` que tenga sus funciones")
+                    return bad(span)
+                }
+                Module(i): {}
+                else: return self.call_item(e.item, name, args, expected, span)
+            }
+        }
+        if self.d.scopes[self.file].bundled and word.starts_with("native_") { if let v = self.call_native(word, args, expected, span) { return v } }
+        return self.call_builtin(name, args, span)
+    }
+
+    // Lo que solo usan las bibliotecas que vienen con Vampire.
+    fn call_native(var self, word: text, args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> typed.Expr? {
+        match word {
+            // Las de `parallel`, cuyo tipo depende de lo que reciben.
+            "native_start": {
+                let v = self.any_args(word, args, 1, span)
+                if len(v) > 0 {
+                    match v[0].ty {
+                        Fn(ps, r): return typed.Expr(kind: typed.Kind.Builtin("native.start", v), ty: typed.Ty.Fn([typed.Ty.Bool], typed.Ty.Opt(r)), span: span)
+                        else: {}
+                    }
+                }
+                return bad(span)
+            }
+            "native_channel": if let t = expected { return typed.Expr(kind: typed.Kind.Builtin("native.channel", []), ty: t, span: span) }
+            // Guardar y leer cualquier valor: el tipo decide cómo.
+            "native_write": if len(args) == 1 { return typed.Expr(kind: typed.Kind.Builtin("native.write", [self.value(args[0].value, none)]), ty: typed.Ty.Text, span: span) }
+            "native_read": {
+                let v = self.args(word, args, [typed.Ty.Text], span)
+                let t = expected ?? typed.Ty.Bad
+                return typed.Expr(kind: typed.Kind.Builtin("native.read", v), ty: if t == typed.Ty.Bad or t.inside_result() != none { t } else { typed.Ty.Result(t) }, span: span)
+            }
+            else: {}
+        }
+        if let s = builtins.native(word) { return typed.Expr(kind: typed.Kind.Builtin(s.id, self.args(word, args, s.params, span)), ty: s.ret, span: span) }
+        return none
+    }
+
+    fn call_builtin(var self, name: ast.Name, args: list[ast.Arg], span: diag.Span) -> typed.Expr {
+        let word = name.text
+        var v: list[typed.Expr] = []
+        var ty = typed.Ty.Unit
+        match word {
+            "print": v = self.any_args(word, args, 1, span)
+            "panic": v = self.args(word, args, [typed.Ty.Text], span)
+            "Error": {
+                v = self.any_args(word, args, 1, span)
+                if len(v) == 0 { return bad(span) }
+                if is_object(v[0].ty) { return self.error_with(v[0], span) }
+                v[0] = self.fit(v[0], typed.Ty.Text)
+                ty = typed.Ty.Error
+            }
+            "input": {
+                v = self.args(word, args, if len(args) == 0 { [] } else { [typed.Ty.Text] }, span)
+                ty = typed.Ty.Opt(typed.Ty.Text)
+            }
+            "len": {
+                v = self.any_args(word, args, 1, span)
+                self.only(word, v, (t) => match t {
+                    Text: true
+                    List(of): true
+                    Array(of, n): true
+                    Dict(k, v): true
+                    else: false
+                })
+                ty = typed.Ty.Int
+            }
+            "abs": {
+                v = self.any_args(word, args, 1, span)
+                self.only(word, v, (t) => t.is_number())
+                ty = if len(v) > 0 { v[0].ty } else { typed.Ty.Bad }
+            }
+            "max", "min": {
+                v = self.any_args(word, args, 2, span)
+                self.only(word, v, (t) => t.is_number())
+                if len(v) != 2 or v.any((a) => a.ty.has_bad()) { return bad(span) }
+                let (l, r) = self.same(v[0], v[1])
+                v = [l, r]
+                ty = l.ty
+            }
+            "int": {
+                v = self.any_args(word, args, 1, span)
+                self.only(word, v, (t) => t == typed.Ty.Text or t == typed.Ty.Float or t == typed.Ty.Float32 or t == typed.Ty.Byte)
+                ty = if len(v) > 0 and v[0].ty == typed.Ty.Byte { typed.Ty.Int } else { typed.Ty.Opt(typed.Ty.Int) }
+            }
+            "float": {
+                v = self.any_args(word, args, 1, span)
+                self.only(word, v, (t) => t == typed.Ty.Text or t == typed.Ty.Int or t == typed.Ty.Float32 or t == typed.Ty.Byte)
+                ty = if len(v) > 0 and v[0].ty == typed.Ty.Text { typed.Ty.Opt(typed.Ty.Float) } else { typed.Ty.Float }
+            }
+            "float32": {
+                v = self.any_args(word, args, 1, span)
+                self.only(word, v, (t) => t == typed.Ty.Float or t == typed.Ty.Int)
+                ty = typed.Ty.Float32
+            }
+            "byte": {
+                v = self.args(word, args, [typed.Ty.Int], span)
+                ty = typed.Ty.Byte
+            }
+            else: {
+                if decls.is_asked(word) { self.name_hints() } else {
+                    self.error("no existe la función `{word}`", name.span, match word {
+                        "str", "text", "string": "ponlo dentro de un texto: \"\{valor\}\""
+                        "range": "un rango se escribe `0..10`"
+                        "open": "usa `files.read(...)` o `files.write(...)`"
+                        else: ""
+                    })
+                }
+                self.check_args(args)
+                return bad(span)
+            }
+        }
+        return typed.Expr(kind: typed.Kind.Builtin(word, v), ty: ty, span: span)
+    }
+
+    // Un error que lleva dentro un valor propio, para recuperarlo después.
+    fn error_with(var self, v: typed.Expr, span: diag.Span) -> typed.Expr {
+        let id = self.hidden(v.ty)
+        let slot = self.hidden(typed.Ty.Error)
+        let object = self.local(id, span)
+        var message = typed.Expr(kind: typed.Kind.Interp([object]), ty: typed.Ty.Text, span: span)
+        if let i = self.d.method(v.ty, "message") {
+            if self.d.sigs[i].ret == typed.Ty.Text and len(self.d.sigs[i].params) == 1 { message = typed.Expr(kind: typed.Kind.Call(i, v.ty.args(), [object]), ty: typed.Ty.Text, span: span) }
+        }
+        let made = typed.Expr(kind: typed.Kind.ErrorWith(object, message), ty: typed.Ty.Error, span: span)
+        return typed.Expr(kind: typed.Kind.Block([typed.Stmt.Let(id, v), typed.Stmt.Set(slot, made)], slot), ty: typed.Ty.Error, span: span)
+    }
+
+    fn only(var self, name: text, args: list[typed.Expr], ok: fn(typed.Ty) -> bool) { for a in args { if not a.ty.has_bad() and not ok(a.ty) { self.wrong_type("`{name}` no funciona con {self.show(a.ty)}", a.ty, a.span) } } }
+
+    fn call_item(var self, item: decls.Item, name: ast.Name, args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        match item {
+            Func(i): return self.call_func(i, none, [], args, expected, span)
+            Struct(i): return self.build(i, name, args, expected, span)
+            Alias(i): {
+                let ty = if self.d.aliases[i].endless { typed.Ty.Bad } else { self.d.alias_type(i) }
+                match ty {
+                    Struct(s, ts): if not self.d.structs[s].tuple { return self.build(s, name, args, expected, span) }
+                    else: {}
+                }
+                if not ty.has_bad() { self.error("`{name.text}` es {self.show(ty)}, que no se crea así", name.span) }
+                self.check_args(args)
+                return bad(span)
+            }
+            Const(i): return self.call_value(self.named_value(item, name.text, none, name.span), name.text, args, span)
+            else: return bad(span)
+        }
+    }
+
+    // `Punto(x: 1, y: 2)`
+    fn build(var self, i: int, name: ast.Name, args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        let def = self.d.structs[i]
+        var given: list[int] = []
+        var items: list[Given] = []
+        var complete = true
+        for a in args {
+            if let n = a.name {
+                let f = def.field(n.text) ?? -1
+                if f < 0 {
+                    if decls.is_asked(n.text) { self.d.hints += self.d.field_hints(i) }
+                    self.error("`{name.text}` no tiene el campo `{n.text}`", n.span)
+                    continue
+                }
+                if given.contains(f) { self.error("el campo `{n.text}` está repetido", n.span) }
+                self.hidden_from(def.fields[f].private, def.file, n)
+                given.push(f)
+                items.push(Given(ty: def.fields[f].ty, value: a.value))
+                continue
+            }
+            match a.value.kind {
+                Var(v): if decls.is_asked(v) { self.d.hints += self.d.field_hints(i) }
+                else: {}
+            }
+            let first = if len(def.fields) > 0 { def.fields[0].name } else { "campo" }
+            self.error("al crear `{name.text}` cada valor lleva el nombre de su campo", a.value.span, "escribe `{name.text}({first}: ...)`")
+            complete = false
+        }
+        var missing: list[text] = []
+        for f, field in def.fields { if field.default == none and not given.contains(f) { missing.push("`{field.name}`") } }
+        if complete and len(missing) > 0 {
+            self.error("a `{name.text}` le falta {missing.join(", ")}", span)
+            complete = false
+        }
+        let ret = typed.Ty.Struct(i, def.generics)
+        let (types, values) = self.infer(items, holes([], len(def.generics)), ret, expected)
+        if not complete and types.any((t) => decls.is_hole(t)) { return bad(span) }
+        if not self.fit_for(types, def.generics, span) { return bad(span) }
+        var out: list[typed.Given] = []
+        for k, f in given { out.push(typed.Given(field: f, value: values[k])) }
+        for f, field in def.fields {
+            if let d = field.default { if not given.contains(f) { out.push(typed.Given(field: f, value: typed.Expr(kind: typed.Kind.Call(d, types, []), ty: field.ty.with(types), span: span))) } }
+        }
+        return typed.Expr(kind: typed.Kind.New(out), ty: ret.with(types), span: span)
+    }
+
+    // Algo que es del tipo y no de un objeto: `Punto.cero()`, `Punto.MAXIMO`.
+    fn of_type(var self, item: decls.Item, name: ast.Name, args: list[ast.Arg]?, expected: typed.Ty?, span: diag.Span) -> typed.Expr? {
+        var own = typed.Ty.Bad
+        var const_at: int? = none
+        match item {
+            Struct(i): {
+                own = typed.Ty.Struct(i, self.d.structs[i].generics)
+                const_at = self.d.structs[i].consts[name.text]
+            }
+            Enum(i): {
+                own = typed.Ty.Enum(i, self.d.enums[i].generics)
+                const_at = self.d.enums[i].consts[name.text]
+            }
+            else: return none
+        }
+        if let i = const_at {
+            self.hidden_from(not self.d.consts[i].public, self.d.consts[i].file, name)
+            let v = self.named_value(decls.Item.Const(i), name.text, expected, span)
+            if let args = args { return self.call_value(v, name.text, args, span) }
+            return v
+        }
+        if let i = self.d.method(own, name.text) {
+            let this = self.d.sigs[i].this
+            self.hidden_from(self.d.sigs[i].private, self.d.sigs[i].file, name)
+            if let args = args {
+                if this != ast.SelfKind.None {
+                    self.error("`{name.text}` se llama desde un objeto", span, "por ejemplo `objeto.{name.text}(...)`")
+                    return bad(span)
+                }
+                return self.call_func(i, none, [], args, expected, span)
+            }
+            if this == ast.SelfKind.Change {
+                self.error("`{name.text}` cambia su objeto, así que no se puede usar como valor", span, "escribe `(objeto) => \{ ... \}` y llama ahí a `.{name.text}(...)`")
+                return bad(span)
+            }
+            return self.named_value(decls.Item.Func(i), name.text, expected, span)
+        }
+        // `Tipo.from(objeto)` recupera lo que hay dentro de una `interface` o un `Error`.
+        if let args = args {
+            if name.text == "from" and len(args) == 1 and len(own.args()) == 0 {
+                let v = self.value(args[0].value, none)
+                let holds = match v.ty {
+                    Interface(i): true
+                    Error: true
+                    else: false
+                }
+                if holds { return typed.Expr(kind: typed.Kind.Unwrap(v), ty: typed.Ty.Opt(own), span: span) }
+                if not v.ty.has_bad() { self.error("`from` busca dentro de una `interface` o un `Error`, y esto es {self.show(v.ty)}", args[0].value.span) }
+                return bad(span)
+            }
+        }
+        if is_struct(own) {
+            self.error("{self.show(own)} no tiene `{name.text}`", name.span, "para crear uno escribe su nombre y sus campos entre paréntesis")
+            return bad(span)
+        }
+        return none
+    }
+
+    // `Tipo.algo`, y si es un `enum` también sus casos.
+    fn of_type_or_case(var self, item: decls.Item, name: ast.Name, args: list[ast.Arg]?, expected: typed.Ty?, span: diag.Span) -> typed.Expr? {
+        if let v = self.of_type(item, name, args, expected, span) { return v }
+        return match item {
+            Enum(i): self.case(i, name, args, expected, span)
+            else: none
+        }
+    }
+
+    // `a.b` o `a.b(...)` cuando `a` no es un valor, sino un archivo importado,
+    // un permiso o un `enum`.
+    fn qualified(var self, object: ast.Expr, name: ast.Name, args: list[ast.Arg]?, expected: typed.Ty?, span: diag.Span) -> typed.Expr? {
+        match object.kind {
+            // `archivo.Enum.Caso`
+            Field(file, e): {
+                match file.kind {
+                    Var(word): {
+                        if self.find(word) >= 0 { return none }
+                        if let m = self.file_named(word) {
+                            if let found = self.d.scopes[m].names[e.text] {
+                                let is_type = match found.item {
+                                    Enum(i): true
+                                    Struct(i): true
+                                    else: false
+                                }
+                                if not is_type { return none }
+                                if not found.public { self.d.diags.push(decls.private(e)) }
+                                return self.of_type_or_case(found.item, name, args, expected, span)
+                            }
+                        }
+                    }
+                    else: {}
+                }
+                return none
+            }
+            Var(first): {
+                if self.find(first) >= 0 { return none }
+                if let e = self.d.scopes[self.file].names[first] {
+                    match e.item {
+                        Struct(i): return self.of_type_or_case(e.item, name, args, expected, span)
+                        Enum(i): return self.of_type_or_case(e.item, name, args, expected, span)
+                        Alias(i): {
+                            if self.d.aliases[i].endless { return bad(span) }
+                            return match self.d.alias_type(i) {
+                                Struct(i, ts): self.of_type_or_case(decls.Item.Struct(i), name, args, expected, span)
+                                Enum(i, ts): self.of_type_or_case(decls.Item.Enum(i), name, args, expected, span)
+                                else: none
+                            }
+                        }
+                        Module(m): return self.of_file(m, first, name, args, expected, span)
+                        else: {}
+                    }
+                }
+                if builtins.is_permission(first) { return self.permitted(first, name, args, span) }
+                return none
+            }
+            else: return none
+        }
+    }
+
+    // El archivo importado con ese nombre.
+    fn file_named(self, word: text) -> int? {
+        if let e = self.d.scopes[self.file].names[word] {
+            return match e.item {
+                Module(m): m
+                else: none
+            }
+        }
+        return none
+    }
+
+    // `archivo.algo`
+    fn of_file(var self, m: int, first: text, name: ast.Name, args: list[ast.Arg]?, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        if let e = self.d.scopes[m].names[name.text] {
+            match e.item {
+                Enum(i): {
+                    self.error("`{name.text}` es un `enum`; elige uno de sus casos", span)
+                    return bad(span)
+                }
+                Interface(i): {}
+                Module(i): {}
+                else: {
+                    if not e.public { self.d.diags.push(decls.private(name)) }
+                    if let args = args { return self.call_item(e.item, name, args, expected, span) }
+                    let is_type = match e.item {
+                        Struct(i): true
+                        Alias(i): true
+                        else: false
+                    }
+                    if not is_type { return self.named_value(e.item, name.text, expected, span) }
+                    self.error("a `{name.text}` le faltan los paréntesis", span, "escribe `{first}.{name.text}(...)`")
+                    return bad(span)
+                }
+            }
+        }
+        if decls.is_asked(name.text) { self.d.hints += self.d.module_hints(m) } else { self.error("`{first}` no tiene `{name.text}`", name.span) }
+        return bad(span)
+    }
+
+    // `files.read(...)`
+    fn permitted(var self, permission: text, name: ast.Name, args: list[ast.Arg]?, span: diag.Span) -> typed.Expr {
+        if let s = builtins.guarded(permission, name.text) {
+            if not self.used.contains(permission) { self.used.push(permission) }
+            if not self.d.scopes[self.file].can(permission) { self.error("`{s.id}` necesita el permiso `{permission}`", span, "agrega `use {permission}` en la cabecera, entre las líneas `---`") }
+            if let args = args { return typed.Expr(kind: typed.Kind.Builtin(s.id, self.args(s.id, args, s.params, span)), ty: s.ret, span: span) }
+            self.error("a `{s.id}` le faltan los paréntesis", span, "escribe `{s.id}(...)`")
+            return bad(span)
+        }
+        if decls.is_asked(name.text) { self.d.hints += self.d.permission_hints(permission) } else { self.error("`{permission}` no tiene `{name.text}`", name.span) }
+        return bad(span)
+    }
+
+    fn case(var self, i: int, name: ast.Name, args: list[ast.Arg]?, expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        let c = self.d.enums[i].case(name.text) ?? -1
+        if c < 0 {
+            if decls.is_asked(name.text) { self.d.hints += self.d.case_hints(i) } else { self.error("`{self.d.enums[i].name}` no tiene el caso `{name.text}`", name.span) }
+            return bad(span)
+        }
+        let params = self.d.enums[i].cases[c].data
+        let generics = self.d.enums[i].generics
+        if len(params) == 0 and args != none { self.error("el caso `{name.text}` no lleva datos: quita los paréntesis", span) }
+        var items: list[Given] = []
+        if len(params) > 0 {
+            let args = args ?? []
+            if let places = self.arrange(name.text, args, params.map((p) => p.0), [false; len(params)], span) { for j, at in places { items.push(Given(ty: params[j].1, value: args[at].value)) } } else { return bad(span) }
+        }
+        let ret = typed.Ty.Enum(i, generics)
+        let (types, values) = self.infer(items, holes([], len(generics)), ret, expected)
+        if not self.fit_for(types, generics, span) { return bad(span) }
+        return typed.Expr(kind: typed.Kind.Case(c, values), ty: ret.with(types), span: span)
+    }
+
+    // ---- Funciones de un objeto ----
+
+    fn method_call(var self, object: ast.Expr, name: ast.Name, args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> typed.Expr {
+        if let v = self.qualified(object, name, args, expected, span) { return v }
+        if let v = self.change_call(object, name, args, expected, span) { return v }
+        let r = self.value(object, none)
+        if let i = self.d.method(r.ty, name.text) {
+            self.hidden_from(self.d.sigs[i].private, self.d.sigs[i].file, name)
+            match self.d.sigs[i].this {
+                Change: return self.no_place(object, span)
+                None: {
+                    self.error("`{name.text}` es del tipo, no de cada objeto", name.span, "escribe `{self.d.show(r.ty)}.{name.text}(...)`")
+                    return bad(span)
+                }
+                Read: return self.call_func(i, r, r.ty.args(), args, expected, span)
+            }
+        }
+        match r.ty {
+            Interface(i): for n, m in self.d.interfaces[i].methods {
+                if m.name != name.text { continue }
+                if m.changes { return self.no_place(object, span) }
+                return typed.Expr(kind: typed.Kind.CallObject(n, [r] + self.args(m.name, args, m.params.map((p) => p.1), span)), ty: m.ret, span: span)
+            }
+            // Un campo que guarda una función.
+            Struct(s, types): if let f = self.d.structs[s].field(name.text) {
+                self.hidden_from(self.d.structs[s].fields[f].private, self.d.structs[s].file, name)
+                let value = typed.Expr(kind: typed.Kind.Field(r, f), ty: self.d.structs[s].fields[f].ty.with(types), span: object.span.to(name.span))
+                return self.call_value(value, name.text, args, span)
+            }
+            Text: {
+                let i = self.auto(self.d.auto_texts, name.text)
+                if i >= 0 { return self.call_func(i, r, [], args, expected, span) }
+            }
+            List(t): {
+                let i = self.auto(self.d.auto_lists, name.text)
+                if i >= 0 {
+                    // El primer parámetro de estas funciones siempre es la lista.
+                    let sig = self.d.sigs[i]
+                    if let d = self.d.unmet(decls.bound(sig.generics[0]), t, object.span) {
+                        self.d.diags.push(d)
+                        return bad(span)
+                    }
+                    return self.call_func(i, r, unify(sig.params[0].ty, r.ty, holes([], len(sig.generics))), args, expected, span)
+                }
+            }
+            else: {}
+        }
+        if let m = builtins.method(r.ty, name.text) {
+            if m.changes { return self.no_place(object, span) }
+            return typed.Expr(kind: typed.Kind.Builtin(m.id, [r] + self.args(name.text, args, m.params, span)), ty: m.ret, span: span)
+        }
+        if decls.is_asked(name.text) { self.d.hints += self.d.member_hints(r.ty, self.file) } elif not r.ty.has_bad() {
+            let msg = "{self.show(r.ty)} no tiene la función `{name.text}`"
+            let is_dict = match r.ty {
+                Dict(k, v): true
+                else: false
+            }
+            match name.text {
+                "append": self.error(msg, name.span, "para agregar al final usa `.push(...)`")
+                "len", "length", "size": self.error(msg, name.span, "usa `len(...)`")
+                "get", "has": if is_dict { self.error(msg, name.span, "usa `d[clave]` para leer y `.contains(clave)` para saber si está") } else { self.wrong_type(msg, r.ty, name.span) }
+                else: self.wrong_type(msg, r.ty, name.span)
+            }
+        }
+        self.check_args(args)
+        return bad(span)
+    }
+
+    // Una función de listas o de textos escrita en Vampire, o -1.
+    fn auto(self, file: int, name: text) -> int {
+        if file < 0 { return -1 }
+        if let e = self.d.scopes[file].names[name] {
+            match e.item {
+                Func(i): if e.public { return i }
+                else: {}
+            }
+        }
+        return -1
+    }
+
+    // Se quiere cambiar algo que no se puede: `place` dice por qué.
+    fn no_place(var self, object: ast.Expr, span: diag.Span) -> typed.Expr {
+        let p = self.place(object)
+        return bad(span)
+    }
+
+    // Una llamada que cambia el lugar donde se hace, como `xs.push(1)`. Se
+    // resuelve antes de leer el objeto, porque leer `d[clave]` entrega un
+    // opcional, mientras que para cambiarlo la clave tiene que existir.
+    fn change_call(var self, object: ast.Expr, name: ast.Name, args: list[ast.Arg], expected: typed.Ty?, span: diag.Span) -> typed.Expr? {
+        if let ty = self.place_type(object) {
+            match ty {
+                Interface(i): {
+                    for n, m in self.d.interfaces[i].methods {
+                        if m.name != name.text or not m.changes { continue }
+                        let place = self.place(object)
+                        let v = self.args(m.name, args, m.params.map((p) => p.1), span)
+                        if let p = place { return typed.Expr(kind: typed.Kind.CallObjectChange(n, p, v), ty: m.ret, span: span) }
+                        return bad(span)
+                    }
+                    return none
+                }
+                else: {}
+            }
+            if is_object(ty) {
+                let i = self.d.method(ty, name.text) ?? -1
+                if i < 0 or self.d.sigs[i].this != ast.SelfKind.Change { return none }
+                self.hidden_from(self.d.sigs[i].private, self.d.sigs[i].file, name)
+                let place = self.place(object)
+                let made = self.func_args(i, true, ty.args(), args, expected, span)
+                if let p = place { if let c = made { return typed.Expr(kind: typed.Kind.CallChange(i, c.types, p, c.args), ty: self.d.sigs[i].ret.with(c.types), span: span) } }
+                return bad(span)
+            }
+            if let m = builtins.method(ty, name.text) {
+                if not m.changes { return none }
+                let place = self.place(object)
+                let v = self.args(name.text, args, m.params, span)
+                if let p = place { return typed.Expr(kind: typed.Kind.Change(m.id, p, v), ty: m.ret, span: span) }
+                return bad(span)
+            }
+        }
+        return none
+    }
+}
+
+// Algo que ya se informó como error.
+fn bad(span: diag.Span) -> typed.Expr { return typed.Expr(kind: typed.Kind.None, ty: typed.Ty.Bad, span: span) }
+
+fn is_panic(v: typed.Expr) -> bool {
+    return match v.kind {
+        Builtin(name, args): name == "panic"
+        else: false
+    }
+}
+
+fn is_true(c: typed.Cond) -> bool {
+    return match c {
+        Bool(e): match e.kind {
+            Bool(b): b
+            else: false
+        }
+        else: false
+    }
+}
+
+// Si una función que entrega `ret` no puede terminar sin un valor.
+fn needs_value(ret: typed.Ty) -> bool {
+    return match ret {
+        Unit, Bad: false
+        Result(t): t != typed.Ty.Unit
+        else: true
+    }
+}
+
+fn is_struct(t: typed.Ty) -> bool {
+    return match t {
+        Struct(i, ts): true
+        else: false
+    }
+}
+
+// Un `struct` o `enum`: algo que puede tener funciones propias.
+fn is_object(t: typed.Ty) -> bool {
+    return match t {
+        Struct(i, ts): true
+        Enum(i, ts): true
+        else: false
+    }
+}
+
+fn is_func(t: typed.Ty) -> bool {
+    return match t {
+        Fn(ps, r): true
+        else: false
+    }
+}
+
+fn without_data(p: typed.Pattern) -> typed.Pattern {
+    return match p {
+        Case(c, locals): typed.Pattern.Case(c, [])
+        else: p
+    }
+}
+
+fn has_names(p: ast.Pattern) -> bool {
+    return match p {
+        Case(name, data): data.any((n) => n.text != "_")
+        else: false
+    }
+}
+
+// `none` o `[]`.
+fn is_blank(e: ast.Expr) -> bool {
+    return match e.kind {
+        None: true
+        List(items): len(items) == 0
+        else: false
+    }
+}
+
+// Si para entender `e` hace falta saber qué tipo se espera.
+fn needs_hint(e: ast.Expr) -> bool {
+    return match e.kind {
+        None: true
+        List(items): len(items) == 0
+        Repeat(v, n): needs_hint(v)
+        Closure(params, body): params.any((p) => p.ty == none)
+        else: false
+    }
+}
+
+// Si un bloque termina en un valor cuyo tipo depende de los demás.
+fn weak(b: list[ast.Stmt]) -> bool {
+    if len(b) == 0 { return false }
+    match b[len(b) - 1].kind {
+        Expr(e): return match e.kind {
+            Int(n): true
+            else: needs_hint(e)
+        }
+        else: return false
+    }
+}
+
+// Lo que se espera de un valor sirve para elegir el tipo de la función que lo
+// entrega, aunque lo entregue opcional o pueda fallar.
+fn asked(e: ast.Expr, expected: typed.Ty?) -> typed.Ty? {
+    return match e.kind {
+        Call(f, args): expected
+        Method(o, n, args): expected
+        else: none
+    }
+}
+
+// Donde se espera un valor opcional, lo que orienta es lo de adentro.
+fn not_opt(t: typed.Ty?) -> typed.Ty? {
+    if let t = t { return t.inside_opt() ?? t }
+    return none
+}
+
+// Los tipos ya conocidos, y los que faltan hasta `n`.
+fn holes(known: list[typed.Ty], n: int) -> list[typed.Ty] {
+    var out = known
+    while len(out) < n { out.push(decls.HOLE) }
+    return out
+}
+
+// Compara un tipo con partes por elegir contra uno real, y anota las partes que
+// aún no se conocen.
+fn unify(pattern: typed.Ty, t: typed.Ty, known: list[typed.Ty]) -> list[typed.Ty] {
+    if len(known) == 0 { return known }
+    match pattern {
+        Param(i, b, n): {
+            if i < 0 or i >= len(known) or not decls.is_hole(known[i]) or decls.has_hole(t) or t.has_bad() { return known }
+            var out = known
+            out[i] = t
+            return out
+        }
+        Array(a, n): match t {
+            Array(b, m): return if n == m { unify(a, b, known) } else { known }
+            else: return known
+        }
+        List(a): match t {
+            List(b): return unify(a, b, known)
+            else: return known
+        }
+        Dict(a, b): match t {
+            Dict(c, d): return unify(b, d, unify(a, c, known))
+            else: return known
+        }
+        Struct(i, a): match t {
+            Struct(j, b): return if i == j { unify_all(a, b, known) } else { known }
+            else: return known
+        }
+        Enum(i, a): match t {
+            Enum(j, b): return if i == j { unify_all(a, b, known) } else { known }
+            else: return known
+        }
+        Fn(a, r): match t {
+            Fn(b, s): return unify(r, s, unify_all(a, b, known))
+            else: return known
+        }
+        // Un valor también sirve donde se espera uno opcional o que puede fallar.
+        Opt(a): match t {
+            Opt(b): return unify(a, b, known)
+            else: return unify(a, t, known)
+        }
+        Result(a): match t {
+            Result(b): return unify(a, b, known)
+            Error: return known
+            else: return unify(a, t, known)
+        }
+        else: return known
+    }
+}
+
+fn unify_all(a: list[typed.Ty], b: list[typed.Ty], known: list[typed.Ty]) -> list[typed.Ty] {
+    var out = known
+    for i in 0..min(len(a), len(b)) { out = unify(a[i], b[i], out) }
+    return out
+}
+
+// La función de un `struct` que da sentido a cada operador.
+fn operator_name(op: ast.BinOp) -> text {
+    return match op {
+        Add: "add"
+        Sub: "sub"
+        Mul: "mul"
+        Div: "div"
+        Rem: "rem"
+        else: ""
+    }
+}
+
+fn operator_help(op: ast.BinOp) -> text {
+    let name = operator_name(op)
+    return if name == "" { "ese operador no se puede definir" } else { "para usar `{op.symbol()}`, define `fn {name}(self, otro: ...) -> ...` en el `struct`" }
+}
+
+fn supports(op: ast.BinOp, t: typed.Ty) -> bool {
+    return match op {
+        BitAnd, BitOr, BitXor, Shl, Shr: t == typed.Ty.Int
+        Add: t.is_number() or match t {
+            Text: true
+            List(of): true
+            else: false
+        }
+        Sub, Mul, Div, Rem: t.is_number()
+        Lt, Le, Gt, Ge: t.is_ordered()
+        else: true
+    }
+}
+
+// Si algún `break` de estas instrucciones sale del ciclo que está `level`
+// ciclos más afuera.
+fn has_break(b: list[typed.Stmt], level: int) -> bool {
+    return b.any((s) => match s {
+        Break(n): n == level
+        If(c, then, other): has_break(then, level) or has_break(other, level)
+        Match(v, arms, other): arms.any((a) => has_break(a.body, level)) or has_break(other, level)
+        Block(b): has_break(b, level)
+        While(c, body): has_break(body, level + 1)
+        Range(r): has_break(r.body, level + 1)
+        Each(i, id, v, body): has_break(body, level + 1)
+        Pairs(k, v, d, body): has_break(body, level + 1)
+        // Como valor también puede salir: `let x = if a { 1 } else { break }`.
+        Let(id, e): breaks_out(e, level)
+        Set(id, e): breaks_out(e, level)
+        Expr(e): breaks_out(e, level)
+        else: false
+    })
+}
+
+fn breaks_out(e: typed.Expr, level: int) -> bool {
+    return match e.kind {
+        Block(b, id): has_break(b, level)
+        else: false
+    }
+}

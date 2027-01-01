@@ -1,0 +1,95 @@
+---
+import ast, body, decls, diag, typed
+---
+
+// Revisa nombres, tipos y permisos.
+//
+// Primero se leen las declaraciones de todos los archivos. Después cada función
+// se revisa por separado, usando solo esas declaraciones.
+
+pub struct Checked {
+    // `none` si hay errores.
+    program: typed.Program?
+    diags: list[diag.Diag]
+    // Resumen de cada archivo para `vampire map`.
+    outline: list[list[decls.Line]] = []
+    hints: list[decls.Hint] = []
+}
+
+pub struct Options {
+    // Posición de los archivos con funciones de listas y de textos, o -1.
+    auto_lists: int = -1
+    auto_texts: int = -1
+    outline: bool = false
+    // No se revisa por dentro lo que viene con Vampire, que ya está probado:
+    // alcanza para buscar errores, no para compilar.
+    trust: bool = false
+}
+
+// `files` dice en qué archivo está cada módulo.
+pub fn check(modules: list[ast.Module], files: list[int], o: Options) -> Checked {
+    var d = decls.Decls(modules: modules, auto_lists: o.auto_lists, auto_texts: o.auto_texts)
+    d.declare()
+    var diags = d.diags
+    d.diags = []
+    var b = body.Body(d: d)
+    d = decls.Decls(modules: [], auto_lists: -1, auto_texts: -1)
+    for i in 0..len(b.d.consts) { let t = b.const_type(i) }
+
+    var funcs: list[typed.Func] = []
+    var used: dict[(int, text), bool] = []
+    for i in 0..len(b.d.code) {
+        let file = b.d.code[i].file
+        var out = decls.Out()
+        match b.d.code[i].code {
+            Const(n): out = b.d.consts[n].out ?? out
+            else: if not (o.trust and modules[file].bundled) { out = b.check(i) }
+        }
+        diags += out.diags
+        for p in out.used { used[(file, p)] = true }
+        funcs.push(out.func)
+    }
+    diags += permissions(modules, b.d, used)
+
+    // `molly` y las pruebas del archivo principal son lo último que se declaró
+    // para ese archivo.
+    var molly_func: int? = none
+    var tests: list[(text, int)] = []
+    for i, c in b.d.code {
+        if c.file != 0 { continue }
+        match c.code {
+            Top(block): if b.d.sigs[i].name == "molly" { molly_func = i } else { tests.push((modules[0].tests[len(tests)].name, i)) }
+            else: {}
+        }
+    }
+    diags = diags.sorted_by((d) => d.span.bits >> 25 | if d.warning { 1 << 50 } else { 0 })
+    var outline: list[list[decls.Line]] = []
+    if o.outline { for m in 0..len(modules) { outline.push(b.d.outline(m)) } }
+    if diags.any((d) => not d.warning) { return Checked(program: none, diags: diags, outline: outline, hints: b.d.hints) }
+    let program = typed.Program(has_permissions: b.d.scopes.any((s) => len(s.uses) > 0), structs: b.d.structs, enums: b.d.enums, interfaces: b.d.interfaces, files: files, funcs: funcs, consts: b.d.consts.map((c) => c.func), molly_func: molly_func, tests: tests)
+    return Checked(program: program, diags: diags, outline: outline, hints: b.d.hints)
+}
+
+// Quien importa un archivo tiene que declarar también sus permisos.
+fn permissions(modules: list[ast.Module], d: decls.Decls, seen: dict[(int, text), bool]) -> list[diag.Diag] {
+    var used = seen
+    var out: list[diag.Diag] = []
+    for m, file in modules {
+        if len(file.links) > 0 and not file.bundled {
+            used[(m, "c")] = true
+            if not d.scopes[m].can("c") { out.push(diag.Diag(msg: "usar código en C necesita el permiso `c`", span: file.links[0].span, help: "agrega `use c` en la cabecera, entre las líneas `---`")) }
+        }
+        for i in file.imports {
+            for p in d.scopes[i.file].uses {
+                if d.scopes[m].can(p.text) { used[(m, p.text)] = true } else {
+                    out.push(diag.Diag(msg: "`{i.name.text}` necesita el permiso `{p.text}`", span: i.name.span, help: "agrega `use {p.text}` en la cabecera de este archivo"))
+                }
+            }
+        }
+        for p in d.scopes[m].uses {
+            // Las bibliotecas incluidas pueden usarlo desde C.
+            if not used.contains((m, p.text)) and not file.bundled and not file.shared { out.push(diag.Diag(warning: true, msg: "se pide el permiso `{p.text}`, pero no se usa", span: p.span, help: "quítalo para pedir solo lo necesario")) }
+        }
+    }
+    return out
+}
