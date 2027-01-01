@@ -1,0 +1,260 @@
+---
+import machine
+---
+
+// Reparte los registros del procesador entre las variables de una función. Sirve para
+// cualquier procesador: solo cambia cuáles hay.
+
+// Dónde está una variable. Del 0 al 63, un registro.
+pub let NOWHERE = -1
+pub let CONSTANT = -2
+pub let SLOT = -3
+// Desde aquí, un lugar en la memoria de la función.
+pub let MEMORY = 64
+
+// Los registros de un procesador: los que una función puede cambiar sin avisar, y los
+// que tiene que devolver como estaban.
+pub struct Bank {
+    free: list[int]
+    kept: list[int]
+    float_free: list[int]
+    float_kept: list[int]
+    // Si C no devuelve los decimales como estaban.
+    lost_in_c: bool
+}
+
+// Dónde quedó una función y cómo usa la pila: a cuánto está la dirección a la que
+// vuelve, y dónde guardó la pila de antes si la tuvo que alinear (-1 si no, -2 si es la
+// primera de todas).
+pub struct Frame {
+    at: int
+    end: int
+    size: int
+    saved: int
+}
+
+pub struct Plan {
+    // Dónde queda cada variable, y el valor de las que no cambian.
+    where: list[int]
+    value: list[int]
+    // Las instrucciones que sirven para algo.
+    alive: list[bool]
+    // En las instrucciones con una parte rara, qué registros están en uso.
+    keep: list[int] = []
+    // Registros que hay que dejar como estaban.
+    kept: list[int] = []
+    floats: list[int] = []
+    frame: int = 0
+}
+
+// Si solo importa por su resultado.
+fn is_pure(i: machine.Ins) -> bool {
+    return match i.op {
+        Int, Float, Move, And, Or, Xor, Shl, Shr, Ushr, Not, Set, FloatSet, Load, Address, Func, Here, Stack: true
+        FloatMin, FloatMax, FloatAdd, FloatSub, FloatMul, FloatDiv, FloatNeg, Sqrt, Floor, ToFloat, ToInt, Double, Single, Bits, FromBits: true
+        Add, Sub, Mul, Neg: i.at == 0
+        else: false
+    }
+}
+
+fn is_call(op: machine.Op) -> bool {
+    return match op {
+        Call, CallAt, CallC, System, Spawn, Bytes: true
+        else: false
+    }
+}
+
+pub fn plan(f: machine.Func, bank: Bank) -> Plan {
+    let n = len(f.code)
+    let count = len(f.floats)
+    var uses = [0; count]
+    var defs = [0; count]
+    for i in f.code {
+        if i.d >= 0 { defs[i.d] += 1 }
+        if i.a >= 0 { uses[i.a] += 1 }
+        if i.b >= 0 { uses[i.b] += 1 }
+        if i.c >= 0 { uses[i.c] += 1 }
+    }
+    for a in f.args { for v in a { uses[v] += 1 } }
+    var p = Plan(where: [NOWHERE; count], value: [0; count], alive: [true; n], keep: [0; n], frame: f.frame)
+    // Lo que no se usa no se calcula.
+    for k in n - 1..=0 step -1 {
+        let i = f.code[k]
+        if i.d >= 0 and uses[i.d] == 0 and is_pure(i) {
+            p.alive[k] = false
+            if i.a >= 0 { uses[i.a] -= 1 }
+            if i.b >= 0 { uses[i.b] -= 1 }
+            if i.c >= 0 { uses[i.c] -= 1 }
+        }
+    }
+    for v in f.params { defs[v] += 1 }
+    // Desde dónde hasta dónde hace falta cada variable, y cuánto se usa.
+    var first = [n; count]
+    var last = [-1; count]
+    var labels = [-1; f.labels]
+    var loops: list[(int, int)] = []
+    // Las llamadas de las partes que avisan de un error no molestan a lo demás, porque
+    // no se vuelve de ellas: solo cuentan para lo que se usa ahí mismo después.
+    var calls = [0; n + 2]
+    var all_calls = [0; n + 2]
+    var alarm = 0
+    var after = [false; count]
+    for k, i in f.code {
+        if i.op == machine.Op.Alarm { alarm = 1 }
+        if i.op == machine.Op.Gone { alarm = 0 }
+        let is_one = p.alive[k] and is_call(i.op)
+        if alarm == 2 and p.alive[k] {
+            for v in [i.d, i.a, i.b, i.c] { if v >= 0 { after[v] = true } }
+            if is_one { for v in args_of(f, i) { after[v] = true } }
+        }
+        if alarm == 1 and is_one { alarm = 2 }
+        calls[k + 1] = calls[k] + if is_one and alarm == 0 { 1 } else { 0 }
+        all_calls[k + 1] = all_calls[k] + if is_one { 1 } else { 0 }
+        match i.op {
+            Label: labels[i.n] = k
+            Jump, If, FloatIf: if labels[i.n] >= 0 { loops.push((labels[i.n], k)) }
+            else: {}
+        }
+    }
+    var deep = [0; n + 1]
+    for (from, to) in loops {
+        deep[from] += 1
+        deep[to + 1] -= 1
+    }
+    var weight = [0; count]
+    var depth = 0
+    for v in f.params {
+        first[v] = -1
+        last[v] = -1
+    }
+    for k, i in f.code {
+        depth += deep[k]
+        if not p.alive[k] { continue }
+        let w = 1 << min(depth, 6) * 3
+        for v in [i.d, i.a, i.b, i.c] {
+            if v < 0 { continue }
+            first[v] = min(first[v], k)
+            last[v] = max(last[v], k)
+            weight[v] += w
+        }
+        if i.d >= 0 and defs[i.d] == 1 {
+            match i.op {
+                Int, Float: {
+                    p.where[i.d] = CONSTANT
+                    p.value[i.d] = i.n
+                }
+                Address: if i.a < 0 {
+                    p.where[i.d] = SLOT
+                    p.value[i.d] = i.n
+                }
+                else: {}
+            }
+        }
+        match i.op {
+            Call, CallAt, CallC, System, Spawn: for v in f.args[i.at] {
+                first[v] = min(first[v], k)
+                last[v] = max(last[v], k)
+                weight[v] += w
+            }
+            else: {}
+        }
+    }
+    // Lo que viene de antes de un ciclo y se usa en él, hace falta hasta su fin.
+    for (from, to) in loops {
+        for k in from..=to {
+            if not p.alive[k] { continue }
+            let i = f.code[k]
+            for v in [i.d, i.a, i.b, i.c] { if v >= 0 and first[v] < from and last[v] < to { last[v] = to } }
+            match i.op {
+                Call, CallAt, CallC, System, Spawn: for v in f.args[i.at] { if first[v] < from and last[v] < to { last[v] = to } }
+                else: {}
+            }
+        }
+    }
+    // Las que están en uso se reparten en el orden en que aparecen.
+    var starting: list[list[int]] = [[]; n + 1]
+    for v in 0..count { if last[v] >= first[v] and p.where[v] == NOWHERE and (uses[v] > 0 or defs[v] > 0) and first[v] < n { starting[first[v] + 1].push(v) } }
+    var owner = [-1; 64]
+    var used = [false; 64]
+    for k in 0..=n {
+        let now = k - 1
+        let rare = now >= 0 and now < n and is_rare(f.code[now].op)
+        if len(starting[k]) == 0 and not rare { continue }
+        for r in 0..64 { if owner[r] >= 0 and last[owner[r]] <= now { owner[r] = -1 } }
+        if rare { for r in bank.free + bank.float_free { if owner[r] >= 0 { p.keep[now] = p.keep[now] | 1 << r } } }
+        for v in starting[k] {
+            let float = f.floats[v]
+            let crosses = last[v] > now and if after[v] { all_calls[last[v]] - all_calls[now + 1] > 0 } else { calls[last[v]] - calls[now + 1] > 0 }
+            var got = -1
+            // Mejor el registro del que se copia: así no hay que copiar.
+            if now >= 0 and not crosses {
+                let i = f.code[now]
+                if i.a >= 0 {
+                    let w = p.where[i.a]
+                    if w >= 0 and w < MEMORY and owner[w] < 0 and f.floats[i.a] == float { got = w }
+                }
+            }
+            if got < 0 and not crosses {
+                for r in if float { bank.float_free } else { bank.free } {
+                    if owner[r] < 0 {
+                        got = r
+                        break
+                    }
+                }
+            }
+            if got < 0 {
+                for r in if float { bank.float_kept } else { bank.kept } {
+                    if owner[r] < 0 {
+                        got = r
+                        break
+                    }
+                }
+            }
+            if got < 0 {
+                // No hay: se queda en la memoria la que menos se usa.
+                var worst = v
+                var cost = worth(weight[v], last[v] - first[v])
+                for r in if float { bank.float_kept } else { bank.kept } {
+                    let o = owner[r]
+                    let c = worth(weight[o], last[o] - first[o])
+                    if c < cost {
+                        worst = o
+                        cost = c
+                    }
+                }
+                let place = MEMORY + p.frame
+                p.frame += 8
+                if worst != v {
+                    got = p.where[worst]
+                    p.where[worst] = place
+                } else {
+                    p.where[v] = place
+                    continue
+                }
+            }
+            p.where[v] = got
+            owner[got] = v
+            used[got] = true
+        }
+    }
+    for r in bank.kept { if used[r] { p.kept.push(r) } }
+    // A veces una función de C puede cambiar cualquiera de estos.
+    for r in bank.float_kept { if used[r] or f.foreign and bank.lost_in_c { p.floats.push(r) } }
+    return p
+}
+
+fn args_of(f: machine.Func, i: machine.Ins) -> list[int] {
+    return match i.op {
+        Call, CallAt, CallC, System, Spawn: f.args[i.at]
+        else: []
+    }
+}
+
+fn is_rare(op: machine.Op) -> bool {
+    return match op {
+        Own, Push, Drop, Once: true
+        else: false
+    }
+}
+
+fn worth(weight: int, size: int) -> int { return weight * 1024 / (size + 8) }

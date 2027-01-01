@@ -1,0 +1,982 @@
+---
+import elf, machine, registers
+---
+
+// Escribe el código para procesadores ARM de 64 bits: los de las Mac con chip de Apple,
+// y los de muchos equipos con Linux.
+//
+// Todas las instrucciones ocupan cuatro bytes, y las cuentas se hacen entre registros:
+// lo que está en la memoria se trae antes.
+
+// Los que nunca guardan una variable: se usan de paso. El 18 es del sistema, el 27 tiene
+// dónde empiezan los datos, y el 28 dónde está lo propio de este hilo.
+let ONE = 16
+let TWO = 17
+let THREE = 15
+let DATA = 27
+let HERE = 28
+let LINK = 30
+// Según la instrucción, es la pila o un cero.
+let SP = 31
+let ZERO = 31
+// Los decimales van desde el 32. Estos dos se usan de paso.
+let FLOAT = 32
+let FLOAT_ONE = 63
+let FLOAT_TWO = 62
+
+// Los valores se pasan en los primeros ocho de cada clase, igual que en C.
+let PASS = 8
+
+let BANK = registers.Bank(
+    free: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+    kept: [19, 20, 21, 22, 23, 24, 25, 26],
+    float_free: [32, 33, 34, 35, 36, 37, 38, 39, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61],
+    float_kept: [40, 41, 42, 43, 44, 45, 46, 47],
+    lost_in_c: false,
+)
+
+// Condiciones.
+let EQ = 0
+let NE = 1
+let HS = 2
+let LO = 3
+let MI = 4
+let VS = 6
+let HI = 8
+let LS = 9
+let GE = 10
+let LT = 11
+let GT = 12
+let LE = 13
+
+// Las mismas, desde los números que usa `machine`.
+fn condition(cc: int) -> int {
+    return match cc {
+        4: EQ
+        5: NE
+        12: LT
+        13: GE
+        14: LE
+        15: GT
+        2: LO
+        3: HS
+        6: LS
+        else: HI
+    }
+}
+
+// Algo por completar: dónde está, y a qué función o etiqueta apunta.
+struct Fix {
+    at: int
+    to: int
+}
+
+// Un control que no se cumple, y qué hacer.
+struct Trap {
+    at: int
+    kind: int
+    place: int
+    a: int
+    b: int
+}
+
+struct Pair {
+    to: int
+    from: int
+    v: int
+}
+
+// Algo que pasa pocas veces y se escribe aparte, al final de la función.
+struct Rare {
+    from: list[int]
+    back: int
+    helper: int
+    a: int
+    d: int
+    n: int
+    at: int
+    // Registros que hay que dejar como estaban.
+    keep: int
+}
+
+pub struct Assembler {
+    frames: list[registers.Frame] = []
+    code: list[byte] = []
+    // Dónde empieza cada función; las llamadas por completar, y los lugares donde se
+    // pide la dirección de una.
+    starts: list[int] = []
+    calls: list[Fix] = []
+    spots: list[Fix] = []
+    // Las que avisan, y las que hacen la parte rara; ver `x64.vamp`.
+    traps: list[int] = [0, 0, 0, 0]
+    helpers: list[int] = [0, 0, 0, 0]
+    f: machine.Func = machine.Func()
+    where: list[int] = []
+    value: list[int] = []
+    jumps: list[Fix] = []
+    labels: list[int] = []
+    stops: list[Trap] = []
+    rare: list[Rare] = []
+    base: int = 0
+
+    // ---- Instrucciones ----
+
+    fn put(var self, w: int) {
+        self.code.push(byte(w & 255))
+        self.code.push(byte(w >> 8 & 255))
+        self.code.push(byte(w >> 16 & 255))
+        self.code.push(byte(w >> 24 & 255))
+    }
+
+    fn get(self, at: int) -> int { return int(self.code[at]) | int(self.code[at + 1]) << 8 | int(self.code[at + 2]) << 16 | int(self.code[at + 3]) << 24 }
+
+    fn set_word(var self, at: int, w: int) { for i in 0..4 { self.code[at + i] = byte(w >> i * 8 & 255) } }
+
+    // Completa un salto, que puede ser de tres clases.
+    fn patch(var self, at: int, to: int) {
+        let w = self.get(at)
+        let far = (to - at) / 4
+        if w & 0x7C000000 == 0x14000000 { self.set_word(at, w & 0xFC000000 | far & 0x3FFFFFF) } else { self.set_word(at, w & 0xFF00001F | (far & 0x7FFFF) << 5) }
+    }
+
+    // `op` con dos registros: el resultado, y lo que se usa.
+    fn three(var self, op: int, d: int, n: int, m: int) { self.put(op | (m & 31) << 16 | (n & 31) << 5 | d & 31) }
+
+    fn two(var self, op: int, d: int, n: int) { self.put(op | (n & 31) << 5 | d & 31) }
+
+    fn number(var self, r: int, n: int) {
+        // Una dirección de los datos, desde donde empiezan.
+        if n >= elf.DATA and n < elf.DATA + 0x1000000 {
+            self.add(r, DATA, n - elf.DATA)
+            return
+        }
+        var zeros = 0
+        var ones = 0
+        for i in 0..4 {
+            let part = n >> i * 16 & 0xFFFF
+            if part == 0 { zeros += 1 } elif part == 0xFFFF { ones += 1 }
+        }
+        // Se empieza con todos ceros o todos unos, lo que ahorre más.
+        let flip = ones > zeros
+        let base = if flip { 0xFFFF } else { 0 }
+        var first = true
+        for i in 0..4 {
+            let part = n >> i * 16 & 0xFFFF
+            if part == base { continue }
+            if first { self.put((if flip { 0x92800000 } else { 0xD2800000 }) | i << 21 | (if flip { part ^ 0xFFFF } else { part }) << 5 | r) } else { self.put(0xF2800000 | i << 21 | part << 5 | r) }
+            first = false
+        }
+        if first { self.put((if flip { 0x92800000 } else { 0xD2800000 }) | r) }
+    }
+
+    // d = n + off. Sirve también con la pila.
+    fn add(var self, d: int, n: int, off: int) {
+        let size = if off < 0 { -off } else { off }
+        let op = if off < 0 { 0xD1000000 } else { 0x91000000 }
+        if size < 4096 {
+            if size > 0 or d != n { self.put(op | size << 10 | n << 5 | d) }
+            return
+        }
+        if size < 0x1000000 {
+            self.put(op | 0x400000 | size >> 12 << 10 | n << 5 | d)
+            if size & 4095 != 0 { self.put(op | (size & 4095) << 10 | d << 5 | d) }
+            return
+        }
+        let r = if n == TWO { THREE } else { TWO }
+        self.number(r, off)
+        // Con la pila hace falta la forma larga.
+        self.put(0x8B206000 | r << 16 | n << 5 | d)
+    }
+
+    // Copia entre registros de la misma clase.
+    fn move(var self, to: int, from: int) {
+        if to == from { return }
+        if to < FLOAT { self.three(0xAA0003E0, to, 0, from) } else { self.two(0x1E604000, to, from) }
+    }
+
+    // Lee o escribe `r`. `w` es cuánto ocupa: 1, 4 (un `float32`) u 8.
+    fn memory(var self, load: bool, w: int, r: int, base: int, index: int, off: int) {
+        let float = r >= FLOAT
+        var from = base
+        var n = off
+        if index >= 0 {
+            if n != 0 {
+                let spare = if index == TWO { ONE } else { TWO }
+                self.add(spare, base, n)
+                from = spare
+            }
+            let op = if w == 1 { 0x38206800 } elif w == 4 { 0xBC207800 } elif float { 0xFC207800 } else { 0xF8207800 }
+            self.three(if load { op | 0x400000 } else { op }, r, from, index)
+            return
+        }
+        let size = if w == 4 { 4 } else { w }
+        if n >= 0 and n % size == 0 and n / size < 4096 {
+            let op = if w == 1 { 0x39000000 } elif w == 4 { 0xBD000000 } elif float { 0xFD000000 } else { 0xF9000000 }
+            self.two((if load { op | 0x400000 } else { op }) | n / size << 10, r, from)
+            return
+        }
+        if n < -256 or n > 255 {
+            let spare = if r == TWO and not load { ONE } else { TWO }
+            self.add(spare, from, n)
+            from = spare
+            n = 0
+        }
+        let op = if w == 1 { 0x38000000 } elif w == 4 { 0xBC000000 } elif float { 0xFC000000 } else { 0xF8000000 }
+        self.two((if load { op | 0x400000 } else { op }) | (n & 511) << 12, r, from)
+    }
+
+    fn read(var self, r: int, off: int) { self.memory(true, 8, r, SP, -1, off) }
+
+    fn write(var self, off: int, r: int) { self.memory(false, 8, r, SP, -1, off) }
+
+    fn jump(var self, cc: int, label: int) {
+        self.jumps.push(Fix(at: len(self.code), to: label))
+        self.put(if cc < 0 { 0x14000000 } else { 0x54000000 | cc })
+    }
+
+    fn stop(var self, cc: int, kind: int, place: int, a: int, b: int) {
+        self.stops.push(Trap(at: len(self.code), kind: kind, place: place, a: a, b: b))
+        self.put(0x54000000 | cc)
+    }
+
+    // Un salto corto, que se completa enseguida con `land`.
+    fn skip(var self, cc: int) -> int {
+        self.put(if cc < 0 { 0x14000000 } else { 0x54000000 | cc })
+        return len(self.code) - 4
+    }
+
+    fn land(var self, at: int) { self.patch(at, len(self.code)) }
+
+    fn call(var self, func: int) {
+        self.calls.push(Fix(at: len(self.code), to: func))
+        self.put(0x94000000)
+    }
+
+    // ---- Variables ----
+
+    fn use_(var self, v: int, spare: int) -> int {
+        let w = self.where[v]
+        if w >= registers.MEMORY {
+            self.read(spare, w - registers.MEMORY + self.base)
+            return spare
+        }
+        if w >= 0 { return w }
+        self.load(spare, v)
+        return spare
+    }
+
+    fn load(var self, r: int, v: int) {
+        let w = self.where[v]
+        if w >= registers.MEMORY { self.read(r, w - registers.MEMORY + self.base) } elif w >= 0 { self.move(r, w) } elif w == registers.SLOT { self.add(r, SP, self.value[v] + self.base) } elif r < FLOAT { self.number(r, self.value[v]) } elif self.value[v] == 0 { self.two(0x9E670000, r, ZERO) } else {
+            self.number(THREE, self.value[v])
+            self.two(0x9E670000, r, THREE)
+        }
+    }
+
+    fn target(self, v: int, spare: int) -> int {
+        let w = self.where[v]
+        return if w >= 0 and w < registers.MEMORY { w } else { spare }
+    }
+
+    fn done(var self, v: int, r: int) {
+        let w = self.where[v]
+        if w >= registers.MEMORY { self.write(w - registers.MEMORY + self.base, r) } elif w >= 0 { self.move(w, r) }
+    }
+
+    // Si es un número que cabe dentro de una instrucción de sumar o comparar.
+    fn small(self, v: int) -> bool { return self.where[v] == registers.CONSTANT and self.value[v] > -4096 and self.value[v] < 4096 }
+
+    fn spare_for(self, v: int) -> int { return if self.f.floats[v] { FLOAT_ONE } else { ONE } }
+
+    // ---- Una función ----
+
+    fn begin(var self, id: int) {
+        while len(self.starts) <= id { self.starts.push(-1) }
+        self.starts[id] = len(self.code)
+    }
+
+    fn function(var self, id: int, f: machine.Func) {
+        self.begin(id)
+        self.f = f
+        let plan = registers.plan(f, BANK)
+        self.where = plan.where
+        self.value = plan.value
+        self.jumps = []
+        self.labels = [0; f.labels]
+        self.stops = []
+        self.rare = []
+        var out = 0
+        for a in f.args {
+            var ints = 0
+            var floats = 0
+            for v in a { if f.floats[v] { floats += 1 } else { ints += 1 } }
+            out = max(out, max(0, ints - PASS) + max(0, floats - PASS))
+        }
+        self.base = out * 8
+        // De abajo hacia arriba: valores para otras funciones, los lugares, los registros
+        // que hay que devolver, y a dónde se vuelve, que queda en lo más alto.
+        let saved = plan.kept + plan.floats
+        let places = self.base + plan.frame
+        let frame = (places + len(saved) * 8 + 8 + 15) & -16
+        self.add(SP, SP, -frame)
+        self.write(frame - 8, LINK)
+        for i, r in saved { self.write(places + i * 8, r) }
+        self.enter(f, frame)
+        for i, ins in f.code { if plan.alive[i] { self.one(ins, i, plan, frame, saved, places) } }
+        for j in self.jumps { self.patch(j.at, self.labels[j.to]) }
+        for s in self.stops {
+            self.land(s.at)
+            if s.kind >= 2 {
+                self.move(ONE, s.a)
+                self.move(TWO, s.b)
+                self.move(1, ONE)
+                self.move(2, TWO)
+            }
+            self.number(0, s.place)
+            self.call(self.traps[s.kind])
+        }
+        for r in self.rare { self.write_rare(r) }
+        self.frames.push(registers.Frame(at: self.starts[id], end: len(self.code), size: frame - 8, saved: -1))
+    }
+
+    fn write_rare(var self, r: Rare) {
+        for f in r.from { self.land(f) }
+        // Solo se guarda lo que está en uso y la otra función puede cambiar.
+        var kept: list[int] = []
+        for i in 0..64 { if r.keep >> i & 1 == 1 { kept.push(i) } }
+        let size = (len(kept) * 8 + 15) & -16
+        if size > 0 { self.add(SP, SP, -size) }
+        for k, i in kept { self.write(k * 8, i) }
+        if r.helper >= 0 { self.move(0, r.a) }
+        if r.helper == 0 or r.helper == 1 {
+            self.number(1, r.n)
+            self.number(2, r.at)
+        } elif r.helper >= 2 { self.number(1, r.at) }
+        self.call(if r.helper < 0 { r.n } else { self.helpers[r.helper] })
+        if r.d >= 0 { self.move(ONE, 0) }
+        for k, i in kept { self.read(i, k * 8) }
+        if size > 0 { self.add(SP, SP, size) }
+        if r.d >= 0 { self.done(r.d, ONE) }
+        self.put(0x14000000)
+        self.patch(len(self.code) - 4, r.back)
+    }
+
+    // Lleva los parámetros desde donde los dejó quien llama.
+    fn enter(var self, f: machine.Func, above: int) {
+        var moves: list[Pair] = []
+        var ints = 0
+        var floats = 0
+        var stack = 0
+        for p in f.params {
+            var from = 0
+            if f.floats[p] and floats < PASS {
+                from = FLOAT + floats
+                floats += 1
+            } elif not f.floats[p] and ints < PASS {
+                from = ints
+                ints += 1
+            } else {
+                from = registers.MEMORY + above + stack * 8
+                stack += 1
+            }
+            let w = self.where[p]
+            if w < 0 { continue }
+            moves.push(Pair(to: if w >= registers.MEMORY { w + self.base } else { w }, from: from, v: p))
+        }
+        self.shuffle(moves)
+    }
+
+    fn from(self, v: int) -> int {
+        let w = self.where[v]
+        return if w >= registers.MEMORY { w + self.base } else { w }
+    }
+
+    fn give(var self, args: list[int], more: list[Pair]) {
+        var moves = more
+        var ints = 0
+        var floats = 0
+        var stack = 0
+        for v in args {
+            var to = 0
+            if self.f.floats[v] and floats < PASS {
+                to = FLOAT + floats
+                floats += 1
+            } elif not self.f.floats[v] and ints < PASS {
+                to = ints
+                ints += 1
+            } else {
+                to = registers.MEMORY + stack * 8
+                stack += 1
+            }
+            moves.push(Pair(to: to, from: self.from(v), v: v))
+        }
+        self.shuffle(moves)
+    }
+
+    // Hace varias copias como si fueran todas a la vez.
+    fn shuffle(var self, all: list[Pair]) {
+        var left: list[Pair] = []
+        var last: list[Pair] = []
+        for m in all {
+            if m.to >= registers.MEMORY {
+                var r = m.from
+                if r < 0 or r >= registers.MEMORY {
+                    r = self.spare_for(m.v)
+                    if m.from >= registers.MEMORY { self.read(r, m.from - registers.MEMORY) } else { self.load(r, m.v) }
+                }
+                self.write(m.to - registers.MEMORY, r)
+            } elif m.from < 0 or m.from >= registers.MEMORY { last.push(m) } elif m.to != m.from { left.push(m) }
+        }
+        while len(left) > 0 {
+            var k = 0
+            while k < len(left) {
+                let to = left[k].to
+                if left.any((m) => m.from == to) { k += 1 } else { break }
+            }
+            if k == len(left) {
+                // Un círculo: se corta pasando uno por el registro libre.
+                let from = left[0].from
+                let spare = if from >= FLOAT { FLOAT_ONE } else { ONE }
+                self.move(spare, from)
+                for i in 0..len(left) { if left[i].from == from { left[i].from = spare } }
+                continue
+            }
+            self.move(left[k].to, left[k].from)
+            left.remove(k)
+        }
+        for m in last { if m.from >= registers.MEMORY { self.read(m.to, m.from - registers.MEMORY) } else { self.load(m.to, m.v) } }
+    }
+
+    fn result(var self, i: machine.Ins) { if i.d >= 0 and self.where[i.d] >= 0 { self.done(i.d, if self.f.floats[i.d] { FLOAT } else { 0 }) } }
+
+    // Desde dónde se cuenta una dirección.
+    fn base_of(var self, a: int, n: int) -> (int, int) {
+        if a < 0 { return (SP, n + self.base) }
+        if self.where[a] == registers.SLOT { return (SP, self.value[a] + n + self.base) }
+        if self.where[a] == registers.CONSTANT {
+            let at = self.value[a]
+            if at >= elf.DATA and at < elf.DATA + 0x1000000 { return (DATA, at - elf.DATA + n) }
+        }
+        return (self.use_(a, ONE), n)
+    }
+
+    fn one(var self, i: machine.Ins, at: int, plan: registers.Plan, frame: int, saved: list[int], places: int) {
+        match i.op {
+            Int, Float: if self.where[i.d] >= 0 {
+                let r = self.target(i.d, self.spare_for(i.d))
+                if r < FLOAT { self.number(r, i.n) } elif i.n == 0 { self.two(0x9E670000, r, ZERO) } else {
+                    self.number(THREE, i.n)
+                    self.two(0x9E670000, r, THREE)
+                }
+                self.done(i.d, r)
+            }
+            Move: {
+                let w = self.where[i.d]
+                if w >= 0 and w < registers.MEMORY { self.load(w, i.a) } else { self.done(i.d, self.use_(i.a, self.spare_for(i.a))) }
+            }
+            Add: self.sum(i, false)
+            Sub: self.sum(i, true)
+            And: self.plain(0x8A000000, i)
+            Or: self.plain(0xAA000000, i)
+            Xor: self.plain(0xCA000000, i)
+            Mul: {
+                let a = self.use_(i.a, ONE)
+                let b = self.use_(i.b, TWO)
+                let r = self.target(i.d, THREE)
+                if i.at == 0 { self.three(0x9B007C00, r, a, b) } else {
+                    // Lo de arriba tiene que ser el signo de lo de abajo.
+                    self.three(0x9B007C00, THREE, a, b)
+                    self.three(0x9B407C00, ONE, a, b)
+                    self.three(0xEB80FC00, ZERO, ONE, THREE)
+                    self.stop(NE, 0, i.at, 0, 0)
+                    self.move(r, THREE)
+                }
+                self.done(i.d, r)
+            }
+            Div, Rem, Urem: self.divide(i)
+            Shl: self.shift(0x9AC02000, i)
+            Shr: self.shift(0x9AC02800, i)
+            Ushr: self.shift(0x9AC02400, i)
+            Neg: {
+                let a = self.use_(i.a, ONE)
+                let r = self.target(i.d, ONE)
+                self.three(if i.at != 0 { 0xEB000000 } else { 0xCB000000 }, r, ZERO, a)
+                if i.at != 0 { self.stop(VS, 0, i.at, 0, 0) }
+                self.done(i.d, r)
+            }
+            Not: {
+                let a = self.use_(i.a, ONE)
+                let r = self.target(i.d, ONE)
+                self.three(0xAA2003E0, r, 0, a)
+                self.done(i.d, r)
+            }
+            Set: self.as_bool(self.compare(i), i.d)
+            If: self.jump(self.compare(i), i.n)
+            FloatSet: self.as_bool(self.compare_floats(i), i.d)
+            FloatIf: {
+                let cc = self.compare_floats(i)
+                self.jump(if i.at == 1 { cc ^ 1 } else { cc }, i.n)
+            }
+            Label: self.labels[i.n] = len(self.code)
+            Jump: self.jump(-1, i.n)
+            Load: {
+                let r = self.target(i.d, self.spare_for(i.d))
+                let (base, off) = self.base_of(i.a, i.n)
+                let index = if i.c < 0 { -1 } else { self.use_(i.c, THREE) }
+                self.memory(true, i.w, r, base, index, off)
+                self.done(i.d, r)
+            }
+            Store: {
+                let (base, off) = self.base_of(i.a, i.n)
+                let index = if i.c < 0 { -1 } else { self.use_(i.c, THREE) }
+                var near = base
+                var n = off
+                // Con los tres de paso en uso, la dirección se termina antes.
+                if index >= 0 and off != 0 {
+                    self.add(ONE, base, off)
+                    near = ONE
+                    n = 0
+                }
+                if self.f.floats[i.b] {
+                    // Un `float` constante pasa por un registro que puede estar en uso.
+                    if self.where[i.b] == registers.CONSTANT and self.value[i.b] != 0 {
+                        self.number(TWO, self.value[i.b])
+                        self.two(0x9E670000, FLOAT_ONE, TWO)
+                        self.memory(false, i.w, FLOAT_ONE, near, index, n)
+                    } else { self.memory(false, i.w, self.use_(i.b, FLOAT_ONE), near, index, n) }
+                } else {
+                    let zero = self.where[i.b] == registers.CONSTANT and self.value[i.b] == 0
+                    self.memory(false, i.w, if zero { ZERO } else { self.use_(i.b, TWO) }, near, index, n)
+                }
+            }
+            Address: if self.where[i.d] != registers.SLOT {
+                let r = self.target(i.d, ONE)
+                let (base, off) = self.base_of(i.a, i.n)
+                self.add(r, base, off)
+                self.done(i.d, r)
+            }
+            Copy: self.copy(i)
+            Bytes: {
+                self.shuffle([Pair(to: 0, from: self.from(i.a), v: i.a), Pair(to: 1, from: self.from(i.b), v: i.b), Pair(to: 2, from: self.from(i.c), v: i.c)])
+                // De a 32, después de a 8, y lo que queda de a uno.
+                for (size, op) in [(32, 0), (8, 1), (1, 2)] {
+                    self.put(0xF1000000 | size << 10 | 2 << 5 | 31)
+                    let out = self.skip(LO)
+                    let again = len(self.code)
+                    if op == 0 {
+                        // ldp q0, q1, [x1], 32 y stp q0, q1, [x0], 32
+                        self.put(0xACC10420)
+                        self.put(0xAC810400)
+                    } elif op == 1 {
+                        self.put(0xF8408423)
+                        self.put(0xF8008403)
+                    } else {
+                        self.put(0x38401423)
+                        self.put(0x38001403)
+                    }
+                    self.put(0xD1000000 | size << 10 | 2 << 5 | 2)
+                    self.put(0xF1000000 | size << 10 | 2 << 5 | 31)
+                    self.put(0x54000000 | HS)
+                    self.patch(len(self.code) - 4, again)
+                    self.land(out)
+                }
+            }
+            Call: {
+                self.give(self.f.args[i.at], [])
+                self.call(i.n)
+                self.result(i)
+            }
+            CallAt, CallC: {
+                self.give(self.f.args[i.at], [Pair(to: TWO, from: self.from(i.a), v: i.a)])
+                self.two(0xD63F0000, 0, TWO)
+                self.result(i)
+            }
+            System, Spawn: {
+                // Solo en Linux: el número va en el 8.
+                let args = self.f.args[i.at]
+                var moves = [Pair(to: 8, from: self.from(args[0]), v: args[0])]
+                for k in 1..len(args) { moves.push(Pair(to: k - 1, from: self.from(args[k]), v: args[k])) }
+                self.shuffle(moves)
+                self.put(0xD4000001)
+                if i.op == machine.Op.Spawn {
+                    // En el hilo nuevo da 0: saca de su pila qué hacer, y con qué.
+                    self.put(0xB5000000 | 3 << 5)
+                    // ldp x17, x0, [sp], 16
+                    self.put(0xA8C00000 | 2 << 15 | SP << 5 | TWO)
+                    self.two(0xD63F0000, 0, TWO)
+                }
+                self.done(i.d, 0)
+            }
+            Here: {
+                let r = self.target(i.d, ONE)
+                self.move(r, HERE)
+                self.done(i.d, r)
+            }
+            SetHere: self.load(HERE, i.a)
+            Own: {
+                let a = self.use_(i.a, ONE)
+                let from = self.only_one(a)
+                self.done(i.d, a)
+                self.rare.push(Rare(from: [from], back: len(self.code), helper: 0, a: a, d: i.d, n: i.n, at: i.at, keep: plan.keep[at]))
+            }
+            Push: {
+                let a = self.use_(i.a, ONE)
+                let first = self.only_one(a)
+                // ldp x17, x15, [a, 8]
+                self.put(0xA9400000 | 1 << 15 | THREE << 10 | a << 5 | TWO)
+                self.three(0xEB000000, ZERO, TWO, THREE)
+                let second = self.skip(GE)
+                self.add(TWO, TWO, 1)
+                self.memory(false, 8, TWO, a, -1, 8)
+                self.done(i.d, a)
+                self.rare.push(Rare(from: [first, second], back: len(self.code), helper: 1, a: a, d: i.d, n: i.n, at: i.at, keep: plan.keep[at]))
+            }
+            Drop: {
+                let a = self.use_(i.a, ONE)
+                var skips: list[int] = []
+                if i.cc == 1 {
+                    // cbz
+                    self.put(0xB4000000 | a)
+                    skips.push(len(self.code) - 4)
+                }
+                self.memory(true, 8, TWO, a, -1, 0)
+                self.put(0xF1000000 | 1 << 10 | TWO << 5 | 31)
+                let from = self.skip(EQ)
+                // Los fijos tienen -1 usos y no se tocan.
+                skips.push(self.skip(LT))
+                self.add(TWO, TWO, -1)
+                self.memory(false, 8, TWO, a, -1, 0)
+                for s in skips { self.land(s) }
+                self.rare.push(Rare(from: [from], back: len(self.code), helper: 2 + i.n, a: a, d: -1, n: 0, at: i.at, keep: plan.keep[at]))
+            }
+            Stack: {
+                let r = self.target(i.d, ONE)
+                self.put(0x91000000 | SP << 5 | r)
+                self.done(i.d, r)
+            }
+            Swap: {
+                let a = self.use_(i.a, ONE)
+                let b = self.use_(i.b, TWO)
+                let near = if a == ONE { a } else {
+                    self.move(ONE, a)
+                    ONE
+                }
+                // Se repite si alguien se metió en el medio.
+                let again = len(self.code)
+                self.two(0xC85FFC00, THREE, near)
+                self.put(0xC800FC00 | LINK << 16 | near << 5 | b)
+                self.put(0xB5000000 | LINK)
+                self.patch(len(self.code) - 4, again)
+                self.done(i.d, THREE)
+            }
+            Ret: {
+                if i.a >= 0 { self.load(if self.f.floats[i.a] { FLOAT } else { 0 }, i.a) }
+                for k, r in saved { self.read(r, places + k * 8) }
+                self.read(LINK, frame - 8)
+                self.add(SP, SP, frame)
+                self.put(0xD65F03C0)
+            }
+            Bounds: {
+                let a = self.use_(i.a, ONE)
+                let b = self.use_(i.b, TWO)
+                self.three(0xEB000000, ZERO, a, b)
+                self.stop(HS, i.n, i.at, a, b)
+            }
+            Func: {
+                let r = self.target(i.d, ONE)
+                // adrp y add: se completan al final.
+                self.spots.push(Fix(at: len(self.code), to: i.n))
+                self.put(0x90000000 | r)
+                self.put(0x91000000 | r << 5 | r)
+                self.done(i.d, r)
+            }
+            FloatAdd: self.float_math(0x1E202800, i)
+            FloatSub: self.float_math(0x1E203800, i)
+            FloatMul: self.float_math(0x1E200800, i)
+            FloatDiv: self.float_math(0x1E201800, i)
+            FloatMin, FloatMax: {
+                // Si no se pueden comparar, queda el segundo.
+                let a = self.use_(i.a, FLOAT_ONE)
+                let b = self.use_(i.b, FLOAT_TWO)
+                let r = self.target(i.d, FLOAT_ONE)
+                let wide = if i.w == 4 { 0 } else { 0x400000 }
+                self.three(0x1E202000 | wide, 0, a, b)
+                self.three(0x1E200C00 | wide | (if i.op == machine.Op.FloatMin { MI } else { GT }) << 12, r, a, b)
+                self.done(i.d, r)
+            }
+            Alarm, Gone: {}
+            Once: {
+                let (base, off) = self.base_of(i.a, 0)
+                self.memory(true, 8, TWO, base, -1, off)
+                self.put(0xF1000000 | 2 << 10 | TWO << 5 | 31)
+                let from = self.skip(NE)
+                self.rare.push(Rare(from: [from], back: len(self.code), helper: -1, a: 0, d: -1, n: i.n, at: 0, keep: plan.keep[at]))
+            }
+            FloatNeg: self.convert(if i.w == 4 { 0x1E214000 } else { 0x1E614000 }, i)
+            Sqrt: self.convert(if i.w == 4 { 0x1E21C000 } else { 0x1E61C000 }, i)
+            Floor: self.convert(0x1E654000, i)
+            ToFloat: self.convert(0x9E620000, i)
+            ToInt: self.convert(0x9E780000, i)
+            Double: self.convert(0x1E22C000, i)
+            Single: self.convert(0x1E624000, i)
+            FromBits: self.convert(0x9E670000, i)
+            Bits: self.convert(0x9E660000, i)
+        }
+    }
+
+    // Pregunta si alguien más usa `a`, y salta a la parte rara.
+    fn only_one(var self, a: int) -> int {
+        self.memory(true, 8, TWO, a, -1, 0)
+        self.put(0xF1000000 | 1 << 10 | TWO << 5 | 31)
+        return self.skip(NE)
+    }
+
+    fn convert(var self, op: int, i: machine.Ins) {
+        let a = self.use_(i.a, self.spare_for(i.a))
+        let r = self.target(i.d, self.spare_for(i.d))
+        self.two(op, r, a)
+        self.done(i.d, r)
+    }
+
+    fn as_bool(var self, cc: int, d: int) {
+        let r = self.target(d, ONE)
+        // cset
+        self.put(0x9A9F07E0 | (cc ^ 1) << 12 | r)
+        self.done(d, r)
+    }
+
+    fn sum(var self, i: machine.Ins, minus: bool) {
+        let r = self.target(i.d, ONE)
+        let set = if i.at != 0 { 0x20000000 } else { 0 }
+        if self.small(i.b) {
+            let n = self.value[i.b]
+            let a = self.use_(i.a, ONE)
+            let less = minus != (n < 0)
+            self.two((if less { 0xD1000000 } else { 0x91000000 }) | set | (if n < 0 { -n } else { n }) << 10, r, a)
+        } elif self.small(i.a) and not minus {
+            let n = self.value[i.a]
+            let b = self.use_(i.b, ONE)
+            self.two((if n < 0 { 0xD1000000 } else { 0x91000000 }) | set | (if n < 0 { -n } else { n }) << 10, r, b)
+        } else {
+            let a = self.use_(i.a, ONE)
+            let b = self.use_(i.b, TWO)
+            self.three((if minus { 0xCB000000 } else { 0x8B000000 }) | set, r, a, b)
+        }
+        if i.at != 0 { self.stop(VS, 0, i.at, 0, 0) }
+        self.done(i.d, r)
+    }
+
+    fn plain(var self, op: int, i: machine.Ins) {
+        let a = self.use_(i.a, ONE)
+        let b = self.use_(i.b, TWO)
+        let r = self.target(i.d, ONE)
+        self.three(op, r, a, b)
+        self.done(i.d, r)
+    }
+
+    fn divide(var self, i: machine.Ins) {
+        let a = self.use_(i.a, ONE)
+        let b = self.use_(i.b, TWO)
+        let r = self.target(i.d, ONE)
+        let known = self.where[i.b] == registers.CONSTANT and self.value[i.b] != 0
+        if not known and i.at != 0 and i.op != machine.Op.Urem {
+            self.put(0xF1000000 | b << 5 | 31)
+            self.stop(EQ, 1, i.at, 0, 0)
+        }
+        if i.op == machine.Op.Div {
+            if i.at != 0 and (not known or self.value[i.b] == -1) {
+                // El menor dividido por -1 no cabe: cmn b, 1; ccmp a, 1, 0, eq
+                self.put(0xB1000000 | 1 << 10 | b << 5 | 31)
+                self.put(0xFA400800 | 1 << 16 | a << 5)
+                self.stop(VS, 0, i.at, 0, 0)
+            }
+            self.three(0x9AC00C00, r, a, b)
+        } else {
+            self.three(if i.op == machine.Op.Urem { 0x9AC00800 } else { 0x9AC00C00 }, THREE, a, b)
+            // msub r, x15, b, a
+            self.put(0x9B008000 | b << 16 | a << 10 | THREE << 5 | r)
+        }
+        self.done(i.d, r)
+    }
+
+    // Correr 64 lugares o más saca todos los bits.
+    fn shift(var self, op: int, i: machine.Ins) {
+        let a = self.use_(i.a, ONE)
+        let r = self.target(i.d, ONE)
+        let signed = op == 0x9AC02800
+        if self.where[i.b] == registers.CONSTANT {
+            var n = self.value[i.b]
+            if n < 0 or n > 63 {
+                if not signed {
+                    self.number(r, 0)
+                    self.done(i.d, r)
+                    return
+                }
+                n = 63
+            }
+            if n == 0 { self.move(r, a) } elif op == 0x9AC02000 { self.two(0xD3400000 | (64 - n & 63) << 16 | 63 - n << 10, r, a) } else { self.two((if signed { 0x9340FC00 } else { 0xD340FC00 }) | n << 16, r, a) }
+            self.done(i.d, r)
+            return
+        }
+        let b = self.use_(i.b, TWO)
+        self.put(0xF1000000 | 63 << 10 | b << 5 | 31)
+        if signed {
+            self.number(THREE, 63)
+            self.three(0x9A800000 | LS << 12, THREE, b, THREE)
+            self.three(op, r, a, THREE)
+        } else {
+            self.three(op, THREE, a, b)
+            self.three(0x9A800000 | LS << 12, r, THREE, ZERO)
+        }
+        self.done(i.d, r)
+    }
+
+    // Compara y dice qué condición revisar.
+    fn compare(var self, i: machine.Ins) -> int {
+        let a = self.use_(i.a, ONE)
+        if self.small(i.b) {
+            let n = self.value[i.b]
+            self.put((if n < 0 { 0xB1000000 } else { 0xF1000000 }) | (if n < 0 { -n } else { n }) << 10 | a << 5 | 31)
+            if n >= 0 or i.cc != machine.BELOW and i.cc != machine.ABOVE { return condition(i.cc) }
+        }
+        let b = self.use_(i.b, TWO)
+        self.three(0xEB000000, ZERO, a, b)
+        return condition(i.cc)
+    }
+
+    // Con `nan`, todas dan que no, salvo la que pregunta si son distintos.
+    fn compare_floats(var self, i: machine.Ins) -> int {
+        let a = self.use_(i.a, FLOAT_ONE)
+        let b = self.use_(i.b, FLOAT_TWO)
+        self.three(if i.w == 4 { 0x1E202000 } else { 0x1E602000 }, 0, a, b)
+        return match i.cc {
+            12: MI
+            14: LS
+            else: condition(i.cc)
+        }
+    }
+
+    fn float_math(var self, op: int, i: machine.Ins) {
+        let a = self.use_(i.a, FLOAT_ONE)
+        let b = self.use_(i.b, FLOAT_TWO)
+        let r = self.target(i.d, FLOAT_ONE)
+        self.three(if i.w == 4 { op } else { op | 0x400000 }, r, a, b)
+        self.done(i.d, r)
+    }
+
+    fn copy(var self, i: machine.Ins) {
+        var (to, a) = self.base_of(i.a, i.n)
+        var from = SP
+        var b = i.at
+        if i.b < 0 { b += self.base } elif self.where[i.b] == registers.SLOT { b += self.base + self.value[i.b] } else { from = self.use_(i.b, TWO) }
+        // Lo que se alcanza desde la dirección es poco: lo que está lejos se acerca.
+        if a + i.w > 504 {
+            self.add(ONE, to, a)
+            to = ONE
+            a = 0
+        }
+        if b + i.w > 504 {
+            self.add(TWO, from, b)
+            from = TWO
+            b = 0
+        }
+        var k = 0
+        while k < i.w {
+            if k > 0 and k % 496 == 0 and i.w > 504 {
+                self.add(ONE, to, 496)
+                self.add(TWO, from, 496)
+                to = ONE
+                from = TWO
+            }
+            let near = if i.w > 504 { k % 496 } else { k }
+            if k + 16 <= i.w and near + 16 <= 504 {
+                // ldp d31, d30 y stp
+                self.put(0x6D400000 | (b + near) / 8 << 15 | 30 << 10 | from << 5 | 31)
+                self.put(0x6D000000 | (a + near) / 8 << 15 | 30 << 10 | to << 5 | 31)
+                k += 16
+            } else {
+                self.memory(true, 8, THREE, from, -1, b + near)
+                self.memory(false, 8, THREE, to, -1, a + near)
+                k += 8
+            }
+        }
+    }
+
+    // ---- Trozos sueltos ----
+
+    fn raw(var self, id: int, words: list[int]) {
+        self.begin(id)
+        for w in words { self.put(w) }
+    }
+
+    // Lo primero que se ejecuta.
+    fn start(var self, main: int, mac: bool) {
+        // La pila como la dejó el sistema. En Mac, `main` recibe dónde están los
+        // argumentos, y antes de ellos está cuántos son.
+        if mac { self.add(0, 1, -8) } else { self.put(0x91000000 | SP << 5) }
+        self.data_base()
+        self.call(main)
+    }
+
+    // Anota dónde empiezan los datos.
+    fn data_base(var self) {
+        for k in 0..4 {
+            let part = elf.DATA >> k * 16 & 0xFFFF
+            if k == 0 { self.put(0xD2800000 | part << 5 | DATA) } elif part != 0 { self.put(0xF2800000 | k << 21 | part << 5 | DATA) }
+        }
+        self.move(HERE, DATA)
+    }
+
+    // Lo que C llama cuando quiere llamar a una función nuestra. Los valores ya están en
+    // su lugar; falta lo que tenemos siempre en dos registros. `to` es la función, o -1
+    // si está en el valor que llega primero.
+    // Si hay varios hilos, `ask` es dónde está la función que entrega lo propio de este,
+    // y después está con qué llamarla.
+    fn from_c(var self, id: int, to: int, ask: int) {
+        self.begin(id)
+        let size = if ask == 0 { 32 } else { 160 }
+        self.add(SP, SP, -size)
+        // stp x27, x28, [sp]
+        self.put(0xA90073FB)
+        self.write(size - 8, LINK)
+        if ask == 0 { self.data_base() } else {
+            for i in 0..PASS {
+                self.write(16 + i * 8, i)
+                self.write(80 + i * 8, FLOAT + i)
+            }
+            self.data_base()
+            self.memory(true, 8, TWO, DATA, -1, ask - elf.DATA)
+            self.memory(true, 8, 0, DATA, -1, ask + 8 - elf.DATA)
+            // Si todavía no está, el registro vale lo de antes.
+            self.read(HERE, 8)
+            self.put(0xB4000000 | 3 << 5 | TWO)
+            self.two(0xD63F0000, 0, TWO)
+            self.move(HERE, 0)
+            for i in 0..PASS {
+                self.read(i, 16 + i * 8)
+                self.read(FLOAT + i, 80 + i * 8)
+            }
+        }
+        if to >= 0 { self.call(to) } else {
+            self.memory(true, 8, TWO, 0, -1, 8)
+            self.two(0xD63F0000, 0, TWO)
+        }
+        // ldp x27, x28, [sp]
+        self.put(0xA94073FB)
+        self.read(LINK, size - 8)
+        self.add(SP, SP, size)
+        self.put(0xD65F03C0)
+        self.frames.push(registers.Frame(at: self.starts[id], end: len(self.code), size: size - 8, saved: -1))
+    }
+
+    // Completa lo que faltaba. El código empieza en un múltiplo de una página.
+    fn finish(var self) {
+        for c in self.calls { self.patch(c.at, self.starts[c.to]) }
+        for s in self.spots {
+            let to = self.starts[s.to]
+            let pages = (to >> 12) - (s.at >> 12)
+            self.set_word(s.at, self.get(s.at) | (pages & 3) << 29 | (pages >> 2 & 0x7FFFF) << 5)
+            self.set_word(s.at + 4, self.get(s.at + 4) | (to & 4095) << 10)
+        }
+    }
+}

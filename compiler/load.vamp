@@ -1,6 +1,6 @@
 ---
 use files
-import ast, body, check, decls, diag, lexer, names, parser
+import ast, body, check, decls, diag, lexer, machine, names, parser
 ---
 
 // Lee el archivo principal y todo lo que importa.
@@ -138,9 +138,10 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
             known["{LIBRARY}/native/core.vamp"] = len(queue)
             queue.push(Pending(path: "{LIBRARY}/native/core.vamp", from: none))
         }
-        if len(modules) == len(queue) and o.core and target.os == "windows" and not known.contains("{LIBRARY}/native/windows.vamp") {
-            known["{LIBRARY}/native/windows.vamp"] = len(queue)
-            queue.push(Pending(path: "{LIBRARY}/native/windows.vamp", from: none))
+        let layer = machine.Target(os: target.os, arm: target.arm).layer()
+        if len(modules) == len(queue) and o.core and layer != "" and not known.contains("{LIBRARY}/native/{layer}.vamp") {
+            known["{LIBRARY}/native/{layer}.vamp"] = len(queue)
+            queue.push(Pending(path: "{LIBRARY}/native/{layer}.vamp", from: none))
         }
     }
     if len(diags) > 0 { return Program(sources: sources, checked: check.Checked(program: none, diags: diags, body: body.Body(d: decls.Decls(modules: [], auto_lists: -1, auto_texts: -1), target: target))) }

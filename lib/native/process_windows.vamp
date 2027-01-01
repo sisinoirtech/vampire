@@ -214,6 +214,9 @@ pub fn proc_become() {
 // Desde ahora no suelta memoria. Es para programas que duran un instante.
 pub fn proc_keep() { core.hurry() }
 
+// Si este procesador es ARM.
+pub fn proc_arm() -> bool { return native_arm() }
+
 pub fn proc_flush() { core.flush() }
 
 // Escribe por la salida, sin agregar nada.

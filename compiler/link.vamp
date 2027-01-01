@@ -32,6 +32,7 @@ struct Object {
     data: list[int]
     // Es de Windows, que guarda las cosas de otra forma.
     windows: bool = false
+    arm: bool = false
     sections: list[Section] = []
     symbols: list[Symbol] = []
 }
@@ -50,6 +51,8 @@ struct Spot {
 pub struct Linker {
     code: list[byte]
     data: list[byte]
+    // El programa es para un procesador ARM.
+    arm: bool = false
     // Lo que empieza en cero, después de los datos.
     empty: int = 0
     // Lo propio de cada hilo: el comienzo ya escrito, y cuánto ocupa todo.
@@ -79,7 +82,7 @@ pub struct Linker {
             return
         }
         var o = Object(path: path, data: data)
-        if len(data) < 64 or data[0] != 127 or data[1] != 69 or word(data, 16, 2) != 1 or word(data, 18, 2) != 62 {
+        if len(data) < 64 or data[0] != 127 or data[1] != 69 or word(data, 16, 2) != 1 or word(data, 18, 2) != if self.arm { 183 } else { 62 } {
             self.problems.push("`{path}` no es código compilado para este sistema")
             return
         }
@@ -309,7 +312,10 @@ pub struct Linker {
         let (o, n) = self.find(spot.object, spot.symbol)
         let s = self.objects[spot.object].symbols[spot.symbol]
         if o < 0 { if let at = self.given[s.name] { if not self.asked.contains(s.name) { self.set(false, self.slot_only(s.name), 8, at) } } }
-        let got = spot.kind == 9 or spot.kind == 41 or spot.kind == 42
+        let got = match spot.kind {
+            9, 41, 42, 311, 312: true
+            else: false
+        }
         if o >= 0 {
             self.reach(o, n)
             if got and not self.slots.contains((o, n)) {
@@ -340,6 +346,12 @@ pub struct Linker {
         while len(self.code) % 8 != 0 { self.code.push(204) }
         let here = elf.CODE + len(self.code)
         self.stubs[s.name] = here
+        if self.arm {
+            // adrp x16; ldr x17, [x16, lugar]; br x17
+            let gap = (at >> 12) - (here >> 12)
+            for w in [0x90000010 | (gap & 3) << 29 | (gap >> 2 & 0x7FFFF) << 5, 0xF9400211 | (at & 4095) / 8 << 10, 0xD61F0220] { for i in 0..4 { self.code.push(byte(w >> i * 8 & 255)) } }
+            return
+        }
         self.code.push(0xFF)
         self.code.push(0x25)
         let gap = at - here - 6
@@ -365,6 +377,16 @@ pub struct Linker {
                 to = self.asked[name] ?? 0
                 if let own = self.known[name] { to = self.slots[own] ?? to }
             } elif s.bind != 2 { to = self.given[s.name] ?? self.stubs[s.name] ?? 0 }
+            if self.arm {
+                let slot = if o >= 0 { self.slots[(o, n)] ?? 0 } else { self.asked[s.name] ?? 0 }
+                // Lo propio de un hilo empieza 64 bytes después de donde apunta su registro.
+                if not self.fix_arm(spot, match spot.kind {
+                    311, 312: slot + spot.add
+                    549, 550, 551: to + spot.add + 64
+                    else: to + spot.add
+                }) { self.problems.push("`{self.objects[spot.object].path}` usa un enlace que no se conoce: {spot.kind}") }
+                continue
+            }
             match spot.kind {
                 1: self.set(spot.in_code, spot.at, 8, to + spot.add)
                 2, 4: self.set(spot.in_code, spot.at, 4, to + spot.add - spot.at)
@@ -380,6 +402,42 @@ pub struct Linker {
         }
         // Así todo ocupa lo mismo que se prometió.
         while len(self.data) % 64 != 0 { self.data.push(0) }
+    }
+
+    // En ARM, la dirección va repartida dentro de las instrucciones.
+    private fn fix_arm(var self, spot: Spot, to: int) -> bool {
+        let gap = to - spot.at
+        match spot.kind {
+            257: self.set(spot.in_code, spot.at, 8, to)
+            258: self.set(spot.in_code, spot.at, 4, to)
+            260: self.set(spot.in_code, spot.at, 8, gap)
+            261: self.set(spot.in_code, spot.at, 4, gap)
+            282, 283: self.mix(spot, 0, gap >> 2 & 0x3FFFFFF)
+            280: self.mix(spot, 5, gap >> 2 & 0x7FFFF)
+            279: self.mix(spot, 5, gap >> 2 & 0x3FFF)
+            275, 276, 311: {
+                let pages = (to >> 12) - (spot.at >> 12)
+                self.mix(spot, 29, pages & 3)
+                self.mix(spot, 5, pages >> 2 & 0x7FFFF)
+            }
+            277, 278, 550, 551: self.mix(spot, 10, to & 4095)
+            284: self.mix(spot, 10, (to & 4095) / 2)
+            285: self.mix(spot, 10, (to & 4095) / 4)
+            286, 312: self.mix(spot, 10, (to & 4095) / 8)
+            299: self.mix(spot, 10, (to & 4095) / 16)
+            549: self.mix(spot, 10, to >> 12 & 4095)
+            else: return false
+        }
+        return true
+    }
+
+    // Pone `n` en un lugar de una instrucción, que está en cero.
+    private fn mix(var self, spot: Spot, shift: int, n: int) {
+        for i in 0..4 {
+            let at = if spot.in_code { spot.at - elf.CODE + i } else { spot.at - elf.DATA + i }
+            let b = n << shift >> i * 8 & 255
+            if spot.in_code { self.code[at] = byte(int(self.code[at]) | b) } else { self.data[at] = byte(int(self.data[at]) | b) }
+        }
     }
 
     private fn set(var self, in_code: bool, at: int, size: int, n: int) {

@@ -303,7 +303,10 @@ pub fn begin(stack: int) {
     if native_tasks() and not native_windows() { native_system(158, 0x1001, new_place(), 0, 0, 0, 0) }
     set_state(ARGS, stack)
     set_shared(ARGS_TOO, stack)
-    if shared(C_TABLE) != 0 { find_c() }
+    if shared(C_TABLE) != 0 {
+        find_c()
+        if native_arm() and native_tasks() { share_places() }
+    }
     if native_live() {
         set_shared(STACK_TOP, native_stack())
         connect()
@@ -3055,6 +3058,11 @@ let SEED_TOO = 16
 let CHANGES = 17
 let CODE_SIZE = 18
 let STACK_TOP = 19
+// En ARM, con qué se encuentra lo propio de un hilo. El código que recibe lo que C
+// nos llama usa los mismos números.
+let PLACE_ASK = 24
+let PLACE_KEY = 25
+let PLACE_GIVE = 26
 // Lo que se usa de C: la lista de lo que hay que buscar, a quién avisar antes de
 // cerrar, con qué se busca, y cómo se cierra.
 let C_TABLE = 11
@@ -3107,8 +3115,26 @@ let RUN = 40
 let NEXT = 48
 let JOB = 56
 
-fn work(place: int) {
+// Desde aquí, este hilo usa ese lugar. En ARM, lo que C nos llame tiene que poder
+// encontrarlo: se deja donde C guarda lo propio de cada hilo.
+fn own_place(place: int) {
     native_system(158, 0x1001, place, 0, 0, 0, 0)
+    if native_arm() and shared(PLACE_ASK) != 0 { native_c(shared(PLACE_GIVE), shared(PLACE_KEY), place, 0, 0) }
+}
+
+fn share_places() {
+    let room = take(16)
+    native_set(room, 0)
+    native_c(find_one("pthread_key_create"), room, 0, 0, 0)
+    set_shared(PLACE_KEY, native_get(room))
+    give(room, 16)
+    set_shared(PLACE_GIVE, find_one("pthread_setspecific"))
+    set_shared(PLACE_ASK, find_one("pthread_getspecific"))
+    own_place(state(HERE))
+}
+
+fn work(place: int) {
+    own_place(place)
     set_state(IN_TASK, 1)
     set_state(OUT_LINES, 1)
     set_state(ARGS, shared(ARGS_TOO))
@@ -3539,9 +3565,10 @@ pub fn fail_whole(at: text, n: int) { fail(at, "{native_ushr(n, 1) / 5}{n - nati
 // la pila de la última función que no dejó aplicarlo. Lo que sigue lo escribe `compiler/live.vamp`.
 
 let CODE_AT = 0x400000
-let CHANGES_CODE = 0x30000000
 let CHANGES_DATA = 0x40000000
 let CHANGES_ROOM = 0x4000000
+
+fn changes_code() -> int { return if native_arm() { 0x2200000 } else { 0x30000000 } }
 
 fn connect() {
     let f = to_int(env("VAMPIRE_LIVE")) ?? -1
@@ -3549,7 +3576,7 @@ fn connect() {
     if f >= 0 { m = native_system(9, 0, CHANGES_ROOM, 3, 1, f, 0) }
     if native_windows() { m = native_shared_memory() }
     set_shared(CHANGES, if m < 0 and m > -4096 { pages(4096) } else { m })
-    native_system(9, CHANGES_CODE, CHANGES_ROOM, 7, 0x4032, -1, 0)
+    native_system(9, changes_code(), if native_arm() { 0x1C00000 } else { CHANGES_ROOM }, 7, 0x4032, -1, 0)
     native_system(9, CHANGES_DATA, CHANGES_ROOM, 3, 0x4032, -1, 0)
     native_system(10, CODE_AT, (shared(CODE_SIZE) + 4095) & -4096, 7, 0, 0, 0)
 }
@@ -3606,6 +3633,7 @@ pub fn apply_change(stack: int, code: int) {
     p += 8
     for i in 0..copies {
         copy(native_get(p), busy + native_get(p + 8), native_get(p + 16))
+        if i == 0 and native_get(p + 16) > 0 { native_fresh(native_get(p), native_get(p + 16)) }
         p += 24
     }
     let words = native_get(p)
@@ -3617,8 +3645,14 @@ pub fn apply_change(stack: int, code: int) {
     let jumps = native_get(p)
     p += 8
     for i in 0..jumps {
-        // jmp: de una sola vez, por si otro hilo está entrando.
+        // Un salto: de una sola vez, por si otro hilo está entrando.
         let from = native_get(p)
+        if native_arm() {
+            native_set(from, 0x14000000 | (native_get(p + 8) - from >> 2 & 0x3FFFFFF) | native_get(from) & -4294967296)
+            native_fresh(from, 4)
+            p += 16
+            continue
+        }
         let gap = native_get(p + 8) - from - 5
         native_set(from, 0xE9 | (gap & 0xFFFFFFFF) << 8 | native_get(from) & -1099511627776)
         p += 16

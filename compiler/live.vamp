@@ -1,5 +1,5 @@
 ---
-import elf, machine, x64
+import elf, machine, registers
 ---
 
 // Cambiar un programa mientras está abierto.
@@ -9,10 +9,14 @@ import elf, machine, x64
 // manda lo que cambió. La función vieja pasa a saltar a la nueva, y los valores
 // siguen donde estaban.
 
-// Dónde van los cambios en la memoria del programa. `core` usa los mismos lugares.
-pub let CODE = 0x30000000
+// Dónde van los cambios en la memoria del programa. `core` usa los mismos lugares. En
+// ARM, una llamada llega a 128 MB: el código nuevo va cerca del otro.
 pub let DATA = 0x40000000
 pub let ROOM = 0x4000000
+
+pub fn code_at(arm: bool) -> int { return if arm { 0x2200000 } else { 0x30000000 } }
+
+pub fn code_room(arm: bool) -> int { return if arm { 0x1C00000 } else { ROOM } }
 
 // Una función que está en el programa abierto.
 pub struct Known {
@@ -34,7 +38,7 @@ pub struct Memory {
     // Qué dice cada lugar donde va una línea.
     lines: dict[int, text] = []
     funcs: dict[text, Known] = []
-    frames: list[x64.Frame] = []
+    frames: list[registers.Frame] = []
     tasks: bool = false
     own: int = 0
 }
@@ -161,7 +165,7 @@ fn int_of(op: machine.Op) -> int {
 }
 
 // El pedido, como lo lee el programa.
-pub fn message(c: Change, frames: list[x64.Frame]) -> list[byte] {
+pub fn message(c: Change, frames: list[registers.Frame]) -> list[byte] {
     var words: list[int] = [len(c.busy)]
     for (a, b) in c.busy { words += [a, b] }
     words.push(len(frames))

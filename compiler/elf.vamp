@@ -12,6 +12,7 @@ let PAGE = 4096
 
 // Lo que necesita un programa que usa bibliotecas del sistema.
 pub struct Shared {
+    arm: bool = false
     // Sus nombres, como `libm.so.6`.
     libraries: list[text]
     // Las dos funciones con las que se buscan las demás, y dónde van.
@@ -21,7 +22,7 @@ pub struct Shared {
 }
 
 // `start` es dónde empieza a ejecutarse, contado desde el comienzo del código.
-pub fn build(code: list[byte], given: list[byte], empty: int, start: int, shared: Shared?) -> list[byte] {
+pub fn build(code: list[byte], given: list[byte], empty: int, start: int, shared: Shared?, arm: bool = false) -> list[byte] {
     var f = File()
     var data = given
     var room = empty
@@ -39,7 +40,7 @@ pub fn build(code: list[byte], given: list[byte], empty: int, start: int, shared
     let count = 3 + len(parts) + if len(f.more) > 0 { 1 } else { 0 }
     f.bytes([0x7F, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
     f.number(2, 2)
-    f.number(62, 2)
+    f.number(if arm { 183 } else { 62 }, 2)
     f.number(1, 4)
     f.number(CODE + start, 8)
     f.number(64, 8)
@@ -88,8 +89,8 @@ struct Part {
 // Quién abre el programa, qué bibliotecas trae y qué busca en ellas.
 fn describe(s: Shared) -> (list[byte], list[Part]) {
     var f = File()
-    for b in "/lib64/ld-linux-x86-64.so.2".bytes() + [0] { f.out.push(byte(b)) }
-    var parts = [Part(kind: 3, flags: 4, address: MORE, size: 28, room: 28, align: 1)]
+    for b in (if s.arm { "/lib/ld-linux-aarch64.so.1" } else { "/lib64/ld-linux-x86-64.so.2" }).bytes() + [0] { f.out.push(byte(b)) }
+    var parts = [Part(kind: 3, flags: 4, address: MORE, size: len(f.out), room: len(f.out), align: 1)]
     f.align(64)
     if s.thread_size > 0 {
         parts.push(Part(kind: 7, flags: 4, address: MORE + len(f.out), size: len(s.thread), room: (s.thread_size + 63) / 64 * 64, align: 64))
@@ -117,7 +118,7 @@ fn describe(s: Shared) -> (list[byte], list[Part]) {
     let fixes = MORE + len(f.out)
     for i, x in s.finders {
         f.number(x.1, 8)
-        f.number(i + 1 << 32 | 6, 8)
+        f.number(i + 1 << 32 | if s.arm { 1025 } else { 6 }, 8)
         f.number(0, 8)
     }
     let table = MORE + len(f.out)

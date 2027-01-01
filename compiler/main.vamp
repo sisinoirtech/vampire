@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import brief, builtins, check, debug, diag, doc, export, format, ide, link, live, load, measure, names, native, others, pack, packages, parser, phones, project, sdl, serve, server, tool, web
+import brief, builtins, check, debug, diag, doc, export, format, ide, link, live, load, machine, measure, names, native, others, pack, packages, parser, phones, project, sdl, serve, server, tool, web
 ---
 
 // La herramienta `vampire`.
@@ -66,9 +66,10 @@ let HELP = """
     """
 
 // Lee y revisa todo lo que usa un programa.
-fn read(file: text, build: bool, tests: bool, release: bool, os: text = tool.HOST) -> load.Program or Error {
+fn read(file: text, build: bool, tests: bool, release: bool, os: text = tool.here()) -> load.Program or Error {
+    let target = machine.target(os) ?? machine.Target()
     let options = if build { check.Options(lazy: true, core: true) } else { check.Options(trust: true) }
-    return try load.load(file, tool.library(), parser.Target(os: os, release: release, test_mode: tests), options)
+    return try load.load(file, tool.library(), parser.Target(os: target.os, arm: target.arm, release: release, test_mode: tests), options)
 }
 
 // Muestra los errores y avisos.
@@ -98,12 +99,12 @@ struct Look {
 
 fn names_of(o: native.Output, sources: list[diag.Source]) -> list[text] { return o.links.filter((l) => l.0.ends_with(".c") and sources[l.1].name.starts_with(load.LIBRARY)).map((l) => l.0).distinct() }
 
-fn make(file: text, tests: bool, release: bool, os: text = tool.HOST, look: Look = Look()) -> Made or Error {
+fn make(file: text, tests: bool, release: bool, os: text = tool.here(), look: Look = Look()) -> Made or Error {
     let p = try read(file, true, tests, release, os)
     report(p, false)
     if let program = p.checked.program {
         if not tests and program.molly_func == none { tool.fail("`{file}` no tiene un bloque `molly`, que es donde empieza un programa") }
-        let o = native.generate(p.checked.body, program, p.sources, tests, windows: os == "windows")
+        let o = native.generate(p.checked.body, program, p.sources, tests, target: machine.target(os) ?? machine.Target())
         for d in o.diags { tool.complain(p.sources[d.span.file()].render(d) + "\n") }
         if len(o.diags) > 0 { tool.leave(1) }
         if len(o.missing) > 0 { tool.fail("esto todavía no funciona aquí: {o.missing.sorted().join(", ")}") }
@@ -135,56 +136,58 @@ fn objects(o: native.Output, sources: list[diag.Source]) -> list[(text, list[int
         let path = if bundled { "{tool.library()}/{name}" } else { tool.folder(from) + name }
         if seen.contains(path) { continue }
         seen.push(path)
-        out.push((name, try files.read_bytes(try compiled(path, bundled, if o.windows { "windows" } else { "linux" }))))
+        out.push((name, try files.read_bytes(try compiled(path, bundled, o.target))))
     }
     return out
 }
 
 // El archivo ya compilado. Los que vienen con Vampire ya están listos; los de un
 // proyecto se compilan una vez, y de nuevo si cambió algo de su carpeta.
-fn compiled(path: text, bundled: bool, os: text) -> text or Error {
+fn compiled(path: text, bundled: bool, to: machine.Target) -> text or Error {
+    let windows = to.os == "windows"
     let short = path.byte_slice(tool.folder(path).byte_count(), path.byte_count() - 2)
-    let ready = "{tool.folder(path)}objects/{os}-x64/{short}.o"
+    let ready = "{tool.folder(path)}objects/{to.name()}/{short}.o"
     if bundled and files.exists(ready) { return ready }
     let store = tool.cache() + "/objects"
     try files.make_folder(store)
-    let out = "{store}/{if os == "linux" { "" } else { os + "-" }}{path.replace("/", "%").replace("\\", "%").replace(":", "%")}.o"
+    let out = "{store}/{to.name()}-{path.replace("/", "%").replace("\\", "%").replace(":", "%")}.o"
     let changed = max(try newest(tool.folder(path)), try files.modified(path))
     if let made = files.modified(out) { if made > changed { return out } }
     // Se escribe aparte y al final se le cambia el nombre: otro `vampire` puede estar
     // preparando lo mismo.
     var fresh = ""
     unsafe { fresh = "{out}-{proc_number()}" }
-    var flags = ["-std=gnu11", "-w", "-O2", "-fno-strict-aliasing", "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-U_FORTIFY_SOURCE", "-mpopcnt"]
+    var flags = ["-std=gnu11", "-w", "-O2", "-fno-strict-aliasing", "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-U_FORTIFY_SOURCE"]
+    flags.push(if to.arm { "-mno-outline-atomics" } else { "-mpopcnt" })
     // Los de Windows llevan también las piezas de apoyo de su compilador.
-    if os == "windows" { flags += ["-U_UCRT", "-D__MSVCRT_VERSION__=0x600", "-r", "-nostdlib", path, "{tool.library()}/windows_extra.c", "-o", fresh, "-lmingwex", "-lgcc", "-lgcc_eh"] } else { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", fresh] }
-    var program = compiler_for(os)
+    if windows { flags += ["-U_UCRT", "-D__MSVCRT_VERSION__=0x600", "-r", "-nostdlib", path, "{tool.library()}/windows_extra.c", "-o", fresh, "-lmingwex", "-lgcc", "-lgcc_eh"] } else { flags += ["-fPIC", "-ftls-model=local-exec", "-c", path, "-o", fresh] }
+    var program = compiler_for(to)
     // Sin un compilador en el equipo, sirve el que trajo `vampire setup`.
-    if program == "cc" and tool.in_path("cc") == none { if let z = others.zig() {
+    if program == "" or program == "cc" and tool.in_path("cc") == none { if let z = others.zig() {
         program = z
-        flags = ["cc", "-fno-sanitize=undefined"] + flags
+        flags = ["cc", "-fno-sanitize=undefined", "--target={if to.arm { "aarch64" } else { "x86_64" }}-{if to.os == "macos" { "macos.11.0" } else { "linux-gnu" }}"] + flags
     } }
     let (code, why) = tool.open(program, flags)
-    if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C: {if os == "windows" { "instala `gcc`, por ejemplo con MSYS2" } else { "instala `gcc`, o usa `vampire setup`" }}") }
+    if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C: {if windows { "instala `gcc`, por ejemplo con MSYS2" } else { "instala `gcc`, o usa `vampire setup`" }}") }
     if code > 0 { return Error("{why}\n`{path}` no compila") }
     return if files.move(fresh, out).error() == none { out } else { fresh }
 }
 
 // El compilador de C del equipo.
-fn compiler_for(os: text) -> text {
-    if os != tool.HOST { return "x86_64-w64-mingw32-gcc" }
+fn compiler_for(to: machine.Target) -> text {
+    if to.name() != tool.here() { return if to.os == "windows" { "x86_64-w64-mingw32-gcc" } elif to.os == "linux" and to.arm and tool.in_path("aarch64-linux-gnu-gcc") != none { "aarch64-linux-gnu-gcc" } else { "" } }
     let own = tool.variable("CC")
-    return if own != "" { own } elif os == "windows" { "gcc" } else { "cc" }
+    return if own != "" { own } elif to.os == "windows" { "gcc" } else { "cc" }
 }
 
 // Deja listas las partes en C que vienen con Vampire, para entregarlas ya compiladas:
 // así quien programa no necesita un compilador de C.
-fn prepare(os: text) -> none or Error {
+fn prepare(target: machine.Target) -> none or Error {
     let lib = tool.library()
-    let to = "{lib}/objects/{os}-x64"
+    let to = "{lib}/objects/{target.name()}"
     try files.make_folder(to)
     for f in (try files.list(lib)).filter((f) => f.ends_with(".c") and f != "windows_extra.c").sorted() {
-        let made = try compiled("{lib}/{f}", false, os)
+        let made = try compiled("{lib}/{f}", false, target)
         try files.copy(made, "{to}/{f.byte_slice(0, f.byte_count() - 2)}.o")
     }
     let short = lib + "/objects/.brief"
@@ -203,12 +206,13 @@ fn newest(where: text) -> float or Error {
 // Dónde guarda Vampire lo que no hace falta volver a hacer.
 // Las bibliotecas del sistema que usa un programa, con el nombre con que se buscan.
 fn libraries(o: native.Output) -> list[text] or Error {
-    if o.windows { return [] }
+    if o.target.os == "windows" { return [] }
+    let family = if o.target.arm { "aarch64-linux-gnu" } else { "x86_64-linux-gnu" }
     var out = ["libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0"]
     for (name, file) in o.links {
         if name.ends_with(".c") or name == "c" or name == "m" or name == "dl" or name == "pthread" { continue }
         var found = ""
-        for where in ["/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] {
+        for where in ["/usr/local/lib", "/usr/lib/{family}", "/lib/{family}", "/usr/lib64", "/usr/lib"] {
             let path = "{where}/lib{name}.so"
             if found == "" and files.exists(path) { found = link.soname(try files.read_bytes(path)) }
         }
@@ -227,8 +231,10 @@ fn home(file: text) -> text {
 fn build(all: list[text]) -> none or Error {
     let (a, named) = tool.option(all, "-o", "falta el nombre del ejecutable después de `-o`")
     let (b, aimed) = tool.option(a, "--target", "falta el sistema después de `--target`")
-    let os = aimed ?? tool.HOST
-    if os != "linux" and os != "windows" { tool.fail("no se conoce el sistema `{os}`; por ahora son `linux` y `windows`") }
+    let wanted = aimed ?? tool.here()
+    let target = machine.target(wanted) ?? machine.Target(os: "")
+    if target.os == "" { tool.fail("no se conoce el sistema `{wanted}`; son linux-x64, linux-arm64, windows-x64 y macos-arm64") }
+    let os = target.name()
     var rest = b
     var with: list[text] = []
     while rest.contains("--with") {
@@ -238,7 +244,7 @@ fn build(all: list[text]) -> none or Error {
     }
     let file = tool.only_file(rest)
     var out = named ?? default_output(file)
-    if os == "windows" and not out.ends_with(".exe") { out += ".exe" }
+    if target.os == "windows" and not out.ends_with(".exe") { out += ".exe" }
     let inside = try pack.collect(tool.folder(file), with)
     let made = try make(file, false, true, os)
     try tool.save(out, made.program)
@@ -406,7 +412,7 @@ struct Session {
                     tool.complain("Falta `molly \{ \}`: es donde empieza el programa.\n")
                     return none
                 }
-                let o = native.generate(p.checked.body, program, p.sources, false, memory, tool.HOST == "windows")
+                let o = native.generate(p.checked.body, program, p.sources, false, memory, machine.target(tool.here()) ?? machine.Target())
                 for d in o.diags { tool.complain(p.sources[d.span.file()].render(d) + "\n") }
                 if len(o.missing) > 0 { tool.complain("error: esto todavía no funciona aquí: {o.missing.join(", ")}\n") }
                 if len(o.diags) + len(o.missing) > 0 { return none }
@@ -583,7 +589,7 @@ fn watched(file: text, watch: native.Watch) -> measure.Program or Error {
     report(p, false)
     if let program = p.checked.program {
         if program.molly_func == none { return Error("`{file}` no tiene un bloque `molly`, que es donde empieza un programa") }
-        let o = native.generate(p.checked.body, program, p.sources, false, windows: tool.HOST == "windows", watch: watch)
+        let o = native.generate(p.checked.body, program, p.sources, false, target: machine.target(tool.here()) ?? machine.Target(), watch: watch)
         for d in o.diags { tool.complain(p.sources[d.span.file()].render(d) + "\n") }
         if len(o.diags) == 0 {
             if len(o.missing) > 0 { return Error("esto todavía no funciona aquí: {o.missing.sorted().join(", ")}") }
@@ -759,7 +765,10 @@ fn obey(command: text, rest: list[text]) -> none or Error {
         "memory": try measured(rest, native.Watch.Memory)
         "lsp": try server.serve(VERSION)
         "ask": try ide.ask(rest)
-        "prepare": try prepare(if len(rest) > 0 { rest[0] } else { tool.HOST })
+        "prepare": {
+            let wanted = if len(rest) > 0 { rest[0] } else { tool.here() }
+            if let t = machine.target(wanted) { try prepare(t) } else { tool.fail("no se conoce el sistema `{wanted}`") }
+        }
         "help", "-h", "--help": print(HELP.trim_end())
         "version", "-V", "--version": print("vampire {VERSION}")
         else: tool.fail("no existe el comando `{command}`; mira la lista con `vampire help`")

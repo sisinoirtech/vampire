@@ -1,6 +1,29 @@
 ---
 ---
 
+// Para qué equipo se escribe un programa.
+pub struct Target {
+    // `linux`, `windows` o `macos`.
+    os: text = "linux"
+    // Si el procesador es ARM de 64 bits, y no x86-64.
+    arm: bool = false
+
+    // El archivo de `lib/native` que traduce lo que se le pide al sistema. Lo demás está
+    // escrito para Linux con x86-64, que no necesita ninguno.
+    fn layer(self) -> text { return if self.os == "windows" { "windows" } elif self.os == "macos" { "mac" } elif self.arm { "linux_arm" } else { "" } }
+
+    // Como se nombran sus carpetas.
+    fn name(self) -> text { return "{self.os}-{if self.arm { "arm64" } else { "x64" }}" }
+}
+
+// El que corresponde a un nombre: `windows`, o `linux-arm64`.
+pub fn target(name: text) -> Target? {
+    for os in ["linux", "windows", "macos"] {
+        for cpu in ["", "-x64", "-arm64"] { if name == os + cpu { return Target(os: os, arm: cpu == "-arm64" or cpu == "" and os == "macos") } }
+    }
+    return none
+}
+
 // Instrucciones de una máquina sencilla, con tantas variables como hagan falta.
 // Es lo último que se escribe antes del código del procesador.
 

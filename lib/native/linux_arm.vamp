@@ -1,0 +1,98 @@
+---
+import core
+---
+
+// Lo que se le pide a Linux en un procesador ARM: es lo mismo que en los demás, con otros
+// números, y algunos pedidos viejos ya no están.
+
+// La carpeta actual, para los que piden desde dónde buscar.
+let HERE = -100
+
+fn ask(n: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int { return native_ask(n, a, b, c, d, e, f) }
+
+pub fn system_call(what: int, a: int, b: int, c: int, d: int, e: int, f: int) -> int {
+    return match what {
+        0: ask(63, a, b, c, 0, 0, 0)
+        1: ask(64, a, b, c, 0, 0, 0)
+        2: ask(56, HERE, a, flags(b), c, 0, 0)
+        3: ask(57, a, 0, 0, 0, 0, 0)
+        4: about(ask(79, HERE, a, b, 0, 0, 0), b)
+        5: about(ask(80, a, b, 0, 0, 0, 0), b)
+        7: wait(a, b, c)
+        8: ask(62, a, b, c, 0, 0, 0)
+        9: ask(222, a, b, c, d, e, f)
+        10: ask(226, a, b, c, 0, 0, 0)
+        11: ask(215, a, b, 0, 0, 0, 0)
+        13: ask(134, a, b, c, d, 0, 0)
+        16: ask(29, a, b, c, 0, 0, 0)
+        17: ask(67, a, b, c, d, 0, 0)
+        25: ask(216, a, b, c, d, e, 0)
+        28: ask(233, a, b, c, 0, 0, 0)
+        33: ask(24, a, b, 0, 0, 0, 0)
+        35: ask(101, a, b, 0, 0, 0, 0)
+        39: ask(172, 0, 0, 0, 0, 0, 0)
+        41: ask(198, a, b, c, 0, 0, 0)
+        42: ask(203, a, b, c, 0, 0, 0)
+        44: ask(206, a, b, c, d, e, f)
+        45: ask(207, a, b, c, d, e, f)
+        49: ask(200, a, b, c, 0, 0, 0)
+        50: ask(201, a, b, 0, 0, 0, 0)
+        51: ask(204, a, b, c, 0, 0, 0)
+        54: ask(208, a, b, c, d, e, 0)
+        55: ask(209, a, b, c, d, e, 0)
+        // Un hijo igual a este: 17 es el aviso de que terminó.
+        57: ask(220, 17, 0, 0, 0, 0, 0)
+        59: ask(221, a, b, c, 0, 0, 0)
+        61: ask(260, a, b, c, d, 0, 0)
+        62: ask(129, a, b, 0, 0, 0, 0)
+        72: ask(25, a, b, c, 0, 0, 0)
+        77: ask(46, a, b, 0, 0, 0, 0)
+        79: ask(17, a, b, 0, 0, 0, 0)
+        82: ask(38, HERE, a, HERE, b, 0, 0)
+        83: ask(34, HERE, a, b, 0, 0, 0)
+        84: ask(35, HERE, a, 0x200, 0, 0, 0)
+        87: ask(35, HERE, a, 0, 0, 0, 0)
+        89: ask(78, HERE, a, b, c, 0, 0)
+        90: ask(53, HERE, a, b, 0, 0, 0)
+        91: ask(52, a, b, 0, 0, 0, 0)
+        97: ask(163, a, b, 0, 0, 0, 0)
+        101: ask(117, a, b, c, d, 0, 0)
+        131: ask(132, a, b, 0, 0, 0, 0)
+        157: ask(167, a, b, c, d, e, 0)
+        158: {
+            native_set_here(b)
+            0
+        }
+        202: ask(98, a, b, c, d, e, f)
+        204: ask(123, a, b, c, 0, 0, 0)
+        217: ask(61, a, b, c, 0, 0, 0)
+        228: ask(113, a, b, 0, 0, 0, 0)
+        231: ask(94, a, 0, 0, 0, 0, 0)
+        288: ask(242, a, b, c, d, 0, 0)
+        293: ask(59, a, b, 0, 0, 0, 0)
+        310: ask(270, a, b, c, d, e, f)
+        318: ask(278, a, b, c, 0, 0, 0)
+        319: ask(279, a, b, 0, 0, 0, 0)
+        322: ask(281, a, b, c, d, e, 0)
+        else: -38
+    }
+}
+
+// Abrir una carpeta se pide con otro número.
+fn flags(given: int) -> int { return if given & 0x10000 != 0 { given & ~0x10000 | 0x4000 } else { given } }
+
+// La clase de archivo está en otro lugar.
+fn about(code: int, out: int) -> int {
+    if code >= 0 { native_set(out + 24, native_get(out + 16) & 0xFFFFFFFF) }
+    return code
+}
+
+fn wait(all: int, count: int, ms: int) -> int {
+    if ms < 0 { return ask(73, all, count, 0, 0, 8, 0) }
+    let room = core.take(16)
+    native_set(room, ms / 1000)
+    native_set(room + 8, ms % 1000 * 1000000)
+    let out = ask(73, all, count, room, 0, 8, 0)
+    core.give(room, 16)
+    return out
+}

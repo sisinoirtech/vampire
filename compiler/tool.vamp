@@ -15,6 +15,7 @@ extern "process.c" {
     fn proc_error(t: text)
     fn proc_say(t: text)
     fn proc_flush()
+    fn proc_arm() -> bool
     fn proc_keep()
     fn proc_leave(code: int)
     fn proc_where() -> text
@@ -50,6 +51,9 @@ fn host() -> text {
     when windows { return "windows" }
     return "linux"
 }
+
+// Lo mismo, con su procesador: `linux-x64`.
+pub fn here() -> text { unsafe { return "{HOST}-{if proc_arm() { "arm64" } else { "x64" }}" } }
 
 pub fn fail(why: text) {
     unsafe { proc_error("error: {why}\n") }

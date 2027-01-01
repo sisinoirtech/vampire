@@ -1,5 +1,5 @@
 ---
-import ast, body, decls, diag, elf, link, live, machine, pe, promote, typed, uses, x64
+import ast, arm64, body, decls, diag, elf, link, live, machine, pe, promote, registers, typed, uses, x64
 ---
 
 // Traduce el programa revisado a código del procesador, sin pasar por otro
@@ -20,7 +20,7 @@ pub struct Output {
     // archivos y bibliotecas donde están, con el archivo que los nombra.
     wants: list[(text, int, text)]
     links: list[(text, int)]
-    windows: bool
+    target: machine.Target = machine.Target()
     // En Windows: si no abre una consola, y su ícono en varios tamaños.
     windowed: bool = false
     icons: list[(int, list[byte])] = []
@@ -29,7 +29,7 @@ pub struct Output {
     diags: list[diag.Diag]
     funcs: list[(text, int)]
     // Cuánto ocupa cada función en la pila, para saber quién la llamó.
-    frames: list[x64.Frame] = []
+    frames: list[registers.Frame] = []
     // Para cambiarlo mientras está abierto.
     memory: live.Memory = live.Memory()
     change: live.Change = live.Change()
@@ -154,15 +154,16 @@ pub fn join(o: Output, objects: list[(text, list[int])], libraries: list[text]) 
 
 // También entrega dónde quedó cada función de C.
 pub fn joined(o: Output, objects: list[(text, list[int])], libraries: list[text]) -> (list[byte], list[(text, int)]) or Error {
-    if len(o.wants) == 0 and not o.windows { return (elf.build(o.code, o.data, 0, o.entry, none), []) }
-    var l = link.Linker(code: o.code, data: o.data)
+    if len(o.wants) == 0 and o.target.os == "linux" { return (elf.build(o.code, o.data, 0, o.entry, none, o.target.arm), []) }
+    let windows = o.target.os == "windows"
+    var l = link.Linker(arm: o.target.arm, code: o.code, data: o.data)
     l.given["vp_crash"] = elf.DATA + SHARED + 12 * 8
     for (path, data) in objects { l.add(path, data) }
     var found: list[(int, int)] = []
     var brought: list[pe.Import] = []
     for (name, at, library) in o.wants {
         let to = l.want(name)
-        if to >= 0 { found.push((at, to)) } elif o.windows and library != "" and library != "c" and library != "m" { brought.push(pe.Import(library: if name.contains("Address") and name.starts_with("Wa") { "api-ms-win-core-synch-l1-2-0.dll" } else { library + ".dll" }, name: name, at: at)) } else { l.imports.push((name, at)) }
+        if to >= 0 { found.push((at, to)) } elif windows and library != "" and library != "c" and library != "m" { brought.push(pe.Import(library: if name.contains("Address") and name.starts_with("Wa") { "api-ms-win-core-synch-l1-2-0.dll" } else { library + ".dll" }, name: name, at: at)) } else { l.imports.push((name, at)) }
     }
     l.run()
     // Lo que se busca al empezar: cada nombre y dónde va su dirección.
@@ -182,18 +183,19 @@ pub fn joined(o: Output, objects: list[(text, list[int])], libraries: list[text]
     for (at, n) in [(SHARED + 11 * 8, if uses_c { elf.DATA + list } else { 0 })] + found.map((x) => (x.0 - elf.DATA, x.1)) { for i in 0..8 { l.data[at + i] = byte(n >> i * 8 & 255) } }
     var first = 0
     var size_of = 0
-    if o.windows { (l.data, first, size_of) = pe.imports(l.data, brought) }
+    if windows { (l.data, first, size_of) = pe.imports(l.data, brought) }
     l.finish()
     if len(l.problems) > 0 { return Error("no se pudo unir el código en C: {l.problems.join("; ")}") }
     let inside = l.functions()
-    if o.windows { return (pe.build(l.code, l.data, l.empty, o.entry, first, size_of, o.windowed, o.icons), inside) }
-    return (elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(libraries: libraries, finders: [("dlsym", elf.DATA + SHARED + 13 * 8), ("dlopen", elf.DATA + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size)), inside)
+    if windows { return (pe.build(l.code, l.data, l.empty, o.entry, first, size_of, o.windowed, o.icons), inside) }
+    return (elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(arm: o.target.arm, libraries: libraries, finders: [("dlsym", elf.DATA + SHARED + 13 * 8), ("dlopen", elf.DATA + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size), o.target.arm), inside)
 }
 
 // Con `memory`, el programa se podrá cambiar mientras está abierto. Si ya lo está,
 // entrega el cambio que hay que hacerle.
-pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool, memory: live.Memory? = none, windows: bool = false, watch: Watch = Watch.Nothing) -> Output {
-    var g = Gen(b: b, p: p, sources: sources, windows: windows, watch: watch)
+pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool, memory: live.Memory? = none, target: machine.Target = machine.Target(), watch: Watch = Watch.Nothing) -> Output {
+    let windows = target.os == "windows"
+    var g = Gen(b: b, p: p, sources: sources, target: target, windows: windows, layered: target.layer() != "", watch: watch)
     g.a.windows = windows
     if let m = memory {
         g.live = true
@@ -227,9 +229,14 @@ struct Gen {
     links: list[(text, int)] = []
     // La que usa C para llamar a una función de Vampire.
     from_c: int = -1
+    // Los trozos que no son funciones de Vampire, por su nombre.
+    pieces: dict[text, int] = []
+    target: machine.Target = machine.Target()
     windows: bool = false
+    // Lo que se le pide al sistema pasa por un archivo de `lib/native`.
+    layered: bool = false
     watch: Watch = Watch.Nothing
-    // Las funciones que hablan con Windows.
+    // Las funciones que hablan con el sistema.
     system: dict[text, int] = []
     core: int = -1
     // Usa tareas: cada hilo tiene su propio estado, que ocupa `own_size`.
@@ -240,7 +247,9 @@ struct Gen {
     ported: dict[text, int] = []
     // Las que solo hacen algo más cuando se mide, y cuál se usa si no.
     instead: dict[int, int] = []
+    // Quien escribe el código: uno por procesador, y se usa solo uno.
     a: x64.Assembler = x64.Assembler()
+    arm: arm64.Assembler = arm64.Assembler()
     data: list[byte] = []
     // Direcciones de funciones que hay que escribir en los datos.
     fixes: list[(int, int)] = []
@@ -285,13 +294,17 @@ struct Gen {
         for i in 0..len(self.sources) { if self.sources[i].name == "<vampire>/native/core.vamp" { self.core = i } }
         self.tasks = self.sources.any((s) => s.name == "<vampire>/parallel.vamp")
         for i, f in self.p.funcs {
-            if f.file == self.core { self.named[f.name] = i } elif self.sources[self.p.files[f.file]].name == "<vampire>/native/windows.vamp" { self.system[f.name] = i } elif f.external == none and self.sources[self.p.files[f.file]].name.starts_with("<vampire>/native/") { self.ported[f.name] = i }
+            if f.file == self.core { self.named[f.name] = i } elif self.sources[self.p.files[f.file]].name == "<vampire>/native/{self.target.layer()}.vamp" { self.system[f.name] = i } elif f.external == none and self.sources[self.p.files[f.file]].name.starts_with("<vampire>/native/") { self.ported[f.name] = i }
         }
         if self.live or self.watch != Watch.Nothing { self.name_funcs() }
         if self.watch != Watch.Memory { for n in ["take", "give"] { if let a = self.named[n] { if let b = self.named[n + "_plain"] { self.instead[a] = b } } } }
         if not self.mem.open { self.data = [0; CELLS * 8] }
-        self.a.traps = [self.core_id("fail_big"), self.core_id("fail_zero"), self.core_id("fail_index"), self.core_id("fail_array")]
-        self.a.helpers = [self.core_id("own_list"), self.core_id("push"), self.core_id("free_text"), self.core_id("free")]
+        let traps = [self.core_id("fail_big"), self.core_id("fail_zero"), self.core_id("fail_index"), self.core_id("fail_array")]
+        let helpers = [self.core_id("own_list"), self.core_id("push"), self.core_id("free_text"), self.core_id("free")]
+        self.a.traps = traps
+        self.a.helpers = helpers
+        self.arm.traps = traps
+        self.arm.helpers = helpers
         let start = self.start(tests)
         while let c = self.queue.pop() {
             let f = self.function(c.func)
@@ -299,10 +312,19 @@ struct Gen {
         }
         if self.live { self.settle() }
         // Lo primero que se ejecuta: dónde están los argumentos, y a empezar.
-        let entry = len(self.a.code)
-        for b in [0x48, 0x8B, 0xFC] { self.a.byte(b) }
-        self.a.call(start)
-        self.a.finish()
+        var entry = len(self.a.code)
+        if self.target.arm {
+            entry = len(self.arm.code)
+            self.arm.start(start, self.target.os == "macos")
+            self.arm.finish()
+            self.a.code = self.arm.code
+            self.a.starts = self.arm.starts
+            self.a.frames = self.arm.frames
+        } else {
+            for b in [0x48, 0x8B, 0xFC] { self.a.byte(b) }
+            self.a.call(start)
+            self.a.finish()
+        }
         for (at, id) in self.fixes { self.set_word(at, self.code_at + self.a.starts[id]) }
         if not self.mem.open {
             self.set_word(elf.DATA + SHARED + 7 * 8, self.own_size + if self.live { MORE_OWN } else { 0 })
@@ -310,7 +332,7 @@ struct Gen {
         }
         if self.live { self.remember() }
         let names = self.names.map((n) => (n.0, self.a.starts[n.1]))
-        return Output(code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, windows: self.windows, missing: self.missing, diags: self.diags, funcs: names, frames: self.a.frames, memory: self.mem, change: self.change)
+        return Output(code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, target: self.target, missing: self.missing, diags: self.diags, funcs: names, frames: self.a.frames, memory: self.mem, change: self.change)
     }
 
     fn start(var self, tests: bool) -> int {
@@ -358,7 +380,40 @@ struct Gen {
 
     fn write_func(var self, id: int) {
         let f = promote.improve(self.s.f)
-        if self.live { self.made.push((id, f, self.s.refs)) } else { self.a.function(id, f) }
+        if self.live { self.made.push((id, f, self.s.refs)) } else { self.assemble(id, f) }
+    }
+
+    fn assemble(var self, id: int, f: machine.Func) { if self.target.arm { self.arm.function(id, f) } else { self.a.function(id, f) } }
+
+    // Un trozo que no es una función de Vampire, y si falta escribirlo.
+    fn piece(var self, name: text) -> (int, bool) {
+        if let id = self.pieces[name] { return (id, false) }
+        let id = self.new_func(name, name)
+        self.pieces[name] = id
+        return (id, not self.is_known(id))
+    }
+
+    fn piece_done(var self, id: int, missing: bool) { if missing and self.live { self.mem.funcs[self.keys[id]] = live.Known(at: self.code_at + self.arm.starts[id], end: self.code_at + self.code_size(), hash: 0) } }
+
+    // En ARM, lo que C llama para llegar a la función `to`, o a la que traiga.
+    fn receive(var self, name: text, to: int) -> int {
+        let (id, missing) = self.piece(name)
+        if missing { self.arm.from_c(id, to, if self.tasks { elf.DATA + SHARED + 24 * 8 } else { 0 }) }
+        self.piece_done(id, missing)
+        return id
+    }
+
+    fn code_size(self) -> int { return if self.target.arm { len(self.arm.code) } else { len(self.a.code) } }
+
+    // Anota dónde empieza una función que ya está en el programa abierto.
+    fn put_at(var self, id: int, at: int) {
+        if self.target.arm {
+            self.arm.begin(id)
+            self.arm.starts[id] = at
+            return
+        }
+        while len(self.a.starts) <= id { self.a.starts.push(-1) }
+        self.a.starts[id] = at
     }
 
     // ---- Cambiarlo mientras está abierto ----
@@ -367,8 +422,7 @@ struct Gen {
     fn is_known(var self, id: int) -> bool {
         if not self.live or not self.mem.open { return false }
         if let k = self.mem.funcs[self.keys[id]] {
-            while len(self.a.starts) <= id { self.a.starts.push(-1) }
-            self.a.starts[id] = k.at - self.code_at
+            self.put_at(id, k.at - self.code_at)
             return true
         }
         return false
@@ -462,8 +516,7 @@ struct Gen {
             let old = self.mem.funcs[self.keys[id]]
             if let k = old {
                 if k.hash == hashes[id] {
-                    while len(self.a.starts) <= id { self.a.starts.push(-1) }
-                    self.a.starts[id] = k.at - self.code_at
+                    self.put_at(id, k.at - self.code_at)
                     continue
                 }
                 self.change.busy.push((k.at, k.end))
@@ -472,13 +525,13 @@ struct Gen {
                 if name == "molly" and not self.keys[id].contains("/") { self.must_reopen("cambió `molly`, que se está ejecutando") }
             }
             dirty[id] = true
-            while len(self.a.code) % 16 != 0 { self.a.byte(0xCC) }
-            self.a.function(id, f)
-            let at = self.code_at + self.a.starts[id]
+            while self.code_size() % 16 != 0 { if self.target.arm { self.arm.put(0) } else { self.a.byte(0xCC) } }
+            self.assemble(id, f)
+            let at = self.code_at + if self.target.arm { self.arm.starts[id] } else { self.a.starts[id] }
             // Una que entrega valores de a uno puede estar por la mitad: las que ya
             // empezaron siguen con la versión vieja.
             if let k = old { if not self.keys[id].contains(".paso") { self.change.jumps.push((k.at, at)) } }
-            self.mem.funcs[self.keys[id]] = live.Known(at: at, end: self.code_at + len(self.a.code), hash: hashes[id])
+            self.mem.funcs[self.keys[id]] = live.Known(at: at, end: self.code_at + self.code_size(), hash: hashes[id])
         }
         if not self.mem.open { return }
         // Una constante ya calculada se calcula de nuevo si cambió algo de lo que usa.
@@ -509,7 +562,7 @@ struct Gen {
     fn remember(var self) {
         var first = -1
         if let k = self.mem.funcs["main"] { first = k.at }
-        for f in self.a.frames { self.mem.frames.push(x64.Frame(at: f.at + self.code_at, end: f.end + self.code_at, size: f.size, saved: if f.at + self.code_at == first { -2 } else { f.saved })) }
+        for f in self.a.frames { self.mem.frames.push(registers.Frame(at: f.at + self.code_at, end: f.end + self.code_at, size: f.size, saved: if f.at + self.code_at == first { -2 } else { f.saved })) }
         self.change.code = self.a.code
         self.change.data = self.data
         self.change.code_at = self.code_at
@@ -520,10 +573,10 @@ struct Gen {
         if self.mem.open {
             self.mem.code += len(self.a.code) + 15 & -16
             self.mem.data += len(self.data) + 15 & -16
-            if self.mem.code > live.CODE + live.ROOM or self.mem.data > live.DATA + live.ROOM { self.must_reopen("ya hubo muchos cambios") }
+            if self.mem.code > live.code_at(self.target.arm) + live.code_room(self.target.arm) or self.mem.data > live.DATA + live.ROOM { self.must_reopen("ya hubo muchos cambios") }
         } else {
             self.mem.own = self.own_size
-            self.mem.code = live.CODE
+            self.mem.code = live.code_at(self.target.arm)
             self.mem.data = live.DATA
             self.mem.open = true
         }
@@ -1326,6 +1379,10 @@ struct Gen {
                 F64, Bool, Pointer: args.push(v)
                 F32: args.push(if ty == typed.Ty.Float { self.unary(machine.Op.Single, v, true) } else { v })
                 Func: {
+                    if self.target.arm {
+                        args += [self.code_of(self.receive("desde_c", -1)), v]
+                        continue
+                    }
                     if self.windows {
                         var floats = [false]
                         match ty {
@@ -1916,6 +1973,9 @@ struct Gen {
             Bool(e): match e.kind {
                 Builtin(name, args): {
                     if name == "native.debug" { return self.watch == Watch.Steps }
+                    if name == "native.arm" { return self.target.arm }
+                    if name == "native.windows" { return self.windows }
+                    if name == "native.mac" { return self.target.os == "macos" }
                     if name == "native.measuring" { return self.watch == Watch.Memory }
                 }
                 else: {}
@@ -3579,16 +3639,25 @@ struct Gen {
             }
             "spawn": {
                 // Un hilo que comparte todo, con su pila y su propio estado.
-                self.s.f.args.push([self.number(56), self.number(0x50F00), v[0], self.number(0), self.number(0), v[1]])
+                self.s.f.args.push([self.number(if self.target.arm { 220 } else { 56 }), self.number(0x50F00), v[0], self.number(0), self.number(0), v[1]])
                 let d = self.fresh(false)
                 self.put(machine.Ins(op: machine.Op.Spawn, d: d, at: len(self.s.f.args) - 1))
                 return d
             }
+            "fresh": {
+                // Las instrucciones recién escritas tienen que llegar a donde el
+                // procesador las lee: en ARM no es solo.
+                if not self.target.arm { return -1 }
+                let (made, missing) = self.piece("fresco")
+                if missing { self.arm.raw(made, [0x8B010002, 0xAA0003E3, 0xD50B7B23, 0x91004063, 0xEB02007F, 0x54FFFFA3, 0xD5033B9F, 0xAA0003E3, 0xD50B7523, 0x91004063, 0xEB02007F, 0x54FFFFA3, 0xD5033B9F, 0xD5033FDF, 0xD65F03C0]) }
+                self.piece_done(made, missing)
+                let d = self.emit_call(made, v, false, false)
+            }
             "ushr": return self.math(machine.Op.Ushr, v[0], v[1])
             "copy": self.put(machine.Ins(op: machine.Op.Bytes, a: v[0], b: v[1], c: v[2]))
             "call": return self.call(-1, v[0], [v[1], v[2]], typed.Ty.Int, none)
-            "system": {
-                if self.windows { return self.emit_call(self.system_id("system_call"), v, true, false) }
+            "system", "ask": {
+                if self.layered and name == "system" { return self.emit_call(self.system_id("system_call"), v, true, false) }
                 self.s.f.args.push(v)
                 let d = self.fresh(false)
                 self.put(machine.Ins(op: machine.Op.System, d: d, at: len(self.s.f.args) - 1))
@@ -3600,18 +3669,25 @@ struct Gen {
                 return v[0]
             }
             "own": return v[0]
-            "handler": return self.code_of(self.core_id("on_signal"))
+            "handler": {
+                let id = self.core_id("on_signal")
+                if not self.target.arm { return self.code_of(id) }
+                return self.code_of(self.receive("aviso", id))
+            }
             "task": return self.code_of(self.core_id("task_ask"))
             "channel_use": return self.code_of(self.core_id("use_channel"))
             "c": return self.call_c(v[0], v.skip(1), true, false)
             "worker": {
                 let id = self.core_id("work")
-                if not self.windows { return self.code_of(id) }
+                if not self.windows and not self.target.arm { return self.code_of(id) }
+                if self.target.arm { return self.code_of(self.receive("trabajo", id)) }
                 let made = self.new_func("trabajo")
                 self.a.from_windows(made, [false], id)
                 return self.code_of(made)
             }
             "windows": return self.number(if self.windows { 1 } else { 0 })
+            "arm": return self.number(if self.target.arm { 1 } else { 0 })
+            "mac": return self.number(if self.target.os == "macos" { 1 } else { 0 })
             "set_here": self.put(machine.Ins(op: machine.Op.SetHere, a: v[0]))
             "exception": {
                 let id = self.system_id("on_exception")

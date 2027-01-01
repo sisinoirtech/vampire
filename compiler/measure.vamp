@@ -1,6 +1,6 @@
 ---
 use files, time, c
-import elf, native, tool, x64
+import elf, native, registers, tool
 ---
 
 // `vampire profile` y `vampire memory`: en qué se van el tiempo y la memoria.
@@ -9,7 +9,7 @@ pub struct Program {
     code: list[byte]
     made: list[byte]
     funcs: list[(text, int)]
-    frames: list[x64.Frame]
+    frames: list[registers.Frame]
     outside: list[(text, int)]
 }
 
@@ -39,7 +39,7 @@ fn spots(all: list[(text, int)]) -> Spots {
 struct Camera {
     own: Spots
     outside: Spots
-    frames: list[x64.Frame]
+    frames: list[registers.Frame]
     starts: list[int]
     size: int
     code: list[byte]

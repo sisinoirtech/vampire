@@ -1,7 +1,7 @@
 name: Nativo
 
 # El compilador que no pasa por C. Se construye desde cero, se construye a sí mismo, y
-# se prueba en Linux y en Windows.
+# se prueba en Linux, con los dos procesadores, y en Windows.
 on:
   push:
     branches: [main]
@@ -50,6 +50,35 @@ jobs:
         with:
           name: windows
           path: out
+      - name: La herramienta para Linux con ARM
+        run: |
+          mkdir arm
+          ./vampire build compiler/main.vamp --target linux-arm64 -o arm/vampire
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm
+          path: arm
+
+  linux-arm:
+    needs: linux
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: arm
+          path: arm
+      - run: |
+          echo "VAMPIRE_LIB=$PWD/lib" >> "$GITHUB_ENV"
+          chmod +x arm/vampire && VAMPIRE_LIB=$PWD/lib arm/vampire check compiler/main.vamp
+      - name: Se construye a sí misma
+        run: |
+          arm/vampire build compiler/main.vamp -o again
+          cmp arm/vampire again
+      - run: arm/vampire run tests/native.vamp arm/vampire
+      - run: arm/vampire debug tests/tools/pasos.vamp < tests/tools/pasos.in | diff - tests/tools/pasos.out
+      - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do arm/vampire test $f | tail -1; done
 
   windows:
     needs: linux

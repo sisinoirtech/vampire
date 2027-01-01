@@ -202,3 +202,12 @@ bool proc_spawn(void) {
     return !failed;
 #endif
 }
+
+// Si este procesador es ARM.
+bool proc_arm(void) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+    return true;
+#else
+    return false;
+#endif
+}
