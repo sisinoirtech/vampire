@@ -57,6 +57,8 @@ fn normal(path: text) -> text {
     return out.join("/")
 }
 
+fn name_of(path: text) -> text { return path.byte_slice(folder(path).byte_count(), path.byte_count()) }
+
 fn folder(path: text) -> text {
     var i = path.byte_count()
     while i > 0 and path.byte_at(i - 1) != 47 and path.byte_at(i - 1) != 92 { i -= 1 }
@@ -77,7 +79,9 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
         let i = len(modules)
         let path = queue[i].path
         let bundled = path.starts_with(LIBRARY)
-        let real = if bundled { lib + path.byte_slice(LIBRARY.byte_count(), path.byte_count()) } else { path }
+        var real = if bundled { lib + path.byte_slice(LIBRARY.byte_count(), path.byte_count()) } else { path }
+        // Para buscar errores alcanza con su resumen, si está hecho.
+        if bundled and o.trust and not o.outline and files.exists("{lib}/objects/.brief/{name_of(path)}") { real = "{lib}/objects/.brief/{name_of(path)}" }
         var m = ast.Module()
         var code = ""
         let read = if i == 0 and given != none { as_read(given ?? "") } else { files.read(real) }
@@ -90,7 +94,7 @@ pub fn load(main: text, lib: text, target: parser.Target, options: check.Options
             } else { return Error(e.message) }
         }
         sources.push(diag.Source(name: path, code: code))
-        let made = parse(code, i, target, bundled and o.lazy)
+        let made = parse(code, i, target, bundled and (o.lazy or o.trust))
         if let p = made { m = p } elif let e = made.error() { if let d = diag.Diag.from(e) { diags.push(d) } }
         m.bundled = bundled
         m.native = path.starts_with("{LIBRARY}/native/")

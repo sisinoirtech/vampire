@@ -30,6 +30,7 @@ let IN_SIZE = 9
 let CHUNK = 10
 let CHUNK_END = 11
 let IN_TASK = 12
+pub let NEVER_FREE = 13
 let POOLS = 16
 // Lo último que calculó cada biblioteca, hasta que se lo piden.
 pub let RESULTS = 200
@@ -163,6 +164,9 @@ fn resize(p: int, old: int, size: int) -> int {
     give(p, old)
     return q
 }
+
+// Desde ahora no se suelta memoria.
+pub fn hurry() { set_state(NEVER_FREE, 1) }
 
 pub fn copy(to: int, from: int, size: int) {
     if size > 256 {
@@ -776,7 +780,9 @@ pub fn push(l: int, stride: int, d: int) -> int {
     let size = native_get(b + 8)
     let room = native_get(b + 16)
     if size == room {
-        let more = if room > 0 { room * 2 } else { 4 }
+        // Si no se va a soltar nada, conviene crecer de a mucho: lo que no se toca no
+        // ocupa lugar de verdad.
+        let more = if room == 0 { 4 } elif room * stride > 8192 and state(NEVER_FREE) != 0 { room * 8 } else { room * 2 }
         b = resize(b, HEAD + room * stride, HEAD + more * stride)
         native_set(b + 16, more)
     }
@@ -1163,7 +1169,14 @@ fn drop_fields(p: int, fields: int, n: int) { for i in 0..n { drop(p + native_ge
 // Libera un objeto que ya nadie usa.
 pub fn free(o: int, d: int) {
     let kind = native_get(d)
-    if kind == TEXT { free_text(o) } elif kind == LIST { free_list(o, native_get(d + 32), native_get(d + 24)) } elif kind == BOXED {
+    if kind == TEXT {
+        free_text(o)
+        return
+    }
+    // Un programa que dura un instante no devuelve nada: al cerrar, el sistema lo
+    // recupera todo junto.
+    if state(NEVER_FREE) != 0 { return }
+    if kind == LIST { free_list(o, native_get(d + 32), native_get(d + 24)) } elif kind == BOXED {
         let of = native_get(d + 24)
         drop(o + 8, of)
         give(o, 8 + native_get(of + 8))

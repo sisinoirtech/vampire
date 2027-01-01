@@ -1,0 +1,67 @@
+// Resume una biblioteca: la deja sin comentarios ni el contenido de sus funciones. Para
+// buscar errores en otro archivo bastan los nombres y los tipos, y así se lee en la
+// quinta parte del tiempo.
+
+fn starts(code: text, at: int, word: text) -> bool {
+    for i in 0..word.byte_count() { if code.byte_at(at + i) != word.byte_at(i) { return false } }
+    return true
+}
+
+pub fn brief(code: text) -> text {
+    let size = code.byte_count()
+    var out = ""
+    var from = 0
+    var at = 0
+    while at < size {
+        var end = at
+        while end < size and code.byte_at(end) != 10 { end += 1 }
+        end = min(end + 1, size)
+        var k = at
+        while code.byte_at(k) == 32 or code.byte_at(k) == 9 { k += 1 }
+        // Los comentarios tampoco hacen falta.
+        if starts(code, k, "//") {
+            out += code.byte_slice(from, at)
+            from = end
+            at = end
+            continue
+        }
+        if starts(code, k, "pub ") { k += 4 }
+        if not starts(code, k, "fn ") {
+            at = end
+            continue
+        }
+        // Los parámetros pueden ocupar varias líneas.
+        var depth = 0
+        while at < size and (depth > 0 or code.byte_at(at) != 123 and code.byte_at(at) != 10) {
+            let c = code.byte_at(at)
+            if c == 40 or c == 91 { depth += 1 } elif c == 41 or c == 93 { depth -= 1 }
+            at += 1
+        }
+        // Las de C no tienen contenido.
+        if at < size and code.byte_at(at) == 123 {
+            out += code.byte_slice(from, at + 1)
+            at = skip(code, at + 1)
+            from = at - 1
+        }
+    }
+    return out + code.byte_slice(from, size)
+}
+
+// Salta hasta después del `}` que cierra, sin confundirse con textos ni comentarios.
+// Dentro de un texto puede haber código, y ese código puede tener textos.
+fn skip(code: text, start: int) -> int {
+    var at = start
+    var inside = [false]
+    while at < code.byte_count() {
+        let in_text = inside[len(inside) - 1]
+        let c = code.byte_at(at)
+        if c == 92 and in_text { at += 1 } elif c == 34 { if in_text { inside.pop() } else { inside.push(true) } } elif c == 123 { inside.push(false) } elif c == 125 and not in_text { inside.pop() } elif c == 47 and not in_text and code.byte_at(at + 1) == 47 {
+            while at < code.byte_count() and code.byte_at(at) != 10 { at += 1 }
+        }
+        at += 1
+        if len(inside) == 0 { break }
+    }
+    return at
+}
+
+test "saca lo que no hace falta" { assert brief("// hola\npub fn a(x: int) -> text \{\n    // un }\n    return \"\{x} }\"\n}\nlet b = 1 // c\nstruct P \{\n    fn c(self) \{ }\n}\n") == "pub fn a(x: int) -> text \{}\nlet b = 1 // c\nstruct P \{\n    fn c(self) \{}\n}\n" }

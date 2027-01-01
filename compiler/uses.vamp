@@ -8,6 +8,8 @@ import ast, typed
 
 pub struct Uses {
     times: dict[int, int] = []
+    // Las que cambian después de tener su valor.
+    changed: dict[int, bool] = []
 
     fn add(var self, id: int, n: int) { self.times[id] = (self.times[id] ?? 0) + n }
 
@@ -87,6 +89,7 @@ pub struct Uses {
 
     fn place(var self, p: typed.Place) {
         self.add(p.id, 2)
+        self.changed[p.id] = true
         for s in p.steps {
             match s {
                 Index(e, span): self.expr(e, true)

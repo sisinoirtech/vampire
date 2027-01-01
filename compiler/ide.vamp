@@ -180,6 +180,8 @@ fn outline(file: text, code: text) -> text {
         if len(p.checked.outline) > 0 {
             for l in p.checked.outline[0] {
                 if let n = l.name {
+                    // Las funciones que Vampire agrega solo no están escritas.
+                    if code.byte_slice(n.span.start(), n.span.end()) != n.text { continue }
                     let (line, column) = spot(code, n.span.start())
                     let sign = l.text.trim()
                     let kind = (if sign.starts_with("pub ") { sign.byte_slice(4, sign.byte_count()) } else { sign }).before(" ").before("(")

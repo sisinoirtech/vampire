@@ -101,7 +101,7 @@ Recibes un ZIP listo para subir a itch.io o Steam, con su ícono y sus archivos.
 ## Rápido donde importa
 
 - **Tu juego** se convierte en código nativo. Nada se detiene a limpiar la memoria en medio de una pelea.
-- **Tus errores** aparecen al instante: mil líneas se revisan en una milésima de segundo.
+- **Tus errores** aparecen al instante: cien mil líneas se revisan en poco más de una décima de segundo.
 - **Los mensajes** te dicen qué pasó, dónde y cómo arreglarlo:
 
 ```text

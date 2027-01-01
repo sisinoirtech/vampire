@@ -231,29 +231,36 @@ let MAX_NESTING = 32
 let SMALLEST = -9223372036854775808
 
 // Qué es una palabra. Para cambiar las del lenguaje, cámbialas aquí y en `Sym`.
-fn keyword(word: text) -> Sym {
-    return match word.byte_at(0) {
-        97: if word == "assert" { Sym.Assert } elif word == "and" { Sym.And } else { Sym.Ident }
-        98: if word == "break" { Sym.Break } else { Sym.Ident }
-        99: if word == "continue" { Sym.Continue } else { Sym.Ident }
-        100: if word == "defer" { Sym.Defer } else { Sym.Ident }
-        101: if word == "elif" { Sym.Elif } elif word == "else" { Sym.Else } elif word == "enum" { Sym.Enum } elif word == "extern" { Sym.Extern } else { Sym.Ident }
-        102: if word == "fn" { Sym.Fn } elif word == "false" { Sym.False } elif word == "for" { Sym.For } else { Sym.Ident }
-        105: if word == "import" { Sym.Import } elif word == "if" { Sym.If } elif word == "in" { Sym.In } elif word == "interface" { Sym.Interface } else { Sym.Ident }
-        108: if word == "let" { Sym.Let } else { Sym.Ident }
-        109: if word == "molly" { Sym.Molly } elif word == "match" { Sym.Match } elif word == "module" { Sym.Module } else { Sym.Ident }
-        110: if word == "none" { Sym.None } elif word == "not" { Sym.Not } elif word == "noir" { Sym.Noir } else { Sym.Ident }
-        111: if word == "or" { Sym.Or } else { Sym.Ident }
-        112: if word == "pub" { Sym.Pub } else { Sym.Ident }
-        114: if word == "return" { Sym.Return } elif word == "rex" { Sym.Rex } else { Sym.Ident }
-        115: if word == "struct" { Sym.Struct } elif word == "self" { Sym.Self } elif word == "sisi" { Sym.Sisi } else { Sym.Ident }
-        116: if word == "true" { Sym.True } elif word == "test" { Sym.Test } elif word == "try" { Sym.Try } else { Sym.Ident }
-        117: if word == "use" { Sym.Use } elif word == "unsafe" { Sym.Unsafe } else { Sym.Ident }
-        118: if word == "var" { Sym.Var } elif word == "vampire" { Sym.Vampire } else { Sym.Ident }
-        119: if word == "while" { Sym.While } else { Sym.Ident }
-        121: if word == "yield" { Sym.Yield } else { Sym.Ident }
+// Recibe dónde está en el código y cuánto mide, para no copiarla.
+fn keyword(code: text, at: int, size: int) -> Sym {
+    return match code.byte_at(at) {
+        97: if is(code, at, size, "assert") { Sym.Assert } elif is(code, at, size, "and") { Sym.And } else { Sym.Ident }
+        98: if is(code, at, size, "break") { Sym.Break } else { Sym.Ident }
+        99: if is(code, at, size, "continue") { Sym.Continue } else { Sym.Ident }
+        100: if is(code, at, size, "defer") { Sym.Defer } else { Sym.Ident }
+        101: if is(code, at, size, "elif") { Sym.Elif } elif is(code, at, size, "else") { Sym.Else } elif is(code, at, size, "enum") { Sym.Enum } elif is(code, at, size, "extern") { Sym.Extern } else { Sym.Ident }
+        102: if is(code, at, size, "fn") { Sym.Fn } elif is(code, at, size, "false") { Sym.False } elif is(code, at, size, "for") { Sym.For } else { Sym.Ident }
+        105: if is(code, at, size, "import") { Sym.Import } elif is(code, at, size, "if") { Sym.If } elif is(code, at, size, "in") { Sym.In } elif is(code, at, size, "interface") { Sym.Interface } else { Sym.Ident }
+        108: if is(code, at, size, "let") { Sym.Let } else { Sym.Ident }
+        109: if is(code, at, size, "molly") { Sym.Molly } elif is(code, at, size, "match") { Sym.Match } elif is(code, at, size, "module") { Sym.Module } else { Sym.Ident }
+        110: if is(code, at, size, "none") { Sym.None } elif is(code, at, size, "not") { Sym.Not } elif is(code, at, size, "noir") { Sym.Noir } else { Sym.Ident }
+        111: if is(code, at, size, "or") { Sym.Or } else { Sym.Ident }
+        112: if is(code, at, size, "pub") { Sym.Pub } else { Sym.Ident }
+        114: if is(code, at, size, "return") { Sym.Return } elif is(code, at, size, "rex") { Sym.Rex } else { Sym.Ident }
+        115: if is(code, at, size, "struct") { Sym.Struct } elif is(code, at, size, "self") { Sym.Self } elif is(code, at, size, "sisi") { Sym.Sisi } else { Sym.Ident }
+        116: if is(code, at, size, "true") { Sym.True } elif is(code, at, size, "test") { Sym.Test } elif is(code, at, size, "try") { Sym.Try } else { Sym.Ident }
+        117: if is(code, at, size, "use") { Sym.Use } elif is(code, at, size, "unsafe") { Sym.Unsafe } else { Sym.Ident }
+        118: if is(code, at, size, "var") { Sym.Var } elif is(code, at, size, "vampire") { Sym.Vampire } else { Sym.Ident }
+        119: if is(code, at, size, "while") { Sym.While } else { Sym.Ident }
+        121: if is(code, at, size, "yield") { Sym.Yield } else { Sym.Ident }
         else: Sym.Ident
     }
+}
+
+fn is(code: text, at: int, size: int, word: text) -> bool {
+    if word.byte_count() != size { return false }
+    for i in 1..size { if code.byte_at(at + i) != word.byte_at(i) { return false } }
+    return true
 }
 
 // El signo que empieza con estas letras, o `Eof` si no es ninguno.
@@ -365,7 +372,12 @@ struct Lexer {
     // Avanza por un nombre completo.
     fn name(var self) -> text {
         let start = self.pos
-        var at = start
+        self.skip_name()
+        return self.code.byte_slice(start, self.pos)
+    }
+
+    fn skip_name(var self) {
+        var at = self.pos
         while true {
             let c = self.code.byte_at(at)
             if c < 128 {
@@ -382,7 +394,6 @@ struct Lexer {
             at += size
         }
         self.pos = at
-        return self.code.byte_slice(start, at)
     }
 
     fn digits(var self) {
@@ -499,9 +510,9 @@ struct Lexer {
         let after_dot = self.after_dot
         self.after_dot = false
         if c == 95 or letters.is_letter(c) {
-            let word = self.name()
-            let sym = keyword(word)
-            if sym == Sym.Ident { self.out.push(Token(sym: sym, word: word, span: self.span(start))) } else { self.add(sym, start) }
+            self.skip_name()
+            let sym = keyword(self.code, start, self.pos - start)
+            if sym == Sym.Ident { self.out.push(Token(sym: sym, word: self.code.byte_slice(start, self.pos), span: self.span(start))) } else { self.add(sym, start) }
             return
         }
         if is_digit(c) {

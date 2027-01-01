@@ -234,6 +234,9 @@ pub fn proc_become() {
     become(places(core.note(WORDS).before(zero())), words(), 2)
 }
 
+// Desde ahora no suelta memoria. Es para programas que duran un instante.
+pub fn proc_keep() { core.hurry() }
+
 pub fn proc_flush() { core.flush() }
 
 // Escribe por la salida, sin agregar nada.

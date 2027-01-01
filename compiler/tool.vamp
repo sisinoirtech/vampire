@@ -15,6 +15,7 @@ extern "process.c" {
     fn proc_error(t: text)
     fn proc_say(t: text)
     fn proc_flush()
+    fn proc_keep()
     fn proc_leave(code: int)
     fn proc_where() -> text
     fn proc_number() -> int
@@ -64,6 +65,9 @@ pub fn complain(t: text) { unsafe { proc_error(t) } }
 pub fn say(t: text) { unsafe { proc_say(t) } }
 
 pub fn variable(name: text) -> text { unsafe { return proc_env(name) } }
+
+// Desde ahora no suelta memoria: para los comandos que duran un instante.
+pub fn in_a_hurry() { unsafe { proc_keep() } }
 
 pub fn flush() { unsafe { proc_flush() } }
 

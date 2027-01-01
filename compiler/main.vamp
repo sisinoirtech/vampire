@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import builtins, check, debug, diag, doc, export, format, ide, link, live, load, measure, names, native, others, pack, packages, parser, phones, project, sdl, serve, server, tool, web
+import brief, builtins, check, debug, diag, doc, export, format, ide, link, live, load, measure, names, native, others, pack, packages, parser, phones, project, sdl, serve, server, tool, web
 ---
 
 // La herramienta `vampire`.
@@ -187,6 +187,9 @@ fn prepare(os: text) -> none or Error {
         let made = try compiled("{lib}/{f}", false, os)
         try files.copy(made, "{to}/{f.byte_slice(0, f.byte_count() - 2)}.o")
     }
+    let short = lib + "/objects/.brief"
+    try files.make_folder(short)
+    for f in (try files.list(lib)).filter((f) => f.ends_with(".vamp")) { try files.write("{short}/{f}", brief.brief(try files.read("{lib}/{f}"))) }
     print("Listo: {to}")
 }
 
@@ -544,6 +547,13 @@ fn test_all(file: text) -> none or Error {
     if failed > 0 { tool.leave(1) }
 }
 
+fn count_lines(t: text) -> int {
+    let size = t.byte_count()
+    var n = 0
+    for i in 0..size { if t.byte_at(i) == 10 { n += 1 } }
+    return if size > 0 and t.byte_at(size - 1) != 10 { n + 1 } else { n }
+}
+
 fn look(given_all: list[text]) -> none or Error {
     // El editor deja el texto en otro archivo.
     let (all, other) = tool.option(given_all, "--from", "falta el archivo después de `--from`")
@@ -557,10 +567,12 @@ fn look(given_all: list[text]) -> none or Error {
     let p = try load.load(file, tool.library(), parser.Target(os: tool.HOST, release: false), check.Options(trust: tool.variable("VAMPIRE_CHECK_ALL") == ""), given)
     report(p, json)
     if p.checked.program == none { tool.leave(1) }
-    if json { return }
+    // Se termina aquí: soltar la memoria de a poco tardaría más que revisar.
+    if json { tool.leave(0) }
     var lines = 0
-    for s in p.sources { if not s.name.starts_with(load.LIBRARY) { lines += len(s.code.lines()) } }
+    for s in p.sources { if not s.name.starts_with(load.LIBRARY) { lines += count_lines(s.code) } }
     print("Sin errores: {lines} líneas revisadas en {tool.human(time.now() - start)}.")
+    tool.leave(0)
 }
 
 // ---- Depurar y medir ----
@@ -721,6 +733,7 @@ molly {
 }
 
 fn obey(command: text, rest: list[text]) -> none or Error {
+    if ["check", "run", "build", "test", "ask", "map", "format"].contains(command) { tool.in_a_hurry() }
     match command {
         "run": try run(rest)
         "live": try watch(rest)

@@ -101,7 +101,7 @@ You get a ZIP ready for itch.io or Steam, icon and files included. Android and i
 ## Fast where it counts
 
 - **Your game** becomes native code. Nothing stops to clean up memory in the middle of a fight.
-- **Your mistakes** show up instantly: a thousand lines are checked in a thousandth of a second.
+- **Your mistakes** show up instantly: a hundred thousand lines are checked in little more than a tenth of a second.
 - **You decide** what a program may touch. If the first lines don't say `use files`, it can't open one.
 
 ## Install in a minute

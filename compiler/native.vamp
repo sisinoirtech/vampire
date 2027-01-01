@@ -113,6 +113,9 @@ struct State {
     refs: list[int] = []
     // Tiene un ciclo que puede no terminar nunca.
     loops: bool = false
+    // Las que cambian, y las que solo miran un valor de otro, sin ser sus dueñas.
+    changed: dict[int, bool] = []
+    lent: dict[int, bool] = []
     // Las variables a la vista, al depurar; y si está a medio calcular un valor: ahí
     // una variable puede estar vacía.
     seen: list[int] = []
@@ -1105,7 +1108,11 @@ struct Gen {
         let last = self.s.last
         let raw = self.s.raw
         let into = self.s.into
+        let changed = self.s.changed
+        let lent = self.s.lent
         let from = self.sources[self.p.files[f.file]].name
+        self.s.changed = changed_in(f)
+        self.s.lent = []
         self.s.raw = from.starts_with("<vampire>/native/")
         self.s.func = f
         self.s.last = []
@@ -1127,6 +1134,8 @@ struct Gen {
         self.s.scopes.pop()
         self.inside_of.pop()
         self.s.into = into
+        self.s.changed = changed
+        self.s.lent = lent
         self.s.func = func
         self.s.vars = vars
         self.s.last = last
@@ -1145,6 +1154,7 @@ struct Gen {
         self.s.core = from == self.core
         self.s.f.name = f.name
         self.s.scopes = [Block()]
+        self.s.changed = changed_in(f)
         self.s.vars = [At(); len(f.locals)]
     }
 
@@ -1786,6 +1796,28 @@ struct Gen {
         return false
     }
 
+    // Si un valor no puede cambiar mientras dure la función: es de un parámetro, o de una
+    // variable que mira uno. Entonces se usa donde está, sin copiarlo.
+    fn steady(self, e: typed.Expr) -> bool {
+        if self.s.env >= 0 or changes(e) { return false }
+        let r = root(e)
+        if r < 0 { return false }
+        return self.s.lent.contains(r) or r < self.s.func.params and not (r == 0 and self.s.func.changes_self)
+    }
+
+    // Una variable que solo mira el valor que está en `x`.
+    fn watch_value(var self, id: int, x: int) {
+        let t = self.s.func.locals[id].ty
+        self.s.vars[id] = if self.scalar(t) and not self.changes_itself(t) { At(reg: x) } else { At(base: x) }
+        self.s.lent[id] = true
+        if self.s.noted { self.s.seen.push(id) }
+    }
+
+    fn can_watch(var self, id: int) -> bool {
+        let t = self.s.func.locals[id].ty
+        return not self.plain(t) and not self.s.changed.contains(id) and not (self.scalar(t) and self.changes_itself(t))
+    }
+
     // Le da a una variable un valor que pasa a ser suyo.
     fn declare(var self, id: int, v: int) {
         let t = self.s.func.locals[id].ty
@@ -1800,6 +1832,10 @@ struct Gen {
         match s {
             Let(id, value): {
                 let t = self.s.func.locals[id].ty
+                if self.steady(value) and self.can_watch(id) {
+                    self.watch_value(id, self.load(t, self.read(value).0))
+                    return
+                }
                 let at = self.variable(id)
                 // Mientras se calcula, todavía no tiene nada.
                 if self.s.noted { self.s.seen.pop() }
@@ -2041,6 +2077,7 @@ struct Gen {
                     self.retain(t, v)
                     self.declare(item, v)
                 } else { self.s.vars[item] = if self.scalar(t) and not self.changes_itself(t) { At(reg: self.load(t, self.near(at))) } else { At(base: self.address(at)) } }
+                if not stepping and not self.s.changed.contains(item) { self.s.lent[item] = true }
             }
             Array(t, n): {
                 self.go_if(self.load(int_, k), machine.GE, self.number(n), out)
@@ -2184,6 +2221,17 @@ struct Gen {
                 self.here(other)
             }
             Let(id, e): {
+                if e.ty.inside_opt() != none and self.steady(e) and self.can_watch(id) {
+                    let v = self.load(e.ty, self.read(e).0)
+                    self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), other)
+                    self.open(again, out)
+                    self.watch_value(id, self.load(self.s.func.locals[id].ty, At(base: v, off: 8)))
+                    self.block(then, -1, -1)
+                    self.close()
+                    self.go(end)
+                    self.here(other)
+                    return
+                }
                 let v = self.expr(e)
                 self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), other)
                 self.open(again, out)
@@ -2282,7 +2330,10 @@ struct Gen {
         let guarded = arms.any((a) => a.guard != none)
         let t = value.ty
         var v = -1
+        // Si lo que tiene adentro se puede mirar sin copiarlo.
+        var still = self.s.env < 0
         if not guarded and self.s.env < 0 and is_place(value) and not changes(value) {
+            still = self.steady(value)
             // Solo se mira antes de entrar a un caso, así que no hace falta una copia.
             v = self.load(t, self.read(value).0)
         } else {
@@ -2312,7 +2363,7 @@ struct Gen {
             }
             self.here(yes)
             self.open()
-            self.bind(v, t, arm)
+            self.bind(v, t, arm, still)
             if let g = arm.guard {
                 let no = self.label()
                 self.branch(g, false, no)
@@ -2336,7 +2387,7 @@ struct Gen {
     fn choose(var self, a: int, b: int, final: bool, yes: int, next: int) { if final { self.go_if(a, machine.NE, b, next) } else { self.go_if(a, machine.EQ, b, yes) } }
 
     // Guarda en variables los datos del caso, los que se usan.
-    fn bind(var self, v: int, t: typed.Ty, arm: typed.Arm) {
+    fn bind(var self, v: int, t: typed.Ty, arm: typed.Arm, still: bool) {
         if len(arm.patterns) != 1 { return }
         match arm.patterns[0] {
             Case(c, locals): {
@@ -2350,6 +2401,10 @@ struct Gen {
                     let at = At(base: v, off: self.offset(types, j, 8))
                     let of = self.s.func.locals[id].ty
                     let x = self.load(of, if is_boxed(types[j]) { self.peek(at) } else { at })
+                    if still and self.can_watch(id) {
+                        self.watch_value(id, x)
+                        continue
+                    }
                     self.retain(of, x)
                     self.declare(id, x)
                 }
@@ -3866,6 +3921,13 @@ fn root(e: typed.Expr) -> int {
         Index(r, i): root(r)
         else: -1
     }
+}
+
+// Las variables de una función que cambian después de tener su valor.
+fn changed_in(f: typed.Func) -> dict[int, bool] {
+    var u = uses.Uses()
+    u.block(f.body)
+    return u.changed
 }
 
 // Si `e` es una variable o una parte de ella.
