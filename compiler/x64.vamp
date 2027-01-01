@@ -59,6 +59,20 @@ pub struct Frame {
     saved: int
 }
 
+// Algo que pasa pocas veces y se escribe aparte, al final de la función.
+struct Rare {
+    // Los saltos que llegan ahí, y dónde sigue.
+    from: list[int]
+    back: int
+    helper: int
+    a: int
+    d: int
+    n: int
+    at: int
+    // Registros que hay que dejar como estaban.
+    keep: int
+}
+
 pub struct Assembler {
     frames: list[Frame] = []
     code: list[byte] = []
@@ -68,6 +82,9 @@ pub struct Assembler {
     // Las que avisan: no cabe, dividir por cero, posición que no existe en una
     // lista o en un `array`.
     traps: list[int] = [0, 0, 0, 0]
+    // Las que hacen la parte rara de `Own`, `Push` y `Drop`: copiar una lista,
+    // agrandarla, soltar un texto y soltar cualquier otra cosa.
+    helpers: list[int] = [0, 0, 0, 0]
     // ---- La función que se está escribiendo ----
     f: machine.Func = machine.Func()
     where: list[int] = []
@@ -76,6 +93,7 @@ pub struct Assembler {
     jumps: list[Fix] = []
     labels: list[int] = []
     stops: list[Trap] = []
+    rare: list[Rare] = []
     base: int = 0
 
     fn byte(var self, b: int) { self.code.push(byte(b & 255)) }
@@ -112,6 +130,20 @@ pub struct Assembler {
     }
 
     fn memory(var self, pre: int, wide: bool, op: int, reg: int, base: int, index: int, scale: int, off: int, bytes: bool) {
+        if base < 0 {
+            // Una dirección fija.
+            self.head(pre, wide, op, reg & 15, if index < 0 { 0 } else { index }, 0, bytes)
+            self.byte((reg & 7) * 8 + 4)
+            let shift = match scale {
+                1: 0
+                2: 64
+                4: 128
+                else: 192
+            }
+            self.byte(shift + (if index < 0 { 4 } else { index & 7 }) * 8 + 5)
+            self.word(off)
+            return
+        }
         self.head(pre, wide, op, reg & 15, if index < 0 { 0 } else { index }, base, bytes)
         let small = off >= -128 and off < 128
         let mode = if off == 0 and base & 7 != 5 { 0 } elif small { 64 } else { 128 }
@@ -236,6 +268,7 @@ pub struct Assembler {
         self.jumps = []
         self.labels = [0; f.labels]
         self.stops = []
+        self.rare = []
         // La memoria: valores para otras funciones, los lugares, y las variables
         // que no tienen registro.
         var out = 0
@@ -276,8 +309,48 @@ pub struct Assembler {
             self.number(7, s.place)
             self.call(self.traps[s.kind])
         }
+        for r in self.rare { self.write_rare(r) }
         let kept = len(plan.kept) * 8
         self.frames.push(Frame(at: self.starts[id], end: len(self.code), size: if f.foreign { kept } else { frame + kept }, saved: if f.foreign { frame } else { -1 }))
+    }
+
+    fn push_register(var self, r: int) {
+        if r > 7 { self.byte(0x41) }
+        self.byte(0x50 + (r & 7))
+    }
+
+    fn write_rare(var self, r: Rare) {
+        for f in r.from { self.patch(f, len(self.code) - f - 4) }
+        // Solo se guarda lo que está en uso y la otra función puede cambiar.
+        var ints: list[int] = []
+        var floats: list[int] = []
+        for i in 0..32 { if r.keep >> i & 1 == 1 { if i < 16 { ints.push(i) } else { floats.push(i) } } }
+        for i in ints { self.push_register(i) }
+        if len(floats) > 0 { self.with_number(5, RSP, len(floats) * 8) }
+        for k, i in floats { self.write(k * 8, i) }
+        self.move(7, r.a)
+        if r.helper == 0 or r.helper == 1 {
+            self.number(6, r.n)
+            self.number(8, r.at)
+        } elif r.helper >= 2 { self.number(6, r.at) }
+        self.call(if r.helper < 0 { r.n } else { self.helpers[r.helper] })
+        for k, i in floats { self.read(i, k * 8) }
+        if len(floats) > 0 { self.with_number(0, RSP, len(floats) * 8) }
+        for i in ints.reversed() {
+            if i > 7 { self.byte(0x41) }
+            self.byte(0x58 + (i & 7))
+        }
+        if r.d >= 0 { self.done(r.d, RAX) }
+        self.byte(0xE9)
+        self.word(r.back - len(self.code) - 4)
+    }
+
+    // Un salto a la parte rara, que se completa al escribirla.
+    fn far(var self, cc: int) -> int {
+        self.byte(0x0F)
+        self.byte(0x80 + cc)
+        self.word(0)
+        return len(self.code) - 4
     }
 
     // Lleva los parámetros desde donde los dejó quien llama.
@@ -438,10 +511,17 @@ pub struct Assembler {
                 let cc = self.compare_floats(i)
                 if i.cc == machine.EQ {
                     // Con `nan` no son iguales: se saltea el salto.
-                    self.byte(0x7A)
-                    self.byte(6)
-                } elif i.cc == machine.NE { self.jump(10, i.n) }
-                self.jump(cc, i.n)
+                    if i.at == 1 { self.jump(10, i.n) } else {
+                        self.byte(0x7A)
+                        self.byte(6)
+                    }
+                } elif i.cc == machine.NE {
+                    if i.at == 1 {
+                        self.byte(0x7A)
+                        self.byte(6)
+                    } else { self.jump(10, i.n) }
+                }
+                self.jump(if i.at == 1 { cc ^ 1 } else { cc }, i.n)
             }
             Label: self.labels[i.n] = len(self.code)
             Jump: self.jump(-1, i.n)
@@ -561,6 +641,49 @@ pub struct Assembler {
                 self.word(0)
                 self.done(i.d, r)
             }
+            Own: {
+                let a = self.use_(i.a, RAX)
+                // cmp qword [a], 1
+                self.memory(0, true, 0x83, 7, a, -1, 1, 0, false)
+                self.byte(1)
+                let from = self.far(5)
+                self.done(i.d, a)
+                self.rare.push(Rare(from: [from], back: len(self.code), helper: 0, a: a, d: i.d, n: i.n, at: i.at, keep: plan.keep[at]))
+            }
+            Push: {
+                let a = self.use_(i.a, RAX)
+                self.memory(0, true, 0x83, 7, a, -1, 1, 0, false)
+                self.byte(1)
+                let first = self.far(5)
+                self.memory(0, true, 0x8B, RCX, a, -1, 1, 8, false)
+                self.memory(0, true, 0x3B, RCX, a, -1, 1, 16, false)
+                let second = self.far(13)
+                // inc qword [a + 8]
+                self.memory(0, true, 0xFF, 0, a, -1, 1, 8, false)
+                self.done(i.d, a)
+                self.rare.push(Rare(from: [first, second], back: len(self.code), helper: 1, a: a, d: i.d, n: i.n, at: i.at, keep: plan.keep[at]))
+            }
+            Drop: {
+                let a = self.use_(i.a, RAX)
+                var skips: list[int] = []
+                if i.cc == 1 {
+                    self.regs(0, true, 0x85, a, a)
+                    self.byte(0x74)
+                    skips.push(len(self.code))
+                    self.byte(0)
+                }
+                self.memory(0, true, 0x8B, RCX, a, -1, 1, 0, false)
+                self.with_number(7, RCX, 1)
+                let from = self.far(4)
+                // Los fijos tienen -1 usos y no se tocan.
+                self.byte(0x7C)
+                skips.push(len(self.code))
+                self.byte(0)
+                // dec qword [a]
+                self.memory(0, true, 0xFF, 1, a, -1, 1, 0, false)
+                for s in skips { self.code[s] = byte(len(self.code) - s - 1) }
+                self.rare.push(Rare(from: [from], back: len(self.code), helper: 2 + i.n, a: a, d: -1, n: 0, at: i.at, keep: plan.keep[at]))
+            }
             Stack: {
                 let r = self.target(i.d, RAX)
                 self.move(r, RSP)
@@ -600,6 +723,16 @@ pub struct Assembler {
             }
             FloatAdd: self.float_math(0x0F58, i, true)
             FloatSub: self.float_math(0x0F5C, i, false)
+            FloatMin: self.float_math(0x0F5D, i, false)
+            FloatMax: self.float_math(0x0F5F, i, false)
+            Alarm, Gone: {}
+            Once: {
+                let (base, off) = self.base_of(i.a, 0)
+                self.memory(0, true, 0x83, 7, base, -1, 1, off, false)
+                self.byte(2)
+                let from = self.far(5)
+                self.rare.push(Rare(from: [from], back: len(self.code), helper: -1, a: 7, d: -1, n: i.n, at: 0, keep: plan.keep[at]))
+            }
             FloatMul: self.float_math(0x0F59, i, true)
             FloatDiv: self.float_math(0x0F5E, i, false)
             FloatNeg: {
@@ -649,6 +782,7 @@ pub struct Assembler {
     fn base_of(var self, a: int, n: int) -> (int, int) {
         if a < 0 { return (RSP, n + self.base) }
         if self.where[a] == SLOT { return (RSP, self.value[a] + n + self.base) }
+        if self.where[a] == CONSTANT and self.value[a] >= 0 and self.value[a] + n < 0x7FFFFFFF { return (-1, self.value[a] + n) }
         return (self.use_(a, RAX), n)
     }
 
@@ -847,6 +981,8 @@ struct Plan {
     value: list[int]
     // Las instrucciones que sirven para algo.
     alive: list[bool]
+    // En las instrucciones con una parte rara, qué registros están en uso.
+    keep: list[int] = []
     // Registros que hay que dejar como estaban.
     kept: list[int] = []
     floats: list[int] = []
@@ -857,7 +993,7 @@ struct Plan {
 fn is_pure(i: machine.Ins) -> bool {
     return match i.op {
         Int, Float, Move, And, Or, Xor, Shl, Shr, Ushr, Not, Set, FloatSet, Load, Address, Func, Here, Stack: true
-        FloatAdd, FloatSub, FloatMul, FloatDiv, FloatNeg, Sqrt, Floor, ToFloat, ToInt, Double, Single, Bits, FromBits: true
+        FloatMin, FloatMax, FloatAdd, FloatSub, FloatMul, FloatDiv, FloatNeg, Sqrt, Floor, ToFloat, ToInt, Double, Single, Bits, FromBits: true
         Add, Sub, Mul, Neg: i.at == 0
         else: false
     }
@@ -882,7 +1018,7 @@ fn plan(f: machine.Func) -> Plan {
         if i.c >= 0 { uses[i.c] += 1 }
     }
     for a in f.args { for v in a { uses[v] += 1 } }
-    var p = Plan(where: [NOWHERE; count], value: [0; count], alive: [true; n], frame: f.frame)
+    var p = Plan(where: [NOWHERE; count], value: [0; count], alive: [true; n], keep: [0; n], frame: f.frame)
     // Lo que no se usa no se calcula.
     for k in n - 1..=0 step -1 {
         let i = f.code[k]
@@ -899,9 +1035,23 @@ fn plan(f: machine.Func) -> Plan {
     var last = [-1; count]
     var labels = [-1; f.labels]
     var loops: list[(int, int)] = []
+    // Las llamadas de las partes que avisan de un error no molestan a lo demás, porque
+    // no se vuelve de ellas: solo cuentan para lo que se usa ahí mismo después.
     var calls = [0; n + 2]
+    var all_calls = [0; n + 2]
+    var alarm = 0
+    var after = [false; count]
     for k, i in f.code {
-        calls[k + 1] = calls[k] + if p.alive[k] and is_call(i.op) { 1 } else { 0 }
+        if i.op == machine.Op.Alarm { alarm = 1 }
+        if i.op == machine.Op.Gone { alarm = 0 }
+        let is_one = p.alive[k] and is_call(i.op)
+        if alarm == 2 and p.alive[k] {
+            for v in [i.d, i.a, i.b, i.c] { if v >= 0 { after[v] = true } }
+            if is_one { for v in args_of(f, i) { after[v] = true } }
+        }
+        if alarm == 1 and is_one { alarm = 2 }
+        calls[k + 1] = calls[k] + if is_one and alarm == 0 { 1 } else { 0 }
+        all_calls[k + 1] = all_calls[k] + if is_one { 1 } else { 0 }
         match i.op {
             Label: labels[i.n] = k
             Jump, If, FloatIf: if labels[i.n] >= 0 { loops.push((labels[i.n], k)) }
@@ -969,12 +1119,14 @@ fn plan(f: machine.Func) -> Plan {
     var owner = [-1; 32]
     var used = [false; 32]
     for k in 0..=n {
-        if len(starting[k]) == 0 { continue }
         let now = k - 1
+        let rare = now >= 0 and now < n and is_rare(f.code[now].op)
+        if len(starting[k]) == 0 and not rare { continue }
         for r in 0..32 { if owner[r] >= 0 and last[owner[r]] <= now { owner[r] = -1 } }
+        if rare { for r in FREE + [16, 17, 18, 19, 20, 21, 22, 23] { if owner[r] >= 0 { p.keep[now] = p.keep[now] | 1 << r } } }
         for v in starting[k] {
             let float = f.floats[v]
-            let crosses = last[v] > now and calls[last[v]] - calls[now + 1] > 0
+            let crosses = last[v] > now and if after[v] { all_calls[last[v]] - all_calls[now + 1] > 0 } else { calls[last[v]] - calls[now + 1] > 0 }
             var got = -1
             // Mejor el registro del que se copia: así no hay que copiar.
             if now >= 0 and not crosses {
@@ -1034,6 +1186,20 @@ fn plan(f: machine.Func) -> Plan {
     // Una función de C puede cambiar cualquiera de estos.
     for r in FLOAT_KEPT { if used[r + 16] or f.foreign { p.floats.push(r + 16) } }
     return p
+}
+
+fn args_of(f: machine.Func, i: machine.Ins) -> list[int] {
+    return match i.op {
+        Call, CallAt, CallC, System, Spawn: f.args[i.at]
+        else: []
+    }
+}
+
+fn is_rare(op: machine.Op) -> bool {
+    return match op {
+        Own, Push, Drop, Once: true
+        else: false
+    }
 }
 
 fn worth(weight: int, size: int) -> int { return weight * 1024 / (size + 8) }

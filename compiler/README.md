@@ -12,6 +12,7 @@ Hace lo mismo que `src`, con las mismas partes:
 | `check.vamp` y `load.vamp` | Unen todo: leen los archivos y las bibliotecas, y los revisan |
 | `codegen.vamp` | Escribe el programa en C; `ctypes.vamp` y `uses.vamp` lo ayudan |
 | `native.vamp` | Traduce el programa a instrucciones de una máquina sencilla, `machine.vamp` |
+| `promote.vamp` | Lleva los valores chicos a los registros y saca copias que sobran |
 | `x64.vamp` | Reparte los registros y escribe el código del procesador |
 | `link.vamp` | Une al programa las partes en C que usa, ya compiladas |
 | `elf.vamp` | Arma el programa para Linux |

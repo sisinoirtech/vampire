@@ -32,7 +32,7 @@ pub enum Op {
     FloatSet
     Label
     Jump
-    // Salta a `n` si se cumple `a cc b`
+    // Salta a `n` si se cumple `a cc b`; `FloatIf` con `at` en 1, si no se cumple
     If
     FloatIf
     // d = lo que hay en `a + c * w + n`; sin `a`, en los lugares de la función
@@ -55,6 +55,14 @@ pub enum Op {
     System
     // Como `System`, para crear un hilo: el nuevo saca de su pila qué hacer.
     Spawn
+    // d = la lista `a`, copiada antes si alguien más la usa. `n` es lo que ocupa cada
+    // valor y `at` cómo es.
+    Own
+    // d = la lista `a` con un lugar más, por llenar
+    Push
+    // Quita un uso a `a`. Si era el último, lo suelta; `n` dice cómo: 0 un texto, 1
+    // lo que describe `at`. Con `cc` en 1 puede no haber nada.
+    Drop
     // d = dónde está lo propio de este hilo
     Here
     // d = hasta dónde llega la pila
@@ -67,6 +75,13 @@ pub enum Op {
     Bounds
     // d = dónde está la función `n`
     Func
+    // Si `a` no tiene un 2, llama a la función `n`, que lo calcula y lo pone
+    Once
+    // Desde aquí hasta `Gone` es para avisar de un error: no se vuelve
+    Alarm
+    Gone
+    FloatMin
+    FloatMax
     FloatAdd
     FloatSub
     FloatMul

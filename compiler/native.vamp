@@ -62,6 +62,14 @@ struct Lent {
     owned: list[Held]
 }
 
+// Una función escrita dentro de otra: dónde deja lo que entrega y por dónde sigue.
+struct Into {
+    on: bool = false
+    to: At = At()
+    end: int = 0
+    scope: int = 0
+}
+
 // Un trozo de función que se escribe después.
 struct Part {
     label: int
@@ -78,6 +86,7 @@ struct State {
     last: dict[int, int] = []
     // Hasta dónde están ocupados sus lugares.
     top: int = 0
+    into: Into = Into()
     // Dónde dejar lo que entrega, si es compuesto.
     out: int = -1
     // Trabaja directo con la memoria: sus cuentas no avisan. Las de `core`
@@ -197,10 +206,11 @@ struct Gen {
     wraps: dict[int, int] = []
     saved: dict[typed.Ty, bool] = []
     counters: dict[(typed.Ty, bool), int] = []
+    starters: dict[int, int] = []
     // Las funciones tan chicas que se escriben donde se las llama, y cuántas van una
     // dentro de otra.
     small: dict[(int, list[typed.Ty]), list[typed.Func]] = []
-    inside_of: int = 0
+    inside_of: list[int] = []
     copies: dict[(int, list[typed.Ty]), int] = []
     queue: list[Copy] = []
     funcs: int = 0
@@ -234,6 +244,7 @@ struct Gen {
         if self.live { self.name_funcs() }
         if not self.mem.open { self.data = [0; CELLS * 8] }
         self.a.traps = [self.core_id("fail_big"), self.core_id("fail_zero"), self.core_id("fail_index"), self.core_id("fail_array")]
+        self.a.helpers = [self.core_id("own_list"), self.core_id("push"), self.core_id("free_text"), self.core_id("free")]
         let start = self.start(tests)
         while let c = self.queue.pop() {
             let f = self.function(c.func)
@@ -427,7 +438,7 @@ struct Gen {
             uses[id] = refs
             for i in f.code {
                 match i.op {
-                    Call, Func: uses[id].push(i.n)
+                    Call, Func, Once: uses[id].push(i.n)
                     else: {}
                 }
             }
@@ -892,17 +903,8 @@ struct Gen {
             self.count_uses(t, v, false)
             return
         }
-        let skip = self.label()
-        let more = self.label()
-        if is_boxed(t) { self.go_if(v, machine.EQ, self.number(0), skip) }
-        let n = self.get(v, 0)
-        self.go_if(n, machine.NE, self.number(1), more)
-        if t == typed.Ty.Text { self.core_call("free_text", [v]) } else { self.core_call("free", [v, self.number(self.desc(t))]) }
-        self.go(skip)
-        self.here(more)
-        self.go_if(n, machine.LT, self.number(1), skip)
-        self.set(v, 0, self.math(machine.Op.Sub, n, self.number(1)))
-        self.here(skip)
+        let text_ = t == typed.Ty.Text
+        self.put(machine.Ins(op: machine.Op.Drop, a: v, n: if text_ { 0 } else { 1 }, at: if text_ { 0 } else { self.desc(t) }, cc: if is_boxed(t) { 1 } else { 0 }))
     }
 
     // Anota o quita un uso de todo lo que hay en un valor compuesto. Si es poco, se
@@ -1031,37 +1033,47 @@ struct Gen {
     // La función, si es una sola cuenta corta: no conviene ir hasta ella y volver.
     fn short(var self, i: int, types: list[typed.Ty]) -> typed.Func? {
         // Lo que está en un ciclo largo no se podría cambiar mientras corre.
-        if self.inside_of >= 4 or self.s.loops { return none }
+        if len(self.inside_of) >= 5 or self.s.loops or self.inside_of.contains(i) { return none }
         if let known = self.small[(i, types)] { return known.first() }
         var out: list[typed.Func] = []
-        if self.p.funcs[i].external == none and self.p.files[self.p.funcs[i].file] != self.core and not self.p.funcs[i].changes_self {
+        if self.p.funcs[i].external == none and self.p.files[self.p.funcs[i].file] != self.core {
             let f = self.function(i)
-            if f.yields == none and len(f.body) == 1 and len(f.locals) == f.params {
-                match f.body[0] {
-                    Return(e): if let e = e { if weigh(e) <= 40 { out = [f.with(types)] } }
-                    else: {}
-                }
-            }
+            if f.yields == none and f.ret.inside_result() == none and (f.ret == typed.Ty.Unit or always_returns(f.body)) and weigh_body(f.body, i) <= 60 { out = [f.with(types)] }
         }
         self.small[(i, types)] = out
         return out.first()
     }
 
     // Escribe aquí lo que hace una función corta, con sus parámetros ya calculados.
-    fn write_here(var self, f: typed.Func, args: list[int], to: At) {
+    // `own` es dónde está el valor que cambia, si cambia el suyo.
+    fn write_here(var self, i: int, f: typed.Func, args: list[int], own: At?, to: At) {
         let func = self.s.func
         let vars = self.s.vars
         let last = self.s.last
         let raw = self.s.raw
+        let into = self.s.into
         let from = self.sources[self.p.files[f.file]].name
         self.s.raw = from.starts_with("<vampire>/native/")
         self.s.func = f
         self.s.last = []
-        self.s.vars = []
-        for i, v in args { self.s.vars.push(if self.scalar(f.locals[i].ty) { At(reg: v) } else { At(base: v) }) }
-        self.inside_of += 1
-        self.into(returned(f), to)
-        self.inside_of -= 1
+        self.s.vars = [At(); len(f.locals)]
+        var first = 0
+        if let at = own {
+            self.s.vars[0] = if at.index >= 0 { At(base: self.address(at)) } else { at }
+            first = 1
+        }
+        for k, v in args { self.s.vars[first + k] = if self.scalar(f.locals[first + k].ty) { At(reg: v) } else { At(base: v) } }
+        self.inside_of.push(i)
+        self.open()
+        // Si solo sale por el final, no hace falta saltar.
+        let simple = returns(f.body) == 1 and always_returns([f.body[len(f.body) - 1]]) and returns([f.body[len(f.body) - 1]]) == 1 and not is_if(f.body[len(f.body) - 1])
+        let end = if simple { -1 } else { self.label() }
+        self.s.into = Into(on: true, to: to, end: end, scope: len(self.s.scopes) - 1)
+        self.block(f.body, -1, -1)
+        if not simple { self.here(end) }
+        self.s.scopes.pop()
+        self.inside_of.pop()
+        self.s.into = into
         self.s.func = func
         self.s.vars = vars
         self.s.last = last
@@ -1452,11 +1464,29 @@ struct Gen {
         }
         // Con tareas, cada hilo tiene las suyas.
         let base = if self.tasks { self.here_at(at) } else { self.number(at) }
-        let ready = self.label()
-        let state = self.get(base, 0)
-        self.go_if(state, machine.EQ, self.number(2), ready)
+        let made = self.func_id(func, [])
+        self.s.refs.push(made)
+        self.put(machine.Ins(op: machine.Op.Once, a: base, n: self.first_time(i, t, func)))
+        return At(base: base, off: 8)
+    }
+
+    fn here_at(var self, off: int) -> int {
+        let d = self.fresh(false)
+        self.put(machine.Ins(op: machine.Op.Here, d: d))
+        return self.plus(d, off)
+    }
+
+    // La función que calcula una constante la primera vez que se usa.
+    fn first_time(var self, i: int, t: typed.Ty, func: int) -> int {
+        if let id = self.starters[i] { return id }
+        let saved = self.s
+        let id = self.new_func("constante", if self.live { "@{self.owners[func]}{self.type_key(t)}" } else { "" })
+        self.starters[i] = id
+        self.enter(typed.Func(name: "constante"), id)
+        let at = self.consts[i] ?? 0
+        let base = if self.tasks { self.here_at(at) } else { self.number(at) }
         let first = self.label()
-        self.go_if(state, machine.EQ, self.number(0), first)
+        self.go_if(self.get(base, 0), machine.EQ, self.number(0), first)
         let f = self.p.funcs[func]
         self.core_call("fail", [self.number(self.place(returned(self.function(func)).span)), self.number(self.static_text("`{f.name}` se calcula a partir de sí misma"))])
         self.here(first)
@@ -1467,14 +1497,10 @@ struct Gen {
         let v = self.call(made, -1, [], t, to)
         if self.scalar(t) { self.store(t, to, v) }
         self.set(base, 0, self.number(2))
-        self.here(ready)
-        return At(base: base, off: 8)
-    }
-
-    fn here_at(var self, off: int) -> int {
-        let d = self.fresh(false)
-        self.put(machine.Ins(op: machine.Op.Here, d: d))
-        return self.plus(d, off)
+        self.put(machine.Ins(op: machine.Op.Ret))
+        self.write_func(id)
+        self.s = saved
+        return id
     }
 
     // Calcula al compilar lo que ya se puede saber, como `60 * 60 * 24`.
@@ -1562,12 +1588,13 @@ struct Gen {
 
     fn giving(var self, e: typed.Expr) {
         self.s.last = []
-        if self.s.env >= 0 or self.s.scopes.any((b) => b.owned.any((c) => is_defer(c))) { return }
+        let from = if self.s.into.on { self.s.into.scope } else { 0 }
+        if self.s.env >= 0 or self.s.scopes.skip(from).any((b) => b.owned.any((c) => is_defer(c))) { return }
         var u = uses.Uses()
         u.expr(e, false)
         for id, n in u.times {
             if n != 1 { continue }
-            let block = self.owner_of(id, 0, len(self.s.scopes) - 1)
+            let block = self.owner_of(id, from, len(self.s.scopes) - 1)
             if block >= 0 { self.s.last[id] = block }
         }
     }
@@ -1632,7 +1659,7 @@ struct Gen {
                 var v = -1
                 if let f = self.short(func, types) {
                     let to = if self.scalar(place.ty) { At(reg: self.fresh_for(place.ty)) } else { At(off: self.slot(self.shape(place.ty).size)) }
-                    self.write_here(f, all, to)
+                    self.write_here(func, f, all, none, to)
                     v = self.load(place.ty, to)
                 } else { v = self.call(self.func_id(func, types), -1, all, place.ty, none) }
                 self.release_at(at, place.ty)
@@ -1663,8 +1690,11 @@ struct Gen {
             Continue(level): self.jump(true, level)
             Assert(e, span): self.assert_(e, span)
             Expr(e): {
+                let stops = is_panic(e)
+                if stops { self.put(machine.Ins(op: machine.Op.Alarm)) }
                 let v = self.expr(e)
                 self.release(e.ty, v)
+                if stops { self.put(machine.Ins(op: machine.Op.Gone)) }
             }
         }
     }
@@ -1896,6 +1926,26 @@ struct Gen {
 
     fn returning(var self, value: typed.Expr?) {
         let ret = self.s.func.ret
+        let here = self.s.into
+        if here.on {
+            // Es una función escrita dentro de otra: se sigue después de ella.
+            if let e = value {
+                self.giving(e)
+                let scopes = self.s.scopes
+                if ret == typed.Ty.Unit { let v = self.expr(e) } else {
+                    self.s.into = Into()
+                    self.into(e, here.to)
+                    self.s.into = here
+                }
+                self.leave(here.scope)
+                self.s.last = []
+                self.s.scopes = scopes
+            } else { self.leave(here.scope) }
+            // Si no se salta, lo que sigue es el final: ya no queda nada por soltar.
+            if here.end < 0 { for i in here.scope..len(self.s.scopes) { self.s.scopes[i].owned = [] } }
+            if here.end >= 0 { self.go(here.end) }
+            return
+        }
         if self.s.env >= 0 {
             self.leave(0)
             self.set(self.s.env, 32, self.number(-1))
@@ -2216,13 +2266,10 @@ struct Gen {
             List(of): {
                 var l = self.load(t, at)
                 if own {
-                    let mine = self.label()
-                    l = self.own_copy(t, l)
-                    self.go_if(self.get(l, 0), machine.EQ, self.number(1), mine)
-                    let new = self.ask("own_list", [l, self.number(self.stride(of)), self.number(self.desc(of))])
-                    self.put(machine.Ins(op: machine.Op.Move, d: l, a: new))
-                    self.store(t, at, l)
-                    self.here(mine)
+                    let mine = if at.reg >= 0 { at.reg } else { self.fresh(false) }
+                    self.put(machine.Ins(op: machine.Op.Own, d: mine, a: l, n: self.stride(of), at: self.desc(of)))
+                    l = mine
+                    if at.reg < 0 { self.store(t, at, l) }
                 }
                 if not self.s.core { self.put(machine.Ins(op: machine.Op.Bounds, a: i, b: self.get(l, 8), n: 2, at: self.place(span))) }
                 return (self.near(At(base: l, off: 24, index: i, scale: self.stride(of))), of)
@@ -2303,7 +2350,7 @@ struct Gen {
             }
             Call(i, types, args): {
                 let lent = self.lend(args, -1)
-                if let f = self.short(i, types) { self.write_here(f, lent.v, to) } else { let v = self.call(self.func_id(i, types), -1, lent.v, e.ty, to) }
+                if let f = self.short(i, types) { self.write_here(i, f, lent.v, none, to) } else { let v = self.call(self.func_id(i, types), -1, lent.v, e.ty, to) }
                 self.release_all(lent.owned)
             }
             Local(id): {
@@ -2456,9 +2503,9 @@ struct Gen {
                 let lent = self.lend(args, -1)
                 if let f = self.short(i, types) {
                     let to = At(reg: self.fresh_for(e.ty))
-                    self.write_here(f, lent.v, to)
+                    self.write_here(i, f, lent.v, none, to)
                     self.release_all(lent.owned)
-                    return to.reg
+                    return if e.ty == typed.Ty.Unit { self.number(0) } else { to.reg }
                 }
                 let r = self.call(self.func_id(i, types), -1, lent.v, e.ty, none)
                 self.release_all(lent.owned)
@@ -2468,7 +2515,12 @@ struct Gen {
                 let steps = self.indices(place)
                 let lent = self.lend(args, place.id)
                 let at = self.path(place, place.steps, steps)
-                let r = self.call(self.func_id(i, types), -1, [self.address(at)] + lent.v, e.ty, none)
+                var r = -1
+                if let f = self.short(i, types) {
+                    let to = if self.scalar(e.ty) { At(reg: self.fresh_for(e.ty)) } else { At(off: self.slot(self.shape(e.ty).size)) }
+                    self.write_here(i, f, lent.v, at, to)
+                    r = if e.ty == typed.Ty.Unit { self.number(0) } else { self.load(e.ty, to) }
+                } else { r = self.call(self.func_id(i, types), -1, [self.address(at)] + lent.v, e.ty, none) }
                 self.release_all(lent.owned)
                 return r
             }
@@ -2687,7 +2739,8 @@ struct Gen {
         let info = self.number(self.desc(of))
         match name {
             "push": {
-                let l = self.ask("push", [now, self.number(stride), info])
+                let l = self.fresh(false)
+                self.put(machine.Ins(op: machine.Op.Push, d: l, a: now, n: stride, at: self.desc(of)))
                 self.store(place.ty, at, l)
                 let last = self.math(machine.Op.Sub, self.get(l, 8), self.number(1))
                 self.store(of, self.near(At(base: l, off: 24, index: last, scale: stride)), v[0])
@@ -2744,11 +2797,11 @@ struct Gen {
             self.go(end)
             self.here(other)
             if l.ty.inside_result() != none { self.release(typed.Ty.Error, self.get(v, 8)) }
-            let stops = match r.kind {
-                Builtin(name, args): name == "panic"
-                else: false
-            }
-            if stops { let x = self.expr(r) } else { self.into(r, to) }
+            if is_panic(r) {
+                self.put(machine.Ins(op: machine.Op.Alarm))
+                let x = self.expr(r)
+                self.put(machine.Ins(op: machine.Op.Gone))
+            } else { self.into(r, to) }
             self.here(end)
             return self.load(e.ty, to)
         }
@@ -3162,7 +3215,11 @@ struct Gen {
             self.put(machine.Ins(op: machine.Op.Neg, d: d, a: v[0], at: if self.s.raw { 0 } else { self.place(e.span) }))
         } else {
             let cc = if name == "max" { machine.GT } else { machine.LT }
-            if float { self.put(machine.Ins(op: machine.Op.FloatIf, a: v[0], b: v[1], cc: cc, n: out, w: width(e.ty))) } else { self.go_if(v[0], cc, v[1], out) }
+            if float {
+                self.put(machine.Ins(op: if name == "max" { machine.Op.FloatMax } else { machine.Op.FloatMin }, d: d, a: v[0], b: v[1], w: width(e.ty)))
+                return d
+            }
+            self.go_if(v[0], cc, v[1], out)
             self.put(machine.Ins(op: machine.Op.Move, d: d, a: v[1]))
         }
         self.here(out)
@@ -3403,6 +3460,73 @@ fn is_boxed(t: typed.Ty) -> bool {
     }
 }
 
+fn is_if(s: typed.Stmt) -> bool {
+    return match s {
+        If(c, a, b): true
+        else: false
+    }
+}
+
+// Cuántos `return` tiene.
+fn returns(b: list[typed.Stmt]) -> int {
+    var n = 0
+    for s in b {
+        n += match s {
+            Return(e): 1
+            If(c, a, o): returns(a) + returns(o)
+            Block(b): returns(b)
+            else: 0
+        }
+    }
+    return n
+}
+
+// Si siempre termina con un `return`.
+fn always_returns(b: list[typed.Stmt]) -> bool {
+    if len(b) == 0 { return false }
+    return match b[len(b) - 1] {
+        Return(e): true
+        If(c, a, o): always_returns(a) and always_returns(o)
+        Block(b): always_returns(b)
+        else: false
+    }
+}
+
+// Cuánto trabajo es una función entera. `own` es ella misma: si se llama, no se
+// puede.
+fn weigh_body(b: list[typed.Stmt], own: int) -> int {
+    var n = 0
+    for s in b {
+        n += match s {
+            Let(id, e): weigh(e)
+            Expr(e): if is_panic(e) { 4 } else { weigh(e) }
+            Return(e): if let e = e { weigh(e) } else { 0 }
+            Assign(p, op, e, span): 2 + weigh(e) + weigh_place(p)
+            AssignCall(p, f, ts, e): 4 + weigh(e) + weigh_place(p)
+            If(c, a, o): {
+                2 + weigh_body(a, own) + weigh_body(o, own) + match c {
+                    Bool(e): weigh(e)
+                    Let(id, e): weigh(e)
+                }
+            }
+            else: 1000
+        }
+    }
+    return n
+}
+
+fn weigh_place(p: typed.Place) -> int {
+    var n = 0
+    for s in p.steps {
+        n += match s {
+            Field(i): 0
+            Index(e, span): 2 + weigh(e)
+            Key(e, span): 1000
+        }
+    }
+    return n
+}
+
 // Cuánto trabajo es una cuenta. Muchísimo si tiene algo que no se puede mudar de
 // lugar.
 fn weigh(e: typed.Expr) -> int {
@@ -3417,6 +3541,7 @@ fn weigh(e: typed.Expr) -> int {
         New(fields): weigh_all(fields.map((f) => f.value))
         Case(i, es): weigh_all(es)
         Call(f, ts, es): 3 + weigh_all(es)
+        CallChange(f, ts, p, es): 4 + weigh_place(p) + weigh_all(es)
         Builtin(name, es): weigh_all(es) + match name {
             "native.sqrt", "native.floor", "abs", "max", "min", "len", "float", "float32": 0
             else: 6
@@ -3456,6 +3581,14 @@ fn is_simple(t: typed.Ty) -> bool {
 fn is_array(t: typed.Ty) -> bool {
     return match t {
         Array(of, n): true
+        else: false
+    }
+}
+
+// Si solo avisa de un error y termina el programa.
+fn is_panic(e: typed.Expr) -> bool {
+    return match e.kind {
+        Builtin(name, args): name == "panic"
         else: false
     }
 }

@@ -65,7 +65,7 @@ pub fn hash(f: machine.Func, keys: list[text]) -> int {
         h.add(int_of(i.op) | i.d + 1 << 7 | i.a + 1 << 27 | i.cc << 47 | i.w << 52)
         h.add(i.b + 1 | i.c + 1 << 20 | i.at << 40 & 0x3FFFFFFFFFFFFFFF)
         match i.op {
-            Call, Func: h.words(keys[i.n])
+            Call, Func, Once: h.words(keys[i.n])
             else: h.add(i.n)
         }
     }
@@ -129,25 +129,33 @@ fn int_of(op: machine.Op) -> int {
         CallC: 30
         System: 31
         Spawn: 32
-        Here: 33
-        Stack: 34
-        Swap: 35
-        Ret: 36
-        Bounds: 37
-        Func: 38
-        FloatAdd: 39
-        FloatSub: 40
-        FloatMul: 41
-        FloatDiv: 42
-        FloatNeg: 43
-        Sqrt: 44
-        Floor: 45
-        ToFloat: 46
-        ToInt: 47
-        Double: 48
-        Single: 49
-        Bits: 50
-        FromBits: 51
+        Own: 33
+        Push: 34
+        Drop: 35
+        Here: 36
+        Stack: 37
+        Swap: 38
+        Ret: 39
+        Bounds: 40
+        Func: 41
+        Once: 42
+        Alarm: 43
+        Gone: 44
+        FloatMin: 45
+        FloatMax: 46
+        FloatAdd: 47
+        FloatSub: 48
+        FloatMul: 49
+        FloatDiv: 50
+        FloatNeg: 51
+        Sqrt: 52
+        Floor: 53
+        ToFloat: 54
+        ToInt: 55
+        Double: 56
+        Single: 57
+        Bits: 58
+        FromBits: 59
     }
 }
 
