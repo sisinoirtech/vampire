@@ -49,6 +49,8 @@ pub enum Op {
     Call
     // Igual, pero la función está en `a`
     CallAt
+    // Igual, pero la función de `a` está escrita en C
+    CallC
     // Le pide algo al sistema
     System
     // Como `System`, para crear un hilo: el nuevo saca de su pila qué hacer.
@@ -114,4 +116,6 @@ pub struct Func {
     labels: int = 0
     // Bytes de sus lugares en la memoria.
     frame: int = 0
+    // Llama a funciones de C, que esperan la pila alineada.
+    foreign: bool = false
 }

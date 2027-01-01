@@ -2,7 +2,7 @@
 ---
 
 // Arma un programa para Linux: un archivo ELF sin nada más que el código y los
-// datos.
+// datos. Si usa bibliotecas del sistema, dice cuáles.
 
 // Dónde quedan el código y los datos en la memoria.
 pub let CODE = 0x400000
@@ -10,11 +10,33 @@ pub let DATA = 0x20000000
 
 let PAGE = 4096
 
+// Lo que necesita un programa que usa bibliotecas del sistema.
+pub struct Shared {
+    // Sus nombres, como `libm.so.6`.
+    libraries: list[text]
+    // Las dos funciones con las que se buscan las demás, y dónde van.
+    finders: list[(text, int)]
+    thread: list[byte] = []
+    thread_size: int = 0
+}
+
 // `start` es dónde empieza a ejecutarse, contado desde el comienzo del código.
-pub fn build(code: list[byte], data: list[byte], empty: int, start: int) -> list[byte] {
+pub fn build(code: list[byte], given: list[byte], empty: int, start: int, shared: Shared?) -> list[byte] {
     var f = File()
+    var data = given
+    var room = empty
+    var parts: list[Part] = []
+    if let s = shared {
+        // Lo que empieza en cero tiene que quedar pegado a los datos, así que esto va
+        // aparte, en otra parte de la memoria.
+        let (own, more) = describe(s)
+        parts = more
+        f.more = own
+    }
     let code_at = PAGE
     let data_at = code_at + up(len(code))
+    let more_at = data_at + up(len(data))
+    let count = 3 + len(parts) + if len(f.more) > 0 { 1 } else { 0 }
     f.bytes([0x7F, 69, 76, 70, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0])
     f.number(2, 2)
     f.number(62, 2)
@@ -25,40 +47,112 @@ pub fn build(code: list[byte], data: list[byte], empty: int, start: int) -> list
     f.number(0, 4)
     f.number(64, 2)
     f.number(56, 2)
-    f.number(3, 2)
+    f.number(count, 2)
     f.number(64, 2)
     f.number(0, 2)
     f.number(0, 2)
-    f.part(5, code_at, CODE, len(code), len(code))
-    f.part(6, data_at, DATA, len(data), len(data) + empty)
+    for p in parts { if p.kind == 3 { f.part(p, more_at) } }
+    // El comienzo del archivo también: quien busca las bibliotecas lo lee.
+    f.part(Part(kind: 1, flags: 5, address: CODE - PAGE, size: PAGE + len(code), room: PAGE + len(code), align: PAGE), 0)
+    f.part(Part(kind: 1, flags: 6, address: DATA, size: len(data), room: len(data) + room, align: PAGE), data_at)
+    if len(f.more) > 0 { f.part(Part(kind: 1, flags: 6, address: MORE, size: len(f.more), room: len(f.more), align: PAGE), more_at) }
+    for p in parts { if p.kind != 3 { f.part(p, more_at) } }
     // La pila no se puede ejecutar.
-    f.number(0x6474E551, 4)
-    f.number(6, 4)
-    for i in 0..6 { f.number(0, 8) }
+    f.part(Part(kind: 0x6474E551, flags: 6, address: 0, size: 0, room: 0, align: 16), 0)
     while len(f.out) < code_at { f.out.push(0) }
     f.out += code
     while len(f.out) < data_at { f.out.push(0) }
     f.out += data
+    if len(f.more) > 0 {
+        while len(f.out) < more_at { f.out.push(0) }
+        f.out += f.more
+    }
     return f.out
 }
 
+// Dónde va lo que se dice de las bibliotecas.
+let MORE = 0x10000000
+
 fn up(n: int) -> int { return (n + PAGE - 1) / PAGE * PAGE }
+
+// Un trozo del archivo y dónde va en la memoria.
+struct Part {
+    kind: int
+    flags: int
+    address: int
+    size: int
+    room: int
+    align: int
+}
+
+// Quién abre el programa, qué bibliotecas trae y qué busca en ellas.
+fn describe(s: Shared) -> (list[byte], list[Part]) {
+    var f = File()
+    for b in "/lib64/ld-linux-x86-64.so.2".bytes() + [0] { f.out.push(byte(b)) }
+    var parts = [Part(kind: 3, flags: 4, address: MORE, size: 28, room: 28, align: 1)]
+    f.align(64)
+    if s.thread_size > 0 {
+        parts.push(Part(kind: 7, flags: 4, address: MORE + len(f.out), size: len(s.thread), room: (s.thread_size + 63) / 64 * 64, align: 64))
+        f.out += s.thread
+        f.align(64)
+    }
+    // Los nombres, todos juntos.
+    var at: dict[text, int] = []
+    let names = MORE + len(f.out)
+    f.out.push(0)
+    for n in s.libraries + s.finders.map((x) => x.0) {
+        at[n] = MORE + len(f.out) - names
+        for b in n.bytes() + [0] { f.out.push(byte(b)) }
+    }
+    let size = MORE + len(f.out) - names
+    f.align(8)
+    let symbols = MORE + len(f.out)
+    for i in 0..3 { f.number(0, 8) }
+    for x in s.finders {
+        f.number(at[x.0] ?? 0, 4)
+        f.number(0x12, 4)
+        f.number(0, 8)
+        f.number(0, 8)
+    }
+    let fixes = MORE + len(f.out)
+    for i, x in s.finders {
+        f.number(x.1, 8)
+        f.number(i + 1 << 32 | 6, 8)
+        f.number(0, 8)
+    }
+    let table = MORE + len(f.out)
+    for n in s.libraries {
+        f.number(1, 8)
+        f.number(at[n] ?? 0, 8)
+    }
+    for (tag, v) in [(5, names), (10, size), (6, symbols), (11, 24), (7, fixes), (8, len(s.finders) * 24), (9, 24), (21, 0), (0, 0)] {
+        f.number(tag, 8)
+        f.number(v, 8)
+    }
+    let all = MORE + len(f.out) - table
+    parts.push(Part(kind: 2, flags: 6, address: table, size: all, room: all, align: 8))
+    return (f.out, parts)
+}
 
 struct File {
     out: list[byte] = []
+    more: list[byte] = []
 
     fn bytes(var self, all: list[int]) { for b in all { self.out.push(byte(b)) } }
 
+    fn align(var self, n: int) { while len(self.out) % n != 0 { self.out.push(0) } }
+
     fn number(var self, n: int, size: int) { for i in 0..size { self.out.push(byte(n >> i * 8 & 255)) } }
 
-    fn part(var self, flags: int, at: int, address: int, size: int, room: int) {
-        self.number(1, 4)
-        self.number(flags, 4)
-        self.number(at, 8)
-        self.number(address, 8)
-        self.number(address, 8)
-        self.number(size, 8)
-        self.number(room, 8)
-        self.number(PAGE, 8)
+    // `at` es dónde está en el archivo. Lo que va en `MORE` se cuenta desde ahí.
+    fn part(var self, p: Part, at: int) {
+        self.number(p.kind, 4)
+        self.number(p.flags, 4)
+        self.number(if p.address >= MORE and p.address < DATA { at + p.address - MORE } else { at }, 8)
+        self.number(p.address, 8)
+        self.number(p.address, 8)
+        self.number(p.size, 8)
+        self.number(p.room, 8)
+        self.number(p.align, 8)
     }
 }

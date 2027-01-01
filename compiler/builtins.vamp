@@ -99,6 +99,7 @@ pub fn native(name: text) -> Signature? {
         "native_ushr": gives(id, [typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
         "native_copy": gives(id, [typed.Ty.Int, typed.Ty.Int, typed.Ty.Int], typed.Ty.Unit)
         "native_call": gives(id, [typed.Ty.Int, typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
+        "native_c": gives(id, [typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
         "native_system": gives(id, [typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int, typed.Ty.Int], typed.Ty.Int)
         "native_address": gives(id, [typed.Ty.Text], typed.Ty.Int)
         "native_own": gives(id, [typed.Ty.Int], typed.Ty.Text)

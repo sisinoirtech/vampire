@@ -13,6 +13,8 @@ let SPARE = 15
 
 // Los registros con los que se pasan los valores a una función.
 let PASS = [7, 6, 8, 9, 10, 11]
+// Y los que usa C.
+let PASS_C = [7, 6, 2, 1, 8, 9]
 // Los que una función puede cambiar sin avisar, y los que tiene que devolver como
 // estaban.
 let FREE = [6, 7, 8, 9, 10, 11]
@@ -239,9 +241,15 @@ pub struct Assembler {
             if r > 7 { self.byte(0x41) }
             self.byte(0x50 + (r & 7))
         }
-        if frame > 0 { self.with_number(5, RSP, frame) }
+        if f.foreign {
+            // mov rax, rsp: la pila de antes se guarda arriba de todo.
+            self.move(RAX, RSP)
+            self.with_number(5, RSP, frame + 8)
+            self.with_number(4, RSP, -16)
+            self.write(frame, RAX)
+        } elif frame > 0 { self.with_number(5, RSP, frame) }
         for i, r in plan.floats { self.write(self.base + plan.frame + i * 8, r) }
-        self.enter(f, frame + len(plan.kept) * 8 + 8)
+        self.enter(f, if f.foreign { len(plan.kept) * 8 + 8 } else { frame + len(plan.kept) * 8 + 8 }, if f.foreign { frame } else { -1 })
         for i, ins in f.code { if plan.alive[i] { self.one(ins, i, plan, frame) } }
         for j in self.jumps { self.patch(j.at, self.labels[j.to] - j.at - 4) }
         for s in self.stops {
@@ -261,8 +269,9 @@ pub struct Assembler {
     }
 
     // Lleva los parámetros desde donde los dejó quien llama.
-    fn enter(var self, f: machine.Func, above: int) {
+    fn enter(var self, f: machine.Func, above: int, old: int) {
         var moves: list[Pair] = []
+        var late: list[Pair] = []
         var ints = 0
         var floats = 0
         var stack = 0
@@ -279,9 +288,18 @@ pub struct Assembler {
                 stack += 1
             }
             let w = self.where[p]
-            if w >= 0 { moves.push(Pair(to: if w >= MEMORY { w + self.base } else { w }, from: from, v: -1)) }
+            if w < 0 { continue }
+            let m = Pair(to: if w >= MEMORY { w + self.base } else { w }, from: from, v: -1)
+            if old >= 0 and from >= MEMORY { late.push(m) } else { moves.push(m) }
         }
         self.shuffle(moves)
+        // Con la pila alineada, los que faltan se cuentan desde la de antes.
+        for m in late {
+            self.read(RAX, old)
+            let r = if m.to >= MEMORY { RCX } else { m.to }
+            if r < 16 { self.memory(0, true, 0x8B, r, RAX, -1, 1, m.from - MEMORY, false) } else { self.memory(0xF2, false, 0x0F10, r, RAX, -1, 1, m.from - MEMORY, false) }
+            if m.to >= MEMORY { self.write(m.to - MEMORY, r) }
+        }
     }
 
     fn give(var self, args: list[int]) {
@@ -450,14 +468,17 @@ pub struct Assembler {
                 var from = RSP
                 if i.b < 0 { b += self.base } elif self.where[i.b] == SLOT { b += self.base + self.value[i.b] } else { from = self.use_(i.b, RCX) }
                 var k = 0
-                while k + 16 <= i.w {
+                // Lo chico va de a ocho: leer de a dieciséis algo recién escrito de a ocho
+                // obliga al procesador a esperar.
+                while k + 16 <= i.w and i.w > 64 {
                     self.memory(0, false, 0x0F10, SPARE, from, -1, 1, b + k, false)
                     self.memory(0, false, 0x0F11, SPARE, to, -1, 1, a + k, false)
                     k += 16
                 }
-                if k < i.w {
+                while k < i.w {
                     self.memory(0, true, 0x8B, RDX, from, -1, 1, b + k, false)
                     self.memory(0, true, 0x89, RDX, to, -1, 1, a + k, false)
+                    k += 8
                 }
             }
             Bytes: {
@@ -478,6 +499,33 @@ pub struct Assembler {
                 self.byte(0xD0 + RDX)
                 self.result(i)
             }
+            CallC: {
+                // Lo mismo que `give`, con los registros de C. R11 lleva a quién llamar,
+                // y RAX cuántos decimales van.
+                var moves = [Pair(to: 11, from: self.from(i.a), v: i.a)]
+                var ints = 0
+                var floats = 0
+                var stack = 0
+                for v in self.f.args[i.at] {
+                    var to = 0
+                    if self.f.floats[v] and floats < 8 {
+                        to = 16 + floats
+                        floats += 1
+                    } elif not self.f.floats[v] and ints < 6 {
+                        to = PASS_C[ints]
+                        ints += 1
+                    } else {
+                        to = MEMORY + stack * 8
+                        stack += 1
+                    }
+                    moves.push(Pair(to: to, from: self.from(v), v: v))
+                }
+                self.shuffle(moves)
+                self.number(RAX, floats)
+                // call r11
+                for b in [0x41, 0xFF, 0xD3] { self.byte(b) }
+                self.result(i)
+            }
             System, Spawn: {
                 let args = self.f.args[i.at]
                 let to = [RAX, 7, 6, RDX, 10, 8, 9]
@@ -496,8 +544,8 @@ pub struct Assembler {
             }
             Here: {
                 let r = self.target(i.d, RAX)
-                // mov r, fs:[0]
-                for b in [0x64, 0x48 + (r >> 3) * 4, 0x8B, 4 + (r & 7) * 8, 0x25] { self.byte(b) }
+                // mov r, gs:[0]; FS es de las bibliotecas del sistema.
+                for b in [0x65, 0x48 + (r >> 3) * 4, 0x8B, 4 + (r & 7) * 8, 0x25] { self.byte(b) }
                 self.word(0)
                 self.done(i.d, r)
             }
@@ -510,7 +558,7 @@ pub struct Assembler {
             Ret: {
                 if i.a >= 0 { self.load(if self.f.floats[i.a] { 16 } else { RAX }, i.a) }
                 for k, r in plan.floats { self.read(r, self.base + plan.frame + k * 8) }
-                if frame > 0 { self.with_number(0, RSP, frame) }
+                if self.f.foreign { self.read(RSP, frame) } elif frame > 0 { self.with_number(0, RSP, frame) }
                 for r in plan.kept.reversed() {
                     if r > 7 { self.byte(0x41) }
                     self.byte(0x58 + (r & 7))
@@ -764,6 +812,13 @@ pub struct Assembler {
         self.done(i.d, r)
     }
 
+    // Un trozo que no es una función de las nuestras.
+    fn raw(var self, id: int, bytes: list[int]) {
+        while len(self.starts) <= id { self.starts.push(-1) }
+        self.starts[id] = len(self.code)
+        for b in bytes { self.byte(b) }
+    }
+
     fn finish(var self) { for c in self.calls { self.patch(c.at, self.starts[c.to] - c.at - 4) } }
 }
 
@@ -793,7 +848,7 @@ fn is_pure(i: machine.Ins) -> bool {
 
 fn is_call(op: machine.Op) -> bool {
     return match op {
-        Call, CallAt, System, Spawn, Bytes: true
+        Call, CallAt, CallC, System, Spawn, Bytes: true
         else: false
     }
 }
@@ -871,7 +926,7 @@ fn plan(f: machine.Func) -> Plan {
             }
         }
         match i.op {
-            Call, CallAt, System, Spawn: for v in f.args[i.at] {
+            Call, CallAt, CallC, System, Spawn: for v in f.args[i.at] {
                 first[v] = min(first[v], k)
                 last[v] = max(last[v], k)
                 weight[v] += w
@@ -886,7 +941,7 @@ fn plan(f: machine.Func) -> Plan {
             let i = f.code[k]
             for v in [i.d, i.a, i.b, i.c] { if v >= 0 and first[v] < from and last[v] < to { last[v] = to } }
             match i.op {
-                Call, CallAt, System, Spawn: for v in f.args[i.at] { if first[v] < from and last[v] < to { last[v] = to } }
+                Call, CallAt, CallC, System, Spawn: for v in f.args[i.at] { if first[v] < from and last[v] < to { last[v] = to } }
                 else: {}
             }
         }
@@ -959,7 +1014,8 @@ fn plan(f: machine.Func) -> Plan {
         }
     }
     for r in KEPT { if used[r] { p.kept.push(r) } }
-    for r in FLOAT_KEPT { if used[r + 16] { p.floats.push(r + 16) } }
+    // Una función de C puede cambiar cualquiera de estos.
+    for r in FLOAT_KEPT { if used[r + 16] or f.foreign { p.floats.push(r + 16) } }
     return p
 }
 

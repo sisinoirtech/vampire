@@ -225,12 +225,21 @@ pub fn say_error(t: text) {
     var n = native_system(1, 2, p + HEAD, native_get(p + 8), 0, 0, 0)
 }
 
-pub fn leave(code: int) { native_system(231, code, 0, 0, 0, 0, 0) }
+pub fn leave(code: int) {
+    // Las bibliotecas en C también tienen cosas que cerrar. Desde una tarea no se
+    // puede: los demás hilos siguen.
+    if shared(C_EXIT) != 0 and state(IN_TASK) == 0 { native_c(shared(C_EXIT), code, 0, 0, 0) }
+    halt(code)
+}
+
+fn halt(code: int) { native_system(231, code, 0, 0, 0, 0, 0) }
 
 // Se detiene y explica qué pasó.
 pub fn fail(at: text, why: text) {
     flush()
-    say_error("error en {at}: {why}\n")
+    let line = "error en {at}: {why}\n"
+    say_error(line)
+    warn(line)
     leave(101)
 }
 
@@ -250,20 +259,23 @@ fn on_signal(sig: int, info: int) {
     flush()
     let at = native_get(info + 16)
     let end = state(STACK_END)
-    if state(IN_TASK) != 0 or end == 0 or at > end - 1048576 and at < end + 1048576 { say_error("error: demasiadas llamadas una dentro de otra; ¿hay una función que se llama a sí misma sin parar?\n") } else { say_error("error: el programa tocó memoria que no es suya\n") }
-    leave(101)
+    if state(IN_TASK) != 0 or end == 0 or at > end - 1048576 and at < end + 1048576 { say_error("error: demasiadas llamadas una dentro de otra; ¿hay una función que se llama a sí misma sin parar?\n") } else { say_error(if shared(C_TABLE) != 0 { "error: una biblioteca en C tocó memoria que no es suya\n" } else { "error: el programa tocó memoria que no es suya\n" }) }
+    warn("error: el programa se cerró solo")
+    halt(101)
 }
 
 // `stack` es dónde el sistema dejó los argumentos.
 pub fn begin(stack: int) {
-    if native_tasks() { native_system(158, 0x1002, new_place(), 0, 0, 0, 0) }
+    if native_tasks() { native_system(158, 0x1001, new_place(), 0, 0, 0, 0) }
     set_state(ARGS, stack)
     set_shared(ARGS_TOO, stack)
+    if shared(C_TABLE) != 0 { find_c() }
     set_state(OUT, pages(OUT_ROOM))
     let room = take(64)
     if native_system(16, 1, 0x5401, room, 0, 0, 0) == 0 { set_state(OUT_LINES, 1) }
     native_system(228, 1, room, 0, 0, 0, 0)
     set_state(SEED, mix(mix(native_get(room), native_get(room + 8)), stack))
+    set_shared(SEED_TOO, state(SEED))
     // Un manejador con su propia pila, porque la normal puede haberse agotado.
     if native_system(97, 3, room, 0, 0, 0, 0) == 0 and native_get(room) > 0 { set_state(STACK_END, stack - native_get(room)) }
     native_set(room, pages(65536))
@@ -2980,6 +2992,13 @@ let THREADS = 6
 // Lo que ocupa lo propio de cada hilo.
 let PLACE_SIZE = 7
 let ARGS_TOO = 10
+let SEED_TOO = 16
+// Lo que se usa de C: la lista de lo que hay que buscar, a quién avisar antes de
+// cerrar, con qué se busca, y cómo se cierra.
+let C_TABLE = 11
+let C_CRASH = 12
+let C_FIND = 13
+let C_EXIT = 15
 
 fn shared(n: int) -> int { return native_get(native_shared(n)) }
 
@@ -3026,12 +3045,14 @@ let RUN = 40
 let NEXT = 48
 let JOB = 56
 
-fn work(unused: int) {
+fn work(place: int) {
+    native_system(158, 0x1001, place, 0, 0, 0, 0)
     set_state(IN_TASK, 1)
     set_state(OUT_LINES, 1)
     set_state(ARGS, shared(ARGS_TOO))
     set_state(OUT, pages(OUT_ROOM))
-    set_state(SEED, mix(1, state(HERE)))
+    // El mismo para todos: un diccionario puede pasar de un hilo a otro.
+    set_state(SEED, shared(SEED_TOO))
     let room = take(32)
     native_set(room, pages(65536))
     native_set(room + 8, 0)
@@ -3123,14 +3144,23 @@ pub fn start_task(f: int, d: int, run: int) -> int {
 }
 
 fn new_thread() -> bool {
+    let place = new_place()
+    if shared(C_TABLE) != 0 {
+        // Un hilo que también pueda usar las bibliotecas en C.
+        let room = take(16)
+        let fine = native_c(find_one("pthread_create"), room, 0, native_worker(), place) & 0xFFFFFFFF == 0
+        if fine { native_c(find_one("pthread_detach"), native_get(room), 0, 0, 0) }
+        give(room, 16)
+        return fine
+    }
     let size = 8388608
     let stack = native_system(9, 0, size, 3, 0x20022, -1, 0)
     if stack < 0 and stack > -4096 { return false }
     // Lo primero que encuentra el hilo es qué función hacer y con qué.
     let end = stack + size - 64
     native_set(end, native_worker())
-    native_set(end + 8, 0)
-    return native_spawn(end, new_place()) > 0
+    native_set(end + 8, place)
+    return native_spawn(end, place) > 0
 }
 
 pub fn task_ask(out: int, f: int, wait: bool) {
@@ -3281,12 +3311,11 @@ fn clone_object(o: int, d: int, kind: int) -> int {
         return l
     }
     if kind == DICT {
-        // Cada hilo reparte las claves a su manera.
         var m = new_dict(native_get(o + 8), d)
         var p = native_get(o + 32)
         for i in 0..native_get(o + 16) {
             if native_get(p) != 0 {
-                let q = add_pair(m, hash_key(p + 8, native_get(d + 24)), d)
+                let q = add_pair(m, native_get(p), d)
                 copy(q + 8, p + 8, native_get(d + 48) - 8)
                 clone_inside(q + 8, native_get(d + 24))
                 clone_inside(q + native_get(d + 40), native_get(d + 32))
@@ -3383,3 +3412,55 @@ pub fn unpacked(p: int, size: int) -> list[int] {
     for i in 0..size { out.push(native_get_byte(p + i)) }
     return out
 }
+
+// ---- C ----
+
+// Busca por su nombre una función de las bibliotecas del sistema.
+fn find_one(name: text) -> int {
+    let c = to_c(name, "")
+    let p = native_c(shared(C_FIND), 0, c, 0, 0)
+    free_c(c, name)
+    return p
+}
+
+fn find_c() {
+    let table = shared(C_TABLE)
+    for i in 0..native_get(table) {
+        let name = native_get(table + 8 + i * 16)
+        let p = native_c(shared(C_FIND), 0, name, 0, 0)
+        if p == 0 {
+            say_error("error: a las bibliotecas de este equipo les falta `{from_c(name)}`\n")
+            halt(1)
+        }
+        native_set(native_get(table + 16 + i * 16), p)
+    }
+    set_shared(C_EXIT, find_one("exit"))
+}
+
+// Le avisa a quien haya pedido saber que el programa se cierra por un error.
+fn warn(line: text) {
+    if shared(C_CRASH) == 0 { return }
+    native_c(shared(C_CRASH), to_c(line.replace("\n", ""), ""), 0, 0, 0)
+}
+
+// Una copia terminada en cero.
+pub fn to_c(t: text, at: text) -> int {
+    let p = native_address(t)
+    let size = native_get(p + 8)
+    let c = take(size + 1)
+    for i in 0..size { if native_get_byte(p + HEAD + i) == 0 { fail(at, "un texto con el carácter 0 no se puede pasar a C") } }
+    copy(c, p + HEAD, size)
+    native_set_byte(c + size, 0)
+    return c
+}
+
+pub fn free_c(c: int, t: text) { if c != 0 { give(c, native_get(native_address(t) + 8) + 1) } }
+
+pub fn before_c() { if state(OUT_SIZE) > 0 { flush() } }
+
+pub fn only_main(name: text) { if state(IN_TASK) != 0 { fail("parallel", "`{name}` no se puede usar dentro de una tarea; úsalo en el programa principal") } }
+
+pub fn fail_fit(at: text, n: int, kind: text) { fail(at, "{n} no cabe en `{kind}`") }
+
+// `n` no tiene signo: se escribe en dos partes.
+pub fn fail_whole(at: text, n: int) { fail(at, "{native_ushr(n, 1) / 5}{n - native_ushr(n, 1) / 5 * 10} no cabe en un `int`") }

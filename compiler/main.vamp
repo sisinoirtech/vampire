@@ -1,6 +1,6 @@
 ---
 use files, args, time, c
-import check, diag, load, native, parser
+import check, diag, link, load, native, parser
 ---
 
 // La herramienta `vampire`.
@@ -102,11 +102,104 @@ fn make(file: text, tests: bool, release: bool) -> Made or Error {
         let o = native.generate(p.checked.body, program, p.sources, tests)
         for d in o.diags { complain(p.sources[d.span.file()].render(d) + "\n") }
         if len(o.diags) > 0 { leave(1) }
-        if len(o.missing) > 0 { fail("esto usa funciones escritas en C, que aquí no están: {o.missing.sorted().map((m) => m.replace("extern ", "")).join(", ")}") }
-        return Made(program: o.program, tests: program.tests.map((t) => t.0), permissions: program.has_permissions)
+        if len(o.missing) > 0 { fail("esto todavía no funciona aquí: {o.missing.sorted().join(", ")}") }
+        let made = try native.join(o, try objects(o, p.sources), try libraries(o))
+        return Made(program: made, tests: program.tests.map((t) => t.0), permissions: program.has_permissions)
     }
     leave(1)
     return Made(program: [])
+}
+
+// ---- Código en C ----
+
+// Los archivos en C que usa un programa, ya compilados.
+fn objects(o: native.Output, sources: list[diag.Source]) -> list[(text, list[int])] or Error {
+    var out: list[(text, list[int])] = []
+    var seen: list[text] = []
+    for (name, file) in o.links {
+        if not name.ends_with(".c") { continue }
+        let from = sources[file].name
+        let bundled = from.starts_with(load.LIBRARY)
+        let path = if bundled { "{library()}/{name}" } else { folder(from) + name }
+        if seen.contains(path) { continue }
+        seen.push(path)
+        out.push((name, try files.read_bytes(try compiled(path, bundled))))
+    }
+    return out
+}
+
+// El archivo ya compilado. Los que vienen con Vampire ya están listos; los de un
+// proyecto se compilan una vez, y de nuevo si cambió algo de su carpeta.
+fn compiled(path: text, bundled: bool) -> text or Error {
+    let short = path.byte_slice(folder(path).byte_count(), path.byte_count() - 2)
+    let ready = "{folder(path)}objects/linux-x64/{short}.o"
+    if bundled and files.exists(ready) { return ready }
+    let store = cache() + "/objects"
+    try files.make_folder(store)
+    let out = "{store}/{path.replace("/", "%")}.o"
+    let changed = max(try newest(folder(path)), try files.modified(path))
+    if let made = files.modified(out) { if made > changed { return out } }
+    let (code, why) = open("cc", ["-std=gnu11", "-w", "-O2", "-fPIC", "-ftls-model=local-exec", "-fno-strict-aliasing", "-ffp-contract=off", "-ffunction-sections", "-fdata-sections", "-fno-asynchronous-unwind-tables", "-fno-stack-protector", "-U_FORTIFY_SOURCE", "-mpopcnt", "-c", path, "-o", out])
+    if code < 0 { return Error("`{path}` está escrito en C, y para compilarlo hace falta un compilador de C, como `gcc`") }
+    if code > 0 { return Error("{why}\n`{path}` no compila") }
+    return out
+}
+
+// Deja listas las partes en C que vienen con Vampire, para entregarlas ya compiladas:
+// así quien programa no necesita un compilador de C.
+fn prepare() -> none or Error {
+    let lib = library()
+    let to = lib + "/objects/linux-x64"
+    try files.make_folder(to)
+    for f in (try files.list(lib)).filter((f) => f.ends_with(".c")).sorted() {
+        let made = try compiled("{lib}/{f}", false)
+        try files.copy(made, "{to}/{f.byte_slice(0, f.byte_count() - 2)}.o")
+    }
+    print("Listo: {to}")
+}
+
+// Cuándo cambió lo último de una carpeta que puede usar un archivo en C.
+fn newest(where: text) -> float or Error {
+    var out = 0.0
+    for f in try files.list(if where == "" { "." } else { where }) { if f.ends_with(".h") or f.ends_with(".c") or f.ends_with(".inc") { out = max(out, try files.modified(where + f)) } }
+    return out
+}
+
+// Dónde guarda Vampire lo que no hace falta volver a hacer.
+fn cache() -> text {
+    var own = ""
+    var home = ""
+    unsafe {
+        own = proc_env("VAMPIRE_CACHE_DIR")
+        home = proc_env("HOME")
+    }
+    return if own != "" { own } elif home != "" { home + "/.cache/vampire" } else { "/tmp/vampire" }
+}
+
+fn open(program: text, arguments: list[text]) -> (int, text) {
+    unsafe {
+        proc_start()
+        proc_word(program)
+        for a in arguments { proc_word(a) }
+        let code = proc_run()
+        return (code, proc_output())
+    }
+}
+
+// Las bibliotecas del sistema que usa un programa, con el nombre con que se buscan.
+fn libraries(o: native.Output) -> list[text] or Error {
+    var out = ["libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0"]
+    for (name, file) in o.links {
+        if name.ends_with(".c") or name == "c" or name == "m" or name == "dl" or name == "pthread" { continue }
+        var found = ""
+        for where in ["/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] {
+            let path = "{where}/lib{name}.so"
+            if found == "" and files.exists(path) { found = link.soname(try files.read_bytes(path)) }
+        }
+        if found == "" { return Error("no se encontró la biblioteca `{name}`; instala su paquete de desarrollo") }
+        if not out.contains(found) { out.push(found) }
+    }
+    return out
 }
 
 // La carpeta de los archivos de un programa.
@@ -216,6 +309,7 @@ fn obey(command: text, rest: list[text]) -> none or Error {
         "build": try build(rest)
         "check": try look(rest)
         "test": try test_all(only_file(rest))
+        "prepare": try prepare()
         "help", "-h", "--help": print(HELP.trim_end())
         "version", "-V", "--version": print("vampire {VERSION}")
         else: fail("no existe el comando `{command}`; mira la lista con `vampire help`")

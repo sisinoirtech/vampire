@@ -1,0 +1,315 @@
+---
+import elf
+---
+
+// Une al programa las partes en C que usa, ya compiladas: los archivos `.o`. Lleva
+// solo las funciones que hacen falta. Lo que es del sistema se busca al empezar.
+
+struct Section {
+    kind: int
+    flags: int
+    at: int
+    size: int
+    align: int
+    // Dónde están sus arreglos, y cuántos son.
+    fixes: int = 0
+    count: int = 0
+    // Dónde quedó en el programa, o -1 si no hace falta.
+    place: int = -1
+}
+
+struct Symbol {
+    name: text
+    kind: int
+    bind: int
+    section: int
+    value: int
+    size: int
+}
+
+struct Object {
+    path: text
+    data: list[int]
+    sections: list[Section] = []
+    symbols: list[Symbol] = []
+}
+
+// Lo que hay que escribir cuando ya se sabe dónde queda todo.
+struct Spot {
+    // En el código, o en los datos.
+    in_code: bool
+    at: int
+    kind: int
+    add: int
+    object: int
+    symbol: int
+}
+
+pub struct Linker {
+    code: list[byte]
+    data: list[byte]
+    // Lo que empieza en cero, después de los datos.
+    empty: int = 0
+    // Lo propio de cada hilo: el comienzo ya escrito, y cuánto ocupa todo.
+    thread: list[byte] = []
+    thread_size: int = 0
+    problems: list[text] = []
+    // Direcciones que ya se saben.
+    given: dict[text, int] = []
+    // Las que se piden al sistema, y dónde se guarda su dirección.
+    imports: list[(text, int)] = []
+    private objects: list[Object] = []
+    private known: dict[text, (int, int)] = []
+    private queue: list[(int, int)] = []
+    private spots: list[Spot] = []
+    private asked: dict[text, int] = []
+    private stubs: dict[text, int] = []
+    private commons: dict[text, int] = []
+    private slots: dict[(int, int), int] = []
+    // Dónde queda cada parte que empieza en cero.
+    private zeros: list[(int, int, int)] = []
+
+    // Agrega un archivo `.o`. No se lleva nada hasta que alguien lo use.
+    fn add(var self, path: text, data: list[int]) {
+        var o = Object(path: path, data: data)
+        if len(data) < 64 or data[0] != 127 or data[1] != 69 or word(data, 16, 2) != 1 or word(data, 18, 2) != 62 {
+            self.problems.push("`{path}` no es código compilado para este sistema")
+            return
+        }
+        let table = word(data, 40, 8)
+        let count = word(data, 60, 2)
+        var names = 0
+        var symbols = -1
+        for i in 0..count {
+            let p = table + i * 64
+            o.sections.push(Section(kind: word(data, p + 4, 4), flags: word(data, p + 8, 8), at: word(data, p + 24, 8), size: word(data, p + 32, 8), align: max(word(data, p + 48, 8), 1)))
+            if o.sections[i].kind == 2 {
+                symbols = i
+                names = word(data, p + 40, 4)
+            }
+            if o.sections[i].kind == 14 { self.problems.push("`{path}` tiene código que se ejecuta antes de empezar, y eso no se puede usar") }
+        }
+        for i in 0..count {
+            if o.sections[i].kind == 4 {
+                let to = word(data, table + i * 64 + 44, 4)
+                o.sections[to].fixes = o.sections[i].at
+                o.sections[to].count = o.sections[i].size / 24
+            }
+        }
+        let n = len(self.objects)
+        if symbols >= 0 {
+            let strings = o.sections[names].at
+            for i in 0..o.sections[symbols].size / 24 {
+                let p = o.sections[symbols].at + i * 24
+                let s = Symbol(name: string(data, strings + word(data, p, 4)), kind: data[p + 4] & 15, bind: data[p + 4] >> 4, section: word(data, p + 6, 2), value: word(data, p + 8, 8), size: word(data, p + 16, 8))
+                o.symbols.push(s)
+                if s.bind == 0 or s.section == 0 or s.name == "" { continue }
+                if let old = self.known[s.name] {
+                    // Uno débil le deja el lugar a otro.
+                    let (a, b) = old
+                    let weak = self.objects[a].symbols[b].bind == 2 or self.objects[a].symbols[b].section == COMMON
+                    if weak { self.known[s.name] = (n, i) } elif s.bind != 2 and s.section != COMMON { self.problems.push("`{s.name}` está en `{self.objects[a].path}` y en `{path}`") }
+                } else { self.known[s.name] = (n, i) }
+            }
+        }
+        self.objects.push(o)
+    }
+
+    // Pide una función de C. Entrega su dirección, o -1 si es del sistema: entonces
+    // estará en el lugar que da `slot`.
+    fn want(var self, name: text) -> int {
+        if let at = self.known[name] {
+            let (o, s) = at
+            return self.reach(o, s)
+        }
+        return -1
+    }
+
+    // Dónde estará la dirección de algo del sistema.
+    fn slot(var self, name: text) -> int {
+        if let at = self.asked[name] { return at }
+        let at = self.slot_only(name)
+        self.imports.push((name, at))
+        return at
+    }
+
+    private fn slot_only(var self, name: text) -> int {
+        while len(self.data) % 8 != 0 { self.data.push(0) }
+        let at = elf.DATA + len(self.data)
+        for i in 0..8 { self.data.push(0) }
+        self.asked[name] = at
+        return at
+    }
+
+    // La dirección de un símbolo, trayendo la parte donde está.
+    private fn reach(var self, object: int, symbol: int) -> int {
+        let s = self.objects[object].symbols[symbol]
+        if s.section == COMMON {
+            if let at = self.commons[s.name] { return at }
+            let at = self.zero(s.size, max(s.value, 1))
+            self.commons[s.name] = at
+            return at
+        }
+        if s.section >= 0xFF00 { return s.value }
+        return self.bring(object, s.section) + s.value
+    }
+
+    private fn zero(var self, size: int, align: int) -> int {
+        // Los datos todavía crecen: se cuenta desde una dirección lejana, y se corrige
+        // al final.
+        self.empty = (self.empty + align - 1) / align * align
+        let at = ZERO + self.empty
+        self.empty += size
+        return at
+    }
+
+    // Copia una sección al programa.
+    private fn bring(var self, object: int, section: int) -> int {
+        let s = self.objects[object].sections[section]
+        if s.place >= 0 { return s.place }
+        var at = 0
+        let local = s.flags & 0x400 != 0
+        if s.flags & 2 == 0 { return 0 }
+        if local {
+            self.thread_size = (self.thread_size + s.align - 1) / s.align * s.align
+            at = self.thread_size
+            if s.kind != 8 {
+                while len(self.thread) < at { self.thread.push(0) }
+                for i in s.at..s.at + s.size { self.thread.push(byte(self.objects[object].data[i])) }
+            }
+            self.thread_size += s.size
+        } elif s.kind == 8 { at = self.zero(s.size, s.align) } elif s.flags & 4 != 0 {
+            while len(self.code) % s.align != 0 { self.code.push(204) }
+            at = elf.CODE + len(self.code)
+            for i in s.at..s.at + s.size { self.code.push(byte(self.objects[object].data[i])) }
+        } else {
+            while len(self.data) % s.align != 0 { self.data.push(0) }
+            at = elf.DATA + len(self.data)
+            for i in s.at..s.at + s.size { self.data.push(byte(self.objects[object].data[i])) }
+        }
+        self.objects[object].sections[section].place = at
+        if s.count > 0 { self.queue.push((object, section)) }
+        return at
+    }
+
+    // Trae todo lo que usan las partes pedidas.
+    fn run(var self) {
+        while let (o, n) = self.queue.pop() {
+            let s = self.objects[o].sections[n]
+            let in_code = s.flags & 4 != 0
+            for i in 0..s.count {
+                let p = s.fixes + i * 24
+                let info = word(self.objects[o].data, p + 8, 8)
+                let spot = Spot(in_code: in_code, at: s.place + word(self.objects[o].data, p, 8), kind: info & 0xFFFFFFFF, add: word(self.objects[o].data, p + 16, 8), object: o, symbol: info >> 32)
+                self.visit(spot)
+                self.spots.push(spot)
+            }
+        }
+    }
+
+    // Un símbolo que no está en su propio archivo se busca por nombre.
+    private fn find(self, object: int, symbol: int) -> (int, int) {
+        let s = self.objects[object].symbols[symbol]
+        if s.bind != 0 { return self.known[s.name] ?? (-1, -1) }
+        return (object, symbol)
+    }
+
+    private fn visit(var self, spot: Spot) {
+        let (o, n) = self.find(spot.object, spot.symbol)
+        let s = self.objects[spot.object].symbols[spot.symbol]
+        if o < 0 { if let at = self.given[s.name] { if not self.asked.contains(s.name) { self.set(false, self.slot_only(s.name), 8, at) } } }
+        let got = spot.kind == 9 or spot.kind == 41 or spot.kind == 42
+        if o >= 0 {
+            self.reach(o, n)
+            if got and not self.slots.contains((o, n)) {
+                while len(self.data) % 8 != 0 { self.data.push(0) }
+                self.slots[(o, n)] = elf.DATA + len(self.data)
+                for i in 0..8 { self.data.push(0) }
+            }
+            return
+        }
+        if s.bind == 2 or self.given.contains(s.name) { return }
+        let at = self.slot(s.name)
+        if got or self.stubs.contains(s.name) { return }
+        // Un salto a la dirección que se busque al empezar: jmp [rip + lugar].
+        while len(self.code) % 8 != 0 { self.code.push(204) }
+        let here = elf.CODE + len(self.code)
+        self.stubs[s.name] = here
+        self.code.push(0xFF)
+        self.code.push(0x25)
+        let gap = at - here - 6
+        for i in 0..4 { self.code.push(byte(gap >> i * 8 & 255)) }
+    }
+
+    // Lo que empieza en cero va después de los datos.
+    fn settle(self, at: int) -> int { return if at >= ZERO { at - ZERO + elf.DATA + (len(self.data) + 63) / 64 * 64 } else { at } }
+
+    // Escribe las direcciones, cuando ya no se agrega nada.
+    fn finish(var self) {
+        let whole = (self.thread_size + 63) / 64 * 64
+        for key, at in self.slots {
+            let (o, n) = key
+            self.set(false, at, 8, self.settle(self.reach(o, n)))
+        }
+        for spot in self.spots {
+            let (o, n) = self.find(spot.object, spot.symbol)
+            let s = self.objects[spot.object].symbols[spot.symbol]
+            var to = 0
+            if o >= 0 { to = self.settle(self.reach(o, n)) } elif s.bind != 2 { to = self.given[s.name] ?? self.stubs[s.name] ?? 0 }
+            match spot.kind {
+                1: self.set(spot.in_code, spot.at, 8, to + spot.add)
+                2, 4: self.set(spot.in_code, spot.at, 4, to + spot.add - spot.at)
+                9, 41, 42: {
+                    let slot = if o >= 0 { self.slots[(o, n)] ?? 0 } else { self.asked[s.name] ?? 0 }
+                    self.set(spot.in_code, spot.at, 4, slot + spot.add - spot.at)
+                }
+                10, 11: self.set(spot.in_code, spot.at, 4, to + spot.add)
+                // Lo propio de un hilo está justo antes de donde apunta FS.
+                23: self.set(spot.in_code, spot.at, 4, to + spot.add - whole)
+                else: self.problems.push("`{self.objects[spot.object].path}` usa un enlace que no se conoce: {spot.kind}")
+            }
+        }
+        // Así todo ocupa lo mismo que se prometió.
+        while len(self.data) % 64 != 0 { self.data.push(0) }
+    }
+
+    private fn set(var self, in_code: bool, at: int, size: int, n: int) {
+        for i in 0..size {
+            let b = byte(n >> i * 8 & 255)
+            if in_code { self.code[at - elf.CODE + i] = b } else { self.data[at - elf.DATA + i] = b }
+        }
+    }
+}
+
+// Un lugar que se pide por su nombre, sin decir en qué sección va.
+let COMMON = 0xFFF2
+
+// De mentira, hasta saber dónde terminan los datos.
+let ZERO = 0x7000000000
+
+pub fn word(data: list[int], at: int, size: int) -> int {
+    var n = 0
+    for i in size - 1..=0 step -1 { n = n << 8 | data[at + i] }
+    return n
+}
+
+pub fn string(data: list[int], at: int) -> text {
+    var end = at
+    while data[end] != 0 { end += 1 }
+    return data.slice(at, end).to_text()
+}
+
+// El nombre con el que una biblioteca del sistema pide que la busquen, o "" si no
+// es una.
+pub fn soname(data: list[int]) -> text {
+    if len(data) < 64 or data[0] != 127 or data[1] != 69 { return "" }
+    let table = word(data, 40, 8)
+    for i in 0..word(data, 60, 2) {
+        let p = table + i * 64
+        if word(data, p + 4, 4) != 6 { continue }
+        let names = word(data, table + word(data, p + 40, 4) * 64 + 24, 8)
+        let at = word(data, p + 24, 8)
+        for k in 0..word(data, p + 32, 8) / 16 { if word(data, at + k * 16, 8) == 14 { return string(data, names + word(data, at + k * 16 + 8, 8)) } }
+    }
+    return ""
+}

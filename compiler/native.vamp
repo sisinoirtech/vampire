@@ -1,5 +1,5 @@
 ---
-import ast, body, decls, diag, elf, machine, typed, uses, x64
+import ast, body, decls, diag, elf, link, machine, typed, uses, x64
 ---
 
 // Traduce el programa revisado a código del procesador, sin pasar por otro
@@ -12,8 +12,15 @@ import ast, body, decls, diag, elf, machine, typed, uses, x64
 // dónde dejarlo.
 
 pub struct Output {
-    program: list[byte]
-    // Lo que usa y todavía no existe sin C.
+    code: list[byte]
+    data: list[byte]
+    // Dónde empieza a ejecutarse.
+    entry: int
+    // Funciones de C que usa, y el lugar donde va la dirección de cada una; y los
+    // archivos y bibliotecas donde están, con el archivo que los nombra.
+    wants: list[(text, int)]
+    links: list[(text, int)]
+    // Lo que usa y todavía no existe.
     missing: list[text]
     diags: list[diag.Diag]
     funcs: list[(text, int)]
@@ -94,6 +101,37 @@ struct Shape {
     plain: bool
 }
 
+// Arma el programa. `objects` son los archivos de C ya compilados, y `libraries` las
+// bibliotecas del sistema.
+pub fn join(o: Output, objects: list[(text, list[int])], libraries: list[text]) -> list[byte] or Error {
+    if len(o.wants) == 0 { return elf.build(o.code, o.data, 0, o.entry, none) }
+    var l = link.Linker(code: o.code, data: o.data)
+    l.given["vp_crash"] = elf.DATA + SHARED + 12 * 8
+    for (path, data) in objects { l.add(path, data) }
+    var found: list[(int, int)] = []
+    for (name, at) in o.wants {
+        let to = l.want(name)
+        if to < 0 { l.imports.push((name, at)) } else { found.push((at, to)) }
+    }
+    l.run()
+    // Lo que se busca al empezar: cada nombre y dónde va su dirección.
+    var names = ""
+    let list = len(l.data) + 7 & -8
+    let size = 8 + len(l.imports) * 16
+    var table = [len(l.imports)]
+    for (name, at) in l.imports {
+        table += [elf.DATA + list + size + names.byte_count(), at]
+        names += name + "\n"
+    }
+    while len(l.data) < list { l.data.push(0) }
+    for n in table { for i in 0..8 { l.data.push(byte(n >> i * 8 & 255)) } }
+    for b in names.bytes() { l.data.push(if b == 10 { 0 } else { byte(b) }) }
+    for (at, n) in [(SHARED + 11 * 8, elf.DATA + list)] + found.map((x) => (x.0 - elf.DATA, x.1)) { for i in 0..8 { l.data[at + i] = byte(n >> i * 8 & 255) } }
+    l.finish()
+    if len(l.problems) > 0 { return Error("no se pudo unir el código en C: {l.problems.join("; ")}") }
+    return elf.build(l.code, l.data, l.empty, o.entry, elf.Shared(libraries: libraries, finders: [("dlsym", elf.DATA + SHARED + 13 * 8), ("dlopen", elf.DATA + SHARED + 14 * 8)], thread: l.thread, thread_size: l.thread_size))
+}
+
 pub fn generate(b: body.Body, p: typed.Program, sources: list[diag.Source], tests: bool) -> Output {
     var g = Gen(b: b, p: p, sources: sources)
     return g.program(tests)
@@ -114,6 +152,10 @@ struct Gen {
     starts: list[list[int]] = []
     diags: list[diag.Diag] = []
     missing: list[text] = []
+    wants: list[(text, int)] = []
+    links: list[(text, int)] = []
+    // La que usa C para llamar a una función de Vampire.
+    from_c: int = -1
     core: int = -1
     // Usa tareas: cada hilo tiene su propio estado, que ocupa `own_size`.
     tasks: bool = false
@@ -133,6 +175,10 @@ struct Gen {
     wraps: dict[int, int] = []
     saved: dict[typed.Ty, bool] = []
     counters: dict[(typed.Ty, bool), int] = []
+    // Las funciones tan chicas que se escriben donde se las llama, y cuántas van una
+    // dentro de otra.
+    small: dict[(int, list[typed.Ty]), list[typed.Func]] = []
+    inside_of: int = 0
     copies: dict[(int, list[typed.Ty]), int] = []
     queue: list[Copy] = []
     funcs: int = 0
@@ -163,7 +209,7 @@ struct Gen {
         for (at, id) in self.fixes { self.set_word(at, elf.CODE + self.a.starts[id]) }
         self.set_word(elf.DATA + SHARED + 7 * 8, self.own_size)
         let names = self.names.map((n) => (n.0, self.a.starts[n.1]))
-        return Output(program: elf.build(self.a.code, self.data, 0, entry), missing: self.missing, diags: self.diags, funcs: names)
+        return Output(code: self.a.code, data: self.data, entry: entry, wants: self.wants, links: self.links, missing: self.missing, diags: self.diags, funcs: names)
     }
 
     fn start(var self, tests: bool) -> int {
@@ -712,6 +758,45 @@ struct Gen {
         return if out >= 0 { out } elif d < 0 { self.number(0) } else { d }
     }
 
+    // La función, si es una sola cuenta corta: no conviene ir hasta ella y volver.
+    fn short(var self, i: int, types: list[typed.Ty]) -> typed.Func? {
+        if self.inside_of >= 4 { return none }
+        if let known = self.small[(i, types)] { return known.first() }
+        var out: list[typed.Func] = []
+        if self.p.funcs[i].external == none and self.p.files[self.p.funcs[i].file] != self.core and not self.p.funcs[i].changes_self {
+            let f = self.function(i)
+            if f.yields == none and len(f.body) == 1 and len(f.locals) == f.params {
+                match f.body[0] {
+                    Return(e): if let e = e { if weigh(e) <= 40 { out = [f.with(types)] } }
+                    else: {}
+                }
+            }
+        }
+        self.small[(i, types)] = out
+        return out.first()
+    }
+
+    // Escribe aquí lo que hace una función corta, con sus parámetros ya calculados.
+    fn write_here(var self, f: typed.Func, args: list[int], to: At) {
+        let func = self.s.func
+        let vars = self.s.vars
+        let last = self.s.last
+        let raw = self.s.raw
+        let from = self.sources[self.p.files[f.file]].name
+        self.s.raw = from.starts_with("<vampire>/native/")
+        self.s.func = f
+        self.s.last = []
+        self.s.vars = []
+        for i, v in args { self.s.vars.push(if self.scalar(f.locals[i].ty) { At(reg: v) } else { At(base: v) }) }
+        self.inside_of += 1
+        self.into(returned(f), to)
+        self.inside_of -= 1
+        self.s.func = func
+        self.s.vars = vars
+        self.s.last = last
+        self.s.raw = raw
+    }
+
     // ---- Funciones ----
 
     fn enter(var self, f: typed.Func) {
@@ -736,10 +821,8 @@ struct Gen {
 
     fn func(var self, f: typed.Func, id: int) {
         self.enter(f)
-        if f.external != none {
-            self.lacks("extern {f.name}")
-            self.put(machine.Ins(op: machine.Op.Ret))
-            self.write_func(id)
+        if let e = f.external {
+            self.outside(f, e, id)
             return
         }
         if f.yields != none {
@@ -752,6 +835,130 @@ struct Gen {
         }
         self.params(f)
         self.body(f)
+        self.write_func(id)
+    }
+
+    fn call_c(var self, code: int, args: list[int], gives: bool, float: bool) -> int {
+        let d = if gives { self.fresh(float) } else { -1 }
+        self.s.f.foreign = true
+        self.s.f.args.push(args)
+        self.put(machine.Ins(op: machine.Op.CallC, d: d, a: code, at: len(self.s.f.args) - 1))
+        return d
+    }
+
+    // Deja solo los últimos `bits` de un número.
+    fn narrow(var self, v: int, signed: bool, bits: int) -> int {
+        if bits == 64 { return v }
+        let n = self.number(64 - bits)
+        return self.math(if signed { machine.Op.Shr } else { machine.Op.Ushr }, self.math(machine.Op.Shl, v, n), n)
+    }
+
+    // Pasa los valores a una función de C y trae su resultado, revisando todo lo que
+    // se puede revisar desde este lado.
+    fn outside(var self, f: typed.Func, e: typed.External, id: int) {
+        for l in e.links { if not self.links.contains(l) { self.links.push(l) } }
+        self.s.raw = true
+        if not self.scalar(f.ret) {
+            self.s.out = self.fresh(false)
+            self.s.f.params.push(self.s.out)
+        }
+        self.params(f)
+        let at = self.number(self.place(e.span))
+        // La ventana, los dibujos y el sonido son de un solo hilo.
+        let from = self.sources[e.span.file()].name
+        if self.tasks and from.starts_with("<vampire>") and e.links.any((l) => l.0 == "window.c" or l.0 == "image.c" or l.0 == "sound.c" or l.0 == "font.c") { self.core_call("only_main", [self.number(self.static_text(from.after("/").before(".vamp")))]) }
+        var args: list[int] = []
+        var gone: list[(int, int)] = []
+        for i, t in e.params {
+            let ty = f.locals[i].ty
+            let v = self.load(ty, self.s.vars[i])
+            match t {
+                Int(signed, bits): {
+                    let fine = self.label()
+                    if bits < 64 { self.go_if(self.narrow(v, signed, bits), machine.EQ, v, fine) } elif not signed { self.go_if(v, machine.GE, self.number(0), fine) } else { self.go(fine) }
+                    self.core_call("fail_fit", [at, v, self.number(self.static_text("{if signed { "i" } else { "u" }}{bits}"))])
+                    self.here(fine)
+                    args.push(v)
+                }
+                F64, Bool, Pointer: args.push(v)
+                F32: args.push(if ty == typed.Ty.Float { self.unary(machine.Op.Single, v, true) } else { v })
+                Func: {
+                    if self.from_c < 0 {
+                        // C deja los valores en otros registros: se acomodan y se salta al código.
+                        self.from_c = self.new_func("desde_c")
+                        self.a.raw(self.from_c, [0x4D, 0x89, 0xC2, 0x4D, 0x89, 0xCB, 0x49, 0x89, 0xD0, 0x49, 0x89, 0xC9, 0xFF, 0x67, 8])
+                    }
+                    args += [self.code_of(self.from_c), v]
+                }
+                Text: {
+                    let s = self.ask("to_c", [v, at])
+                    gone.push((s, v))
+                    args.push(s)
+                }
+                OptText, OptPointer: {
+                    let d = self.fresh(false)
+                    let skip = self.label()
+                    self.put(machine.Ins(op: machine.Op.Int, d: d, n: 0))
+                    self.go_if(self.get_byte(v, 0), machine.EQ, self.number(0), skip)
+                    let inner = self.get(v, 8)
+                    let s = if t == typed.CType.OptText { self.ask("to_c", [inner, at]) } else { inner }
+                    self.put(machine.Ins(op: machine.Op.Move, d: d, a: s))
+                    self.here(skip)
+                    if t == typed.CType.OptText { gone.push((d, self.get(v, 8))) }
+                    args.push(d)
+                }
+                Ints, Floats, Floats32, Bytes: args += [self.plus(v, 24), self.get(v, 8)]
+            }
+        }
+        // Lo que C escriba en la consola va después de lo que ya escribió Vampire.
+        self.core_call("before_c", [])
+        let slot = self.room(8)
+        self.wants.push((f.name, slot))
+        let code = self.get(self.number(slot), 0)
+        var gives = false
+        var float = false
+        if let t = e.ret {
+            gives = true
+            float = t == typed.CType.F32 or t == typed.CType.F64
+        }
+        let r = self.call_c(code, args, gives, float)
+        var out = -1
+        if let t = e.ret {
+            out = r
+            match t {
+                Int(signed, bits): {
+                    out = self.narrow(r, signed, bits)
+                    if bits == 64 and not signed {
+                        let fine = self.label()
+                        self.go_if(r, machine.GE, self.number(0), fine)
+                        self.core_call("fail_whole", [at, r])
+                        self.here(fine)
+                    }
+                }
+                Bool: out = self.math(machine.Op.And, r, self.number(255))
+                F32: if f.ret == typed.Ty.Float { out = self.unary(machine.Op.Double, r, true) }
+                Text, Pointer: {
+                    let fine = self.label()
+                    self.go_if(r, machine.NE, self.number(0), fine)
+                    self.core_call("fail", [at, self.number(self.static_text("`{f.name}` entregó un puntero nulo"))])
+                    self.here(fine)
+                    if t == typed.CType.Text { out = self.ask("from_c", [r]) }
+                }
+                OptText, OptPointer: {
+                    let skip = self.label()
+                    self.set(self.s.out, 0, self.number(0))
+                    self.go_if(r, machine.EQ, self.number(0), skip)
+                    self.set(self.s.out, 8, if t == typed.CType.OptText { self.ask("from_c", [r]) } else { r })
+                    self.set(self.s.out, 0, self.number(1))
+                    self.here(skip)
+                    out = -1
+                }
+                else: {}
+            }
+        }
+        // Se sueltan al final: C puede entregar uno de ellos.
+        for (s, t) in gone { self.core_call("free_c", [s, t]) }
+        self.put(machine.Ins(op: machine.Op.Ret, a: out))
         self.write_func(id)
     }
 
@@ -1124,7 +1331,12 @@ struct Gen {
                 let lent = self.lend([value], -1)
                 let at = self.path(place, place.steps, steps)
                 let all = [self.load(place.ty, at), lent.v[0]]
-                let v = self.call(self.func_id(func, types), -1, all, place.ty, none)
+                var v = -1
+                if let f = self.short(func, types) {
+                    let to = if self.scalar(place.ty) { At(reg: self.fresh_for(place.ty)) } else { At(off: self.slot(self.shape(place.ty).size)) }
+                    self.write_here(f, all, to)
+                    v = self.load(place.ty, to)
+                } else { v = self.call(self.func_id(func, types), -1, all, place.ty, none) }
                 self.release_at(at, place.ty)
                 self.store(place.ty, at, v)
                 self.release_all(lent.owned)
@@ -1781,7 +1993,7 @@ struct Gen {
             }
             Call(i, types, args): {
                 let lent = self.lend(args, -1)
-                let v = self.call(self.func_id(i, types), -1, lent.v, e.ty, to)
+                if let f = self.short(i, types) { self.write_here(f, lent.v, to) } else { let v = self.call(self.func_id(i, types), -1, lent.v, e.ty, to) }
                 self.release_all(lent.owned)
             }
             Local(id): {
@@ -1932,6 +2144,12 @@ struct Gen {
             Closure(f): return self.closure(f)
             Call(i, types, args): {
                 let lent = self.lend(args, -1)
+                if let f = self.short(i, types) {
+                    let to = At(reg: self.fresh_for(e.ty))
+                    self.write_here(f, lent.v, to)
+                    self.release_all(lent.owned)
+                    return to.reg
+                }
                 let r = self.call(self.func_id(i, types), -1, lent.v, e.ty, none)
                 self.release_all(lent.owned)
                 return r
@@ -2737,7 +2955,7 @@ struct Gen {
             }
             "spawn": {
                 // Un hilo que comparte todo, con su pila y su propio estado.
-                self.s.f.args.push([self.number(56), self.number(0xD0F00), v[0], self.number(0), self.number(0), v[1]])
+                self.s.f.args.push([self.number(56), self.number(0x50F00), v[0], self.number(0), self.number(0), v[1]])
                 let d = self.fresh(false)
                 self.put(machine.Ins(op: machine.Op.Spawn, d: d, at: len(self.s.f.args) - 1))
                 return d
@@ -2760,6 +2978,7 @@ struct Gen {
             "handler": return self.code_of(self.core_id("on_signal"))
             "task": return self.code_of(self.core_id("task_ask"))
             "channel_use": return self.code_of(self.core_id("use_channel"))
+            "c": return self.call_c(v[0], v.skip(1), true, false)
             "worker": return self.code_of(self.core_id("work"))
             "set_single": self.store(typed.Ty.Float32, At(base: v[0]), self.unary(machine.Op.Single, v[1], true))
             "bits": return self.unary(machine.Op.Bits, v[0], false)
@@ -2861,6 +3080,34 @@ fn is_boxed(t: typed.Ty) -> bool {
         Boxed(of): true
         else: false
     }
+}
+
+// Cuánto trabajo es una cuenta. Muchísimo si tiene algo que no se puede mudar de
+// lugar.
+fn weigh(e: typed.Expr) -> int {
+    return 1 + match e.kind {
+        Int, Float, Bool, None, Text, Local, Const: 0
+        Field(v, i): weigh(v)
+        Index(a, b): weigh(a) + weigh(b)
+        Neg(v): weigh(v)
+        Not(v): weigh(v)
+        Some(v): weigh(v)
+        Binary(op, a, b): weigh(a) + weigh(b) + if op == ast.BinOp.Default { 1000 } else { 0 }
+        New(fields): weigh_all(fields.map((f) => f.value))
+        Case(i, es): weigh_all(es)
+        Call(f, ts, es): 3 + weigh_all(es)
+        Builtin(name, es): weigh_all(es) + match name {
+            "native.sqrt", "native.floor", "abs", "max", "min", "len", "float", "float32": 0
+            else: 6
+        }
+        else: 1000
+    }
+}
+
+fn weigh_all(es: list[typed.Expr]) -> int {
+    var n = 0
+    for e in es { n += weigh(e) }
+    return n
 }
 
 // Un tipo que seguro no guarda nada.
