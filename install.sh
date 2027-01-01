@@ -38,12 +38,12 @@ main() {
     tar -xzf "$work/$file" -C "$home"
     PATH="$home/bin:$PATH"
 
-    # En los demás equipos hace falta un compilador de C: si no hay, trae uno.
-    if [ "$os-$cpu" = linux-x64 ]; then
+    # En las Mac con Intel hace falta un compilador de C: si no hay, trae uno.
+    if [ "$os-$cpu" != macos-x64 ]; then
         :
     elif ! command -v cc >/dev/null && ! command -v gcc >/dev/null && ! command -v clang >/dev/null; then
         "$home/bin/vampire" setup
-    elif [ "$os" = macos ]; then
+    else
         # En una Mac nueva `cc` existe, pero solo sirve para ofrecer instalarlo.
         xcode-select -p >/dev/null 2>&1 || CC= "$home/bin/vampire" setup
     fi

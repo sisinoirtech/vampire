@@ -71,14 +71,14 @@ fn places(name: text) -> list[int] {
 }
 
 // Pasa a ser el otro programa. Si no puede, avisa por `end` y termina.
-fn become(where: list[int], words: list[int], end: int) {
+fn become(where: list[int], words: list[int], end: int, once: bool = true) {
     var code = -2
     var given = core.env_list()
     let home = core.note(HOME)
     let more = core.note(VARIABLES).split(zero()).filter((v) => v != "")
     if home != "" or len(more) > 0 or native_mac() and core.note(HELD) != "" {
         var all = more.map((v) => core.path_of(v) + 24)
-        if native_mac() and core.note(HELD) != "" { all.push(core.path_of("VAMPIRE_ONCE=" + core.note(HELD)) + 24) }
+        if native_mac() and once and core.note(HELD) != "" { all.push(core.path_of("VAMPIRE_ONCE=" + core.note(HELD)) + 24) }
         if home != "" { all.push(core.path_of("VAMPIRE_DIR=" + home) + 24) }
         if core.state(SHARED) > 0 { all.push(core.path_of("VAMPIRE_LIVE={core.state(SHARED)}") + 24) }
         while native_get(given) != 0 {
@@ -151,7 +151,7 @@ pub fn proc_run() -> int {
     if child == 0 {
         native_system(33, into, 1, 0, 0, 0, 0)
         native_system(33, into, 2, 0, 0, 0, 0)
-        become(where, all, end)
+        become(where, all, end, false)
     }
     close(into)
     close(end)
@@ -273,6 +273,7 @@ pub fn proc_error(t: text) {
 
 pub fn proc_leave(code: int) {
     core.flush()
+    if native_mac() and core.note(HELD) != "" { native_system(87, core.path_of(core.note(HELD)) + 24, 0, 0, 0, 0, 0) }
     core.leave(code)
 }
 

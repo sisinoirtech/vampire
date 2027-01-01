@@ -24,9 +24,9 @@ pub fn brought(os: text, target: text) -> text? {
 
 pub fn find(os: text, target: text) -> text or Error {
     if let p = brought(os, target) { return p }
-    if os == tool.HOST and target == "linux-x64" {
+    if os == "linux" and target == tool.here() {
         // La que ya usa este equipo.
-        for place in tool.variable("LD_LIBRARY_PATH").split(":") + ["/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib"] { if place != "" and files.exists("{place}/{file(os)}") { return "{place}/{file(os)}" } }
+        for place in tool.variable("LD_LIBRARY_PATH").split(":") + ["/usr/local/lib", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib64", "/usr/lib"] { if place != "" and files.exists("{place}/{file(os)}") { return "{place}/{file(os)}" } }
     }
     if os != "windows" { return Error("falta `{file(os)}`; ponlo en {home()}/sdl/{target}/{file(os)}") }
     return try bring(target)

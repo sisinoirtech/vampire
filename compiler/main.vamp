@@ -561,7 +561,7 @@ fn test_all(file: text) -> none or Error {
         for l in out.lines() { print("       {l}") }
     }
     print("\n{len(made.tests) - failed} bien, {failed} con fallas")
-    if failed > 0 { tool.leave(1) }
+    tool.leave(if failed > 0 { 1 } else { 0 })
 }
 
 fn count_lines(t: text) -> int {

@@ -1,0 +1,21 @@
+---
+---
+
+// Un programa que solo hace cuentas, para probar `vampire profile`.
+fn pesada(n: int) -> int {
+    var t = 0
+    for i in 0..n { t = t * 31 + i & 0xFFFFFF }
+    return t
+}
+
+fn otra(n: int) -> int {
+    var t = 1
+    for i in 0..n { t = t ^ i * 7 }
+    return t
+}
+
+molly {
+    var t = 0
+    for i in 0..200 { t += pesada(300000) + otra(200000) }
+    print(t)
+}

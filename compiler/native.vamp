@@ -1407,6 +1407,34 @@ struct Gen {
         return self.math(if signed { machine.Op.Shr } else { machine.Op.Ushr }, self.math(machine.Op.Shl, v, n), n)
     }
 
+    // En una Mac, los valores que no entran en los registros van en la pila uno pegado al
+    // otro, cada uno con su tamaño. Aquí la pila va de a ocho bytes, así que se juntan.
+    fn packed(var self, args: list[int], sizes: list[int]) -> list[int] {
+        var ints: list[int] = []
+        var floats: list[int] = []
+        var words: list[int] = []
+        var used = 0
+        for i, v in args {
+            let float = self.s.f.floats[v]
+            if float and len(floats) < 8 {
+                floats.push(v)
+                continue
+            }
+            if not float and len(ints) < 8 {
+                ints.push(v)
+                continue
+            }
+            let size = sizes[i]
+            used = (used + size - 1) / size * size
+            let n = self.narrow(if float { self.unary(machine.Op.Bits, v, false) } else { v }, false, size * 8)
+            if used % 8 == 0 { words.push(n) } else { words[len(words) - 1] = self.math(machine.Op.Or, words[len(words) - 1], self.math(machine.Op.Shl, n, self.number(used % 8 * 8))) }
+            used += size
+        }
+        if len(words) == 0 { return args }
+        while len(ints) < 8 { ints.push(self.number(0)) }
+        return ints + floats + words
+    }
+
     // Pasa los valores a una función de C y trae su resultado, revisando todo lo que
     // se puede revisar desde este lado.
     fn outside(var self, f: typed.Func, e: typed.External, id: int) {
@@ -1423,10 +1451,18 @@ struct Gen {
         let own = from.starts_with("<vampire>/native/")
         if self.tasks and from.starts_with("<vampire>") and e.links.any((l) => l.0 == "window.c" or l.0 == "image.c" or l.0 == "sound.c" or l.0 == "font.c") { self.core_call("only_main", [self.number(self.static_text(from.after("/").before(".vamp")))]) }
         var args: list[int] = []
+        var sizes: list[int] = []
         var gone: list[(int, int)] = []
         for i, t in e.params {
             let ty = f.locals[i].ty
             let v = self.load(ty, self.s.vars[i])
+            sizes += match t {
+                Int(signed, bits): [bits / 8]
+                F32: [4]
+                Bool: [1]
+                Func, Ints, Floats, Floats32, Bytes: [8, 8]
+                else: [8]
+            }
             match t {
                 Int(signed, bits): if own { args.push(v) } else {
                     let fine = self.label()
@@ -1480,6 +1516,7 @@ struct Gen {
                 Ints, Floats, Floats32, Bytes: args += [self.plus(v, 24), self.get(v, 8)]
             }
         }
+        if self.target.os == "macos" and not own { args = self.packed(args, sizes) }
         // Lo que C escriba en la consola va después de lo que ya escribió Vampire.
         if not own { self.core_call("before_c", []) }
         let (slot, new) = self.fixed("W" + f.name, 16)

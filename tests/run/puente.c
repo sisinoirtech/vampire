@@ -38,3 +38,8 @@ void escribir(const char *s) {
 }
 /* Un nombre que también usa la biblioteca de Vampire. */
 int64_t vp_print(int64_t a) { return a + 1; }
+
+/* Con tantos valores, algunos no van en los registros. */
+double muchos(int64_t a, int32_t b, int8_t c, uint16_t d, bool e, int64_t f, int32_t g, uint8_t h, int8_t i, int32_t j, bool k, int64_t l, uint16_t m, double n, float o, double p, float q, double r, float s, double t, float u, float v, double w, float x) {
+    return (double)(a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10 + k * 11 + l * 12 + m * 13) + n * 0.5 + o * 1.5 + p * 2.5 + q * 3.5 + r * 4.5 + s * 5.5 + t * 6.5 + u * 7.5 + v * 8.5 + w * 9.5 + x * 10.5;
+}

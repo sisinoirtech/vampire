@@ -68,7 +68,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: sdl-macos, path: sdl }
 
-  # Los que llevan la herramienta escrita en Vampire. Los dos se arman en Linux.
+  # Los que llevan la herramienta escrita en Vampire. Todos se arman en Linux.
   nativos:
     needs: [sdl-linux, sdl-mac]
     runs-on: ubuntu-latest
@@ -85,14 +85,18 @@ jobs:
           ./start lib compiler/main.vamp first && chmod +x first
           ./first prepare linux
           ./first prepare windows
-          # La SDL de Windows, de su página oficial. Va en los dos: así cualquiera exporta a Windows.
+          # Para Mac y para ARM, las partes en C se compilan con el que trae `setup`.
+          ./first setup
+          ./first prepare linux-arm64
+          ./first prepare macos-arm64
+          # La SDL de Windows, de su página oficial. Va en todos: así cualquiera exporta a Windows.
           for cpu in x64:fdb00563e2a17e7125681da0e8b06afcc7e0ef7ab73b7edcd8f2f7bd0ae73d3e arm64:1e0af6b516cf6b09a6684305cbb6e643816ec25f1029c8ea5ee6d59c97804892; do
             curl -fsSL -o sdl.zip "https://github.com/libsdl-org/SDL/releases/download/release-$SDL/SDL3-$SDL-win32-${cpu%%:*}.zip"
             echo "${cpu##*:}  sdl.zip" | sha256sum -c
             unzip -q sdl.zip SDL3.dll -d "sdl/windows-${cpu%%:*}"
           done
           mkdir -p listo
-          for os in linux windows; do
+          for os in linux-x64 linux-arm64 macos-arm64 windows-x64; do
             d=paquete-$os
             mkdir -p $d/bin $d/docs/es $d/docs/en
             ./first build compiler/main.vamp --target $os -o $d/bin/vampire
@@ -102,8 +106,8 @@ jobs:
             cp LICENSE $d/LICENSE.txt
             cp THIRD_PARTY.md $d/
           done
-          tar -czf listo/vampire-linux-x64.tar.gz -C paquete-linux .
-          (cd paquete-windows && zip -qr ../listo/vampire-windows-x64.zip .)
+          for os in linux-x64 linux-arm64 macos-arm64; do tar -czf listo/vampire-$os.tar.gz -C paquete-$os .; done
+          (cd paquete-windows-x64 && zip -qr ../listo/vampire-windows-x64.zip .)
           cd listo && sha256sum * > SHA256SUMS && ls -la . ../paquete-*/bin
       - uses: actions/upload-artifact@v4
         with: { name: vampire-nativos, path: listo }
@@ -114,8 +118,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04-arm, name: linux, all: "linux-arm64:aarch64-unknown-linux-musl" }
-          - { runner: macos-latest, name: macos, all: "macos-arm64:aarch64-apple-darwin macos-x64:x86_64-apple-darwin" }
+          - { runner: macos-latest, name: macos, all: "macos-x64:x86_64-apple-darwin" }
           - { runner: windows-latest, name: windows, all: "windows-arm64:aarch64-pc-windows-msvc" }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -181,14 +184,32 @@ jobs:
           ! command -v gcc
           sh tests/instalado.sh
 
+  # Lo mismo, con procesador ARM.
+  probar-linux-arm:
+    needs: nativos
+    runs-on: ubuntu-24.04-arm
+    container: debian:12-slim
+    timeout-minutes: 15
+    steps:
+      - run: apt-get update -q && apt-get install -yq curl ca-certificates
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: vampire-nativos, path: todo }
+      - run: |
+          export HOME=/root
+          VAMPIRE_FROM="$PWD/todo" sh install.sh
+          . /root/.profile
+          ! command -v gcc
+          sh tests/instalado.sh
+
   probar-mac:
-    needs: juntar
+    needs: nativos
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: publicar, path: todo }
+        with: { name: vampire-nativos, path: todo }
       - run: |
           VAMPIRE_FROM="$PWD/todo" sh install.sh
           . ~/.profile
@@ -213,7 +234,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
 
   publicar:
-    needs: [probar-linux, probar-mac, probar-windows]
+    needs: [juntar, probar-linux, probar-linux-arm, probar-mac, probar-windows]
     if: startsWith(github.ref, 'refs/tags/v') || inputs.version != ''
     runs-on: ubuntu-latest
     permissions:

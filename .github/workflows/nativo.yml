@@ -16,6 +16,11 @@ concurrency:
 permissions:
   contents: read
 
+# Así una orden que falla no se pierde aunque su resultado pase por otra.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   linux:
     runs-on: ubuntu-latest
@@ -41,6 +46,7 @@ jobs:
       - run: ./vampire debug tests/tools/pasos.vamp < tests/tools/pasos.in | diff - tests/tools/pasos.out
       - run: ./vampire run tests/run/entrada.vamp < tests/run/entrada.in | diff - tests/run/entrada.out
       - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do ./vampire test $f | tail -1; done
+      - run: sh tests/vivo.sh ./vampire
       - name: La herramienta para Windows
         run: |
           mkdir out
@@ -92,6 +98,8 @@ jobs:
       - run: mac/vampire debug tests/tools/pasos.vamp < tests/tools/pasos.in | diff - tests/tools/pasos.out
       - run: mac/vampire run tests/run/entrada.vamp < tests/run/entrada.in | diff - tests/run/entrada.out
       - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do mac/vampire test $f | tail -1; done
+      - run: sh tests/vivo.sh mac/vampire
+      - run: mac/vampire profile tests/tools/carga.vamp
       - name: Ventana, sin pantalla
         run: |
           brew install -q sdl3
@@ -117,14 +125,13 @@ jobs:
       - run: arm/vampire run tests/native.vamp arm/vampire
       - run: arm/vampire debug tests/tools/pasos.vamp < tests/tools/pasos.in | diff - tests/tools/pasos.out
       - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do arm/vampire test $f | tail -1; done
+      - run: sh tests/vivo.sh arm/vampire
+      - run: arm/vampire profile tests/tools/carga.vamp
 
   windows:
     needs: linux
     runs-on: windows-latest
     timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -139,7 +146,7 @@ jobs:
       - run: out/vampire.exe run tests/native.vamp out/vampire.exe
       - run: out/vampire.exe debug tests/tools/pasos.vamp < tests/tools/pasos.in | diff --strip-trailing-cr - tests/tools/pasos.out
       - run: echo 'molly { print(1 + "a") }' | { out/vampire.exe check --json --stdin x.vamp || true; } | grep 'no se puede sumar'
-      - run: out/vampire.exe profile examples/molly/pruebas.vamp | tail -5 || true
+      - run: out/vampire.exe profile tests/tools/carga.vamp
       - run: out/vampire.exe run tests/run/entrada.vamp < tests/run/entrada.in | diff - tests/run/entrada.out
       - run: for f in examples/molly/pruebas.vamp examples/solsticio/pruebas.vamp; do out/vampire.exe test $f | tail -1; done
       - name: Ventana, sin pantalla

@@ -24,6 +24,7 @@ extern "puente.c", "m" {
     fn vp_print(a: int) -> int
     fn fabs(x: float) -> float
     fn strlen(s: text) -> u64
+    fn muchos(a: int, b: i32, c: i8, d: u16, e: bool, f: int, g: i32, h: u8, i: i8, j: i32, k: bool, l: int, m: u16, n: float, o: f32, p: float, q: f32, r: float, s: f32, t: float, u: f32, v: f32, w: float, x: f32) -> float
 }
 
 // Una caja de C dentro de un `struct` de Vampire.
@@ -54,6 +55,7 @@ molly {
     let copia = c
     print("{c.valor()} {copia.valor()} {c == copia} {c}")
     unsafe { soltar(c.donde) }
+    unsafe { print(muchos(1, -2, -3, 4, true, 5, -6, 7, -8, 90000, true, 10, 11, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5)) }
 }
 
 fn crear_y_soltar() -> pointer {
